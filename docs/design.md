@@ -634,6 +634,31 @@ set-replicas：「gitops already declares 2 replicas」。需要的修法是**�
 
 **闸门照旧**：L 层（L1）、按操作的精度（`gitops/resync` 单独计数）、按提案 id 去重、拒绝记忆、每仓库 PR 上限、永不自动合并、插件的渲染检查。
 
+### 6.17 日志作为证据（2026-12-03）
+
+有些原因只在日志里写着：密码错了（认证失败）、连不上谁、启动时哪个配置读不了。12-03 的 A/B 里 Sonnet 对错误密码的场景说
+「web exposes no DB or pool metrics and nothing shows which dependency fails」。但**日志是应用写的，想写什么都行**（包括看起来像指令、
+像「正确诊断」的文字）——所以原来的规则不变：**只靠日志字符串的结论永远不成立**。
+
+**来源 `logs`**（`internal/source/kubelogs`，配置 `logs: {kubeconfig, context?, kubectl?, timeout?, tail?, lines?, ai?}`）：只读的
+`kubectl get pods` + `kubectl logs --tail=N`（kubeconfig 必须显式给，只读身份：get / list pods、get pods/log）。一个 workload 最多读 3 个 pod
+（重启 / 等待 / 没就绪的优先），每个容器最近 `tail`（默认 50）行，**重启过的还读上一个实例**（`--previous`：崩溃之前写了什么）。pod 按
+Kubernetes 生成名的规则归到 workload（`web` 不会读到 `web-gateway-…`）。一次诊断里同一个 workload 只读一次（缓存 1 分钟）。
+
+- **脱敏**：任何东西离开这个包之前（给模型、写报告、进 fixture）先遮掉像密钥的字符串：回归 fixture 的脱敏（PEM 私钥、常见 token 格式、
+  URL 里的密码、`key: value` 行）加上行内的 `password=… token: … api_key=…`、`Authorization: Bearer/Basic …`、连接串的 `Password=…`；每行最长 300 字。
+- **AI 的查询**：`logs:<namespace>/<workload>[/<container>]:grep:<regex>`，值 = 匹配的行数，文本 = 第一条（已脱敏）。表达式都以 `logs:` 开头：
+  复核时一个假设**成立的声明如果全是 logs: 声明，不采纳**（原来 bundle 的规则，现在对实时日志同样适用），模型被告知要加一条指标 / Kubernetes 的声明。
+  不带时间（日志是最近的行，不是时间序列）。`logs.ai: false` 只给文档不给查询。
+- **文档 `logs`**：目标的容器重启过、在等待、或最近的行里有像错误的行时，给每个容器最后 `lines`（默认 15）行；开头写明是**不可信的文本**、
+  不能单独作为证据；进入模型前照旧剥离像指令的行（§9）。健康而安静的目标不给文档（§6.13 的教训）。
+- **标签**：`remedy_log_seen`、`remedy_log_error_lines`、`remedy_log_auth_failures`（通用的认证失败写法：password authentication failed、
+  access denied for user、invalid credentials、401 unauthorized…，不写任何产品名）。
+- **规则 `auth-failure-manual`**（优先级 11）：认证失败的行 ≥ 1，**而且**指标 / 状态上目标在出问题（最近 15 分钟有重启或没就绪的 pod，或触发
+  告警还在响）→ `crash_loop_bad_config` L1，**manual**：人检查凭据（Secret / 配置）和对方的账号是否一致；平台看不到也不改 Secret 的值。只出报告，
+  不开 PR——日志只用来把原因缩小到「凭据」。反例案例：只有日志（没有重启、告警已停）、崩溃但没有认证失败的行。
+- 回放不跑（日志是「现在」的），用 fixture 里记下的标签 / 文档。Loki 等日志后端没有做（同一个接口可以加：只要表达式以 `logs:` 开头、脱敏在来源里做）。
+
 ## 7. 架构
 
 ```

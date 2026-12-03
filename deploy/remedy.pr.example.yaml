@@ -114,6 +114,12 @@ signals:
 # 同一 namespace 里其他 workload 的麻烦(design §6.15, 只读): 错误计数器在症状开始以来上涨、处理量掉到平时的 10% 以下。
 # 共用的依赖出事时告警常常只响在一个 workload 上。计数器按名字的正则找(默认 .+_(errors|failures|…)_total /
 # .+_(processed|handled|…)_total), 按 pod 名归到 workload; 文档 siblings 只在有这种情况时给。
+# 容器日志(design §6.17, 只读 kubectl get pods / kubectl logs): 目标最近的日志行(像密钥的字符串遮掉)作为文档 logs
+# (只在重启 / 等待 / 有错误行时给), AI 可以查询来源 logs。日志是不可信的文本: 只靠日志的假设永远不被采纳。
+# 规则 auth-failure-manual(认证失败的行 + 指标 / 状态 → 只出报告: 人检查凭据)。kubeconfig 用只读身份(get / list pods, get pods/log)。
+# logs:
+#   kubeconfig: /etc/remedy/kubeconfig-readonly
+#   tail: 50                         # 每个容器读最近多少行(重启过的还读上一个实例)
 # siblings:
 #   source: prometheus
 #   errors: '.+_(errors|failures|failed)_total'

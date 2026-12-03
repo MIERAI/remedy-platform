@@ -1,0 +1,29 @@
+# 认证失败: 目标最近的日志里有认证失败的行 (用户名 / 密码 / 凭据不对, 通用的写法: AuthPattern), 而且指标 / 状态上目标确实
+# 在出问题 (最近 15 分钟有重启或没就绪的 pod, 或者触发告警还在响)。
+# 日志本身不可信 (应用想写什么都行): 这条规则只在「日志 + 指标 / 状态」同时成立时命中, 而且只出报告 (manual) ——
+# 凭据在 Secret / 配置里, 平台看不到也不改它的值, 交给人。日志只用来把原因缩小到「凭据」。
+# 需要 logs 上下文 (kubectl logs, 只读); 没有配置时 $label_remedy_log_auth_failures 不存在, 这条规则不适用。
+schema: rule/v1
+id: auth-failure-manual
+category: crash_loop_bad_config
+when:
+  symptom: [crash-loop, pod-not-ready, availability-burn, latency-burn, rollout-stuck]
+  target_kind: [k8s-workload]
+evidence:
+  # 目标最近的日志里像认证失败的行数 (logs 上下文的计数, 已脱敏)
+  - name: auth_lines
+    source: literal
+    query: '$label_remedy_log_auth_failures'
+  # 状态: 最近 15 分钟的重启 + 现在没就绪的 pod
+  - name: unhealthy
+    source: prometheus
+    query: '(sum(increase(kube_pod_container_status_restarts_total{namespace="$namespace",pod=~"$name-.*"}[15m])) or vector(0)) + (sum(kube_pod_status_ready{namespace="$namespace",pod=~"$name-.*",condition="false"}) or vector(0))'
+  # 指标: 触发事件的告警还在响
+  - name: still_firing
+    source: prometheus
+    query: 'max(ALERTS{alertname="$label_alertname",alertstate="firing",namespace="$namespace"}) or vector(0)'
+match: auth_lines >= 1 && (unhealthy >= 1 || still_firing >= 1)
+cause: "$name 连不上它依赖的服务: 日志里有 $label_remedy_log_auth_failures 行认证失败(凭据不对), 同时指标 / 状态显示它在出问题"
+layer: L1
+priority: 11
+manual: "检查 $name 使用的凭据(Secret / 配置里的用户名、密码、token)和它所连的服务那一侧的账号是否一致; 平台看不到也不改 Secret 的值"
