@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- The fault zoo's nightly run (e2e/zoo/nightly.sh). Rendered by e2e/zoo/launchd/install.sh (@@VARS@@ replaced).
-     01:45 (change StartCalendarInterval to taste). nightly.sh starts only between 01:00 and 05:00 (a missed slot is not
-     run in the day), starts no scenario after 08:00, holds a lock; settings come from $REMEDY_ZOO_DIR/zoo.env. -->
+<!-- The fault zoo's eval "when idle" (e2e/zoo/nightly.sh). Rendered by e2e/zoo/launchd/install.sh (@@VARS@@ replaced).
+     A check every 30 minutes (StartInterval): nightly.sh starts a full eval only when the zoo lock is free and main has an
+     unevaluated commit or the last eval is older than 24h, else it exits at once; settings come from
+     $REMEDY_ZOO_DIR/zoo.env. -->
 <plist version="1.0">
 <dict>
   <key>Label</key><string>local.remedy-zoo-nightly</string>
@@ -10,8 +11,7 @@
   <array>
     <string>@@SRC@@/e2e/zoo/nightly.sh</string>
   </array>
-  <key>StartCalendarInterval</key>
-  <dict><key>Hour</key><integer>1</integer><key>Minute</key><integer>45</integer></dict>
+  <key>StartInterval</key><integer>1800</integer>
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:@@HOME@@/.orbstack/bin</string>

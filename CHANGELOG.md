@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fault zoo: one shared lock (`$W/zoo.lock`) for every `zoo.sh` command that changes the cluster (up, run, start, stop,
+  lanes, down); a busy lock is waited for (`ZOO_LOCK_TIMEOUT`), then exit 75. The scheduled eval runs "when idle": the
+  LaunchAgent checks every 30 minutes and starts a full eval only when the lock is free and main has an unevaluated
+  commit or the last eval is older than 24h (no start window, no 08:00 cutoff, no GPU-sharing wait). Each run records
+  `run.json` (model, commit, start, end, status, trigger); a second run on the same day gets `zoo/<date>/eval-<HHMM>/`.
 - Logs as evidence (design §6.17, `logs:`): read-only `kubectl logs` of the target's containers (last N lines, the
   previous instance when it restarted, up to 3 pods), secrets-like strings redacted before anything leaves the source.
   The AI may query `logs:<ns>/<workload>[/<container>]:grep:<regex>`; a hypothesis whose holding claims are all log

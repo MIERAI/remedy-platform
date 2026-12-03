@@ -74,7 +74,9 @@ e2e/zoo/zoo.sh down                           # 删集群 + 本次 up 加的 doc
 ```
 
 集群可以一直开着；`stop` / `start` 是机器要另作他用时的选项（`run` 发现集群停着会自己 `start`）。
-可选的**每晚**运行：`nightly.sh`（macOS 用 `launchd/install.sh` 装成 LaunchAgent；Linux 用 cron / systemd timer 调它）——见下面「每晚」。
+可选的**定期评测**：`nightly.sh`（macOS 用 `launchd/install.sh` 装成 LaunchAgent，每 30 分钟检查一次；Linux 用 cron / systemd timer 调它）——见下面「定期评测」。
+
+**动物园锁**：改动集群的命令（`up` / `run` / `start` / `stop` / `lanes` / `down`）在整个运行期间持有同一把锁 `$W/zoo.lock`——人、agent、定期评测都一样，所以不会两个人同时往同一个集群里注入故障。锁被占用时等（`ZOO_LOCK_TIMEOUT`，默认 7200 秒），等不到就以 75 退出。`replay` / `regress` / `status` 不碰集群，不拿锁。**agent 不再需要「避开 01:30–08:30」的规则**：和别人一样拿锁即可（定期评测在锁被占用时不开始，下一次检查再试）。
 `down` 删集群；之后要重新 `up`（约 5–10 分钟，节点要重新拉 Prometheus / Chaos Mesh 的镜像）。
 
 `run` 在 macOS 上自动 `caffeinate -i`（不睡眠），结果写到 `$REMEDY_DATA_REPO/zoo/<日期>/`（`ZOO_OUT` 可改）：
@@ -187,20 +189,24 @@ timeout: 25m
 - **测不了**：合并之后的事（上线、确认、重新诊断、`resolved` / `mitigated`）、告警的时机、事件之间的去重。「开 PR」是回放里
   最好的结果；期望 resolved / mitigated 的场景在回放里算「对」= 诊断对 + 开出了期望的那个修法的 PR。
 
-## 每晚
+## 定期评测（2026-12-03 起：空闲时，不再固定 01:45）
 
-`nightly.sh`（可选。macOS：LaunchAgent `local.remedy-zoo-nightly`，每天 01:45，`launchd/install.sh [--remove]`；
-Linux：cron / systemd timer 调 `e2e/zoo/nightly.sh`）：
+`nightly.sh`（可选。macOS：LaunchAgent `local.remedy-zoo-nightly`，**每 30 分钟检查一次**（`StartInterval`），`launchd/install.sh [--remove]`；
+Linux：cron / systemd timer 每 30 分钟调 `e2e/zoo/nightly.sh`）：
 
-- 跑 main 分支（`$W/src`，main 的一个 worktree，每晚切到最新的 main）：run-1（12 场景）→ 回归回放 → heldout（留出集）→
-  run-2 → run-3，两个 lane，只用本地模型（`$ZOO_MODEL`）；稳定性表；`$REMEDY_DATA_REPO` 是 git 仓库时把 `zoo/<日期>/` 和
-  `zoo/ledger.bundle` 提交进去（只提交这些路径，不 push；身份 `NIGHTLY_GIT_NAME` / `NIGHTLY_GIT_EMAIL`）。
-- 只在 01:00–05:00 之间开始（睡过了不在白天补跑），08:00 之后不再开始新场景。`NIGHTLY_WAIT_FOR=<pgrep -f 的模式>`：
-  另一个共用同一块 GPU 的任务还在跑时先等它结束（03:00 还在跑就放弃当晚）。
-- 一次只跑一个（`lockf` / `flock`）；失败时集群保持原样，当天目录写 `FAILED.md`。日志 `$W/nightly/<日期>.log`。
+- **什么时候开始**：动物园锁空着（没有人 / agent / 别的评测在用集群），**并且**（main 有还没评测过的提交，或者上一次完整评测结束已经超过 24 小时
+  `NIGHTLY_MAX_AGE`）。否则立即退出。没有时间窗口、没有 08:00 截止、不再等共用 GPU 的其他任务：模型小而常驻，GPU 可以同时服务。
+- 跑 main 分支（`$W/src`，main 的一个 worktree，每次切到最新的 main）：run-1（12 场景）→ 回归回放 → heldout（留出集）→
+  run-2 → run-3，两个 lane，只用本地模型（`$ZOO_MODEL`）；稳定性表；整个评测期间持有动物园锁。
+- **记录**：每次运行在自己的目录写 `run.json`（模型、提交、开始 / 结束时刻、状态、触发原因）：`zoo/<日期>/`，同一天已经有一次运行时
+  `zoo/<日期>/eval-<HHMM>/`；`$W/nightly/last-eval` 记最后一次的提交和结束时刻。`$REMEDY_DATA_REPO` 是 git 仓库时把这个目录、
+  `zoo/ledger.bundle`、回归集合和回归回放结果提交进去（只提交这些路径，不 push；身份 `NIGHTLY_GIT_NAME` / `NIGHTLY_GIT_EMAIL`）。日志 `$W/nightly/<日期>-<HHMM>.log`。
+- 失败时集群保持原样，这次运行的目录写 `FAILED.md`，也算评测过（同一个提交 24 小时后再试，不是每 30 分钟）。前提不满足（集群不在、
+  Ollama 连不上）只记一行日志，下一次检查再试。
 - `NIGHTLY_ESCALATE=1`：用 `remedy.zoo.escalate.yaml`（升级到云端模型 claude-sonnet-5-5，经 claude CLI；`budget_per_day: 2`
   美元的硬上限，按跨进程的调用记录）。zoo 的数据是合成的，所以允许发给云端模型。
-- 试运行：`touch $W/nightly/DRY_RUN && launchctl kickstart gui/$(id -u)/local.remedy-zoo-nightly`（检查一切，不跑场景）。
+- 试运行：`touch $W/nightly/DRY_RUN && launchctl kickstart gui/$(id -u)/local.remedy-zoo-nightly`（检查一切、打印计划，不跑场景；
+  不到期时打印「not due」；`NIGHTLY_FORCE=1` 不管是否到期）。
 
 ## 回归 fixture（2026-12-02，design §6.10）
 
@@ -212,7 +218,7 @@ Linux：cron / systemd timer 调 `e2e/zoo/nightly.sh`）：
 - **来源**：live 运行（主集合）结束时，没有完全对的场景自动加进来（每个场景最多 2 个）；手动 `zoo.sh regress <fixture 目录>
   [-origin 说明] [场景…]`。TSDB 切片（覆盖事件前 3h ~ 后 30m 的 2h 块，原样拷贝，约 50–100MB）在 `$W/replay/tsdb/regress/<id>`，不参与 7 份的轮换；
   切完用 4 条对照查询和完整副本比对。
-- `zoo.sh replay --regression [-n 1] [-replay-deadline HH:MM] [id…]`：回放回归集合；每晚 run-1 之后跑一次（n=1）。
+- `zoo.sh replay --regression [-n 1] [-replay-deadline HH:MM] [id…]`：回放回归集合；定期评测的 run-1 之后跑一次（n=1）。
 - `remedy regress list|check|label|sync`：一览、检查（格式 / 标注 / 残留密钥）、人工标注、从经验库同步人工标注。
 - 平台自己也能收集（任何实例，`regression:` 配置，design §6.10）；zoo 的配置把它写到每个场景的 `state/regression/`。
 - 写之前脱敏、写之后再检查；`data_class` 只能是 synthetic / personal。
@@ -221,5 +227,5 @@ Linux：cron / systemd timer 调 `e2e/zoo/nightly.sh`）：
 
 `remedy.zoo.yaml` 的 `horizontal_scan`（scope namespace，open_prs: true 只因为这里是 lab）：一个根因修法确认修好之后，扫描同一
 namespace 的其他 workload 有没有同样的缺陷，报告写到场景的 `state/scan/scan-<事件>.md`（`results.json` 的 `scans`）；有机械修法
-的发现开成事件，走正常的提案路径（闸门照旧）。验证题：`ZOO_SET=scan zoo.sh run`（`scenarios/scan/`，不进每晚）。
+的发现开成事件，走正常的提案路径（闸门照旧）。验证题：`ZOO_SET=scan zoo.sh run`（`scenarios/scan/`，不进定期评测）。
 手动、只读：`remedy scan --config … --repo … --namespace … --workload … --category … --op … [--fields JSON]`。

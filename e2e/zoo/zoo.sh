@@ -26,6 +26,13 @@
 #   ZOO_MEMORY=8g                       memory cap of the whole cluster
 #   REMEDY_DATA_REPO=$W/results         where results, replay fixtures and the zoo ledger bundle go
 #   ZOO_LANGUAGE=ja                     language of reports / PRs / summaries: zh (default), ja, en
+#   ZOO_LOCK_TIMEOUT=7200               seconds to wait for the zoo lock (below), then exit 75
+#
+# The zoo lock: every command that changes the cluster (up, run, start, stop, lanes, down) holds one lock,
+# $W/zoo.lock, for its whole run — people, agents and the scheduled eval (nightly.sh) alike, so two of them never inject
+# into the same cluster at once. A busy lock is waited for (ZOO_LOCK_TIMEOUT), then the command exits 75 (EX_TEMPFAIL).
+# A caller that already holds it (ZOO_LOCK_HELD=1, e.g. the eval) runs its zoo.sh commands inside it. replay / regress /
+# status do not touch the cluster and take no lock.
 set -euo pipefail
 ZOO=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$ZOO/../.." && pwd)
@@ -56,6 +63,18 @@ export GOCACHE=${GOCACHE:-$W/gocache}
 NS=storefront-zoo
 
 log() { printf '\033[1m[zoo]\033[0m %s\n' "$*" >&2; }
+
+# zoo_lock: re-run this command under the zoo lock (see the header). Exit 75 when it stays busy.
+zoo_lock() {
+  [ -n "${ZOO_LOCK_HELD:-}" ] && return 0
+  mkdir -p "$W"
+  local t=${ZOO_LOCK_TIMEOUT:-7200}
+  log "zoo lock $W/zoo.lock (waiting up to ${t}s if busy)"
+  export ZOO_LOCK_HELD=1
+  if [ -x /usr/bin/lockf ]; then exec /usr/bin/lockf -k -t "$t" "$W/zoo.lock" "$0" "$@"; fi      # exits 75 on timeout
+  if command -v flock >/dev/null 2>&1; then exec flock -w "$t" -E 75 "$W/zoo.lock" "$0" "$@"; fi
+  log "no lockf / flock: running without the zoo lock"
+}
 # keep the machine awake during long runs where that is possible (macOS caffeinate); elsewhere run as is
 awake() { if command -v caffeinate >/dev/null 2>&1; then caffeinate -i "$@"; else "$@"; fi; }
 need() {
@@ -333,6 +352,9 @@ cmd_down() {
   log "down (kept $W)"
 }
 
+case "${1:-}" in
+  up | run | start | stop | lanes | down) zoo_lock "$@" ;;
+esac
 case "${1:-}" in
   up) cmd_up ;;
   run) shift; cmd_run "$@" ;;
