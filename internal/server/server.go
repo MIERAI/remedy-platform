@@ -377,6 +377,9 @@ func (s *Server) act(ctx context.Context, r *Report, now time.Time) error {
 			if d.Outcome.State == contract.OutcomeResolved && d.Outcome.Track != contract.TrackMitigation {
 				s.horizontal(ctx, r, d.Incident, now)
 			}
+			if d.Outcome.State == contract.OutcomeRegressed {
+				s.openRevert(ctx, r, inc, d)
+			}
 		}
 	}
 

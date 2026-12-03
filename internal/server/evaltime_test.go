@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/port"
+	"github.com/MIERAI/remedy-platform/internal/verify"
 )
 
 // design §4.2「证据的时刻」: a diagnosis evaluates at the time it starts, a handed-in time is kept for the first
@@ -66,5 +68,29 @@ func TestWorkloadHealthDefaultsWithTrigger(t *testing.T) {
 		if c.v.HealthOn() != c.want {
 			t.Errorf("%+v: %v", c.v, !c.want)
 		}
+	}
+}
+
+// The regression watch's revert: its own incident, diagnosed by the platform, the revert as a mitigation (every
+// mitigation gate applies), opened once per reverted proposal.
+func TestRegressedOpensRevertIncident(t *testing.T) {
+	h := newHarness(t, Options{})
+	at := h.clock.t
+	from := port.Incident{ID: "inc-a", Symptom: contract.Symptom{Target: contract.Target{Kind: "k8s-workload", Namespace: "shop", Name: "worker", Repo: "gitops"}},
+		Proposal: &contract.Proposal{ID: "cpu_saturation/worker/09", Change: contract.FixSpec{Plugin: "gitops", Op: "set-resources"},
+			Verify: &contract.VerifySpec{Source: "prometheus"}}}
+	d := verify.Decision{Outcome: &contract.Outcome{State: contract.OutcomeRegressed, At: at},
+		Regression: &verify.RegressionResult{Checked: true, Before: 1, New: []string{"KubePodCrashLooping/api"}}}
+	var r Report
+	h.s.openRevert(context.Background(), &r, from, d)
+	h.s.openRevert(context.Background(), &r, from, d) // dedupe
+	if len(r.Opened) != 1 {
+		t.Fatalf("opened %v", r.Opened)
+	}
+	inc := h.only(t)
+	m := inc.Diagnosis.Mitigation
+	if inc.State != StateDiagnosed || inc.Symptom.Source != SourceRegressionWatch || m == nil || m.Fix.Op != "revert" ||
+		m.Fix.Fields["revert"] != "cpu_saturation/worker/09" || m.Verify == nil || m.Verify.Expect != "<= 1" || !m.Verify.Mitigation {
+		t.Fatalf("%+v %+v", inc, m)
 	}
 }

@@ -245,6 +245,17 @@ type VerifyConfig struct {
 	// the fix went live).
 	WorkloadHealth *bool    `yaml:"workload_health,omitempty"`
 	HealthWindow   Duration `yaml:"health_window,omitempty"`
+	// RegressionWatch: new alerts in the namespace after a fix went live, held for the hold window → regressed, and
+	// a revert of the fix is proposed through the normal gates (design §6.3). Default: on when trigger is on.
+	RegressionWatch *bool `yaml:"regression_watch,omitempty"`
+}
+
+// RegressionOn: the regression watch is on (explicit, else with the trigger check).
+func (v VerifyConfig) RegressionOn() bool {
+	if v.RegressionWatch != nil {
+		return *v.RegressionWatch
+	}
+	return v.Trigger
 }
 
 // HealthOn: the workload health check is on (explicit, else with the trigger check).
@@ -674,6 +685,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		}
 		d.Verifier = &verify.Verifier{Sources: srcs, Hold: hold, HoldOverride: time.Duration(c.Verify.Hold), WithinOverride: time.Duration(c.Verify.Within),
 			Trigger: c.Verify.Trigger}
+		d.Verifier.Regression = c.Verify.RegressionOn()
 		if c.Verify.HealthOn() {
 			d.Verifier.Health = &verify.Health{Window: time.Duration(c.Verify.HealthWindow)}
 		}

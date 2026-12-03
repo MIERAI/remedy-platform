@@ -116,6 +116,8 @@ func ChangeText(c contract.FixSpec) string {
 		return i18n.T("change.rollback.previous", who)
 	case "scale-out":
 		return i18n.T("change.scale-out", f("by"))
+	case "revert":
+		return i18n.T("change.revert", f("revert"))
 	case "add-domain-value":
 		v := f("value")
 		if v == "" {

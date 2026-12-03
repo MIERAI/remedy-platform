@@ -294,6 +294,13 @@ verify: { query: '...', expect: '< 0.5', within: 7d }
   - **结果**：任何一项不健康 → 不 `resolved`（只是推迟：上线时的一次重启过了窗口就不算了）。触发症状已经连续 `hold` 消失、而不健康也持续了 `hold` → **`mitigated`（部分修好）**，说明里列出看到的症状；事件重新诊断（和其他不是止血轨道的 mitigated 一样：修法记进 `PreviousFixes` 占一次尝试，`Tried` 的 observed 带着这些症状给 AI）。期限到时触发症状消失但 workload 不健康 → 同样是部分修好，不是 not-effective。止血轨道不查（它最好的结果本来就是 mitigated，之后接着根因）。
   - **为什么不是「按 workload 把告警合成一个事件」**：同一 workload 的另一个症状常常在确认窗口里根本不告警（上面的 CrashLooping 要 15 分钟），合并告警救不了这一类；合并还会改变事件的身份、去重和按症状的准确率统计。确认时直接看 workload 的健康集合覆盖「已经告警」和「还没告警」两种情况，改动只在确认这一步。以后如果需要在诊断时就把同一 workload 的多个告警一起看，再在 intake 做分组。
   - `trigger: true` 时默认打开（`workload_health: false` 关闭）。
+  - **告警本身是次生症状时**（run-1 的 CPUThrottlingHigh 是 4Mi 内存导致的崩溃循环的副作用，它没有配原因信号）：确认不依赖「触发告警有没有原因信号」——健康集合看的是 workload 本身，所以次生告警被一个错的修法消掉时，原发的症状（重启、等待状态）照样挡住 `resolved`。
+- **结果里记下确认看了什么**（`outcome.verified`，2026-12-03）：`resolved` 时写成立的检查：`symptom`（确认查询）、`trigger`（触发告警停了）、`cause`（原因信号）、`workload_health`。回归 fixture 的 `verified-resolved` 标注（§6.10）只认**超出症状本身**的确认（`cause` 或 `workload_health`）；只看症状的确认不能当标准答案（一个错的修法消掉了次生告警也会「确认修好」）。
+- **合并后的回退检测**（`verify.regression_watch`，2026-12-03，借鉴 STRATUS 的 Transactional No-Regression：μ 不升才提交，否则 undo）：确认期间，目标 namespace 里**上线前没有、现在在响**的告警（按「告警名 + 关于谁」：SLO、workload（从 pod 名推，Kubernetes 生成名的字母表：没有元音、没有 0/1/3）、Job；所以 SLO 消耗告警也算）持续 `hold` → **`regressed`**：事件重新诊断（修法记进 `PreviousFixes`），平台另开一个事件提出**撤销这个修法**（`internal/server/regression.go`）。
+  - 排除：触发告警自己、Watchdog / InfoInhibitor / severity none；**事件自己的 workload 在上线前已经不健康**（上线前有它的告警，或上线前 10 分钟里有重启）时它的告警——那是修法没修到的原发症状（部分修好），不是修法造成的回退。
+  - 撤销事件：来源 `regression-watch`，诊断者 = 平台（规则 `regression-watch`，证据是确认时自己的查询），类别 `bad_deployment`（L3：根因不由平台改），**撤销作为止血**（gitops 插件的 `revert`）——所以止血的所有闸门都照旧：一个 PR、按提案 id 去重、拒绝记忆、PR 上限、按操作的精度，永不自动合并；止血确认 = namespace 里在响的告警数回到上线前（`<= 上线前的个数`）。同一个被撤销的提案只开一次。
+  - `revert`（`internal/fixer/gitops/revert.go`）：插件写的每一行都带 `# remedy: <提案 id>`，在检出的仓库历史里用这个标记找到那次提交（`git log -S`），`git revert --no-commit`——忠实地撤销那次改动的全部内容，再做渲染检查。没有历史（浅克隆）、多个候选提交、冲突、标记已经不在 → 拒绝（PR 说明 / 报告写明请人撤销哪个 PR）。只由平台提出，不在 AI 的白名单里。
+  - `trigger: true` 时默认打开（`regression_watch: false` 关闭）。
 
 `outcome` 的累计就是「**哪种症状用哪种修法真的有效**」的数据，用于评估规则和 AI 的准确率。
 
@@ -448,7 +455,7 @@ gitops 的这几个操作不再作为「原始操作」出现在提示词里。�
 - **标准答案只来自三处**：
   - `zoo-scenario`：动物园场景声明的期望（注入的故障已知）。回放时以场景目录里**当前**的期望为准（场景的期望改了，fixture 跟着变）；
   - `human`：人在经验库里的标注（`remedy label set` 的 correct → 那次的类别（和确认修好的修法）；incorrect + actual → actual 类别，修法未知），用 `remedy regress sync` 同步；或者直接 `remedy regress label`；
-  - `verified-resolved`：平台的根因修法合并、确认修好（`resolved` + 合并的 PR），之前没有止血（止血之后的「修好」说明不了根因）——类别和那个起作用的操作。
+  - `verified-resolved`：平台的根因修法合并、确认修好（`resolved` + 合并的 PR），之前没有止血（止血之后的「修好」说明不了根因），**而且确认超出了症状本身**（`outcome.verified` 含 `cause` 或 `workload_health`，§6.3；2026-12-03 起）——类别和那个起作用的操作。这之前写的 verified-resolved 标注没有记下确认看了什么：`remedy regress list` 显示 `needs-recheck`，不计分，等人用 `remedy regress label` 确认。
   其余（只出报告、L0 自己好了、被拒绝……）收集为 **`pending-label`**：不回放、不计分，回放摘要里列出来等人标注。
 - **平台侧收集**（任何实例，`regression: {dir, data_class, instance}`，默认关）：诊断时快照（上下文之后的症状、诊断时刻、目标应用在 gitops 默认分支上的目录——修法合并之前的样子）写到 `<dir>/.open/`，事件结束（resolved / report-only / no-fix / rejected 的根因结果）时补上诊断复核过的查询结果、当时的结论（只作对照）和标注，写 `<dir>/<事件>.json`。没有 TSDB：回放只能答记录下来的查询（「部分」）。
 - **动物园侧**（`e2e/zoo/runner/regression.go`）：每次 live 运行（主集合）结束，**没有完全对的场景**从这次的 fixture 生成回归 fixture（场景标注），每个场景最多 2 个；TSDB 从这次的拷贝里**切出覆盖事件前 3h 到后 30m 的 2h 块**（原样拷贝块，过了最后一个块再带上 head；一个 fixture 约 50–100MB；先试过 `promtool dump-openmetrics → create-blocks`，会丢掉 staleness 标记，刚结束的告警在 ALERTS 里还算着，被对照查询发现，弃用），放在 `<work>/replay/tsdb/regress/<id>`，不参与 7 份的轮换），切完用 4 条对照查询在每个事件的诊断时刻比对完整副本和切片，不一致就不写。手动：`zoo.sh regress <fixture 目录> [-origin …] [场景…]`。回归集合在数据仓库 `zoo/replay/regression/`，每晚 run-1 之后回放一遍（n=1，07:00 之后不再开始）。

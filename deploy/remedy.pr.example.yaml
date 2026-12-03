@@ -45,6 +45,9 @@ verify:
   # 同一 workload 的其他症状(修法上线以来的重启、CrashLoopBackOff 等等待状态、它的 pod / 它自己的其他告警)
   # 还在 → 不算修好: 记为「部分修好」(mitigated), 带着这些症状重新诊断。trigger 开时默认开。
   workload_health: true
+  # 修法上线后 namespace 里出现上线前没有的告警(含 SLO 消耗)并持续 hold → 回退(regressed): 重新诊断, 并经同样的
+  # 闸门提出撤销这个修法的 PR(gitops revert)。trigger 开时默认开。
+  regression_watch: true
   # health_window: 5m               # 重启的回看窗口(不早于修法上线)
   # 按类别的默认确认条件: 诊断自己没有 verify 时(AI 诊断都没有)用这里的; 规则自己的 verify 优先。
   # 没有确认条件的类别一律不开 PR, 只出报告(合并后无法判断是否修好)。

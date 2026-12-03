@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -494,7 +495,7 @@ func TestSequentialOps(t *testing.T) {
 
 func TestHandle(t *testing.T) {
 	r := Handle(contract.PluginRequest{Schema: contract.SchemaPlugin, Op: "capabilities"})
-	if !r.OK || strings.Join(r.Ops, ",") != "set-resources,set-probe,set-replicas,rollback,scale-out" {
+	if !r.OK || strings.Join(r.Ops, ",") != "set-resources,set-probe,set-replicas,rollback,scale-out,revert" {
 		t.Fatalf("%+v", r)
 	}
 	if r := Handle(contract.PluginRequest{Schema: "plugin/v0", Op: "capabilities"}); r.OK {
@@ -523,7 +524,12 @@ func TestOpsMatchAIVocabulary(t *testing.T) {
 		vocab = append(vocab, op)
 	}
 	sort.Strings(vocab)
-	ops := append([]string{}, Ops()...)
+	var ops []string
+	for _, op := range Ops() {
+		if !slices.Contains(PlatformOps(), op) {
+			ops = append(ops, op)
+		}
+	}
 	sort.Strings(ops)
 	if strings.Join(vocab, ",") != strings.Join(ops, ",") {
 		t.Fatalf("ai.FixOps[gitops] = %v, plugin ops = %v", vocab, ops)

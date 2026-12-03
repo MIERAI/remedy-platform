@@ -53,6 +53,9 @@ type Verifier struct {
 	// other symptom of the same workload persists or appears; the symptom gone but the workload still unhealthy →
 	// mitigated (partial), re-diagnosed with what was seen. nil = off.
 	Health *Health
+	// Regression: the post-merge regression watch (regression.go): new alerts in the namespace since the fix went
+	// live, held for the hold window → regressed (re-diagnosed; the server proposes a revert).
+	Regression bool
 }
 
 // TriggerQuery: the triggering alert of an alert-born symptom, as "is it still firing" (> 0 = firing). Identity:
@@ -87,7 +90,9 @@ type Decision struct {
 	// Health: the workload health check (only when Verifier.Health is set, the change is a root fix and the
 	// symptom holds).
 	Health *HealthResult
-	Note   string
+	// Regression: the regression watch (Verifier.Regression).
+	Regression *RegressionResult
+	Note       string
 }
 
 func (v *Verifier) now() time.Time {
@@ -147,8 +152,9 @@ func (v *Verifier) Check(ctx context.Context, inc port.Incident) (Decision, erro
 			return d, causeErr
 		}
 	}
-	triggerOK, triggerNote := true, ""
+	triggerOK, triggerNote, triggerChecked := true, "", false
 	if tq := TriggerQuery(inc.Symptom); v.Trigger && tq != "" && qerr == nil && d.Holds {
+		triggerChecked = true
 		res, err := src.Query(ctx, port.Query{Source: spec.Source, Expr: tq, At: now, Name: "verify-trigger"})
 		switch {
 		case err != nil:
@@ -173,8 +179,31 @@ func (v *Verifier) Check(ctx context.Context, inc port.Incident) (Decision, erro
 			}
 		}
 	}
+	regressOK, regressValid := true, true
+	if v.Regression {
+		rr, err := checkRegression(ctx, src, inc, now)
+		switch {
+		case err != nil:
+			regressValid = false
+			d.Note = joinNote(d.Note, i18n.T("vf.regress.error")+err.Error())
+		case rr.Checked:
+			d.Regression = &rr
+			if len(rr.New) > 0 {
+				regressOK = false
+				d.Note = joinNote(d.Note, i18n.T("vf.regress.new", strings.Join(rr.New, ", ")))
+			}
+		}
+	}
+	rSince, rHeld, err := v.track(inc.ID+"#regressed", regressValid, !regressOK, now)
+	if err != nil {
+		return d, err
+	}
+	if rHeld && now.Sub(rSince) >= hold && !regressOK {
+		return v.decide(d, inc, contract.OutcomeRegressed, StateNotEffective, now,
+			i18n.T("vf.regressed", hold, strings.Join(d.Regression.New, ", "), d.Regression.Before)), nil
+	}
 	// pass: everything resolved needs. symptomOK: the symptom alone (for mitigated).
-	pass := qerr == nil && d.Holds && triggerOK && healthOK && (spec.Cause == nil || d.CauseHolds) && !spec.Mitigation
+	pass := qerr == nil && d.Holds && triggerOK && healthOK && regressOK && (spec.Cause == nil || d.CauseHolds) && !spec.Mitigation
 	symptomOK := qerr == nil && d.Holds && triggerOK
 
 	since, held, err := v.track(inc.ID, qerr == nil, pass, now)
@@ -194,8 +223,20 @@ func (v *Verifier) Check(ctx context.Context, inc port.Incident) (Decision, erro
 	partial := symptomHeldLong && uHeld && now.Sub(uSince) >= hold && d.Health != nil && !d.Health.OK
 
 	if pass && held && now.Sub(since) >= hold && !since.Add(hold).After(deadline) {
-		return v.decide(d, inc, contract.OutcomeResolved, StateResolved, now,
-			i18n.T("vf.resolved", query, spec.Expect, hold, since.Format(time.RFC3339), causeNote(spec, d))), nil
+		d = v.decide(d, inc, contract.OutcomeResolved, StateResolved, now,
+			i18n.T("vf.resolved", query, spec.Expect, hold, since.Format(time.RFC3339), causeNote(spec, d)))
+		d.Outcome.Verified = []string{contract.VerifiedSymptom}
+		if triggerChecked {
+			d.Outcome.Verified = append(d.Outcome.Verified, contract.VerifiedTrigger)
+		}
+		if spec.Cause != nil {
+			d.Outcome.Verified = append(d.Outcome.Verified, contract.VerifiedCause)
+		}
+		if d.Health != nil && d.Health.Checked {
+			d.Outcome.Verified = append(d.Outcome.Verified, contract.VerifiedHealth)
+		}
+		d.Incident.Outcome = d.Outcome
+		return d, nil
 	}
 	if partial {
 		return v.decide(d, inc, contract.OutcomeMitigated, StateMitigated, now,
@@ -298,6 +339,7 @@ func (v *Verifier) decide(d Decision, inc port.Incident, outcome, state string, 
 	_ = v.Hold.Clear(inc.ID)
 	_ = v.Hold.Clear(inc.ID + "#symptom")
 	_ = v.Hold.Clear(inc.ID + "#unhealthy")
+	_ = v.Hold.Clear(inc.ID + "#regressed")
 	return d
 }
 

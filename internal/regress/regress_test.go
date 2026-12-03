@@ -115,10 +115,29 @@ func merged() *port.PR {
 func TestVerified(t *testing.T) {
 	now := time.Now()
 	base := port.Incident{ID: "inc-1", State: "resolved", Symptom: contract.Symptom{Target: contract.Target{Name: "worker"}},
-		PR: merged(), Outcome: &contract.Outcome{State: contract.OutcomeResolved, Category: "resource_limit_misconfiguration", Op: "gitops/set-resources", PR: "b"}}
+		PR: merged(), Outcome: &contract.Outcome{State: contract.OutcomeResolved, Category: "resource_limit_misconfiguration", Op: "gitops/set-resources", PR: "b",
+			Verified: []string{contract.VerifiedSymptom, contract.VerifiedTrigger, contract.VerifiedHealth}}}
 	e, l, why := Verified(base, now)
-	if e == nil || l.Source != SourceVerified || e.Fix != "gitops/set-resources" || e.Outcome != "resolved" || e.Workload != "worker" {
+	if e == nil || l.Source != SourceVerified || e.Fix != "gitops/set-resources" || e.Outcome != "resolved" || e.Workload != "worker" || len(l.Checks) != 3 {
 		t.Fatalf("%+v %+v %s", e, l, why)
+	}
+	// symptom (and trigger) clearance alone is no answer: a wrong fix can clear a secondary alert (design §6.10)
+	symptomOnly := base
+	o := *base.Outcome
+	o.Verified = []string{contract.VerifiedSymptom, contract.VerifiedTrigger}
+	symptomOnly.Outcome = &o
+	if e, _, why := Verified(symptomOnly, now); e != nil || !strings.Contains(why, "只看了症状") {
+		t.Errorf("symptom-only verification labeled: %+v %s", e, why)
+	}
+	// older labels without recorded checks need a re-check and are not scored
+	f := Fixture{ID: "x", Expect: e, Label: &Label{Status: StatusLabeled, Source: SourceVerified}}
+	if !f.NeedsRecheck() || f.Scored() {
+		t.Error("an unchecked verified-resolved label is scored")
+	}
+	f.Label.Checks = []string{contract.VerifiedCause}
+	f.Expect = &Expect{Category: "c"}
+	if f.NeedsRecheck() || !f.Scored() {
+		t.Error("a cause-checked label needs a re-check")
 	}
 	noPR := base
 	noPR.PR = nil
