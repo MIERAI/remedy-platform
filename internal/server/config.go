@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"log/slog"
 	"os"
@@ -614,6 +615,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	if p := c.workloadRepos(); p != nil { // lab.go
 		d.Context = append(d.Context, p)
 	}
+	var desired func(context.Context, contract.Symptom) ([]map[string]any, error) // the drift check's desired state
 	if c.WorkloadSpec {
 		if w.Forge == nil {
 			return nil, fmt.Errorf("workload_spec needs a forge (checkout of the gitops repo)")
@@ -623,6 +625,17 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 			return nil, fmt.Errorf("workload_spec: %w", err)
 		}
 		d.Context = append(d.Context, workloadspec.New(f)) // after workload_repos: it reads Target.Repo
+		desired = func(ctx context.Context, s contract.Symptom) ([]map[string]any, error) {
+			if s.Target.Repo == "" {
+				return nil, nil
+			}
+			dir, err := f.Checkout(ctx, s.Target.Repo)
+			if err != nil {
+				return nil, err
+			}
+			defer os.RemoveAll(dir)
+			return gitops.RenderAll(dir, s.Target.Namespace, s.Target.Name)
+		}
 	}
 	var fm *factorymanifest.Provider
 	if len(c.Manifests) > 0 {
@@ -643,7 +656,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 			Window: time.Duration(sb.Window), Baseline: time.Duration(sb.Baseline), Gap: time.Duration(sb.Gap), MaxMetrics: sb.MaxMetrics})
 	}
 	if ks := c.KubeState; ks != nil {
-		d.Context = append(d.Context, &kubestate.Provider{Lookback: time.Duration(ks.Lookback),
+		d.Context = append(d.Context, &kubestate.Provider{Lookback: time.Duration(ks.Lookback), Desired: desired,
 			Get: kubestate.Kubectl{Bin: ks.Kubectl, Kubeconfig: c.Path(ks.Kubeconfig), Context: ks.Context, Timeout: time.Duration(ks.Timeout)}})
 	}
 	if r := c.Intake.Review; r != nil {

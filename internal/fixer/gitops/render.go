@@ -64,6 +64,18 @@ func Render(root, namespace, name string) (*Rendered, error) {
 	return &Rendered{Kind: k, Name: name, Object: o, Source: src, Rendered: true}, nil
 }
 
+// RenderAll: every object of the target's environment (namespace <app>-<env>) as the repository at root renders it
+// — the desired state the drift check compares the cluster with (kubestate.Drift). Without a renderer: an error
+// (the base manifests alone are not the environment).
+func RenderAll(root, namespace, name string) ([]map[string]any, error) {
+	loc, err := resolve(root, namespace, name)
+	if err != nil {
+		return nil, err
+	}
+	objs, _, err := renderEnv(root, loc)
+	return objs, err
+}
+
 // Validate: the dry-run of a written fix. "" = rendered fine; a note when it could not be checked.
 func Validate(root string, loc *location) (string, error) {
 	objs, src, err := renderEnv(root, loc)

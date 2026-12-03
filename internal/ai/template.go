@@ -451,3 +451,25 @@ func (d *Diagnoser) Revise(ctx context.Context, s contract.Symptom, diag contrac
 	f, err := FixFromReply(r.Fix, c)
 	return f, nil, err
 }
+
+// Drift facts the kube_state context writes (kubestate.LabelDrift*; not imported: ai does not depend on context
+// providers).
+const (
+	labelDrift     = "remedy_k8s_drift"
+	labelDriftKind = "remedy_k8s_drift_kind"
+	labelDriftName = "remedy_k8s_drift_name"
+)
+
+// PlatformFix: the fix of a category the platform builds from its own facts, never from the model's parameters:
+// config_drift → gitops resync of the one object the drift check found (design §6.16). nil when the facts do not
+// name exactly one object.
+func PlatformFix(c *contract.Conclusion, s contract.Symptom) *contract.FixSpec {
+	if c == nil || c.Category != "config_drift" {
+		return nil
+	}
+	l := s.Target.Labels
+	if l[labelDrift] != "1" || l[labelDriftKind] == "" || l[labelDriftName] == "" {
+		return nil
+	}
+	return &contract.FixSpec{Plugin: "gitops", Op: "resync", Fields: map[string]any{"kind": l[labelDriftKind], "name": l[labelDriftName]}}
+}

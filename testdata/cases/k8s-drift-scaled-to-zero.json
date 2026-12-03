@@ -1,0 +1,54 @@
+{
+  "schema": "case/v1",
+  "id": "k8s-drift-scaled-to-zero",
+  "note": "合成: 调用方 front 的可用性消耗; 被调用的 Deployment catalog 刚被集群外缩到 0, 仓库声明 2 个副本 → config_drift, resync。",
+  "symptom": {
+    "schema": "symptom/v1",
+    "id": "k8s-drift-scaled-to-zero",
+    "fingerprint": "k8s-drift-scaled-to-zero",
+    "kind": "availability-burn",
+    "target": {
+      "kind": "k8s-workload",
+      "namespace": "shop-prod",
+      "name": "front",
+      "labels": {
+        "remedy_k8s_seen": "1",
+        "remedy_k8s_pending": "0",
+        "remedy_k8s_unschedulable": "0",
+        "remedy_k8s_unschedulable_known": "0",
+        "remedy_k8s_unschedulable_reasons": "none",
+        "remedy_k8s_create_failed": "none",
+        "remedy_k8s_create_failed_quota": "0",
+        "remedy_k8s_init_blocked": "0",
+        "remedy_k8s_hpa": "none",
+        "remedy_k8s_hpa_max": "",
+        "remedy_k8s_hpa_at_max": "0",
+        "remedy_k8s_svc_misrouted": "0",
+        "remedy_k8s_svc_misrouted_names": "none",
+        "remedy_k8s_drift": "1",
+        "remedy_k8s_drift_objects": "Deployment/catalog",
+        "remedy_k8s_drift_kind": "Deployment",
+        "remedy_k8s_drift_name": "catalog"
+      }
+    },
+    "source": "case",
+    "starts_at": "2026-12-03T10:00:00Z",
+    "summary": "ErrorBudgetBurn firing on shop-prod/front",
+    "labels": {
+      "alertname": "ErrorBudgetBurn",
+      "namespace": "shop-prod"
+    }
+  },
+  "recorded": {
+    "still_firing": {
+      "source": "prometheus",
+      "query": "",
+      "value": 1
+    }
+  },
+  "expect": {
+    "rule": "drift-resync",
+    "category": "config_drift",
+    "layer": "L1"
+  }
+}

@@ -1,0 +1,41 @@
+# 集群里的对象被改得和 gitops 仓库声明的不一样 (集群外的改动: kubectl scale / edit / patch / set image), 而且是症状前不久改的。
+# 仓库本身是对的, 改仓库没有用: 修法 = 让 gitops 控制器重新应用仓库声明的状态 (gitops 插件的 resync: 给那个对象加一个
+# 注解的提交, 合并后自动同步的控制器把被改掉的字段放回去)。
+# 「不一样」由平台确定地算出 (kube_state 上下文: 活的对象 vs 仓库渲染出的对象, 只比仓库写了的字段, 数量按值比);
+# 「不久前改的」= 对象最后一次写入 (managedFields) 在症状开始前 lookback (默认 2h) 以内 —— 早就漂移、和这次症状无关的不算。
+# 只在正好一个对象漂移时命中 (多个: 交给 AI / 人, 不猜是哪一个)。需要 kube_state + workload_spec (仓库的渲染);
+# 没有它们时 $label_remedy_k8s_drift 不存在, 这条规则不适用。
+# 优先级 16: 高于 service-misrouted (14, 只出报告) 和 deploy-regression-rollback (15): 漂移是确定的事实, 恢复声明的状态
+# 正好撤销那次集群外的改动。
+schema: rule/v1
+id: drift-resync
+category: config_drift
+when:
+  symptom: [availability-burn, latency-burn, freshness-burn, sli-absent, probe-failure, pod-not-ready, crash-loop, rollout-stuck, target-down, custom]
+  target_kind: [k8s-workload]
+evidence:
+  # namespace 里和仓库不一样、而且是症状前不久改的对象个数 (kube_state 的漂移检查)
+  - name: drifted
+    source: literal
+    query: '$label_remedy_k8s_drift'
+  # 诊断时告警还在响: 已经自己恢复的不动
+  - name: still_firing
+    source: prometheus
+    query: 'max(ALERTS{alertname="$label_alertname",alertstate="firing",namespace="$namespace"}) or vector(0)'
+match: drifted == 1 && still_firing >= 1
+cause: "$label_remedy_k8s_drift_kind/$label_remedy_k8s_drift_name 在症状前不久被集群外的改动改得和 gitops 仓库声明的不一样(仓库是对的)"
+layer: L1
+priority: 16
+fix:
+  plugin: gitops
+  op: resync
+  fields:
+    kind: $label_remedy_k8s_drift_kind
+    name: $label_remedy_k8s_drift_name
+# 修好 = 触发事件的告警不再响 (确认还要求 workload 健康、namespace 没有新告警, design §6.3)
+verify:
+  source: prometheus
+  query: 'max(ALERTS{alertname="$label_alertname",alertstate="firing",namespace="$namespace"}) or vector(0)'
+  expect: '== 0'
+  within: 2h
+  hold: 10m

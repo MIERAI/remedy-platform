@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Drift and resync (design §6.16): with `kube_state` and `workload_spec`, the live objects of the namespace are compared
+  field by field with the gitops repository's rendered environment (replicas unless an HPA scales them, images,
+  resources by value, probe paths / ports, Service selector / targetPort, missing objects); recent drift becomes
+  labels and a `k8s_state` line. Rule `drift-resync` (exactly one object drifted shortly before the symptom, alert still
+  firing → `config_drift` L1) proposes gitops `resync`: an inline patch adding `remedy.io/resync: <id>` to that object
+  so the gitops controller re-applies the declared state on merge. Category `config_drift` in the AI vocabulary; its fix
+  is built by the platform from the drift labels. Five synthetic cases.
 - Context `siblings` (design §6.15): error counters rising and throughput collapsing in the OTHER workloads of the
   symptom's namespace, found by configurable name patterns (infrastructure counters excluded), per workload from the
   pod name, at fixed times (evaluation time / start − 15m). Labels always; the AI document `siblings` only when some

@@ -166,6 +166,7 @@ v0.1 的初始规则（信号在 api-factory runtime 里都已存在）：
 | `probe-liveness-wrong-path`（2026-12-02） | signals 上下文：存活探针失败、就绪探针成功 + workload_spec：存活路径 ≠ 同端口就绪路径 | 存活探针配置错 | L1 `set-probe`（§6.13） |
 | `pod-unschedulable` / `pod-create-quota`（2026-12-03） | kube_state 上下文：调度器给出已知原因的 Pending pod / 建 pod 被 ResourceQuota 拒绝 | 调度不了 | L1 人工（`manual`，§6.14） |
 | `service-misrouted`（2026-12-03） | kube_state：不久前改过的 Service 选不到同名 workload 的 Ready pod / targetPort 指错 | Service 定义错 | L1 人工（§6.14） |
+| `drift-resync`（2026-12-03） | kube_state 的漂移检查：正好一个对象在症状前不久被集群外改得和 gitops 仓库声明的不一样，告警还在响 | 集群外的改动（`config_drift`） | L1 `resync`（§6.16） |
 | `traffic-spike-hpa-max`（2026-12-03） | signals 的流量 + CPU 饱和 + kube_state：HPA 到 maxReplicas 还想扩 | 流量高峰、HPA 上限 | L1 人工调 maxReplicas（§6.14） |
 
 ### 4.2 AI 诊断（未知模式）
@@ -600,6 +601,38 @@ baseline?, gap?, max_metrics?}`）：按**名字的模式**找计数器，不认
 - 处理量的门槛是「塌了」（≤ 5%）而不是「下降」：已知场景的 TSDB 上冒烟，流量高峰时 worker 的处理量掉到平时的 9.6%（被挤压，
   不是依赖断了），db-down 时是 0。
 - 回放：有 TSDB 时重新查（时刻都是固定的），没有时去掉（保留 fixture 里记下的标签 / 文本）。没有做成规则（只给 AI）。
+
+### 6.16 集群外的改动：漂移检测和重新同步（2026-12-03）
+
+有些故障不是仓库里的错，而是有人在集群里直接改了对象（`kubectl scale --replicas=0`、`kubectl edit svc` 改 targetPort、
+`kubectl set image`），gitops 控制器没开自愈（或还没同步）。仓库是对的，改仓库没有用——12-03 的 A/B 里 Sonnet 明确排除了
+set-replicas：「gitops already declares 2 replicas」。需要的修法是**恢复声明的状态**，而修法白名单里没有。
+
+**漂移检测（确定性）**：`kube_state` 上下文在配置了 `workload_spec`（能检出并渲染 gitops 仓库）时，把 namespace 的**活对象**
+和仓库**渲染出的这个环境的全部对象**（`gitops.RenderAll`，和修复插件同一套解析 / 渲染）逐字段比较（`kubestate/drift.go`）：
+
+| 对象 | 比较的字段（只比仓库写了的字段：API server 的默认值不算漂移） |
+|---|---|
+| Deployment / StatefulSet | 集群里没有；`spec.replicas`（被 HPA 管的不比）；每个容器的镜像（`docker.io/library/` 归一）、resources 的 limits / requests（按数量的值比：0.5 = 500m）、liveness / readiness 的 httpGet path / port |
+| Service | 集群里没有；selector；每个端口的 targetPort（没写 = port，Kubernetes 的默认） |
+
+- **最近**：对象最后一次写入（managedFields）在症状开始前 `lookback`（默认 2h）以内——集群外的改动在症状之前不久。早就漂移的列出来但不算原因。
+- 标签：`remedy_k8s_drift`（最近漂移的对象个数）、`…_objects`，正好一个时 `…_kind` / `…_name`；文本（`k8s_state` 文档）：
+  「Drift: Deployment api … replicas 0 (desired 2)」+ 怎么读（类别 `config_drift`，修法是重新同步，改仓库没用）。
+- 回放不跑 `kube_state`（API 给的是「现在」），用 fixture 里记下的标签 / 文本。
+
+**修法 `resync`**（gitops 插件，`internal/fixer/gitops/resync.go`）：平台对被观察的系统只读，唯一的写是 PR，所以「重新同步」也是一个
+提交：在这个环境的 kustomization 里加一个**行内的策略合并补丁**，只给那个对象加注解 `remedy.io/resync: <提案 id>`（不加在 pod 模板上：
+不触发滚动）。合并后自动同步的 gitops 控制器（Argo CD / Flux）同步新的版本，**把这个对象被改掉的字段全部放回仓库声明的值**；手动同步的
+由审查人同步。同一个对象再次漂移 → 同一条补丁换成新的 id（新的版本才会触发同步），不加第二条。对象必须是这个环境渲染结果里有的（仓库没声明的
+对象恢复不了 → 拒绝）；Helm 环境拒绝（没有通用的地方放对象的注解，报告写明请人手工同步）。和 `revert`（§6.3）一样只由平台从自己的事实提出，
+**不在 AI 的修法白名单里**；AI 结论是 `config_drift` 时修法也由平台按漂移标签拼出（`ai.PlatformFix`，正好一个对象时）。
+
+**规则 `drift-resync`**（优先级 16）：正好一个对象最近漂移、诊断时告警还在响 → `config_drift` L1，`resync` 那个对象；确认 = 触发告警
+不再响（加上 §6.3 的 workload 健康、回退检测）。反例案例：两个对象都漂移（不猜）、只有早就漂移的、告警已经停了。高于 `service-misrouted`
+（14，只出报告）：Service 被集群外改了时直接恢复；仓库里改错的 Service 没有漂移，照旧由 `service-misrouted` 出报告。
+
+**闸门照旧**：L 层（L1）、按操作的精度（`gitops/resync` 单独计数）、按提案 id 去重、拒绝记忆、每仓库 PR 上限、永不自动合并、插件的渲染检查。
 
 ## 7. 架构
 
