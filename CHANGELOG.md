@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Logs as evidence (design §6.17, `logs:`): read-only `kubectl logs` of the target's containers (last N lines, the
+  previous instance when it restarted, up to 3 pods), secrets-like strings redacted before anything leaves the source.
+  The AI may query `logs:<ns>/<workload>[/<container>]:grep:<regex>`; a hypothesis whose holding claims are all log
+  claims is still never accepted. The document `logs` only when a container restarted / waits / logged errors. Rule
+  `auth-failure-manual`: authentication-failure lines AND a metric / state fact → report-only, a human checks the
+  credentials.
 - Drift and resync (design §6.16): with `kube_state` and `workload_spec`, the live objects of the namespace are compared
   field by field with the gitops repository's rendered environment (replicas unless an HPA scales them, images,
   resources by value, probe paths / ports, Service selector / targetPort, missing objects); recent drift becomes

@@ -682,7 +682,7 @@ func (st *runState) evaluate(ctx context.Context, rep reply, attempt int) ([]con
 	}
 	if !hyps[hi].Accepted {
 		if logOnly[hi] {
-			failures = append(failures, fmt.Sprintf("hypothesis %d rests on log text only (the application can write anything into its logs); add a metric:, k8s: or events: claim", hi))
+			failures = append(failures, fmt.Sprintf("hypothesis %d rests on log text only (the application can write anything into its logs); add a claim that is not a logs: claim (a metric, k8s: or events: fact)", hi))
 		}
 		for _, cl := range hyps[hi].Claims {
 			if !cl.Holds {

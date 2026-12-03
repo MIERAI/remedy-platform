@@ -18,6 +18,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
+	"github.com/MIERAI/remedy-platform/internal/source/kubelogs"
 	"github.com/MIERAI/remedy-platform/internal/source/prometheus"
 )
 
@@ -217,12 +218,17 @@ func (c *Config) BuildAI() (*AIFallback, func() error, error) {
 		}
 		allowed[n] = p
 	}
+	sources := append([]string(nil), a.Sources...)
+	if l := c.Logs; l != nil && (l.AI == nil || *l.AI) && allowed[kubelogs.SourceName] == nil { // design §6.17
+		allowed[kubelogs.SourceName] = &kubelogs.Source{R: c.logsReader()}
+		sources = append(sources, kubelogs.SourceName)
+	}
 	m, err := ai.NewCommandModel(modelConfig(a.Model, a.Command, a.SystemFlag, a.Timeout, a.Budget))
 	if err != nil {
 		return nil, nil, err
 	}
 	d := &ai.Diagnoser{
-		Model: m, Sources: allowed, Allowed: append([]string(nil), a.Sources...), Docs: AlertDocs,
+		Model: m, Sources: allowed, Allowed: append([]string(nil), sources...), Docs: AlertDocs,
 		MaxTurns: a.MaxTurns, MaxQueries: a.MaxQueries, MaxExprLen: a.maxQueryLen(),
 	}
 	fb := &AIFallback{D: d, Samples: a.Samples, MaxPerDay: a.MaxPerDay, BudgetPerDay: a.BudgetPerDay}
@@ -237,7 +243,7 @@ func (c *Config) BuildAI() (*AIFallback, func() error, error) {
 			turns = a.MaxTurns
 		}
 		fb.Escalate = &ai.Diagnoser{
-			Model: em, Sources: allowed, Allowed: append([]string(nil), a.Sources...), Docs: AlertDocs,
+			Model: em, Sources: allowed, Allowed: append([]string(nil), sources...), Docs: AlertDocs,
 			MaxTurns: turns, MaxQueries: e.maxQueries(), MaxExprLen: a.maxQueryLen(),
 		}
 		fb.EscalatePolicy, fb.EscalateMaxPerDay = e.policy(), e.MaxPerDay
@@ -305,6 +311,9 @@ func AlertDocs(s contract.Symptom) map[string]string {
 	}
 	if r := s.Annotations[signals.AnnotationProbes]; r != "" {
 		docs["probes"] = r
+	}
+	if r := s.Annotations[kubelogs.Annotation]; r != "" {
+		docs["logs"] = r
 	}
 	if r := s.Annotations[siblings.Annotation]; r != "" {
 		docs["siblings"] = r

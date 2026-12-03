@@ -52,6 +52,9 @@ siblings: {source: prometheus}
 # Kubernetes API 的只读事实(design §6.14): Pending 的原因、建不出来的 pod、init container、Service 指错、HPA 到顶、
 # NetworkPolicy / DNS 的提示 —— 规则 pod-unschedulable / pod-create-quota / service-misrouted / traffic-spike-hpa-max, AI 的文档 k8s_state
 kube_state: {kubeconfig: "@W@/kubeconfig"}
+# 容器日志(design §6.17, 只读 kubectl logs): 目标最近的日志行(脱敏)作为文档 logs(只在重启 / 等待 / 有错误行时给), AI 可以
+# 查询来源 logs; 日志的声明单独永远不够(要有指标 / Kubernetes 的声明)。规则 auth-failure-manual 读认证失败的行数
+logs: {kubeconfig: "@W@/kubeconfig"}
 # 目标 workload 在 gitops 仓库里渲染出的样子(探针 / env / 镜像 / 资源 / 副本), 给诊断和修法模板用
 workload_spec: true
 # 横向扫描(design §6.9): 一个修法确认修好之后, 同一 namespace 的其他 workload 有没有同样的缺陷(规则检查: 渲染后的清单 +

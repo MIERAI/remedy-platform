@@ -31,6 +31,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/regress"
 	"github.com/MIERAI/remedy-platform/internal/rule"
 	"github.com/MIERAI/remedy-platform/internal/scan"
+	"github.com/MIERAI/remedy-platform/internal/source/kubelogs"
 	"github.com/MIERAI/remedy-platform/internal/source/prometheus"
 	"github.com/MIERAI/remedy-platform/internal/verify"
 )
@@ -51,6 +52,9 @@ type Config struct {
 	// Siblings: error / throughput counters of the OTHER workloads of the symptom's namespace (design §6.15,
 	// context/siblings). nil = not looked up.
 	Siblings *SiblingsConfig `yaml:"siblings,omitempty"`
+	// Logs: container logs as evidence (design §6.17, source/kubelogs): the target's recent lines as a document and,
+	// for the AI, the read-only source "logs". nil = no logs.
+	Logs *LogsConfig `yaml:"logs,omitempty"`
 	// KubeState: read-only Kubernetes API facts about the target and its namespace (Pending pods and why, pods that
 	// cannot be created, init containers, Services that route nowhere, HPA at max, NetworkPolicy / DNS hints; design
 	// §6.14, context/kubestate). nil = not looked up (the rules on these facts never match).
@@ -95,7 +99,8 @@ type Config struct {
 	// PR scope (scope.go): propose switches.
 	Propose ProposeConfig `yaml:"propose"`
 
-	dir string // directory of the config file: relative paths resolve against it
+	dir  string           // directory of the config file: relative paths resolve against it
+	logs *kubelogs.Reader // logsReader
 }
 
 // Modes.
@@ -212,6 +217,29 @@ type SiblingsConfig struct {
 	Baseline   Duration `yaml:"baseline,omitempty"` // default 1h: the window whose median minute is the usual rate
 	Gap        Duration `yaml:"gap,omitempty"`      // default 15m: "before" / the baseline end this long before the start
 	MaxMetrics int      `yaml:"max_metrics,omitempty"`
+}
+
+// LogsConfig: how container logs are read (kubectl get pods / kubectl logs only; a read-only kubeconfig, never the
+// default one).
+type LogsConfig struct {
+	Kubeconfig string   `yaml:"kubeconfig"`
+	Context    string   `yaml:"context,omitempty"`
+	Kubectl    string   `yaml:"kubectl,omitempty"`
+	Timeout    Duration `yaml:"timeout,omitempty"`
+	Tail       int      `yaml:"tail,omitempty"`  // lines per container read (default 50)
+	Lines      int      `yaml:"lines,omitempty"` // lines per container in the document (default 15)
+	// AI: the model may query the logs (source "logs"; log claims alone never accept a hypothesis). Default true.
+	AI *bool `yaml:"ai,omitempty"`
+}
+
+// logsReader: one reader per process (the context provider and the AI source share its short cache).
+func (c *Config) logsReader() *kubelogs.Reader {
+	if c.logs == nil && c.Logs != nil {
+		l := c.Logs
+		c.logs = &kubelogs.Reader{Tail: l.Tail, F: kubelogs.Kubectl{Bin: l.Kubectl, Kubeconfig: c.Path(l.Kubeconfig), Context: l.Context,
+			Timeout: time.Duration(l.Timeout)}}
+	}
+	return c.logs
 }
 
 // KubeStateConfig: how the kube_state context reaches the Kubernetes API (kubectl get only; give it a kubeconfig
@@ -440,6 +468,14 @@ func (c *Config) check() error {
 			}
 		}
 	}
+	if l := c.Logs; l != nil {
+		if l.Kubeconfig == "" {
+			return fmt.Errorf("logs.kubeconfig is required (a read-only identity; the default kubeconfig is never used)")
+		}
+		if l.Tail < 0 || l.Lines < 0 || l.Tail > 1000 || l.Timeout < 0 {
+			return fmt.Errorf("logs: tail 0..1000, lines and timeout not negative")
+		}
+	}
 	if ks := c.KubeState; ks != nil {
 		if ks.Kubeconfig == "" {
 			return fmt.Errorf("kube_state.kubeconfig is required (a read-only identity; the default config is never used)")
@@ -658,6 +694,9 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	if ks := c.KubeState; ks != nil {
 		d.Context = append(d.Context, &kubestate.Provider{Lookback: time.Duration(ks.Lookback), Desired: desired,
 			Get: kubestate.Kubectl{Bin: ks.Kubectl, Kubeconfig: c.Path(ks.Kubeconfig), Context: ks.Context, Timeout: time.Duration(ks.Timeout)}})
+	}
+	if c.Logs != nil {
+		d.Context = append(d.Context, &kubelogs.Provider{R: c.logsReader(), Lines: c.Logs.Lines})
 	}
 	if r := c.Intake.Review; r != nil {
 		if fm == nil {

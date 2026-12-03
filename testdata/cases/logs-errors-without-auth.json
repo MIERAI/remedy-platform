@@ -1,0 +1,56 @@
+{
+  "schema": "case/v1",
+  "id": "logs-errors-without-auth",
+  "note": "合成(反例): 崩溃循环, 日志里有错误但没有认证失败 → 不命中(交给 AI)。",
+  "symptom": {
+    "schema": "symptom/v1",
+    "id": "logs-errors-without-auth",
+    "fingerprint": "logs-errors-without-auth",
+    "kind": "crash-loop",
+    "target": {
+      "kind": "k8s-workload",
+      "namespace": "shop-prod",
+      "name": "front",
+      "labels": {
+        "remedy_k8s_seen": "1",
+        "remedy_k8s_pending": "0",
+        "remedy_k8s_unschedulable": "0",
+        "remedy_k8s_unschedulable_known": "0",
+        "remedy_k8s_unschedulable_reasons": "none",
+        "remedy_k8s_create_failed": "none",
+        "remedy_k8s_create_failed_quota": "0",
+        "remedy_k8s_init_blocked": "0",
+        "remedy_k8s_hpa": "none",
+        "remedy_k8s_hpa_max": "",
+        "remedy_k8s_hpa_at_max": "0",
+        "remedy_k8s_svc_misrouted": "0",
+        "remedy_k8s_svc_misrouted_names": "none",
+        "remedy_log_seen": "1",
+        "remedy_log_auth_failures": "0",
+        "remedy_log_error_lines": "3"
+      }
+    },
+    "source": "case",
+    "starts_at": "2026-12-03T10:00:00Z",
+    "summary": "KubePodCrashLooping firing on shop-prod/front",
+    "labels": {
+      "alertname": "ErrorBudgetBurn",
+      "namespace": "shop-prod"
+    }
+  },
+  "recorded": {
+    "unhealthy": {
+      "source": "prometheus",
+      "query": "",
+      "value": 5
+    },
+    "still_firing": {
+      "source": "prometheus",
+      "query": "",
+      "value": 1
+    }
+  },
+  "expect": {
+    "no_match": true
+  }
+}
