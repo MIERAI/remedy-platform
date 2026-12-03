@@ -81,7 +81,13 @@ func verifySanity(ctx context.Context, runDir, replayDir, tsdbID string) ([]Sani
 			if inc.Outcome != nil {
 				row.Outcome = inc.Outcome.State
 			}
-			if c, err := v.ConditionsAt(ctx, inc, inc.LiveAt.Add(-30*time.Second)); err == nil {
+			// the no-op instant: just before the fix went live, but not before the incident existed (its alert may still
+			// have been pending 30s earlier: a check that "holds" then says nothing)
+			noop := inc.LiveAt.Add(-30 * time.Second)
+			if inc.CreatedAt.After(noop) && !inc.CreatedAt.After(*inc.LiveAt) {
+				noop = inc.CreatedAt
+			}
+			if c, err := v.ConditionsAt(ctx, inc, noop); err == nil {
 				f := !c.All()
 				row.NoopFails, row.NoopNote = &f, c.Note
 			} else {
