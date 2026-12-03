@@ -512,6 +512,7 @@ func (rp *replayer) renderConfig(dir string, port int, tsdb bool) (string, error
 	if !tsdb {
 		delete(m, "recent_change") // the fixture's recorded record stays; with a TSDB it is looked up again
 		delete(m, "signals")       // same: queries at fixed times relative to the symptom start, answerable only from a TSDB
+		delete(m, "siblings")      // same
 	}
 	out, err := yaml.Marshal(m)
 	if err != nil {

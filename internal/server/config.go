@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/context/factorymanifest"
 	"github.com/MIERAI/remedy-platform/internal/context/kubestate"
 	"github.com/MIERAI/remedy-platform/internal/context/recentchange"
+	"github.com/MIERAI/remedy-platform/internal/context/siblings"
 	"github.com/MIERAI/remedy-platform/internal/context/signals"
 	"github.com/MIERAI/remedy-platform/internal/context/workloadspec"
 	"github.com/MIERAI/remedy-platform/internal/contract"
@@ -45,6 +47,9 @@ type Config struct {
 	// Signals: request rate vs its baseline and kubelet probe results of the target (design §6.13, context/
 	// signals). nil = not looked up (the traffic-spike / liveness-path rules then never match).
 	Signals *SignalsConfig `yaml:"signals,omitempty"`
+	// Siblings: error / throughput counters of the OTHER workloads of the symptom's namespace (design §6.15,
+	// context/siblings). nil = not looked up.
+	Siblings *SiblingsConfig `yaml:"siblings,omitempty"`
 	// KubeState: read-only Kubernetes API facts about the target and its namespace (Pending pods and why, pods that
 	// cannot be created, init containers, Services that route nowhere, HPA at max, NetworkPolicy / DNS hints; design
 	// §6.14, context/kubestate). nil = not looked up (the rules on these facts never match).
@@ -192,6 +197,20 @@ type SignalsConfig struct {
 	Baseline    Duration `yaml:"baseline,omitempty"`     // default 1h: the window whose busiest minute is "usual"
 	Gap         Duration `yaml:"gap,omitempty"`          // default 15m: the baseline ends this long before the symptom
 	ProbeWindow Duration `yaml:"probe_window,omitempty"` // default 10m
+}
+
+// SiblingsConfig: where and how the siblings context finds other workloads' error and throughput counters.
+type SiblingsConfig struct {
+	Source string `yaml:"source"` // a prometheus source
+	// Errors / Throughput: regular expressions over counter names (anchored); defaults siblings.DefaultErrors /
+	// DefaultThroughput.
+	Errors     string   `yaml:"errors,omitempty"`
+	Throughput string   `yaml:"throughput,omitempty"`
+	Exclude    string   `yaml:"exclude,omitempty"`  // counters never looked at (default siblings.DefaultExclude: infrastructure)
+	Window     Duration `yaml:"window,omitempty"`   // minimum error window, default 5m (reaches back to the symptom start)
+	Baseline   Duration `yaml:"baseline,omitempty"` // default 1h: the window whose median minute is the usual rate
+	Gap        Duration `yaml:"gap,omitempty"`      // default 15m: "before" / the baseline end this long before the start
+	MaxMetrics int      `yaml:"max_metrics,omitempty"`
 }
 
 // KubeStateConfig: how the kube_state context reaches the Kubernetes API (kubectl get only; give it a kubeconfig
@@ -407,6 +426,19 @@ func (c *Config) check() error {
 			return fmt.Errorf("signals.requests must use $selector (the target's pods)")
 		}
 	}
+	if sb := c.Siblings; sb != nil {
+		if _, ok := c.Sources[sb.Source]; !ok {
+			return fmt.Errorf("siblings.source %q is not a source", sb.Source)
+		}
+		if sb.Window < 0 || sb.Baseline < 0 || sb.Gap < 0 || sb.MaxMetrics < 0 {
+			return fmt.Errorf("siblings: negative value")
+		}
+		for _, re := range []string{sb.Errors, sb.Throughput, sb.Exclude} {
+			if _, err := regexp.Compile(re); err != nil {
+				return fmt.Errorf("siblings: pattern %q: %w", re, err)
+			}
+		}
+	}
 	if ks := c.KubeState; ks != nil {
 		if ks.Kubeconfig == "" {
 			return fmt.Errorf("kube_state.kubeconfig is required (a read-only identity; the default config is never used)")
@@ -605,6 +637,10 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	if sg := c.Signals; sg != nil {
 		d.Context = append(d.Context, &signals.Provider{Src: proms[sg.Source], Requests: sg.Requests, Window: time.Duration(sg.Window),
 			Baseline: time.Duration(sg.Baseline), Gap: time.Duration(sg.Gap), ProbeWindow: time.Duration(sg.ProbeWindow)})
+	}
+	if sb := c.Siblings; sb != nil {
+		d.Context = append(d.Context, &siblings.Provider{Src: proms[sb.Source], Errors: sb.Errors, Throughput: sb.Throughput, Exclude: sb.Exclude,
+			Window: time.Duration(sb.Window), Baseline: time.Duration(sb.Baseline), Gap: time.Duration(sb.Gap), MaxMetrics: sb.MaxMetrics})
 	}
 	if ks := c.KubeState; ks != nil {
 		d.Context = append(d.Context, &kubestate.Provider{Lookback: time.Duration(ks.Lookback),

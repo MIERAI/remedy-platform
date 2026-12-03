@@ -574,6 +574,33 @@ replicasets / deployments / statefulsets / services / endpointslices / hpa / net
 **不过拟合**：规则和文本只按 Kubernetes 的语义写（调度器的 message 格式、ReplicaFailure、Service 的 selector / targetPort 解析、
 HPA 的条件），离线案例是合成的 `k8s-*`（命中 / 反例各有），留出集的场景和 fixture 不进回归集合。
 
+### 6.15 同一 namespace 里其他 workload 的错误 / 处理量（2026-12-03）
+
+共用的依赖（数据库、队列、网络）出事时，告警常常只响在一个 workload 上，而事实在别的 workload 的计数器里。12-03 的 A/B：
+一个 worker 到数据库的网络被隔断，症状开始时 `worker_errors_total` 在涨、处理速率为 0，TSDB 里都有，但上下文里没有；
+两个模型都没去查（Sonnet 自己写了 "I did not check worker errors"）。
+
+**上下文插件 `siblings`**（`internal/context/siblings`，配置 `siblings: {source, errors?, throughput?, exclude?, window?,
+baseline?, gap?, max_metrics?}`）：按**名字的模式**找计数器，不认识任何应用：
+
+| 事实 | 查询 | 时刻 |
+|---|---|---|
+| 有哪些计数器 | `group by (__name__) ({namespace=<ns>, __name__=~<errors>\|<throughput>, __name__!~<exclude>})`，最多 12 个 | 评估时刻 |
+| 错误在涨 | 每个错误计数器 `increase(…[W])` 按 workload 求和（W = 评估时刻 − 开始 + 5m，5m–30m）；同一窗口在开始 − 15m 的值做对照；现在 ≥ 1 且 > 对照的 2 倍 | 评估时刻 / 开始 − 15m |
+| 处理量塌了 | 每个处理量计数器 `rate(…[2m])` vs 开始 − 15m 之前 1 小时的每分钟速率的中位数；平时 ≥ 0.05/s 且现在 ≤ 平时的 5% | 评估时刻 / 开始 − 15m |
+
+- 默认模式：错误 `.+_(errors|error|failures|failed|exceptions|panics)_total`，处理量 `.+_(processed|handled|completed|consumed|succeeded|jobs|messages|events|items|batches)_total`；
+  排除基础设施的计数器（`container_*`、`kube_*`、`kubelet_*`、`node_*`、`prober_*`、`go_*`、`process_*` …：cAdvisor 的
+  `container_memory_failures_total` 是缺页次数，永远在涨）。三个都可以配置。
+- workload 从 pod 名推出来（StatefulSet `<名>-<序号>`、Deployment `<名>-<hash>-<5位>`、DaemonSet / Job `<名>-<5位>`，PromQL 的
+  `label_replace`），告警的目标自己不算。
+- 标签总是写（`remedy_sibling_errors` / `remedy_sibling_stalled`：workload 列表或 `none`）；**文档 `siblings` 只在有发现时给**
+  （§6.13 的教训）。文本说明这是**其他 workload 的事实**，本身不是目标的证据：同时失败时去查它们共用的东西，用自己的查询声明；
+  目标自己的信号能解释症状时，它们可能只是后果。
+- 处理量的门槛是「塌了」（≤ 5%）而不是「下降」：已知场景的 TSDB 上冒烟，流量高峰时 worker 的处理量掉到平时的 9.6%（被挤压，
+  不是依赖断了），db-down 时是 0。
+- 回放：有 TSDB 时重新查（时刻都是固定的），没有时去掉（保留 fixture 里记下的标签 / 文本）。没有做成规则（只给 AI）。
+
 ## 7. 架构
 
 ```

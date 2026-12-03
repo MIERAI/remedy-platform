@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Context `siblings` (design §6.15): error counters rising and throughput collapsing in the OTHER workloads of the
+  symptom's namespace, found by configurable name patterns (infrastructure counters excluded), per workload from the
+  pod name, at fixed times (evaluation time / start − 15m). Labels always; the AI document `siblings` only when some
+  other workload shows trouble.
 - Verification checks the workload's health (design §6.3, `verify.workload_health`, on with `verify.trigger`): a root
   fix of a Kubernetes workload is resolved only when, besides its verify query and the triggering alert, the workload
   has no container restarts since the fix went live, no container waiting in a failure state and no other alert
