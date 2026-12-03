@@ -260,3 +260,37 @@ func TestRollbackToEarlierHealthy(t *testing.T) {
 		t.Fatalf("unknown version: %v", err)
 	}
 }
+
+// A bad release that changed the whole image reference (repository AND tag) is rolled back to the whole previous
+// reference — restoring only the tag kept the wrong repository (found via the ITBench benchmark, scenario s20).
+func TestRollbackRestoresRepositoryToo(t *testing.T) {
+	api := "- name: ghcr.io/example/storefront-api\n    newTag: \"8583a3a\""
+	good := "- name: ghcr.io/example/storefront-api\n    newName: ghcr.io/example/storefront-api-v2\n    newTag: \"1111111\""
+	bad := "- name: ghcr.io/example/storefront-api\n    newName: registry.example.net/other/api\n    newTag: \"2222222\""
+	wd := gitRepo(t, [3]string{prodKust, api, good}, [3]string{prodKust, good, bad})
+	files, sum, err := Apply(wd, target("storefront-prod", "api"), rollback("from", "2222222", "to", "1111111", TrackField, "mitigation"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(wd, prodKust))
+	if strings.Join(files, ",") != prodKust || !strings.Contains(string(b), "newName: ghcr.io/example/storefront-api-v2  # remedy: "+pid) ||
+		!strings.Contains(string(b), `newTag: "1111111"  # remedy: `+pid) || strings.Contains(string(b), "registry.example.net") {
+		t.Fatalf("%v %s\n%s", files, sum, b)
+	}
+	if !strings.Contains(sum, "registry.example.net/other/api:2222222") || !strings.Contains(sum, "ghcr.io/example/storefront-api-v2:1111111") {
+		t.Errorf("summary %q", sum)
+	}
+	if out := build(t, filepath.Join(wd, "storefront/overlays/prod")); out != "" && !strings.Contains(out, "image: ghcr.io/example/storefront-api-v2:1111111") {
+		t.Fatalf("render:\n%s", out)
+	}
+
+	// the bad release added a newName the good one did not have: back to the base repository
+	bad2 := "- name: ghcr.io/example/storefront-api\n    newName: registry.example.net/other/api\n    newTag: \"3333333\""
+	wd = gitRepo(t, [3]string{prodKust, api, bad2})
+	if _, _, err := Apply(wd, target("storefront-prod", "api"), rollback("from", "3333333", "to", "8583a3a")); err != nil {
+		t.Fatal(err)
+	}
+	if out := build(t, filepath.Join(wd, "storefront/overlays/prod")); out != "" && !strings.Contains(out, "image: ghcr.io/example/storefront-api:8583a3a") {
+		t.Fatalf("render:\n%s", out)
+	}
+}

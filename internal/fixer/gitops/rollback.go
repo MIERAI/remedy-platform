@@ -1,11 +1,13 @@
 package gitops
 
-// Rollback (a mitigation, design §6.7): set the workload's image tag in ONE environment back to the
-// version that environment ran before. Where the tag lives:
+// Rollback (a mitigation, design §6.7): set the workload's image in ONE environment back to the reference that
+// environment ran before — the whole reference: repository, tag and digest (2026-12-03: a bad release that also
+// changed the repository kept the wrong repository when only the tag went back; found via the ITBench benchmark).
+// Where it lives:
 //
 //   - kustomize: the overlay's `images:` entry whose name is the container's image (base image without
-//     tag); its newTag. No entry in this overlay → refused (the tag is set in the base or elsewhere,
-//     which other environments share).
+//     tag); its newName / newTag / digest. No entry in this overlay → refused (the version is set in the base or
+//     elsewhere, which other environments share).
 //   - Helm: the values key the template's `image:` line reads for the tag (…tag), in values-<env>.yaml.
 //
 // "Previous" comes from the gitops repository's own history of that file (git log of the checkout):
@@ -84,31 +86,97 @@ func (w *rollbackWriter) kustomize() (*rollbackResult, error) {
 	if entry == nil {
 		return nil, refuse("%s 没有镜像 %s 的 images 项;版本写在 base 或别处(其他环境共用),不回滚", kustRel, repo)
 	}
-	if get(entry, "digest") != nil {
-		return nil, refuse("%s 的 %s 用 digest 固定版本;回滚需要人改", kustRel, repo)
+	refOf := func(e *yaml.Node) string {
+		return imageRef{str(e, "newName"), str(e, "newTag"), str(e, "digest")}.String()
 	}
-	cur := str(entry, "newTag")
+	cur := refOf(entry)
 	extract := func(b []byte) string {
 		var d yaml.Node
 		if yaml.Unmarshal(b, &d) != nil || len(d.Content) == 0 {
 			return ""
 		}
-		return str(lookup(d.Content[0], []seg{{key: "images", name: repo}}), "newTag")
+		e := lookup(d.Content[0], []seg{{key: "images", name: repo}})
+		if e == nil {
+			return ""
+		}
+		return refOf(e)
 	}
-	from, to, source, err := w.versions(kustRel, cur, extract)
+	fromRef, toRef, source, record, err := w.versions(kustRel, cur, extract)
 	if err != nil {
 		return nil, err
 	}
 	if err := p.fileOK(kustRel); err != nil {
 		return nil, err
 	}
-	if _, _, err := kd.set([]seg{{key: "images", name: repo}, {key: "newTag"}}, quoteTag(to), p.note()); err != nil {
-		return nil, err
+	was, back := parseRef(fromRef), parseRef(toRef)
+	if record { // the platform's record knows the tag only: the rest stays
+		back.name, back.digest = was.name, was.digest
 	}
+	if back.digest == "" && was.digest != "" {
+		return nil, refuse("%s 的 %s 现在用 digest 固定, 之前的版本没有 digest: 回滚需要人改", kustRel, repo)
+	}
+	set := func(key, val string) error {
+		_, _, err := kd.set([]seg{{key: "images", name: repo}, {key: key}}, val, p.note())
+		return err
+	}
+	if back.name != was.name { // the release changed the repository too: put it back (no newName before = the base's)
+		name := back.name
+		if name == "" {
+			name = repo
+		}
+		if err := set("newName", name); err != nil {
+			return nil, err
+		}
+	}
+	if back.tag != "" && back.tag != was.tag {
+		if err := set("newTag", quoteTag(back.tag)); err != nil {
+			return nil, err
+		}
+	}
+	if back.digest != "" && back.digest != was.digest {
+		if err := set("digest", back.digest); err != nil {
+			return nil, err
+		}
+	}
+	from, to := was.display(repo), back.display(repo)
 	if err := kd.save(); err != nil {
 		return nil, err
 	}
 	return &rollbackResult{result: result{files: []string{kustRel}, where: kustRel}, container: c, image: repo, from: from, to: to, source: source}, nil
+}
+
+// imageRef: a kustomize images entry's version: newName, newTag, digest (each may be empty).
+type imageRef struct{ name, tag, digest string }
+
+// String: the comparable form — the tag alone when only the tag is set, else name|tag|digest.
+func (r imageRef) String() string {
+	if r.name == "" && r.digest == "" {
+		return r.tag
+	}
+	return r.name + "|" + r.tag + "|" + r.digest
+}
+
+func parseRef(s string) imageRef {
+	if !strings.Contains(s, "|") {
+		return imageRef{tag: s}
+	}
+	p := strings.SplitN(s, "|", 3)
+	return imageRef{p[0], p[1], p[2]}
+}
+
+// display: repo:tag / repo@digest for the summary; the tag alone when the repository is the base's.
+func (r imageRef) display(base string) string {
+	out := r.tag
+	if r.digest != "" {
+		out = "@" + r.digest
+	}
+	if r.name != "" && r.name != base {
+		if r.digest == "" {
+			out = ":" + out
+		}
+		out = r.name + out
+	}
+	return out
 }
 
 var tagKeyRe = regexp.MustCompile(`(?i)(^|\.)tag$`)
@@ -164,7 +232,7 @@ func (w *rollbackWriter) helm() (*rollbackResult, error) {
 		}
 		return getPath(m, key...)
 	}
-	from, to, source, err := w.versions(l.valuesFile, cur, extract)
+	from, to, source, _, err := w.versions(l.valuesFile, cur, extract)
 	if err != nil {
 		return nil, err
 	}
@@ -213,38 +281,40 @@ func quoteTag(t string) string { return `"` + t + `"` }
 
 // versions: the current tag (must be from, when given) and the one to go back to, with where the
 // latter came from.
-func (w *rollbackWriter) versions(file, cur string, extract func([]byte) string) (from, to, source string, err error) {
+// record: "to" came from the platform's record (a tag), not from the repository's history.
+func (w *rollbackWriter) versions(file, cur string, extract func([]byte) string) (from, to, source string, record bool, err error) {
 	p := w.plan
 	if cur == "" {
-		return "", "", "", refuse("%s 里没有当前的镜像 tag", file)
+		return "", "", "", false, refuse("%s 里没有当前的镜像 tag", file)
 	}
-	if p.from != "" && p.from != cur {
-		return "", "", "", refuse("平台记录的出问题的版本是 %s,但 %s 里现在是 %s:可能已经有人改过,不回滚", p.from, file, cur)
+	tagOf := func(v string) string { return parseRef(v).tag }
+	if p.from != "" && p.from != tagOf(cur) {
+		return "", "", "", false, refuse("平台记录的出问题的版本是 %s,但 %s 里现在是 %s:可能已经有人改过,不回滚", p.from, file, cur)
 	}
 	prev, err := History(w.root, file, cur, extract)
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", false, err
 	}
 	switch {
-	case prev.Value != "" && p.to != "" && prev.Value != p.to:
+	case prev.Value != "" && p.to != "" && tagOf(prev.Value) != p.to:
 		// the platform picked an older revision (the last one that ran healthy; several releases in a row): fine
 		// when this environment ran it before according to the repository too
-		if at, by, ok := HistoryHas(w.root, file, p.to, extract); ok {
+		if at, by, ok := HistoryHas(w.root, file, p.to, func(b []byte) string { return tagOf(extract(b)) }); ok {
 			return cur, p.to, i18n.T("gx.rb.from-record",
-				p.to, prev.Value, at.UTC().Format("2006-01-02 15:04 UTC"), short(by)), nil
+				p.to, prev.Value, at.UTC().Format("2006-01-02 15:04 UTC"), short(by)), true, nil
 		}
-		return "", "", "", refuse(i18n.T("gx.rb.mismatch"), cur, prev.Value, p.to)
+		return "", "", "", false, refuse(i18n.T("gx.rb.mismatch"), cur, prev.Value, p.to)
 	case prev.Value != "":
 		src := i18n.T("gx.rb.from-git",
 			prev.Value, prev.ChangedAt.UTC().Format("2006-01-02 15:04 UTC"), short(prev.ChangedBy), cur, file)
 		if p.to != "" {
 			src += i18n.T("gx.rb.agrees")
 		}
-		return cur, prev.Value, src, nil
+		return cur, prev.Value, src, false, nil
 	case p.to != "":
-		return cur, p.to, i18n.T("gx.rb.from-prom", p.to, file, prev.Why), nil
+		return cur, p.to, i18n.T("gx.rb.from-prom", p.to, file, prev.Why), true, nil
 	}
-	return "", "", "", refuse(i18n.T("gx.rb.unknown"), prev.Why)
+	return "", "", "", false, refuse(i18n.T("gx.rb.unknown"), prev.Why)
 }
 
 func short(h string) string {
