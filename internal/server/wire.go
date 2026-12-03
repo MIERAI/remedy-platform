@@ -12,6 +12,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/forge/github"
 	"github.com/MIERAI/remedy-platform/internal/forge/localgit"
 	"github.com/MIERAI/remedy-platform/internal/gate"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/ledger"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/propose"
@@ -110,7 +111,7 @@ func (a *ProposeAdapter) Propose(ctx context.Context, inc port.Incident) (Propos
 			case res.Action == propose.ActionDefer:
 				return ProposeResult{Proposal: res.Proposal, Held: res.Reason}, nil
 			default:
-				notes = append(notes, "止血: "+res.Reason)
+				notes = append(notes, i18n.T("wire.mit")+res.Reason)
 			}
 		} else if inc.Diagnosis.Mitigation != nil {
 			notes = append(notes, why)
@@ -129,7 +130,7 @@ func (a *ProposeAdapter) Propose(ctx context.Context, inc port.Incident) (Propos
 	default: // none, skip
 		out.ReportOnly = strings.Join(append(notes, res.Reason), "; ")
 		if propose.MitigationTried(inc.Tried) > 0 {
-			out.ReportOnly = "已止血(" + lastMitigation(inc.Tried) + "); 根因: " + out.ReportOnly
+			out.ReportOnly = i18n.T("wire.mitigated", lastMitigation(inc.Tried), out.ReportOnly)
 		}
 	}
 	return out, nil

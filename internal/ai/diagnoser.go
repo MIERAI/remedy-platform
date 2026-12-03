@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
 )
 
@@ -219,7 +220,7 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 		} else if d.Gate != nil {
 			ok, why, gerr := AllowDiagnosis(ctx, d.Gate, &diag)
 			if gerr != nil {
-				ok, why = false, "准确率门控出错，只出报告："+gerr.Error()
+				ok, why = false, i18n.T("ai.gate-error")+gerr.Error()
 			}
 			diag.ReportOnly = !ok
 			diag.Reason = joinReason(diag.Reason, why)
@@ -236,14 +237,14 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 	revisions := 0
 	for turn := 1; turn <= maxTurns; turn++ {
 		if err := ctx.Err(); err != nil {
-			diag.Reason = "调查被中断：" + err.Error()
+			diag.Reason = i18n.T("ai.interrupted") + err.Error()
 			return finish(err)
 		}
 		st.run.Turns = turn
 		prompt := st.render(turn, maxTurns, maxQ)
 		text, err := st.complete(ctx, prompt)
 		if err != nil {
-			diag.Reason = "模型调用失败：" + err.Error()
+			diag.Reason = i18n.T("ai.model-failed") + err.Error()
 			return finish(err)
 		}
 		t := Turn{Reply: truncate(text, 2000)}
@@ -283,14 +284,14 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 				}
 				switch {
 				case ferr != nil:
-					diag.Reason = joinReason(diag.Reason, "模型提出的修法不在白名单 / 修法模板内，已丢弃："+ferr.Error())
+					diag.Reason = joinReason(diag.Reason, i18n.T("ai.fix-dropped")+ferr.Error())
 				case fix != nil:
 					diag.Fix = fix
 				}
 				if rep.Mitigation != nil {
 					m, merr := CheckMitigation(*rep.Mitigation, conc.Layer, s)
 					if merr != nil {
-						diag.Reason = joinReason(diag.Reason, "模型提出的止血修法不能采用，已丢弃："+merr.Error())
+						diag.Reason = joinReason(diag.Reason, i18n.T("ai.mit-dropped")+merr.Error())
 					} else {
 						diag.Mitigation = m
 					}
@@ -303,7 +304,7 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 			t.Feedback = failures
 			if revisions >= maxRev || turn == maxTurns {
 				diag.Hypotheses = hyps
-				diag.Reason = "没有通过复核的假设，不下结论：" + strings.Join(failures, "；")
+				diag.Reason = i18n.T("ai.no-hypothesis") + strings.Join(failures, i18n.T("sep.items"))
 				st.run.Transcript = append(st.run.Transcript, t)
 				return finish(nil)
 			}
@@ -311,7 +312,7 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 			st.log = append(st.log, fmt.Sprintf("[turn %d] you concluded, but the platform did not accept it:\n%s\n[platform] revise: query more if needed, then conclude again with claims that hold (or give up).",
 				turn, "  - "+strings.Join(failures, "\n  - ")))
 		case "give_up":
-			diag.Reason = "模型放弃：" + truncate(rep.Reason, 300)
+			diag.Reason = i18n.T("ai.gave-up") + truncate(rep.Reason, 300)
 			st.run.Transcript = append(st.run.Transcript, t)
 			return finish(nil)
 		default:
@@ -322,7 +323,7 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 		}
 		st.run.Transcript = append(st.run.Transcript, t)
 	}
-	diag.Reason = fmt.Sprintf("%d 轮内没有得出结论", maxTurns)
+	diag.Reason = i18n.T("ai.max-turns", maxTurns)
 	return finish(nil)
 }
 

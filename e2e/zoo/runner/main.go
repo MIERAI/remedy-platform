@@ -26,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/server"
 	"github.com/MIERAI/remedy-platform/internal/store"
@@ -71,6 +72,7 @@ type runner struct {
 	tag                  string
 	promPort             int
 	model                string
+	language             string // @LANG@ (remedy.yaml language) and the language of the summaries; "" = zh
 	pass                 time.Duration
 	pf                   *exec.Cmd
 	prs                  map[string][]string // incident → PR branches the runner merged (this scenario)
@@ -100,6 +102,7 @@ func main() {
 	flag.StringVar(&r.tag, "tag", "", "image tag of the storefront build (@TAG@)")
 	flag.IntVar(&r.promPort, "prom-port", 19190, "local port of the Prometheus port-forward")
 	flag.StringVar(&r.model, "model", envOr("ZOO_MODEL", defaultModel), "Ollama model id (@MODEL@ in the config; default $ZOO_MODEL or "+defaultModel+")")
+	flag.StringVar(&r.language, "language", os.Getenv("ZOO_LANGUAGE"), "output language of remedy and the summaries: zh (default), ja, en (@LANG@ in the config; default $ZOO_LANGUAGE)")
 	flag.DurationVar(&r.pass, "pass", 20*time.Second, "pause between remedy passes")
 	resetOnly := flag.Bool("reset", false, "only reset the zoo to its baseline (zoo.sh start), then exit")
 	cmp := flag.String("compare", "", "write a stability table of the run directories given as arguments to this file, then exit")
@@ -121,6 +124,13 @@ func main() {
 	replayDeadline := flag.String("replay-deadline", "", "replay: no replay job starts after this time (HH:MM / RFC3339)")
 	onlyFailing := flag.String("only-failing", "", "run only the scenarios that were not fully right in this earlier run (directory with results.json)")
 	flag.Parse()
+	if r.language != "" {
+		l, err := i18n.Parse(r.language)
+		if err != nil {
+			log.Fatal(err)
+		}
+		i18n.Set(l) // the summaries; remedy gets it through @LANG@ (and inherits REMEDY_LANGUAGE)
+	}
 	r.regression = *regDir
 	if *mkFix != "" || *replay || *capReg != "" {
 		ro := replayOpts{deadline: *replayDeadline, capture: *capReg, regression: *regDir, origin: *origin}
@@ -683,7 +693,7 @@ func (r *runner) renderConfig(state string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	s := strings.NewReplacer("@W@", r.work, "@REPO@", r.repo, "@STATE@", state, "@PROM@", fmt.Sprint(r.promPort), "@NS@", r.ns, "@MODEL@", r.model).Replace(string(b))
+	s := strings.NewReplacer("@W@", r.work, "@REPO@", r.repo, "@STATE@", state, "@PROM@", fmt.Sprint(r.promPort), "@NS@", r.ns, "@MODEL@", r.model, "@LANG@", r.language).Replace(string(b))
 	p := filepath.Join(state, "..", "remedy.yaml")
 	return filepath.Clean(p), os.WriteFile(p, []byte(s), 0o644)
 }

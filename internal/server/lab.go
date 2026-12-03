@@ -29,6 +29,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/diagnose"
 	"github.com/MIERAI/remedy-platform/internal/fixer/gitops"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 )
 
 // WorkloadRepo: namespace regexp → forge repo id (absolute path = local git, owner/name = GitHub).
@@ -178,7 +179,7 @@ func (g *labBypassGate) Allow(ctx context.Context, category string, layer contra
 		return false, why, nil
 	}
 	g.log.Warn("LAB ONLY: accuracy gate bypassed", "category", category, "layer", layer, "by", by, "gate_said", why)
-	return true, "【lab_bypass: 仅限实验环境】准确率闸门被绕过(闸门原本的判断: " + why + ")", nil
+	return true, i18n.T("lab.bypass", why), nil
 }
 
 // The gate keys AI samples by model and gates AI mitigations separately (gate.Accuracy, design §5 / §6.7): the
@@ -195,7 +196,7 @@ func (g *labBypassGate) AllowModel(ctx context.Context, category string, layer c
 			return false, why, nil
 		}
 		g.log.Warn("LAB ONLY: accuracy gate bypassed", "category", category, "layer", layer, "by", by, "model", model, "gate_said", why)
-		return true, "【lab_bypass: 仅限实验环境】准确率闸门被绕过(闸门原本的判断: " + why + ")", nil
+		return true, i18n.T("lab.bypass", why), nil
 	}
 	return g.Allow(ctx, category, layer, by)
 }
@@ -218,11 +219,11 @@ func (g *labBypassGate) mitigation(ctx context.Context, op, by, model string) (b
 	case ai.MitigationGate:
 		ok, why, err = inner.AllowMitigation(ctx, op, by)
 	default:
-		why = "闸门不判断止血修法"
+		why = i18n.T("lab.no-mit-gate")
 	}
 	if err != nil || ok {
 		return ok, why, err
 	}
 	g.log.Warn("LAB ONLY: mitigation gate bypassed", "op", op, "by", by, "model", model, "gate_said", why)
-	return true, "【lab_bypass: 仅限实验环境】止血修法的准确率闸门被绕过(闸门原本的判断: " + why + ")", nil
+	return true, i18n.T("lab.bypass-mit", why), nil
 }

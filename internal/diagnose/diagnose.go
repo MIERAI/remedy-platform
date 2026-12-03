@@ -16,6 +16,7 @@ import (
 
 	"github.com/MIERAI/remedy-platform/internal/ai"
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/rule"
 )
@@ -75,14 +76,14 @@ func (e *Engine) Trace(ctx context.Context, s contract.Symptom) (contract.Diagno
 	for _, r := range e.Rules.Rules {
 		rr := RuleResult{Rule: r.ID, Priority: r.Priority}
 		if !r.Applies(s) {
-			rr.Reason = "不适用(when)"
+			rr.Reason = i18n.T("dg.not-applicable")
 			results = append(results, rr)
 			continue
 		}
 		rr.Applicable = true
 		rendered, err := r.Render(s)
 		if err != nil {
-			rr.Reason = "模板错误: " + err.Error()
+			rr.Reason = i18n.T("dg.template-error") + err.Error()
 			results = append(results, rr)
 			continue
 		}
@@ -191,11 +192,11 @@ func (e *Engine) fromRule(s contract.Symptom, rr *RuleResult) (contract.Diagnosi
 		By:      "rule",
 		Rule:    r.ID,
 		Hypotheses: []contract.Hypothesis{{
-			Statement: r.Cause,
+			Statement: i18n.Rule(r.ID, "cause", r.Cause),
 			Claims:    claims,
 			Accepted:  true,
 		}},
-		Conclusion: &contract.Conclusion{Cause: r.Cause, Category: r.Category, Layer: r.Layer},
+		Conclusion: &contract.Conclusion{Cause: i18n.Rule(r.ID, "cause", r.Cause), Category: r.Category, Layer: r.Layer},
 		Excludes:   append([]string(nil), r.Excludes...),
 		Fix:        rr.rendered.Fix,
 		Verify:     rr.rendered.Verify,
@@ -203,11 +204,11 @@ func (e *Engine) fromRule(s contract.Symptom, rr *RuleResult) (contract.Diagnosi
 		At:         e.now(),
 	}
 	if rr.rendered.Manual != "" {
-		d.Reason = fmt.Sprintf("规则 %s: 没有平台能做的修法, 需要人工修改: %s", r.ID, rr.rendered.Manual)
+		d.Reason = i18n.T("dg.manual", r.ID, rr.rendered.Manual)
 	}
 	if d.Fix != nil {
 		if f, tpl, err := ruleFixTemplate(r.Category, *d.Fix); err != nil {
-			d.Fix, d.Reason = nil, fmt.Sprintf("规则 %s 的修法没有通过修法模板 %s 的检查: %v", r.ID, tpl, err)
+			d.Fix, d.Reason = nil, i18n.T("dg.fix-template", r.ID, tpl, err)
 		} else if f != nil {
 			d.Fix = f
 		}
@@ -284,7 +285,7 @@ func (e *Engine) gate(ctx context.Context, d contract.Diagnosis) contract.Diagno
 	if d.ReportOnly {
 		if e.Gate == nil {
 			if m := d.Mitigation; m != nil && !m.ReportOnly {
-				m.ReportOnly, m.Reason = true, "没有配置准确率闸门: 非规则的止血修法只出报告"
+				m.ReportOnly, m.Reason = true, i18n.T("dg.no-gate-mit")
 			}
 		} else {
 			ai.GateMitigation(ctx, e.Gate, &d)
@@ -293,9 +294,9 @@ func (e *Engine) gate(ctx context.Context, d contract.Diagnosis) contract.Diagno
 	}
 	if e.Gate == nil {
 		d.ReportOnly = true
-		d.Reason = joinReason(d.Reason, "没有配置准确率闸门: 非规则的诊断只出报告")
+		d.Reason = joinReason(d.Reason, i18n.T("dg.no-gate"))
 		if m := d.Mitigation; m != nil && !m.ReportOnly {
-			m.ReportOnly, m.Reason = true, "没有配置准确率闸门: 非规则的止血修法只出报告"
+			m.ReportOnly, m.Reason = true, i18n.T("dg.no-gate-mit")
 		}
 		return d
 	}
@@ -303,7 +304,7 @@ func (e *Engine) gate(ctx context.Context, d contract.Diagnosis) contract.Diagno
 	switch {
 	case err != nil:
 		d.ReportOnly = true
-		d.Reason = joinReason(d.Reason, "准确率闸门出错, 只出报告: "+err.Error())
+		d.Reason = joinReason(d.Reason, i18n.T("dg.gate-error")+err.Error())
 	case !ok:
 		d.ReportOnly = true
 		d.Reason = joinReason(d.Reason, why)
@@ -327,7 +328,7 @@ func noMatchReason(results []RuleResult) string {
 		}
 	}
 	if len(parts) == 0 {
-		return "没有规则命中: 没有适用于这个症状的规则"
+		return i18n.T("dg.no-rule")
 	}
-	return "没有规则命中: " + strings.Join(parts, " | ")
+	return i18n.T("dg.no-match") + strings.Join(parts, " | ")
 }

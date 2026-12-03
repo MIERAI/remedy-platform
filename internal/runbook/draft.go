@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/obsgap"
 )
 
@@ -187,7 +188,7 @@ func diagnoser(r Record) string {
 	case d.By == "ai" || d.Model != "":
 		return "AI " + d.Model
 	case d.By == "rule":
-		return "规则 " + d.Rule
+		return i18n.T("rb.by.rule", d.Rule)
 	case d.By != "":
 		return d.By
 	}
@@ -199,9 +200,9 @@ func outcomeOf(r Record) string {
 	if o := inc.Outcome; o != nil {
 		s := o.State
 		if o.Human != "" {
-			s += "，人工标注 " + o.Human
+			s += i18n.T("rb.human", o.Human)
 			if o.Actual != "" {
-				s += "（实际 " + o.Actual + "）"
+				s += i18n.T("rb.actual", o.Actual)
 			}
 		}
 		return s
@@ -257,7 +258,7 @@ func Build(ctx context.Context, sig Signature, rs []Record, prose Prose) (Draft,
 						q := generalize(c.Evidence.Query, nss...)
 						queries.add(q)
 						if c.Expect != "" {
-							queryNote[q] = "期望 " + c.Expect
+							queryNote[q] = i18n.T("rb.expect", c.Expect)
 						}
 					}
 				}
@@ -269,11 +270,11 @@ func Build(ctx context.Context, sig Signature, rs []Record, prose Prose) (Draft,
 				fixes.add(fixText(*dg.Fix))
 			}
 			if dg.Verify != nil {
-				verifies.add(fmt.Sprintf("`%s` %s（%s 内持续 %s）", generalize(dg.Verify.Query, nss...), dg.Verify.Expect, dg.Verify.Within, orDefault(dg.Verify.Hold, "1h")))
+				verifies.add(i18n.T("rb.verify", generalize(dg.Verify.Query, nss...), dg.Verify.Expect, dg.Verify.Within, orDefault(dg.Verify.Hold, "1h")))
 			}
 		}
 		if p := r.Incident.Proposal; p != nil {
-			fixes.add(fixText(p.Change) + "（提案 " + p.ID + "）")
+			fixes.add(i18n.T("rb.proposal", fixText(p.Change), p.ID))
 		}
 		if g := r.Gap; g != nil {
 			gapRows = append(gapRows, r)
@@ -285,38 +286,38 @@ func Build(ctx context.Context, sig Signature, rs []Record, prose Prose) (Draft,
 				gapFixes.add(obsgap.FixText(*g))
 			}
 			if g.Verify != nil {
-				verifies.add(fmt.Sprintf("`%s` %s（%s 内持续 %s）", g.Verify.Query, g.Verify.Expect, g.Verify.Within, g.Verify.Hold))
+				verifies.add(i18n.T("rb.verify", g.Verify.Query, g.Verify.Expect, g.Verify.Within, g.Verify.Hold))
 			}
 			suggestions.add(g.Verdict.Suggestion)
 		}
 	}
 
 	first, last := rs[0].Incident.Symptom.StartsAt, rs[len(rs)-1].Incident.Symptom.StartsAt
-	title := fmt.Sprintf("%s/%s：%s", orDefault(sig.App, "—"), sig.Workload, sig.Category)
+	title := i18n.T("rb.title", orDefault(sig.App, "—"), sig.Workload, sig.Category)
 	if a := alerts.list(); len(a) > 0 {
-		title += "（" + strings.Join(a, "、") + "）"
+		title += i18n.T("rb.title.alerts", strings.Join(a, "、"))
 	}
 	var b strings.Builder
 	b.WriteString(BeginMarker + "\n")
-	fmt.Fprintf(&b, "# Runbook 草稿：%s\n\n", title)
-	fmt.Fprintf(&b, "> 由 remedy-platform 从 %d 个同类事件（类别 `%s`，workload `%s/%s`）生成，事件期间 %s – %s。**草稿：人审之前不是操作手册。** 标记之间的内容下次更新时会被重新生成，人写的内容放在标记之外。\n\n",
-		len(rs), sig.Category, orDefault(sig.App, "—"), sig.Workload, first.UTC().Format("2006-01-02"), last.UTC().Format("2006-01-02"))
+	b.WriteString(i18n.T("rb.h1", title))
+	b.WriteString(i18n.T("rb.intro",
+		len(rs), sig.Category, orDefault(sig.App, "—"), sig.Workload, first.UTC().Format("2006-01-02"), last.UTC().Format("2006-01-02")))
 
 	facts := factsText(sig, rs, alerts, envs, gapKinds, gapFixed, gapFixes)
-	b.WriteString("## 概要\n\n")
+	b.WriteString(i18n.T("rb.h.summary"))
 	b.WriteString(facts + "\n")
 	if prose != nil {
 		if txt, model, err := prose(ctx, facts); err == nil && strings.TrimSpace(txt) != "" {
-			fmt.Fprintf(&b, "%s\n\n%s\n\n（上面一段由模型 %s 根据本页的事实改写，事实以下面各节为准。）\n%s\n", proseBegin, strings.TrimSpace(txt), model, proseEnd)
+			fmt.Fprintf(&b, "%s\n\n%s\n\n%s\n%s\n", proseBegin, strings.TrimSpace(txt), i18n.T("rb.prose", model), proseEnd)
 		}
 	}
 
-	b.WriteString("\n## 症状\n\n")
+	b.WriteString(i18n.T("rb.h.symptom"))
 	if a := alerts.list(); len(a) > 0 {
-		fmt.Fprintf(&b, "- 告警：%s\n", withCounts(alerts))
+		b.WriteString(i18n.T("rb.alerts", withCounts(alerts)))
 	}
-	fmt.Fprintf(&b, "- 症状类型：%s\n", withCounts(kinds))
-	fmt.Fprintf(&b, "- 出现的 namespace：%s\n", withCounts(envs))
+	b.WriteString(i18n.T("rb.kinds", withCounts(kinds)))
+	b.WriteString(i18n.T("rb.envs", withCounts(envs)))
 	var common, varying []string
 	keys := make([]string, 0, len(labelVals))
 	for k := range labelVals {
@@ -332,15 +333,15 @@ func Build(ctx context.Context, sig Signature, rs []Record, prose Prose) (Draft,
 		}
 	}
 	if len(common) > 0 {
-		fmt.Fprintf(&b, "- 共同的标签：`%s`\n", strings.Join(common, ", "))
+		b.WriteString(i18n.T("rb.common", strings.Join(common, ", ")))
 	}
 	if len(varying) > 0 {
-		fmt.Fprintf(&b, "- 各次不同的标签：`%s`\n", strings.Join(varying, "`; `"))
+		b.WriteString(i18n.T("rb.varying", strings.Join(varying, "`; `")))
 	}
 
-	b.WriteString("\n## 先查这些（证据查询）\n\n")
+	b.WriteString(i18n.T("rb.h.queries"))
 	if len(gapRows) > 0 {
-		b.WriteString("平台对 SLI 缺失的确定性检查（`<namespace>` 换成告警的 namespace，按告警开始的时刻执行；顺序就是判断顺序）：\n\n")
+		b.WriteString(i18n.T("rb.gap-checks"))
 		seen := map[string]bool{}
 		n := 0
 		for _, r := range gapRows {
@@ -351,51 +352,51 @@ func Build(ctx context.Context, sig Signature, rs []Record, prose Prose) (Draft,
 				}
 				seen[e.Name+q] = true
 				n++
-				fmt.Fprintf(&b, "%d. %s：`%s`\n", n, e.Name, q)
+				b.WriteString(i18n.T("rb.gap-item", n, e.Name, q))
 			}
 		}
 		b.WriteString("\n")
 	}
 	if qs := queries.list(); len(qs) > 0 {
-		b.WriteString("诊断里复核成立的查询（出现次数）：\n\n")
+		b.WriteString(i18n.T("rb.held-queries"))
 		for i, q := range qs {
 			if i == 12 {
-				fmt.Fprintf(&b, "- …另外 %d 条\n", len(qs)-12)
+				b.WriteString(i18n.T("rb.more", len(qs)-12))
 				break
 			}
 			note := ""
 			if queryNote[q] != "" {
-				note = "，" + queryNote[q]
+				note = i18n.T("sep.list2") + queryNote[q]
 			}
-			fmt.Fprintf(&b, "- `%s`（%d 次%s）\n", q, queries[q], note)
+			b.WriteString(i18n.T("rb.query-item", q, queries[q], note))
 		}
 	} else if len(gapRows) == 0 {
-		b.WriteString("（这些事件没有复核成立的查询。）\n")
+		b.WriteString(i18n.T("rb.no-queries"))
 	}
 
-	b.WriteString("\n## 诊断步骤\n\n")
+	b.WriteString(i18n.T("rb.h.steps"))
 	if len(gapRows) > 0 {
-		b.WriteString(sliAbsentSteps)
-		fmt.Fprintf(&b, "\n这些事件的检查结果：%s。\n", withCounts(gapKinds))
+		b.WriteString(i18n.T("rb.sli-steps"))
+		b.WriteString(i18n.T("rb.gap-results", withCounts(gapKinds)))
 	}
 	if hs := hyps.list(); len(hs) > 0 {
 		if len(gapRows) > 0 {
-			b.WriteString("\n诊断（AI）当时的说法，仅供对照——它们的证据复核成立，但不等于结论正确；和上面的确定性检查不一致时以检查为准：\n\n")
+			b.WriteString(i18n.T("rb.ai-said"))
 		} else {
-			b.WriteString("\n诊断给出过的、证据复核成立的假设（不等于正确，见下面「这些事件」的标注）：\n\n")
+			b.WriteString(i18n.T("rb.hyps"))
 		}
 		for i, h := range hs {
 			if i == 6 {
 				break
 			}
-			fmt.Fprintf(&b, "- %s（%d 次）\n", h, hyps[h])
+			b.WriteString(i18n.T("rb.times", h, hyps[h]))
 		}
 	}
 	if es := excl.list(); len(es) > 0 {
 		if len(gapRows) > 0 {
-			b.WriteString("\n诊断（AI）当时排除的方向（同样仅供对照）：\n\n")
+			b.WriteString(i18n.T("rb.ai-excluded"))
 		} else {
-			b.WriteString("\n排除过的方向：\n\n")
+			b.WriteString(i18n.T("rb.excluded"))
 		}
 		for i, e := range es {
 			if i == 6 {
@@ -405,89 +406,76 @@ func Build(ctx context.Context, sig Signature, rs []Record, prose Prose) (Draft,
 		}
 	}
 
-	b.WriteString("\n## 修法\n\n")
+	b.WriteString(i18n.T("rb.h.fix"))
 	wrote := false
 	for _, f := range gapFixes.list() {
-		fmt.Fprintf(&b, "- 定义一侧（平台的确定性检查给出的修改）：%s\n", f)
+		b.WriteString(i18n.T("rb.fix.def", f))
 		wrote = true
 	}
 	for _, f := range gapFixed.list() {
-		fmt.Fprintf(&b, "- 现状：%s\n", f)
+		b.WriteString(i18n.T("rb.fix.now", f))
 		wrote = true
 	}
 	for _, s := range suggestions.list() {
-		fmt.Fprintf(&b, "- 应用一侧（只出报告）：%s\n", s)
+		b.WriteString(i18n.T("rb.fix.app", s))
 		wrote = true
 	}
 	for _, f := range fixes.list() {
-		fmt.Fprintf(&b, "- 诊断提出的修法：%s（%d 次）\n", f, fixes[f])
+		b.WriteString(i18n.T("rb.fix.diag", f, fixes[f]))
 		wrote = true
 	}
 	if !wrote {
-		fmt.Fprintf(&b, "- 这些事件都没有平台能落地的修法（类别 `%s`，修复层 %s），由人处理。\n", sig.Category, layerOf(rs[0]))
+		b.WriteString(i18n.T("rb.fix.none", sig.Category, layerOf(rs[0])))
 	}
 
-	b.WriteString("\n## 确认修好\n\n")
+	b.WriteString(i18n.T("rb.h.verify"))
 	if vs := verifies.list(); len(vs) > 0 {
 		for _, v := range vs {
 			fmt.Fprintf(&b, "- %s\n", v)
 		}
 	} else {
-		b.WriteString("- 触发的告警不再响，且同一 namespace 里同一类告警一周内没有再出现。\n")
+		b.WriteString(i18n.T("rb.verify.default"))
 	}
 
-	b.WriteString("\n## 这些事件\n\n| 事件 | 开始（UTC） | namespace | 诊断 | 类别 | 结果 |\n|---|---|---|---|---|---|\n")
+	b.WriteString(i18n.T("rb.h.incidents"))
 	for _, r := range rs {
 		inc := r.Incident
 		cat := ""
 		if dg := inc.Diagnosis; dg != nil && dg.Conclusion != nil {
 			cat = dg.Conclusion.Category
 			if dg.Conclusion.Confidence > 0 {
-				cat += fmt.Sprintf("（%.2f）", dg.Conclusion.Confidence)
+				cat += i18n.T("rep.paren", fmt.Sprintf("%.2f", dg.Conclusion.Confidence))
 			}
 		}
 		if r.Gap != nil {
-			cat += "；检查：" + r.Gap.Verdict.Kind
+			cat += i18n.T("rb.check", r.Gap.Verdict.Kind)
 		}
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n", inc.ID, inc.Symptom.StartsAt.UTC().Format("2006-01-02 15:04"),
 			orDefault(inc.Symptom.Target.Namespace, "—"), diagnoser(r), cat, outcomeOf(r))
 	}
-	b.WriteString("\n每个事件的报告（`<事件>.md`）和完整记录（`.incident.json` / `.ai.json` / `.obsgap.json`）在使用方的报告目录 / 数据仓库里，按事件 id 查找；这里不放链接（可能不公开）。\n")
+	b.WriteString(i18n.T("rb.where"))
 	b.WriteString(EndMarker + "\n")
 	d.Body = b.String()
 	return d, nil
 }
 
-const sliAbsentSteps = `SLI 缺失（absent）先分清是哪一边的问题——告警 / SLO 的定义，还是应用的导出：
-
-1. SLI 的选择器现在有没有序列：有 → 告警已经恢复，没有缺口。
-2. 目标有没有被抓取（` + "`up`" + `）：没有 up 序列或全是 0 → ServiceMonitor / 端口 / pod 的问题（应用 / 部署一侧）。
-3. 目标导出这个指标但标签值对不上：选择器里的某个标签在回看窗口之前有这个值、现在没有，且正好出现了一个新值 → 标签改名（例：路由改了），改 SLO 的 matchers（定义一侧）；新值不止一个或没有新值 → 人看。
-4. 目标完全没有这个指标：看**调用方的出站指标**（例：` + "`upstream_requests_total{upstream=\"<目标>\"}`" + `）。
-   - 调用方在、调用目标的次数为 0 → 没有流量：SLO 看的是没人走的路径（例如服务已经从请求路径上退出），退役 SLO 或只保留在有流量的环境（定义一侧）。按请求计数的指标在第一次请求之后才出现，重启之后到下一次请求之前又会消失。
-   - 调用次数 > 0 → 请求到了、计数没出来：埋点 / registry 的问题（应用一侧）。
-   - 看不到调用方的指标 → 分不开，人看。
-
-注意：不要把**调用方自己的**序列（例如 web 的 ` + "`route=\"GET /{$}\"`" + `、` + "`app=\"web\"`" + `）当成目标的标签改了——去掉 ` + "`app`" + ` 之后查到的是别的服务。
-`
-
 func factsText(sig Signature, rs []Record, alerts, envs, gapKinds, gapFixed, gapFixes counter) string {
 	var parts []string
-	parts = append(parts, fmt.Sprintf("%d 个事件，workload `%s/%s`，namespace：%s。", len(rs), orDefault(sig.App, "—"), sig.Workload, strings.Join(envs.list(), ", ")))
+	parts = append(parts, i18n.T("rb.facts.n", len(rs), orDefault(sig.App, "—"), sig.Workload, strings.Join(envs.list(), ", ")))
 	if a := alerts.list(); len(a) > 0 {
-		parts = append(parts, "告警："+strings.Join(a, ", ")+"。")
+		parts = append(parts, i18n.T("rb.facts.alerts", strings.Join(a, ", ")))
 	}
-	parts = append(parts, fmt.Sprintf("诊断的类别是 `%s`。", sig.Category))
+	parts = append(parts, i18n.T("rb.facts.cat", sig.Category))
 	if len(gapKinds) > 0 {
-		parts = append(parts, "平台的确定性检查："+withCounts(gapKinds)+"。")
+		parts = append(parts, i18n.T("rb.facts.checks", withCounts(gapKinds)))
 	}
 	for _, f := range gapFixed.list() {
-		parts = append(parts, "定义的现状："+f+"。")
+		parts = append(parts, i18n.T("rb.facts.now", f))
 	}
 	for _, f := range gapFixes.list() {
-		parts = append(parts, "定义一侧应做的修改（平台的提案，本页不说明是否已经做了）："+f+"。")
+		parts = append(parts, i18n.T("rb.facts.change", f))
 	}
-	return strings.Join(parts, "")
+	return strings.TrimSpace(strings.Join(parts, ""))
 }
 
 func withCounts(c counter) string {

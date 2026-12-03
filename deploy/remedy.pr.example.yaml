@@ -6,6 +6,8 @@
 # !! AI conclusions open a PR only after their category passed the accuracy gate (labeled outcomes in the ledger);
 # !! `gate.lab_bypass` exists for throwaway test beds only and is refused without `lab: true`.
 mode: pr
+# language of reports, PR titles / bodies, issue drafts and reasons: zh (default), ja, en
+# language: ja
 sources:
   prometheus:
     type: prometheus

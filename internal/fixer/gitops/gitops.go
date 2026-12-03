@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 )
 
 // ProposalField: the Fields key carrying the proposal id (same as the api-factory plugin).
@@ -404,7 +405,7 @@ type result struct {
 // change text for one setting: old → new (old "" = not set before).
 func changeText(s setting, old string) string {
 	if old == "" {
-		return s.label + " → " + s.value + "(原来没有设置)"
+		return i18n.T("gx.was-unset", s.label, s.value)
 	}
 	return s.label + " " + old + " → " + s.value
 }
@@ -415,11 +416,11 @@ func summary(loc *location, p *plan, r *result) string {
 		what = loc.name
 	}
 	if loc.container != "" && p.op != OpSetReplicas {
-		what += " 容器 " + loc.container
+		what += i18n.T("gx.container", loc.container)
 	}
 	if p.probe != "" {
-		what += " 的 " + p.probe
+		what += i18n.T("gx.probe-of", p.probe)
 	}
-	return fmt.Sprintf("%s 的 %s 环境: %s: %s(写在 %s;只改这个环境,base 和其他环境不变)",
+	return i18n.T("gx.summary",
 		loc.app.Dir, loc.env, what, strings.Join(r.changes, ", "), r.where)
 }

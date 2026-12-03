@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/verify"
 )
@@ -45,17 +46,17 @@ const pods = `pod=~"$name-([a-z0-9]+-[a-z0-9]+|[0-9]+)"`
 func DefaultConsistency(source string) map[string][]SignalCheck {
 	sel := `namespace="$namespace",` + pods
 	cpu := []SignalCheck{
-		{source, `sum(rate(container_cpu_cfs_throttled_periods_total{` + sel + `,container!=""}[5m])) / sum(rate(container_cpu_cfs_periods_total{` + sel + `,container!=""}[5m]))`, "> 0.1", "CPU 被限流(限流周期占比 > 10%)"},
-		{source, `max(sum by (pod) (rate(container_cpu_usage_seconds_total{` + sel + `,container!=""}[5m])) / sum by (pod) (kube_pod_container_resource_limits{` + sel + `,resource="cpu"}))`, "> 0.8", "CPU 用量接近上限(> 80%)"},
+		{source, `sum(rate(container_cpu_cfs_throttled_periods_total{` + sel + `,container!=""}[5m])) / sum(rate(container_cpu_cfs_periods_total{` + sel + `,container!=""}[5m]))`, "> 0.1", i18n.T("sig.cpu-throttled")},
+		{source, `max(sum by (pod) (rate(container_cpu_usage_seconds_total{` + sel + `,container!=""}[5m])) / sum by (pod) (kube_pod_container_resource_limits{` + sel + `,resource="cpu"}))`, "> 0.8", i18n.T("sig.cpu-near-limit")},
 	}
 	return map[string][]SignalCheck{
 		"memory": {
-			{source, `max(kube_pod_container_status_last_terminated_reason{` + sel + `,reason="OOMKilled"})`, "> 0", "容器因 OOMKilled 退出过"},
-			{source, `max(container_memory_working_set_bytes{` + sel + `,container!="",container!="POD"} / on(namespace, pod, container) group_left() kube_pod_container_resource_limits{` + sel + `,resource="memory"})`, "> 0.85", "内存用量接近上限(> 85%)"},
+			{source, `max(kube_pod_container_status_last_terminated_reason{` + sel + `,reason="OOMKilled"})`, "> 0", i18n.T("sig.oomkilled")},
+			{source, `max(container_memory_working_set_bytes{` + sel + `,container!="",container!="POD"} / on(namespace, pod, container) group_left() kube_pod_container_resource_limits{` + sel + `,resource="memory"})`, "> 0.85", i18n.T("sig.mem-near-limit")},
 		},
 		"cpu": cpu,
 		"probe": {
-			{source, `(sum(increase(kube_pod_container_status_restarts_total{` + sel + `}[15m])) or vector(0)) + (sum(kube_pod_status_ready{` + sel + `,condition="false"}) or vector(0))`, "> 0", "最近有重启或没就绪的 pod"},
+			{source, `(sum(increase(kube_pod_container_status_restarts_total{` + sel + `}[15m])) or vector(0)) + (sum(kube_pod_status_ready{` + sel + `,condition="false"}) or vector(0))`, "> 0", i18n.T("sig.restarts")},
 		},
 	}
 }
@@ -117,7 +118,7 @@ func (c *Consistency) Check(ctx context.Context, s contract.Symptom, change cont
 			if err != nil {
 				return "", fmt.Errorf("consistency %s: %w", sig, err)
 			}
-			got := "无数据"
+			got := i18n.T("sig.no-data")
 			if res.Value != nil {
 				got = fmt.Sprintf("%.3g", *res.Value)
 			}
@@ -128,7 +129,7 @@ func (c *Consistency) Check(ctx context.Context, s contract.Symptom, change cont
 			}
 		}
 		if !ok {
-			return fmt.Sprintf("修法和症状对不上: %s/%s 作用于 %s, 但目标没有这个信号(%s); 只出报告", change.Plugin, change.Op, signalName(sig), strings.Join(seen, "; ")), nil
+			return i18n.T("sig.mismatch", change.Plugin, change.Op, signalName(sig), strings.Join(seen, "; ")), nil
 		}
 	}
 	return "", nil
@@ -137,11 +138,11 @@ func (c *Consistency) Check(ctx context.Context, s contract.Symptom, change cont
 func signalName(sig string) string {
 	switch sig {
 	case "memory":
-		return "内存"
+		return i18n.T("sig.name.memory")
 	case "cpu":
 		return "CPU"
 	case "probe":
-		return "探针"
+		return i18n.T("sig.name.probe")
 	}
 	return sig
 }
@@ -165,5 +166,5 @@ func (c *Consistency) CheckCategory(s contract.Symptom, category string) string 
 	if err != nil || math.IsNaN(r) || r >= minSpikeRatio {
 		return ""
 	}
-	return fmt.Sprintf("类别和信号对不上: 结论是流量高峰(traffic_spike), 但诊断时的请求量只是平时的 %.3g 倍(< %.1f, 平台的 signals 查询); 只出报告", r, minSpikeRatio)
+	return i18n.T("sig.category-mismatch", r, minSpikeRatio)
 }

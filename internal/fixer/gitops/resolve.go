@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"gopkg.in/yaml.v3"
 )
 
@@ -63,12 +64,22 @@ var (
 )
 
 func ambiguous(format string, a ...any) error {
-	return fmt.Errorf("%w: %s", errAmbiguous, fmt.Sprintf(format, a...))
+	return classified{errAmbiguous, i18n.T("gx.ambiguous") + ": " + fmt.Sprintf(format, a...)}
 }
 
 func refuse(format string, a ...any) error {
-	return fmt.Errorf("%w: %s", errRefused, fmt.Sprintf(format, a...))
+	return classified{errRefused, i18n.T("gx.refused") + ": " + fmt.Sprintf(format, a...)}
 }
+
+// classified: a refusal whose message is in the configured language (decided when it is made, not at package init)
+// and which still matches errAmbiguous / errRefused with errors.Is.
+type classified struct {
+	kind error
+	msg  string
+}
+
+func (c classified) Error() string { return c.msg }
+func (c classified) Unwrap() error { return c.kind }
 
 // loadApps reads every <dir>/app.yaml one level below the root (the ApplicationSet's */app.yaml).
 func loadApps(root string) ([]*appDesc, error) {

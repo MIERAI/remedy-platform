@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 )
 
 // RollbackWindow: a rollback is a sensible mitigation only when the symptom started this soon after
@@ -52,7 +53,7 @@ type ImageChange struct {
 
 // Why: the reason to roll back, in Chinese, from platform facts only.
 func (c ImageChange) Why() string {
-	return fmt.Sprintf("症状在容器 %s 的镜像从 %s 换成 %s 之后 %s 开始(平台从 Prometheus 查到的上线记录); 先回滚到上一个版本止血, 再查根因",
+	return i18n.T("aimit.why",
 		c.Container, c.ImageFrom, c.ImageTo, c.Lead.Round(time.Second))
 }
 
@@ -95,7 +96,7 @@ func GateMitigation(ctx context.Context, g Gate, d *contract.Diagnosis) {
 	}
 	mg, ok := g.(MitigationGate)
 	if g == nil || !ok {
-		m.ReportOnly, m.Reason = true, "没有止血修法的准确率闸门: 只出报告"
+		m.ReportOnly, m.Reason = true, i18n.T("aimit.no-gate")
 		return
 	}
 	op := m.Fix.Plugin + "/" + m.Fix.Op
@@ -109,7 +110,7 @@ func GateMitigation(ctx context.Context, g Gate, d *contract.Diagnosis) {
 	}
 	switch {
 	case err != nil:
-		m.ReportOnly, m.Reason = true, "止血闸门出错, 只出报告: "+err.Error()
+		m.ReportOnly, m.Reason = true, i18n.T("aimit.gate-error")+err.Error()
 	case !allow:
 		m.ReportOnly, m.Reason = true, why
 	default:

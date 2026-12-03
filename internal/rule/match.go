@@ -1,11 +1,11 @@
 package rule
 
 import (
-	"fmt"
 	"math"
 	"sort"
 	"strings"
 
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/expr-lang/expr"
 )
 
@@ -49,7 +49,7 @@ func (c *Compiled) Eval(values map[string]*float64, labels map[string]string) Ma
 			res.Claims[e.Name] = ClaimResult{Expect: joinText(c.expectFor(e.Name))}
 		}
 		sort.Strings(missing)
-		res.Reason = "缺少证据: " + strings.Join(missing, ", ")
+		res.Reason = i18n.T("rm.missing") + strings.Join(missing, ", ")
 		return res
 	}
 	holds := make([]bool, len(c.conjuncts))
@@ -72,7 +72,7 @@ func (c *Compiled) Eval(values map[string]*float64, labels map[string]string) Ma
 	}
 	out, err := expr.Run(c.program, env)
 	if err != nil {
-		res.Reason = fmt.Sprintf("match 求值出错: %v", err)
+		res.Reason = i18n.T("rm.eval-error", err)
 		return res
 	}
 	if b, _ := out.(bool); b {
@@ -88,6 +88,6 @@ func (c *Compiled) Eval(values map[string]*float64, labels map[string]string) Ma
 	if len(failed) == 0 {
 		failed = []string{c.Match}
 	}
-	res.Reason = "条件不成立: " + strings.Join(failed, "; ")
+	res.Reason = i18n.T("rm.failed") + strings.Join(failed, "; ")
 	return res
 }

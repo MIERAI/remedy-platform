@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 )
 
 // Template variables (design §4.1):
@@ -217,14 +218,14 @@ func (c *Compiled) Render(s contract.Symptom) (Rendered, error) {
 		out.Evidence = append(out.Evidence, e)
 	}
 	if c.Fix != nil {
-		f, err := v.renderFix(*c.Fix)
+		f, err := v.renderFix(c.localizedFix())
 		if err != nil {
 			errs = append(errs, fmt.Errorf("fix: %w", err))
 		}
 		out.Fix = &f
 	}
 	if c.Manual != "" {
-		m, err := v.Expand(c.Manual)
+		m, err := v.Expand(i18n.Rule(c.ID, "manual", c.Manual))
 		if err != nil {
 			errs = append(errs, fmt.Errorf("manual: %w", err))
 		}
@@ -242,7 +243,7 @@ func (c *Compiled) Render(s contract.Symptom) (Rendered, error) {
 		if err != nil {
 			errs = append(errs, fmt.Errorf("mitigation.fix: %w", err))
 		}
-		why, err := v.Expand(m.Why)
+		why, err := v.Expand(i18n.Rule(c.ID, "mitigation.why", m.Why))
 		if err != nil {
 			errs = append(errs, fmt.Errorf("mitigation.why: %w", err))
 		}
@@ -281,4 +282,22 @@ func (v Vars) renderFix(f contract.FixSpec) (contract.FixSpec, error) {
 		out.NeedsHuman = append(out.NeedsHuman, exp(s))
 	}
 	return out, errors.Join(errs...)
+}
+
+// localizedFix: the rule's fix with its free-text fields (title / body of an issue draft) in the configured
+// language (i18n.Rule: the rule file's own text when there is no translation).
+func (c *Compiled) localizedFix() contract.FixSpec {
+	f := *c.Fix
+	if len(f.Fields) == 0 {
+		return f
+	}
+	fields := make(map[string]any, len(f.Fields))
+	for k, v := range f.Fields {
+		if s, ok := v.(string); ok && (k == "title" || k == "body") {
+			v = i18n.Rule(c.ID, "fix."+k, s)
+		}
+		fields[k] = v
+	}
+	f.Fields = fields
+	return f
 }

@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
 )
 
@@ -124,6 +125,7 @@ MITIGATION — optional, next to "fix" in the conclude object: "mitigation": {"p
     gitops set-resources {"limits.memory":"<quantity>"}  a larger memory limit to buy time (e.g. a leak); the cause stays.
   Propose a mitigation only when your claims support it; it is checked and gated separately from the fix.
 `)
+	sb.WriteString(languagePrompt())
 	return sb.String()
 }
 
@@ -230,4 +232,19 @@ func templateOp(op string) bool {
 		}
 	}
 	return false
+}
+
+// languagePrompt: the output-language instruction, only when a language is configured (remedy.yaml language /
+// REMEDY_LANGUAGE): an unconfigured setup sends exactly the prompt it always did. Only the free text changes
+// language; everything the platform parses or re-runs stays as specified above.
+func languagePrompt() string {
+	l, ok := i18n.Explicit()
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf(`
+LANGUAGE — write the free-text values ("statement", "cause", "excludes", "reason") in %s; people read them in the
+  report and the pull request. Everything else stays exactly as specified above: JSON keys, "action" values,
+  category ids, queries, "expect" strings, fix / mitigation ops and fields.
+`, l.Name())
 }

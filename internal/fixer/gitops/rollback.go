@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"gopkg.in/yaml.v3"
 )
 
@@ -229,21 +230,21 @@ func (w *rollbackWriter) versions(file, cur string, extract func([]byte) string)
 		// the platform picked an older revision (the last one that ran healthy; several releases in a row): fine
 		// when this environment ran it before according to the repository too
 		if at, by, ok := HistoryHas(w.root, file, p.to, extract); ok {
-			return cur, p.to, fmt.Sprintf("%s 取自平台的上线记录(最后一个持续健康的版本; 仓库历史里紧挨着的上一个版本 %s 不健康);仓库历史里这个环境 %s(提交 %s)用过它",
+			return cur, p.to, i18n.T("gx.rb.from-record",
 				p.to, prev.Value, at.UTC().Format("2006-01-02 15:04 UTC"), short(by)), nil
 		}
-		return "", "", "", refuse("仓库历史里 %s 之前的版本是 %s,平台的上线记录说上一个版本是 %s(仓库历史里没有用过);对不上,需要人判断", cur, prev.Value, p.to)
+		return "", "", "", refuse(i18n.T("gx.rb.mismatch"), cur, prev.Value, p.to)
 	case prev.Value != "":
-		src := fmt.Sprintf("%s 是 %s(提交 %s)把版本改成 %s 之前这个环境用的版本(取自 %s 的 git 历史)",
+		src := i18n.T("gx.rb.from-git",
 			prev.Value, prev.ChangedAt.UTC().Format("2006-01-02 15:04 UTC"), short(prev.ChangedBy), cur, file)
 		if p.to != "" {
-			src += ",和平台的上线记录一致"
+			src += i18n.T("gx.rb.agrees")
 		}
 		return cur, prev.Value, src, nil
 	case p.to != "":
-		return cur, p.to, fmt.Sprintf("%s 取自平台的上线记录(Prometheus 看到的上一个运行版本);%s 的 git 历史不可用(%s)", p.to, file, prev.Why), nil
+		return cur, p.to, i18n.T("gx.rb.from-prom", p.to, file, prev.Why), nil
 	}
-	return "", "", "", refuse("判断不了上一个版本:%s;平台也没有上线记录。不回滚", prev.Why)
+	return "", "", "", refuse(i18n.T("gx.rb.unknown"), prev.Why)
 }
 
 func short(h string) string {
@@ -352,8 +353,8 @@ func HistoryHas(root, file, value string, extract func([]byte) string) (time.Tim
 func rollbackSummary(loc *location, r *rollbackResult) string {
 	what := loc.kind + "/" + loc.name
 	if r.container != "" {
-		what += " 容器 " + r.container
+		what += i18n.T("gx.container", r.container)
 	}
-	return fmt.Sprintf("%s 的 %s 环境: %s: 镜像 %s 回滚 %s → %s(%s;写在 %s;只改这个环境,base 和其他环境不变)",
+	return i18n.T("gx.rb.summary",
 		loc.app.Dir, loc.env, what, r.image, r.from, r.to, r.source, r.where)
 }

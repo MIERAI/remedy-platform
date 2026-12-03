@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 )
 
 // param: one template parameter.
@@ -385,7 +386,7 @@ func PlatformMitigation(c *contract.Conclusion, s contract.Symptom) *contract.Mi
 	if err != nil {
 		return nil
 	}
-	m.Why = strings.TrimSpace(m.Why + "(平台按类别 " + c.Category + " 补上的止血)")
+	m.Why = strings.TrimSpace(m.Why + i18n.T("tpl.mit-added", c.Category))
 	return m
 }
 

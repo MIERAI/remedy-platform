@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
 )
 
@@ -101,7 +102,7 @@ func (p *Publisher) Publish(ctx context.Context, d Draft) (Result, error) {
 		if err := p.Push.Push(ctx, p.Repo, branch, title, wd); err != nil {
 			return res, err
 		}
-		if err := p.Forge.Comment(ctx, p.Repo, open.ID, fmt.Sprintf("草稿已按 %d 个事件重新生成（标记之外的内容保留）。", len(d.Records))); err != nil {
+		if err := p.Forge.Comment(ctx, p.Repo, open.ID, i18n.T("rbp.regenerated", len(d.Records))); err != nil {
 			return res, err
 		}
 		res.Action, res.PR = ActionUpdated, open
@@ -117,19 +118,15 @@ func (p *Publisher) Publish(ctx context.Context, d Draft) (Result, error) {
 
 func (p *Publisher) body(d Draft, rel string, update bool) string {
 	var b strings.Builder
-	verb := "新建"
+	verb := i18n.T("rbp.new")
 	if update {
-		verb = "更新"
+		verb = i18n.T("rbp.update")
 	}
-	fmt.Fprintf(&b, "## 这是什么\n\nremedy-platform 发现 %d 个同类事件（类别 `%s`，workload `%s/%s`），把它们汇总成 runbook 草稿，%s `%s`。\n\n",
-		len(d.Records), d.Signature.Category, orDefault(d.Signature.App, "-"), d.Signature.Workload, verb, rel)
-	b.WriteString("## 怎么生成的\n\n")
-	b.WriteString("- 症状、证据查询、诊断步骤、修法、确认、事件列表都从事件记录**确定性地**生成（同样的事件 → 同样的文字）；模型最多只写「概要」里注明的一段。\n")
-	b.WriteString("- 同一个 runbook 只有一个文件、一个 PR：事件再增加时更新这个 PR（标记之外人写的内容保留），不会开第二个。\n")
-	b.WriteString("- 这是草稿：步骤要人核对过才是操作手册。合并后由 docs-platform 的一致性检查保鲜（指标名、标签、文件名变了会被标出来）。\n\n")
-	b.WriteString("## 事件\n\n")
+	b.WriteString(i18n.T("rbp.what",
+		len(d.Records), d.Signature.Category, orDefault(d.Signature.App, "-"), d.Signature.Workload, verb, rel))
+	b.WriteString(i18n.T("rbp.how"))
 	for _, r := range d.Records {
-		fmt.Fprintf(&b, "- %s（%s，%s）\n", r.Incident.ID, r.Incident.Symptom.StartsAt.UTC().Format("2006-01-02"), orDefault(r.Incident.Symptom.Target.Namespace, "-"))
+		b.WriteString(i18n.T("rbp.item", r.Incident.ID, r.Incident.Symptom.StartsAt.UTC().Format("2006-01-02"), orDefault(r.Incident.Symptom.Target.Namespace, "-")))
 	}
 	if p.Footer != "" {
 		b.WriteString("\n" + p.Footer + "\n")

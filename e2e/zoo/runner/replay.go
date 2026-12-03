@@ -35,6 +35,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/intake"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/regress"
@@ -46,6 +47,7 @@ const promImage = "quay.io/prometheus/prometheus:v3.16.0-distroless" // the zoo'
 type replayer struct {
 	zoo, repo, out, replayDir, bin string
 	config, model                  string // remedy config template (default <zoo>/remedy.zoo.yaml); @MODEL@
+	language                       string // @LANG@
 	n, jobs                        int
 	label                          string
 	catalog                        []*Scenario
@@ -280,21 +282,21 @@ func (rp *replayer) replayScenario(ctx context.Context, s *Scenario, f Fixture, 
 func replayFinal(p IncidentResult) (string, string) {
 	op := p.Fix
 	if p.Mitigation != "" && (op == "" || p.PR != "" && strings.Contains(p.PR, "mitigation")) {
-		op = p.Mitigation + "(止血)"
+		op = p.Mitigation + i18n.T("op.mit")
 	}
 	switch {
 	case p.PR != "":
-		return "pr", "开 PR: " + op
+		return "pr", i18n.T("rp.pr") + op
 	case p.State == server.StateReportOnly:
-		return "report-only", "只出报告: " + truncate(firstLine(p.Reason), 90)
+		return "report-only", i18n.T("rp.report-only") + truncate(firstLine(p.Reason), 90)
 	case p.State == server.StateNoFix && (p.Layer == "" || p.Layer == string(contract.L0NoFix)):
-		return "no-fix:L0", "不修(L0)"
+		return "no-fix:L0", i18n.T("zoo.outcome.no-fix")
 	case p.State == server.StateNoFix:
-		return "no-fix:" + p.Layer, "结论 " + p.Layer + " 但没有修法(停在 no-fix)"
+		return "no-fix:" + p.Layer, i18n.T("rp.no-fix", p.Layer)
 	case p.State == server.StateRejected:
-		return "rejected", "被拒绝: " + truncate(firstLine(p.Reason), 90)
+		return "rejected", i18n.T("rp.rejected") + truncate(firstLine(p.Reason), 90)
 	}
-	return "stuck:" + p.State, "停在 " + p.State + ": " + truncate(firstLine(p.Reason), 90)
+	return "stuck:" + p.State, i18n.T("rp.stuck", p.State) + truncate(firstLine(p.Reason), 90)
 }
 
 // replayOK: what a replay can confirm of the scenario's expectation. resolved / mitigated → the right op reached a
@@ -498,7 +500,7 @@ func (rp *replayer) renderConfig(dir string, port int, tsdb bool) (string, error
 	if err := os.Symlink(rp.bin, filepath.Join(dir, "bin")); err != nil {
 		return "", err
 	}
-	s := strings.NewReplacer("@W@", dir, "@REPO@", rp.repo, "@STATE@", filepath.Join(dir, "state"), "@PROM@", strconv.Itoa(port), "@MODEL@", rp.model).Replace(string(b))
+	s := strings.NewReplacer("@W@", dir, "@REPO@", rp.repo, "@STATE@", filepath.Join(dir, "state"), "@PROM@", strconv.Itoa(port), "@MODEL@", rp.model, "@LANG@", rp.language).Replace(string(b))
 	var m map[string]any
 	if err := yaml.Unmarshal([]byte(s), &m); err != nil {
 		return "", err
@@ -677,20 +679,19 @@ func dist(xs []string) string {
 func replaySummary(r *ReplayReport) string {
 	var b strings.Builder
 	w := func(f string, a ...any) { fmt.Fprintf(&b, f, a...) }
-	w("# 回放 %s\n\n", r.Label)
-	w("- remedy `%s`, 模型 `%s`, 每个场景 %d 次; %s → %s (%s)\n", r.Remedy, r.Model, r.N,
+	w(i18n.T("rp.h1"), r.Label)
+	w(i18n.T("rp.run"), r.Remedy, r.Model, r.N,
 		r.Started.Local().Format("01-02 15:04"), r.Finished.Local().Format("15:04"), r.Finished.Sub(r.Started).Round(time.Second))
 	w("- fixtures: `%s`\n", r.Fixtures)
-	w("- **回放测不了的**: 修法合并、上线后是否真的恢复(verify / not-effective / 重诊断)、告警的时机和事件之间的去重。" +
-		"「开 PR」是回放里最好的结果 = 平台会开出期望的那个 PR; 「部分」= 没有 TSDB, 模型只能查到 live 时记录下来的查询结果\n\n")
+	b.WriteString(i18n.T("rp.limits"))
 	ok, tot := 0, 0
 	for _, s := range r.Results {
 		ok += s.OK
 		tot += len(s.Runs)
 	}
-	w("**得分**: %d/%d 次符合期望(%d 个 fixture × %d)\n\n", ok, tot, len(r.Results), r.N)
+	w(i18n.T("rp.score"), ok, tot, len(r.Results), r.N)
 	if len(r.Pending) > 0 {
-		w("**等标注(不回放、不计分)**: %d 个回归 fixture 没有可信的标准答案(不是 zoo 场景、没有人工标注、也没有确认修好): %s\n\n", len(r.Pending), strings.Join(r.Pending, ", "))
+		w(i18n.T("rp.pending"), len(r.Pending), strings.Join(r.Pending, ", "))
 	}
 	var usd float64
 	var tin, tout, calls int
@@ -702,16 +703,16 @@ func replaySummary(r *ReplayReport) string {
 		}
 	}
 	if calls > 0 {
-		w("AI 调用 %d 次, tokens 输入 %d / 输出 %d, 费用 $%.2f(本地模型为 0)\n\n", calls, tin, tout, usd)
+		w(i18n.T("rp.ai"), calls, tin, tout, usd)
 	}
-	w("| 场景 | 期望 | 诊断类别(主事件) | 修法 / 止血 | 闸门 / 插件 / 终态 | 符合 | 用时(平均) |\n|---|---|---|---|---|---|---|\n")
+	b.WriteString(i18n.T("rp.table"))
 	for _, s := range r.Results {
 		var cats, ops, verdicts []string
 		var wall float64
 		for _, run := range s.Runs {
 			cat := run.Primary.Category
 			if run.Primary.By != "" && cat == "" {
-				cat = "(无结论)"
+				cat = i18n.T("rp.no-conclusion")
 			}
 			if run.Primary.By == "rule" {
 				cat += "[rule]"
@@ -719,7 +720,7 @@ func replaySummary(r *ReplayReport) string {
 			cats = append(cats, cat)
 			op := run.Primary.Fix
 			if run.Primary.Mitigation != "" {
-				op = strings.TrimSpace(op + " 止血:" + run.Primary.Mitigation)
+				op = strings.TrimSpace(op + i18n.T("rp.mit") + run.Primary.Mitigation)
 			}
 			ops = append(ops, op)
 			verdicts = append(verdicts, run.Verdict)
@@ -727,15 +728,15 @@ func replaySummary(r *ReplayReport) string {
 		}
 		name := s.ID
 		if s.Partial {
-			name += "(部分)"
+			name += i18n.T("rp.partial")
 		}
 		if s.Regression {
-			name += " [回归:" + orDash(s.LabelSource) + "]"
+			name += i18n.T("rp.regression", orDash(s.LabelSource))
 		}
 		w("| %s | %s / %s / %s | %s | %s | %s | %d/%d | %.0fs |\n", name, s.Category, fixName(s.ExpectedFix), outcomeName(s.ExpectedOutcome),
 			mdCell(dist(cats)), mdCell(dist(ops)), mdCell(dist(verdicts)), s.OK, len(s.Runs), wall/float64(max(len(s.Runs), 1)))
 	}
-	w("\n## 每次的事件\n\n| 场景 | # | 事件 | 症状 | 诊断 | 修法 | 止血 | 状态 | 原因(截断) |\n|---|---|---|---|---|---|---|---|---|\n")
+	b.WriteString(i18n.T("rp.each"))
 	for _, s := range r.Results {
 		for _, run := range s.Runs {
 			for _, ir := range run.Incidents {
@@ -866,7 +867,7 @@ func replayMain(r *runner, mkFix string, doReplay bool, fixtures, replayDir, tsd
 	if os.Getenv("OLLAMA_URL") == "" {
 		os.Setenv("OLLAMA_URL", "http://127.0.0.1:11434")
 	}
-	rp := &replayer{zoo: r.zoo, repo: r.repo, out: out, replayDir: replayDir, bin: bin, config: r.config, model: r.model, n: n, jobs: jobs,
+	rp := &replayer{zoo: r.zoo, repo: r.repo, out: out, replayDir: replayDir, bin: bin, config: r.config, model: r.model, language: r.language, n: n, jobs: jobs,
 		label: label, catalog: catalog, proms: map[string]string{}}
 	if ro.deadline != "" {
 		if rp.deadline, err = parseDeadline(ro.deadline, time.Now()); err != nil {

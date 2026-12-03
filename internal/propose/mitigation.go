@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/rule"
 )
 
@@ -40,24 +41,24 @@ func MitigationEligible(d contract.Diagnosis) (bool, string) {
 	m := d.Mitigation
 	switch {
 	case m == nil:
-		return false, "诊断没有止血修法"
+		return false, i18n.T("elig.mit.none")
 	case d.Conclusion == nil:
-		return false, "没有结论, 不止血"
+		return false, i18n.T("elig.mit.no-conclusion")
 	case d.Conclusion.Layer == contract.L0NoFix:
-		return false, "外部原因(L0), 不止血"
+		return false, i18n.T("elig.mit.l0")
 	case m.ReportOnly:
-		r := "止血修法只出报告"
+		r := i18n.T("elig.mit.report-only")
 		if m.Reason != "" {
 			r += ": " + m.Reason
 		}
 		return false, r
 	case m.Fix.Plugin == "" || m.Fix.Op == "":
-		return false, "止血修法缺少 plugin / op"
+		return false, i18n.T("elig.mit.no-op")
 	}
 	// a mitigation the diagnosis itself rules out (hotspot: more replicas do not help) is not proposed
 	for _, x := range d.Excludes {
 		if ex, ok := excludedBy[x]; ok && ex == m.Fix.Op {
-			return false, fmt.Sprintf("诊断排除了 %s, 不用 %s 止血", x, m.Fix.Op)
+			return false, i18n.T("elig.mit.excluded", x, m.Fix.Op)
 		}
 	}
 	return true, ""
@@ -120,7 +121,7 @@ func BuildMitigation(incident string, s contract.Symptom, d contract.Diagnosis, 
 		if ok {
 			v, err := rule.NewVars(s).RenderVerify(tmpl)
 			if err != nil {
-				return p, fmt.Errorf("%w: 止血的默认确认条件无法展开(%v), %s", ErrNoProposal, err, NoVerifyNote)
+				return p, fmt.Errorf("%w: %s", ErrNoProposal, i18n.T("elig.mit.verify-expand", err, NoVerifyNote()))
 			}
 			v = WithMitigationWindow(v)
 			p.Verify = &v

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MIERAI/remedy-platform/internal/i18n"
+
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/forge/localgit"
 	"github.com/MIERAI/remedy-platform/internal/ledger"
@@ -277,14 +279,14 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 		case allTerminal && settled && !healPending && !s.Control:
 			log.Printf("%s: all incidents done", s.ID)
 		case time.Now().After(deadline):
-			res.Notes = append(res.Notes, fmt.Sprintf("超时(%s)", s.Timeout.D()))
+			res.Notes = append(res.Notes, i18n.T("zoo.run.timeout", s.Timeout.D()))
 			log.Printf("%s: timeout", s.ID)
 		case s.Control:
 			// a control runs its whole time: anything that happens is a false positive to count
 			time.Sleep(r.pass)
 			continue
 		case !res.Detected && time.Now().After(detectBy):
-			res.Notes = append(res.Notes, fmt.Sprintf("%s 内没有告警", detectBy.Sub(t0).Round(time.Minute)))
+			res.Notes = append(res.Notes, i18n.T("zoo.run.no-alert", detectBy.Sub(t0).Round(time.Minute)))
 			log.Printf("%s: no alert within %s", s.ID, detectBy.Sub(t0).Round(time.Minute))
 		default:
 			time.Sleep(r.pass)
@@ -432,7 +434,7 @@ func (r *runner) score(ctx context.Context, s *Scenario, res *Result, incs []por
 	p := res.Incidents[pi]
 	res.Diagnosed, res.DiagnosedBy, res.DiagnosisCorrect = p.Category, p.By, p.Correct
 	if p.By != "" && p.Category == "" {
-		res.Diagnosed = "(无结论)"
+		res.Diagnosed = i18n.T("rp.no-conclusion")
 	}
 	for _, st := range []string{server.StateDiagnosed, server.StateNoFix, server.StateReportOnly, server.StateProposed, server.StatePROpen} {
 		if v, ok := p.Seen[st]; ok && (res.DiagnoseSec == nil || v < *res.DiagnoseSec) {
@@ -518,13 +520,13 @@ func (r *runner) label(ctx context.Context, s *Scenario, res *Result, incs []por
 		}
 		if _, ok := ledger.Find(entries, inc.ID); !ok {
 			o := contract.Outcome{Schema: contract.SchemaOutcome, Incident: inc.ID, By: inc.Diagnosis.By, At: time.Now().UTC(), Cost: inc.Cost,
-				State: contract.OutcomeReportOnly, Note: fmt.Sprintf("zoo runner 代记: 场景结束时事件是 %s, 平台还没有写 outcome", inc.State)}
+				State: contract.OutcomeReportOnly, Note: i18n.T("zoo.run.proxy-outcome", inc.State)}
 			if c := inc.Diagnosis.Conclusion; c != nil {
 				o.Category, o.Layer = c.Category, c.Layer
 			}
 			if inc.PR != nil {
 				o.PR, o.State = inc.PR.Branch, contract.OutcomeNotEffective
-				o.Note += "(PR 已合并, 确认窗口内没有确认修好)"
+				o.Note += i18n.T("zoo.run.merged-unverified")
 			}
 			if _, err := l.RecordOutcome(ctx, o, nil); err != nil {
 				res.Errors = append(res.Errors, "ledger record: "+err.Error())
@@ -532,9 +534,9 @@ func (r *runner) label(ctx context.Context, s *Scenario, res *Result, incs []por
 			}
 		}
 		in := ledger.LabelInput{Human: ledger.HumanCorrect,
-			Note: fmt.Sprintf("zoo/synthetic: 故障动物园场景 %s 的标准答案 %s 自动标注(不是人工标注)", s.ID, s.Category)}
+			Note: i18n.T("zoo.run.label", s.ID, s.Category)}
 		if s.Control {
-			in.Note = fmt.Sprintf("zoo/synthetic: 故障动物园对照场景 %s(没有故障)自动标注: 只有 L0 且不提修法才算对", s.ID)
+			in.Note = i18n.T("zoo.run.label-control", s.ID)
 		}
 		if !ir.Correct {
 			in.Human, in.Actual = ledger.HumanIncorrect, s.Category

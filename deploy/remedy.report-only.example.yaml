@@ -3,6 +3,8 @@
 # builds the proposer / fixer plugins / forge: no PR, no comment, nothing written to the observed system.
 mode: report-only
 reports: /var/lib/remedy/reports      # <date>/<incident>.md (+ <incident>.ai.json: what the AI queried)
+# language of reports, PR titles / bodies, issue drafts and reasons: zh (default), ja, en
+# language: ja
 state: /var/lib/remedy                # SQLite store (in-flight incidents)
 interval: 5m
 sources:

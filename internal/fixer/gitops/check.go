@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 )
 
 // getPath: the scalar at keys inside plain values ("" when absent or not a scalar).
@@ -79,10 +81,10 @@ func (p *plan) check(cont map[string]any, where string) error {
 		for _, s := range p.settings {
 			cur, ok := size(s.label, getPath(cont, s.path...))
 			if p.mitigation && s.label == "limits.memory" && ok && s.size <= cur {
-				return refuse("止血只能调大内存上限: %s 现在是 %s, 要改的 %s 不比它大", s.label, getPath(cont, s.path...), s.value)
+				return refuse(i18n.T("gx.mit-shrink"), s.label, getPath(cont, s.path...), s.value)
 			}
 			if ok && cur > 0 && s.size > cur*maxFactor {
-				return refuse("%s 从 %s 一次加到 %s 超过 %d 倍;这么大的变化需要人判断", s.label, getPath(cont, s.path...), s.value, maxFactor)
+				return refuse(i18n.T("gx.factor"), s.label, getPath(cont, s.path...), s.value, maxFactor)
 			}
 		}
 		for _, r := range []string{"cpu", "memory"} {
@@ -97,7 +99,7 @@ func (p *plan) check(cont map[string]any, where string) error {
 			req, rq, rok := after("requests")
 			lim, lq, lok := after("limits")
 			if rok && lok && req > lim {
-				return refuse("改完之后 requests.%s(%s)会大于 limits.%s(%s),Kubernetes 不接受;要一起改 limits", r, rq, r, lq)
+				return refuse(i18n.T("gx.req-gt-lim"), r, rq, r, lq)
 			}
 		}
 	case OpSetProbe:
@@ -105,7 +107,7 @@ func (p *plan) check(cont map[string]any, where string) error {
 		handler := p.find("httpGet.path") != nil || p.find("httpGet.port") != nil
 		if probe == nil {
 			if p.find("httpGet.path") == nil || p.find("httpGet.port") == nil {
-				return refuse("%s 没有 %s;新建探针需要同时给 path 和 port", where, p.probe)
+				return refuse(i18n.T("gx.no-probe"), where, p.probe)
 			}
 		} else if handler && probe["httpGet"] == nil {
 			var kinds []string
@@ -115,7 +117,7 @@ func (p *plan) check(cont map[string]any, where string) error {
 				}
 			}
 			sort.Strings(kinds)
-			return refuse("%s 的 %s 用的是 %s,不是 httpGet;改探针的方式需要人改", where, p.probe, strings.Join(kinds, "/"))
+			return refuse(i18n.T("gx.not-httpget"), where, p.probe, strings.Join(kinds, "/"))
 		}
 		if s := p.find("httpGet.port"); s != nil && !isDigits(s.value) {
 			ports, _ := cont["ports"].([]any)
@@ -126,7 +128,7 @@ func (p *plan) check(cont map[string]any, where string) error {
 				}
 			}
 			if !found && len(ports) > 0 {
-				return refuse("%s 没有叫 %s 的端口", where, s.value)
+				return refuse(i18n.T("gx.no-port"), where, s.value)
 			}
 		}
 	}

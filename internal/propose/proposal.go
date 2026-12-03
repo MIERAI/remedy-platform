@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 )
 
 // ProposalField: the FixSpec.Fields key through which the proposal id reaches fixer plugins (they
@@ -32,23 +33,23 @@ var ErrNoProposal = errors.New("no proposal")
 func Eligible(d contract.Diagnosis) (bool, string) {
 	switch {
 	case d.ReportOnly:
-		r := "只出诊断报告"
+		r := i18n.T("elig.report-only")
 		if d.Reason != "" {
 			r += ": " + d.Reason
 		}
 		return false, r
 	case d.Conclusion == nil:
-		r := "没有结论"
+		r := i18n.T("elig.no-conclusion")
 		if d.Reason != "" {
 			r += ": " + d.Reason
 		}
 		return false, r
 	case d.Conclusion.Layer == contract.L0NoFix:
-		return false, "修复层 L0(不修): " + d.Conclusion.Cause
+		return false, i18n.T("elig.l0") + d.Conclusion.Cause
 	case d.Fix == nil:
-		return false, "诊断没有给出修法"
+		return false, i18n.T("elig.no-fix")
 	case d.Fix.Plugin == "" || d.Fix.Op == "":
-		return false, "修法缺少 plugin / op"
+		return false, i18n.T("elig.no-op")
 	}
 	return true, ""
 }

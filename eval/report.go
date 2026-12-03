@@ -94,7 +94,7 @@ func Summarize(r *Result) Summary {
 		if chosen > 0 {
 			s.RecheckIncidents++
 			s.RecheckFailures += chosen
-			if !it.Concluded && strings.Contains(it.Reason, "复核") {
+			if !it.Concluded && mentionsRecheck(it.Reason) {
 				s.RejectedByRecheck++
 			}
 		}
@@ -332,4 +332,14 @@ func Compare(rs []*Result, names []string) string {
 		b.WriteString("\n")
 	}
 	return b.String()
+}
+
+// mentionsRecheck: the reason names the re-check (in any output language: zh 复核, ja 再確認, en re-check).
+func mentionsRecheck(reason string) bool {
+	for _, w := range []string{"复核", "再確認", "re-check"} {
+		if strings.Contains(reason, w) {
+			return true
+		}
+	}
+	return false
 }

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
 )
 
@@ -91,7 +92,7 @@ func (p *Proposer) Handle(ctx context.Context, in Input) (Result, error) {
 			return Result{}, err
 		}
 		if prop.Verify == nil { // scope: a mitigation is allowed whatever the root layer, but needs a verify
-			return Result{Action: ActionNone, Proposal: &prop, Reason: fmt.Sprintf("止血: %s(verify.mitigation 里可以给 %s 配默认确认条件)", NoVerifyNote, prop.Change.Op)}, nil
+			return Result{Action: ActionNone, Proposal: &prop, Reason: i18n.T("prop.mit-no-verify", NoVerifyNote(), prop.Change.Op)}, nil
 		}
 	} else {
 		prop, err = Build(in.Incident, in.Symptom, in.Diagnosis, in.PreviousFixes, now)
@@ -113,7 +114,7 @@ func (p *Proposer) Handle(ctx context.Context, in Input) (Result, error) {
 	for _, f := range in.PreviousFixes {
 		if f == prop.ID {
 			return Result{Action: ActionNone, Proposal: &prop,
-				Reason: "同一个修法(" + prop.ID + ")已经试过且没有修好, 不再重复提出; 交给人判断"}, nil
+				Reason: i18n.T("prop.tried", prop.ID)}, nil
 		}
 	}
 	if why := p.Consistency.CheckCategory(in.Symptom, prop.Category); why != "" {
@@ -145,7 +146,7 @@ func (p *Proposer) Handle(ctx context.Context, in Input) (Result, error) {
 		if err := p.Forge.Comment(ctx, repo, open.ID, CommentBody(prop, now)); err != nil {
 			return Result{}, err
 		}
-		return Result{Action: ActionComment, Reason: "同一个提案的 PR 还开着,只追加了证据", Proposal: &prop, PR: open}, nil
+		return Result{Action: ActionComment, Reason: i18n.T("prop.comment"), Proposal: &prop, PR: open}, nil
 	}
 	tol := p.Tolerance
 	if tol <= 0 {
@@ -156,14 +157,14 @@ func (p *Proposer) Handle(ctx context.Context, in Input) (Result, error) {
 		return Result{}, err
 	}
 	if rej.Skip {
-		return Result{Action: ActionSkip, Reason: fmt.Sprintf("这个提案在 %s 被拒绝过(理由:%s),证据没有明显变化,不再提", fmtTime(rej.At), rej.Reason), Proposal: &prop}, nil
+		return Result{Action: ActionSkip, Reason: i18n.T("prop.rejected", fmtTime(rej.At), rej.Reason), Proposal: &prop}, nil
 	}
 	ok, n, err := RateLimit(ctx, p.Store, repo, now, p.MaxPRsPerDay)
 	if err != nil {
 		return Result{}, err
 	}
 	if !ok {
-		return Result{Action: ActionDefer, Reason: fmt.Sprintf("目标仓库 24 小时内已经开了 %d 个 PR,达到上限,稍后再开", n), Proposal: &prop}, nil
+		return Result{Action: ActionDefer, Reason: i18n.T("prop.ratelimit", n), Proposal: &prop}, nil
 	}
 	bi := BodyInput{Symptom: in.Symptom}
 	if rej.Found {
@@ -173,7 +174,7 @@ func (p *Proposer) Handle(ctx context.Context, in Input) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{Action: ActionOpen, Reason: "开了 PR " + pr.URL, Proposal: &prop, PR: &pr}, nil
+	return Result{Action: ActionOpen, Reason: i18n.T("prop.opened", pr.URL), Proposal: &prop, PR: &pr}, nil
 }
 
 // trimNoProposal: the reason inside an ErrNoProposal.

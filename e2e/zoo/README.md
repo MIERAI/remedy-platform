@@ -17,6 +17,7 @@
 | `REMEDY_ZOO_DIR`（`$W`） | `~/remedy-zoo` | 工作目录（kubeconfig、storefront 克隆、gitops 仓库、经验库、编译产物）。不要放在会被清理的临时目录 |
 | `OLLAMA_URL` | `http://127.0.0.1:11434` | 模型命令（`eval/ollama-model.py`）调用的 Ollama |
 | `ZOO_MODEL` | `qwen3:8b` | Ollama 的模型 id（先 `ollama pull`）。越大诊断越好；本仓库的数字是用 `qwen3.6:35b` 测的 |
+| `ZOO_LANGUAGE` | 空(= `zh`) | 报告、PR、原因和 summary 的语言:`zh` / `ja` / `en`(渲染进 `remedy.zoo.yaml` 的 `language`;模型写的文字按这个语言要求) |
 | `ZOO_MEMORY` | `8g` | 整个集群的内存上限（k3d `--servers-memory`）；稳定时约 1.5 GiB |
 | `REMEDY_DATA_REPO` | `$W/results` | 结果、回放 fixture、zoo 经验库的打包。可以是一个私有 git 仓库（`nightly.sh` 会在里面提交，不 push） |
 | `KPS_REPO` / `CHAOS_REPO` | 官方 chart 仓库 URL | 设成空、`KPS_CHART` / `CHAOS_CHART` 写 `别名/chart` 时用本地的 `helm repo` |

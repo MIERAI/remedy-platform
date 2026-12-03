@@ -12,6 +12,7 @@ import (
 	"fmt"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
 )
 
@@ -98,11 +99,11 @@ func (g *OpPrecision) AllowOp(ctx context.Context, op, track string) (bool, stri
 	s := g.Stats(all, op, track)
 	what := op
 	if track == contract.TrackMitigation {
-		what += "(止血)"
+		what += i18n.T("op.mit")
 	}
 	if s.Samples >= minN && s.Precision < th {
-		return false, fmt.Sprintf("操作 %s 最近 %d 次上线只有 %d 次见效(%.0f%% < %.0f%%), 已自动降为只出报告; 请检查这个操作为什么不起作用",
+		return false, i18n.T("op.low",
 			what, s.Samples, s.Effective, s.Precision*100, th*100), nil
 	}
-	return true, fmt.Sprintf("操作 %s: 最近 %d 次上线 %d 次见效", what, s.Samples, s.Effective), nil
+	return true, i18n.T("op.ok", what, s.Samples, s.Effective), nil
 }

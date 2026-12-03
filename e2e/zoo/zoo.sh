@@ -25,6 +25,7 @@
 #   ZOO_MODEL=qwen3:8b                  the Ollama model id (default qwen3:8b)
 #   ZOO_MEMORY=8g                       memory cap of the whole cluster
 #   REMEDY_DATA_REPO=$W/results         where results, replay fixtures and the zoo ledger bundle go
+#   ZOO_LANGUAGE=ja                     language of reports / PRs / summaries: zh (default), ja, en
 set -euo pipefail
 ZOO=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$ZOO/../.." && pwd)

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"gopkg.in/yaml.v3"
 )
 
@@ -99,7 +100,7 @@ func (w *kustomizeWriter) write() (*result, error) {
 		}
 		current = w.overlayed(pd, current)
 	}
-	if err := p.check(current, l.kind+"/"+l.name+" 容器 "+l.container); err != nil {
+	if err := p.check(current, l.kind+"/"+l.name+i18n.T("gx.container", l.container)); err != nil {
 		return nil, err
 	}
 
