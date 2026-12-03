@@ -1,0 +1,23 @@
+# Service 指错了: 症状发生前不久改过的 Service, 现在到不了它的 workload 的 Ready pod ——
+#   - selector 一个 pod 都选不到, 而同名的 workload 有 Ready 的 pod (selector 和 pod 的标签对不上), 或
+#   - targetPort 不是 pod 的那个端口 (端口名 http 指到了 pod 的 metrics 端口; 或者指到 pod 没声明的端口)。
+# 被调用方自己是健康的, 所有调用方失败 / 降级: 所以症状在调用方 (可用性 / 延迟 / SLI 缺失), 不在 Service 的 workload。
+# 「不久前改过」(Service 的 managedFields 时间在症状前 2h 内) 是为了不把一个早就坏了、和这次症状无关的 Service 算进来。
+# 区别于依赖挂了: 同名 workload 缩到 0 / 没有 Ready pod 时 kube_state 记为 backend_*, 不算在这里 (交给 AI: dependency_failure)。
+# 修法 = 把 Service 改回来 (gitops 仓库里的改动就回退那次提交; 集群外的改动就重新同步) —— 修法插件没有这个操作: 只出报告。
+schema: rule/v1
+id: service-misrouted
+category: network_issue
+when:
+  symptom: [availability-burn, latency-burn, sli-absent, freshness-burn, probe-failure]
+  target_kind: [k8s-workload]
+evidence:
+  # namespace 里最近改过、到不了 Ready pod 的 Service 数 (kube_state)
+  - name: services_misrouted
+    source: literal
+    query: '$label_remedy_k8s_svc_misrouted'
+match: services_misrouted >= 1
+cause: "不久前改过的 Service 到不了它的 workload 的 Ready pod(selector 或 targetPort 和 pod 对不上): 被调用方健康, 调用方全部失败"
+layer: L1
+priority: 14
+manual: "把 Service $label_remedy_k8s_svc_misrouted_names 的 selector / targetPort 改回和 pod 一致(gitops 仓库里的改动就回退那次提交, 集群外的改动就重新同步)"

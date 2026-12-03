@@ -164,6 +164,9 @@ v0.1 的初始规则（信号在 api-factory runtime 里都已存在）：
 | `deploy-regression-rollback`（2026-12-01） | 最近变更上下文（镜像在症状前 30 分钟内换过）+ 告警还在响 | 上线引起的回归 | L3（issue 草稿）；**止血 = 回滚**（§6.7） |
 | `traffic-spike-scale-out`（2026-12-02） | signals 上下文：请求量 ≥ 平时最高值的 3 倍 + CPU 饱和（限流 > 10% 或用量 > 上限 80%） | 流量高峰 | L1 `set-replicas`（§6.13） |
 | `probe-liveness-wrong-path`（2026-12-02） | signals 上下文：存活探针失败、就绪探针成功 + workload_spec：存活路径 ≠ 同端口就绪路径 | 存活探针配置错 | L1 `set-probe`（§6.13） |
+| `pod-unschedulable` / `pod-create-quota`（2026-12-03） | kube_state 上下文：调度器给出已知原因的 Pending pod / 建 pod 被 ResourceQuota 拒绝 | 调度不了 | L1 人工（`manual`，§6.14） |
+| `service-misrouted`（2026-12-03） | kube_state：不久前改过的 Service 选不到同名 workload 的 Ready pod / targetPort 指错 | Service 定义错 | L1 人工（§6.14） |
+| `traffic-spike-hpa-max`（2026-12-03） | signals 的流量 + CPU 饱和 + kube_state：HPA 到 maxReplicas 还想扩 | 流量高峰、HPA 上限 | L1 人工调 maxReplicas（§6.14） |
 
 ### 4.2 AI 诊断（未知模式）
 
@@ -502,6 +505,53 @@ workload_spec 插件另外给探针的事实标签（`remedy_probe_container`、
 **规则的修法也走修法模板**（`diagnose.ruleFixTemplate`）：类别有模板、规则的修法是该模板的 plugin / op 时，用 `ai.BuildFix` 拼出 FixSpec（标签填的都是字符串：数量、整数范围、路径字符照样检查）；模板拒绝 → 结论保留、没有修法（只出报告，写明原因）。之后照旧：L 层、修法 / 症状一致性、按操作精度、插件的渲染检查。
 
 **回放**：有 TSDB 的 fixture 回放时 `signals` 重新查（症状开始前 1h15m 在切片里：切片覆盖事件前 3h，§6.10）；没有 TSDB 的 fixture 不查（和 `recent_change` 一样，保留记录下来的标签）。之后收集的 fixture，症状快照里自带这些标签和文本。
+
+### 6.14 Kubernetes API 的只读事实：Pending 的原因、Service 指向、HPA 上限（2026-12-03）
+
+故障动物园的留出集（18 个改写自 ITBench 的场景，§11.1）第一次跑：有效 13 个里诊断类别只对 2 个。调度不了（PVC 不存在、
+nodeSelector、反亲和）的几个，模型写的声明全是 `kube_pod_status_reason` 之类查不出值的查询，最后「没有通过复核的假设」；
+kube-state-metrics 只说 pod 调度不了，**不说为什么**——原因在调度器写的 PodScheduled 条件和事件里。同样，Service 的
+selector / targetPort、HPA 的 ScalingLimited 都不在指标里。这些都是**平台能确定地读出来的事实**。
+
+**上下文插件 `kube_state`**（`internal/context/kubestate`，配置 `kube_state: {kubeconfig, context?, timeout?, lookback?, kubectl?}`）：
+每个症状两次 `kubectl get`（只有 get；kubeconfig 必须显式给，用只读身份，从不用默认配置）——目标 namespace 的 pods /
+replicasets / deployments / statefulsets / services / endpointslices / hpa / networkpolicies / pvc（`--show-managed-fields`：
+要写入时刻）和 Warning 事件。读出的是**诊断时**的状态（不是症状开始时）；回放没有集群，不跑这个插件，用 fixture 里记下的标签 / 文本。
+
+| 事实 | 来源 | 标签（规则用 `$label_…`） |
+|---|---|---|
+| 目标的 Pending pod、调度不了的 pod 和原因类别 | PodScheduled=False / Unschedulable 的 message：`pvc_missing` `pvc_unbound` `volume` `node_selector` `pod_affinity` `insufficient_resources` `taint` `node_unschedulable`，认不出 = `other` | `remedy_k8s_pending` `remedy_k8s_unschedulable` `…_unschedulable_known`（每个都有已知原因 = 1）`…_unschedulable_reasons` |
+| pod 建不出来 | 最新 ReplicaSet 的 ReplicaFailure，没有时最近 10 分钟的 FailedCreate 事件：`quota` / `admission` / `other` | `remedy_k8s_create_failed` `…_create_failed_quota` |
+| init container 崩溃 / 卡住（运行 > 2 分钟没完成） | initContainerStatuses + 命令（去掉像密码的值） | `remedy_k8s_init_blocked` |
+| 容器因配置起不来 | CreateContainerConfigError 等 | （只在文本里） |
+| HPA 到顶 | 目标的 HPA：current ≥ max，且 desired > max 或 ScalingLimited=TooManyReplicas（min = max 而不需要更多不算） | `remedy_k8s_hpa` `…_hpa_max` `…_hpa_at_max` |
+| Service 指错 | namespace 里每个有 selector 的 Service：selector 选不到 pod 而同名 workload 有 Ready pod（`selector_mismatch`）；targetPort 是 pod 没声明的端口，或端口名 http 指到了 pod 的另一个名字的端口、而 pod 自己有 http（`port_mismatch`）；同名 workload 缩到 0 / 没就绪（`backend_*`，不算指错）；**不久前改过**（managedFields 时刻在症状开始前 `lookback`（默认 2h）之内） | `remedy_k8s_svc_misrouted`（不久前改过、指错的个数）`…_names` |
+| NetworkPolicy | 不久前改过的：选中哪些 workload、ingress 还允许谁、本 namespace 里哪些 workload 进不去 | （只在文本里） |
+| DNS | 目标 / 其他 workload 的 dnsPolicy None + dnsConfig 的 nameserver | （只在文本里） |
+
+**文档只在有异常时给**（文档 `k8s_state`）：健康的 namespace 不加任何文字（§6.13 的教训：和症状无关的文档让 qwen 在 db-down
+上跑偏）。其他 workload 的问题也列（调用方的症状，原因常在被调用方：PVC 缺失的是 postgres，告警在 web）。文本最后一段写
+怎么读：调度器的原因 → scheduling_failure（配额挡住也算）；Service 指错 → network_issue（被调用方健康、调用方全失败），和依赖
+缩到 0 的 dependency_failure 区分；NetworkPolicy / dnsPolicy None 挡住依赖 → network_issue；init container 看命令。
+
+**四条规则**（只在信号无歧义时；修法插件做不了的改动用 `manual`：结论 L1、没有 FixSpec → 只出报告，报告写明人要改什么）：
+
+- `pod-unschedulable`（pod-not-ready / rollout-stuck）：目标有调度不了的 pod，且每个都有已知原因 → `scheduling_failure` L1。
+  反例：原因认不出（other）、pod 已调度但 init 卡住。
+- `pod-create-quota`（同上）：建 pod 被 ResourceQuota 拒绝 → `scheduling_failure` L1（改配额：通常是平台团队）。
+- `service-misrouted`（可用性 / 延迟 / 新鲜度消耗、SLI 缺失、探测失败）：namespace 里有不久前改过、指错的 Service →
+  `network_issue` L1（Service 定义的改动；词表的 network_issue 是 L0「外部原因」，这里由规则自己定层）。反例：依赖缩到 0。
+  「不久前改过」是为了不把一个早就坏了、和这次症状无关的 Service 算进来。
+- `traffic-spike-hpa-max`（和 traffic-spike-scale-out 同样的流量 + CPU 证据）：HPA 到顶 → `traffic_spike` L1，人工调大
+  maxReplicas（改清单里的 replicas 会被 HPA 覆盖）。优先级 13 > traffic-spike-scale-out 12。
+
+**规则的 `manual`**（`rule/v1` 新字段，和 `fix` 互斥）：一句模板化的人工改动。L0 不能写、L3 / L4 不能写（它们是 issue）。
+
+**没有做成规则的**：init container 崩溃 / 卡住（等依赖的 init 是依赖的问题，命令错了才是配置问题，要读命令）、NetworkPolicy
+（完整语义要看所有策略的并集、其他 namespace）、dnsPolicy None（自定义 resolver 可以是对的）——只给文本。
+
+**不过拟合**：规则和文本只按 Kubernetes 的语义写（调度器的 message 格式、ReplicaFailure、Service 的 selector / targetPort 解析、
+HPA 的条件），离线案例是合成的 `k8s-*`（命中 / 反例各有），留出集的场景和 fixture 不进回归集合。
 
 ## 7. 架构
 

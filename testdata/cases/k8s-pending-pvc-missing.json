@@ -1,0 +1,44 @@
+{
+  "schema": "case/v1",
+  "id": "k8s-pending-pvc-missing",
+  "note": "合成: 数据库 pod 引用的 PVC 不存在, 调度器 persistentvolumeclaim \"data\" not found → scheduling_failure(只出报告)。",
+  "symptom": {
+    "schema": "symptom/v1",
+    "id": "k8s-pending-pvc-missing",
+    "fingerprint": "k8s-pending-pvc-missing",
+    "kind": "pod-not-ready",
+    "target": {
+      "kind": "k8s-workload",
+      "namespace": "shop-prod",
+      "name": "db",
+      "labels": {
+        "remedy_k8s_seen": "1",
+        "remedy_k8s_pending": "1",
+        "remedy_k8s_unschedulable": "1",
+        "remedy_k8s_unschedulable_known": "1",
+        "remedy_k8s_unschedulable_reasons": "pvc_missing",
+        "remedy_k8s_create_failed": "none",
+        "remedy_k8s_create_failed_quota": "0",
+        "remedy_k8s_init_blocked": "0",
+        "remedy_k8s_hpa": "none",
+        "remedy_k8s_hpa_max": "",
+        "remedy_k8s_hpa_at_max": "0",
+        "remedy_k8s_svc_misrouted": "0",
+        "remedy_k8s_svc_misrouted_names": "none"
+      }
+    },
+    "source": "case",
+    "starts_at": "2026-12-03T10:00:00Z",
+    "summary": "KubePodNotReady firing on shop-prod/db",
+    "labels": {
+      "alertname": "KubePodNotReady",
+      "namespace": "shop-prod"
+    }
+  },
+  "recorded": {},
+  "expect": {
+    "rule": "pod-unschedulable",
+    "category": "scheduling_failure",
+    "layer": "L1"
+  }
+}

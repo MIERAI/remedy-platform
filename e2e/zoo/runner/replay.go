@@ -508,6 +508,7 @@ func (rp *replayer) renderConfig(dir string, port int, tsdb bool) (string, error
 	delete(m, "intake")
 	delete(m, "regression")      // the replay's incidents are no new cases
 	delete(m, "horizontal_scan") // nothing is verified in a replay
+	delete(m, "kube_state")      // the API answers "now" (the live cluster, not the fixture's time): the recorded labels / text stay
 	if !tsdb {
 		delete(m, "recent_change") // the fixture's recorded record stays; with a TSDB it is looked up again
 		delete(m, "signals")       // same: queries at fixed times relative to the symptom start, answerable only from a TSDB

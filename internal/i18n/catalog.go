@@ -1226,6 +1226,9 @@ var catalog = map[string]entry{
 	"rp.each": {"\n## 每次的事件\n\n| 场景 | # | 事件 | 症状 | 诊断 | 修法 | 止血 | 状态 | 原因(截断) |\n|---|---|---|---|---|---|---|---|---|\n",
 		"\n## 各回のインシデント\n\n| シナリオ | # | インシデント | 症状 | 診断 | 直し方 | 止血 | 状態 | 理由(省略あり) |\n|---|---|---|---|---|---|---|---|---|\n",
 		"\n## Incidents per run\n\n| Scenario | # | Incident | Symptom | Diagnosis | Fix | Mitigation | State | Reason (truncated) |\n|---|---|---|---|---|---|---|---|---|\n"},
+	"dg.manual": {"规则 %s: 没有平台能做的修法, 需要人工修改: %s",
+		"ルール %s: 仕組みが適用できる直し方がない。人が変更する: %s",
+		"rule %s: no fix the platform can make; a human changes: %s"},
 	// ---- end of catalog ----
 }
 
@@ -1261,4 +1264,20 @@ var rules = map[string]entry{
 		"The design doc says concurrent contention (bucketing), but in 14 days writes never concentrated on a few keys: the bucketing is needless complexity"},
 	"traffic-spike-scale-out.cause": {"", "リクエスト量が平常の 3 倍以上で、今のレプリカの CPU が飽和している: 原因はトラフィックの急増で、必要なのはレプリカを増やすこと(1 つの Pod の CPU 上限を上げることではない)",
 		"Requests are more than 3x the usual and the CPU of the current replicas is saturated: the cause is a traffic spike and more replicas are needed (not a higher CPU limit per pod)"},
+	"service-misrouted.cause": {"", "少し前に変更された Service が、その workload の Ready な Pod に届かない(selector か targetPort が Pod と合わない): 呼ばれる側は健康で、呼ぶ側がすべて失敗している",
+		"A recently changed Service reaches no Ready pod of its workload (selector or targetPort does not match the pods): the callee is healthy, every caller fails"},
+	"service-misrouted.manual": {"", "Service $label_remedy_k8s_svc_misrouted_names の selector / targetPort を Pod と一致するように戻す(gitops リポジトリでの変更ならそのコミットを revert、クラスタ外での変更なら同期し直す)",
+		"Change the selector / targetPort of Service $label_remedy_k8s_svc_misrouted_names back to match the pods (revert the commit if the change was in the gitops repository, re-sync if it was made outside)"},
+	"traffic-spike-hpa-max.cause": {"", "リクエスト量が平常の 3 倍以上で CPU が飽和しているが、HPA はすでに maxReplicas に達している: 増やせないのは HPA の上限のせい(マニフェストのレプリカ数を変えても HPA に上書きされる)",
+		"Requests are more than 3x the usual and the CPU is saturated, but the HPA is already at maxReplicas: the HPA ceiling is what keeps it from scaling (replicas in the manifest would be overwritten by the HPA)"},
+	"traffic-spike-hpa-max.manual": {"", "HPA $label_remedy_k8s_hpa の maxReplicas(現在 $label_remedy_k8s_hpa_max)を上げて、トラフィックに応じて増やせるようにする。Deployment の replicas は変えない(HPA に上書きされる)",
+		"Raise maxReplicas of HPA $label_remedy_k8s_hpa (now $label_remedy_k8s_hpa_max) so it can scale with the traffic; do not change the Deployment's replicas (the HPA overwrites them)"},
+	"pod-unschedulable.cause": {"", "Pod がスケジュールできない(Pending): スケジューラが明確な理由を出している(証拠と k8s_state 文書を参照)。アプリ自体の故障ではない",
+		"The pod cannot be scheduled (Pending): the scheduler gives a clear reason (see the evidence and the k8s_state document); not a fault of the application itself"},
+	"pod-unschedulable.manual": {"", "スケジューラの理由($label_remedy_k8s_unschedulable_reasons)に沿って直す: PVC がない → PVC を作るかボリューム名を戻す。nodeSelector / アフィニティ → 合うノードラベルに戻す。リソース不足 → requests を下げるかノードを足す。taint → toleration を足すかノードを替える",
+		"Change it according to the scheduler's reason ($label_remedy_k8s_unschedulable_reasons): missing PVC → create the PVC or restore the volume name; nodeSelector / affinity → restore a node label that matches; not enough resources → lower requests or add nodes; taints → add a toleration or use other nodes"},
+	"pod-create-quota.cause": {"", "新しい Pod が作れない: namespace の ResourceQuota が足りず(exceeded quota)、ローリングアップデートが止まっている",
+		"New pods cannot be created: the namespace's ResourceQuota is exhausted (exceeded quota) and the rollout is stuck"},
+	"pod-create-quota.manual": {"", "namespace の ResourceQuota を上げる(または $name の requests / limits を下げる)ことで新しい Pod を作れるようにする。クォータは普通プラットフォームチームが管理している",
+		"Raise the namespace's ResourceQuota (or lower the requests / limits of $name) so new pods can be created; the quota is usually managed by the platform team"},
 }

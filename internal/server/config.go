@@ -13,6 +13,7 @@ import (
 
 	"github.com/MIERAI/remedy-platform/internal/context/alertrule"
 	"github.com/MIERAI/remedy-platform/internal/context/factorymanifest"
+	"github.com/MIERAI/remedy-platform/internal/context/kubestate"
 	"github.com/MIERAI/remedy-platform/internal/context/recentchange"
 	"github.com/MIERAI/remedy-platform/internal/context/signals"
 	"github.com/MIERAI/remedy-platform/internal/context/workloadspec"
@@ -44,6 +45,10 @@ type Config struct {
 	// Signals: request rate vs its baseline and kubelet probe results of the target (design §6.13, context/
 	// signals). nil = not looked up (the traffic-spike / liveness-path rules then never match).
 	Signals *SignalsConfig `yaml:"signals,omitempty"`
+	// KubeState: read-only Kubernetes API facts about the target and its namespace (Pending pods and why, pods that
+	// cannot be created, init containers, Services that route nowhere, HPA at max, NetworkPolicy / DNS hints; design
+	// §6.14, context/kubestate). nil = not looked up (the rules on these facts never match).
+	KubeState *KubeStateConfig `yaml:"kube_state,omitempty"`
 	// WorkloadSpec: give the diagnoser the target workload as its gitops repo renders it (probes, env, image,
 	// resources, replicas; context/workloadspec). Needs Target.Repo (workload_repos) and kustomize / kubectl /
 	// helm on PATH for the rendering (else the base manifest).
@@ -187,6 +192,16 @@ type SignalsConfig struct {
 	Baseline    Duration `yaml:"baseline,omitempty"`     // default 1h: the window whose busiest minute is "usual"
 	Gap         Duration `yaml:"gap,omitempty"`          // default 15m: the baseline ends this long before the symptom
 	ProbeWindow Duration `yaml:"probe_window,omitempty"` // default 10m
+}
+
+// KubeStateConfig: how the kube_state context reaches the Kubernetes API (kubectl get only; give it a kubeconfig
+// whose identity may only get / list: a read-only ServiceAccount).
+type KubeStateConfig struct {
+	Kubeconfig string   `yaml:"kubeconfig"`         // required: never the user's default config
+	Context    string   `yaml:"context,omitempty"`  // kubeconfig context (default: its current one)
+	Timeout    Duration `yaml:"timeout,omitempty"`  // per API call, default 20s
+	Lookback   Duration `yaml:"lookback,omitempty"` // a Service / NetworkPolicy change this long before the symptom counts as recent (default 2h)
+	Kubectl    string   `yaml:"kubectl,omitempty"`  // the kubectl binary (default: kubectl on PATH)
 }
 
 type ReviewConfig struct {
@@ -365,6 +380,14 @@ func (c *Config) check() error {
 		}
 		if sg.Requests != "" && !strings.Contains(sg.Requests, "$selector") {
 			return fmt.Errorf("signals.requests must use $selector (the target's pods)")
+		}
+	}
+	if ks := c.KubeState; ks != nil {
+		if ks.Kubeconfig == "" {
+			return fmt.Errorf("kube_state.kubeconfig is required (a read-only identity; the default config is never used)")
+		}
+		if ks.Timeout < 0 || ks.Lookback < 0 {
+			return fmt.Errorf("kube_state: negative duration")
 		}
 	}
 	if _, _, err := c.Live(); err != nil {
@@ -557,6 +580,10 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	if sg := c.Signals; sg != nil {
 		d.Context = append(d.Context, &signals.Provider{Src: proms[sg.Source], Requests: sg.Requests, Window: time.Duration(sg.Window),
 			Baseline: time.Duration(sg.Baseline), Gap: time.Duration(sg.Gap), ProbeWindow: time.Duration(sg.ProbeWindow)})
+	}
+	if ks := c.KubeState; ks != nil {
+		d.Context = append(d.Context, &kubestate.Provider{Lookback: time.Duration(ks.Lookback),
+			Get: kubestate.Kubectl{Bin: ks.Kubectl, Kubeconfig: c.Path(ks.Kubeconfig), Context: ks.Context, Timeout: time.Duration(ks.Timeout)}})
 	}
 	if r := c.Intake.Review; r != nil {
 		if fm == nil {

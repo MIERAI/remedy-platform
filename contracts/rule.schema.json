@@ -188,6 +188,10 @@
     "layer": {
       "$ref": "#/$defs/Layer"
     },
+    "manual": {
+      "type": "string",
+      "description": "instead of fix: the change a human has to make (no fixer plugin makes it); templated; the incident is report-only"
+    },
     "match": {
       "type": "string",
       "description": "expr-lang boolean expression over evidence names (float64) and label (merged target/symptom labels)"

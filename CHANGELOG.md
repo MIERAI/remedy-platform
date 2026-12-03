@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Context `kube_state` (read-only `kubectl get`, design §6.14): Pending pods with the scheduler's reason, pods a
+  ResourceQuota keeps from being created, init containers that crash or hang, Services whose selector / targetPort
+  reach no Ready pod, an HPA at its maxReplicas, recently changed NetworkPolicies and dnsPolicy None — as target labels
+  for rules and, only when something is abnormal, as the AI document `k8s_state`.
+- Rules `pod-unschedulable`, `pod-create-quota`, `service-misrouted`, `traffic-spike-hpa-max`; `rule/v1` gets `manual`
+  (a change no fixer plugin makes: the incident is reported with what a human has to change).
 - Output language: `language: zh | ja | en` in remedy.yaml (default zh, unchanged output). Reports, PR titles and
   bodies (fix and mitigation), issue drafts, runbook drafts, diagnosis / gate / verification reasons, the gitops
   plugin's change summaries and the fault zoo summaries come from one catalog (`internal/i18n`); fixer plugins inherit

@@ -198,6 +198,7 @@ type Rendered struct {
 	Rule     *Compiled
 	Evidence []contract.RuleEvidence
 	Fix      *contract.FixSpec
+	Manual   string // the change a human makes (rule.Manual, expanded)
 	Verify   *contract.VerifySpec
 	// Mitigation: the rule's mitigation, expanded; its verify (when given) is always marked Mitigation.
 	Mitigation *contract.Mitigation
@@ -222,6 +223,13 @@ func (c *Compiled) Render(s contract.Symptom) (Rendered, error) {
 			errs = append(errs, fmt.Errorf("fix: %w", err))
 		}
 		out.Fix = &f
+	}
+	if c.Manual != "" {
+		m, err := v.Expand(i18n.Rule(c.ID, "manual", c.Manual))
+		if err != nil {
+			errs = append(errs, fmt.Errorf("manual: %w", err))
+		}
+		out.Manual = m
 	}
 	if c.Verify != nil {
 		vs, err := v.RenderVerify(*c.Verify)

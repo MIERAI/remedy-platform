@@ -11,6 +11,7 @@ import (
 
 	"github.com/MIERAI/remedy-platform/internal/ai"
 	"github.com/MIERAI/remedy-platform/internal/context/alertrule"
+	"github.com/MIERAI/remedy-platform/internal/context/kubestate"
 	"github.com/MIERAI/remedy-platform/internal/context/signals"
 	"github.com/MIERAI/remedy-platform/internal/context/workloadspec"
 	"github.com/MIERAI/remedy-platform/internal/contract"
@@ -295,6 +296,9 @@ func AlertDocs(s contract.Symptom) map[string]string {
 	}
 	if r := s.Annotations[signals.AnnotationProbes]; r != "" {
 		docs["probes"] = r
+	}
+	if r := s.Annotations[kubestate.AnnotationState]; r != "" {
+		docs["k8s_state"] = r
 	}
 	return docs
 }

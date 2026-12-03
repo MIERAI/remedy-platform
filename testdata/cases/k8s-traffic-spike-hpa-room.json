@@ -1,0 +1,60 @@
+{
+  "schema": "case/v1",
+  "id": "k8s-traffic-spike-hpa-room",
+  "note": "合成反例: 同样的高峰, HPA 还没到上限 → HPA 规则不命中, traffic-spike-scale-out 命中。",
+  "symptom": {
+    "schema": "symptom/v1",
+    "id": "k8s-traffic-spike-hpa-room",
+    "fingerprint": "k8s-traffic-spike-hpa-room",
+    "kind": "cpu-throttling",
+    "target": {
+      "kind": "k8s-workload",
+      "namespace": "shop-prod",
+      "name": "front",
+      "labels": {
+        "remedy_k8s_seen": "1",
+        "remedy_k8s_pending": "0",
+        "remedy_k8s_unschedulable": "0",
+        "remedy_k8s_unschedulable_known": "0",
+        "remedy_k8s_unschedulable_reasons": "none",
+        "remedy_k8s_create_failed": "none",
+        "remedy_k8s_create_failed_quota": "0",
+        "remedy_k8s_init_blocked": "0",
+        "remedy_k8s_hpa": "front",
+        "remedy_k8s_hpa_max": "8",
+        "remedy_k8s_hpa_at_max": "0",
+        "remedy_k8s_svc_misrouted": "0",
+        "remedy_k8s_svc_misrouted_names": "none",
+        "remedy_load_rate": "1210",
+        "remedy_load_baseline": "4.4",
+        "remedy_load_ratio": "275",
+        "remedy_load_ratio_now": "260",
+        "remedy_load_rate_now": "1150",
+        "remedy_load_replicas": "1",
+        "remedy_load_replicas_suggested": "4"
+      }
+    },
+    "source": "case",
+    "starts_at": "2026-12-03T10:00:00Z",
+    "summary": "CPUThrottlingHigh firing on shop-prod/front",
+    "labels": {
+      "alertname": "CPUThrottlingHigh",
+      "namespace": "shop-prod"
+    }
+  },
+  "recorded": {
+    "cpu_throttled": {
+      "source": "prometheus",
+      "value": 0.64
+    },
+    "cpu_near_limit": {
+      "source": "prometheus",
+      "value": 0.97
+    }
+  },
+  "expect": {
+    "rule": "traffic-spike-scale-out",
+    "category": "traffic_spike",
+    "layer": "L1"
+  }
+}

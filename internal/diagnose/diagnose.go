@@ -203,6 +203,9 @@ func (e *Engine) fromRule(s contract.Symptom, rr *RuleResult) (contract.Diagnosi
 		Mitigation: rr.rendered.Mitigation,
 		At:         e.now(),
 	}
+	if rr.rendered.Manual != "" {
+		d.Reason = i18n.T("dg.manual", r.ID, rr.rendered.Manual)
+	}
 	if d.Fix != nil {
 		if f, tpl, err := ruleFixTemplate(r.Category, *d.Fix); err != nil {
 			d.Fix, d.Reason = nil, i18n.T("dg.fix-template", r.ID, tpl, err)

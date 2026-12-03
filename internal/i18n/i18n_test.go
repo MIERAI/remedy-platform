@@ -180,9 +180,10 @@ func TestRuleTranslations(t *testing.T) {
 		dec := yaml.NewDecoder(strings.NewReader(string(b)))
 		for {
 			var r struct {
-				ID    string `yaml:"id"`
-				Cause string `yaml:"cause"`
-				Fix   *struct {
+				ID     string `yaml:"id"`
+				Cause  string `yaml:"cause"`
+				Manual string `yaml:"manual"`
+				Fix    *struct {
 					Fields map[string]any `yaml:"fields"`
 				} `yaml:"fix"`
 				Mitigation *struct {
@@ -194,6 +195,9 @@ func TestRuleTranslations(t *testing.T) {
 			}
 			if r.Cause != "" {
 				want[r.ID+".cause"] = r.Cause
+			}
+			if r.Manual != "" {
+				want[r.ID+".manual"] = r.Manual
 			}
 			if r.Fix != nil {
 				for _, k := range []string{"title", "body"} {

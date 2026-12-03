@@ -1,0 +1,42 @@
+{
+  "schema": "case/v1",
+  "id": "k8s-pending-init-not-scheduling",
+  "note": "合成反例: pod Pending 是因为 init container 一直在等依赖(已经调度了) → 调度规则不命中。",
+  "symptom": {
+    "schema": "symptom/v1",
+    "id": "k8s-pending-init-not-scheduling",
+    "fingerprint": "k8s-pending-init-not-scheduling",
+    "kind": "pod-not-ready",
+    "target": {
+      "kind": "k8s-workload",
+      "namespace": "shop-prod",
+      "name": "api",
+      "labels": {
+        "remedy_k8s_seen": "1",
+        "remedy_k8s_pending": "2",
+        "remedy_k8s_unschedulable": "0",
+        "remedy_k8s_unschedulable_known": "0",
+        "remedy_k8s_unschedulable_reasons": "none",
+        "remedy_k8s_create_failed": "none",
+        "remedy_k8s_create_failed_quota": "0",
+        "remedy_k8s_init_blocked": "2",
+        "remedy_k8s_hpa": "none",
+        "remedy_k8s_hpa_max": "",
+        "remedy_k8s_hpa_at_max": "0",
+        "remedy_k8s_svc_misrouted": "0",
+        "remedy_k8s_svc_misrouted_names": "none"
+      }
+    },
+    "source": "case",
+    "starts_at": "2026-12-03T10:00:00Z",
+    "summary": "KubePodNotReady firing on shop-prod/api",
+    "labels": {
+      "alertname": "KubePodNotReady",
+      "namespace": "shop-prod"
+    }
+  },
+  "recorded": {},
+  "expect": {
+    "no_match": true
+  }
+}
