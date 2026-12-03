@@ -201,6 +201,7 @@ func (e *Engine) fromRule(s contract.Symptom, rr *RuleResult) (contract.Diagnosi
 		Fix:        rr.rendered.Fix,
 		Verify:     rr.rendered.Verify,
 		Mitigation: rr.rendered.Mitigation,
+		Target:     rr.rendered.Target,
 		At:         e.now(),
 	}
 	if rr.rendered.Manual != "" {

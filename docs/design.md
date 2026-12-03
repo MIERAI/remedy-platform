@@ -569,6 +569,8 @@ replicasets / deployments / statefulsets / services / endpointslices / hpa / net
 - `traffic-spike-hpa-max`（和 traffic-spike-scale-out 同样的流量 + CPU 证据）：HPA 到顶 → `traffic_spike` L1，人工调大
   maxReplicas（改清单里的 replicas 会被 HPA 覆盖）。优先级 13 > traffic-spike-scale-out 12。
 
+**诊断出的对象**（`diagnosis.target` / `rule/v1` 的 `target`，2026-12-03，来自 AIOpsLab 的反馈）：原因不在症状所在的对象上时（被调用的 Service 指错、依赖漂移 / 缩到 0），规则写 `target`（模板），诊断记下这个对象，报告写「原因所在的对象」——只出报告的实例没有提案，以前下游只能看到症状的服务。规则 drift-resync / service-misrouted / service-port-suspect 已写；AI 的结论只在平台按事实拼修法时（config_drift → resync 的对象）记下，模型自己不填（不改提示词）。
+
 **规则的 `manual`**（`rule/v1` 新字段，和 `fix` 互斥）：一句模板化的人工改动。L0 不能写、L3 / L4 不能写（它们是 issue）。
 
 **没有做成规则的**：init container 崩溃 / 卡住（等依赖的 init 是依赖的问题，命令错了才是配置问题，要读命令）、NetworkPolicy

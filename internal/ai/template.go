@@ -473,3 +473,17 @@ func PlatformFix(c *contract.Conclusion, s contract.Symptom) *contract.FixSpec {
 	}
 	return &contract.FixSpec{Plugin: "gitops", Op: "resync", Fields: map[string]any{"kind": l[labelDriftKind], "name": l[labelDriftName]}}
 }
+
+// PlatformTarget: the entity a platform-built fix acts on (resync: the drifted object), recorded as the diagnosis's
+// target; nil when it is the symptom's target or unknown.
+func PlatformTarget(f *contract.FixSpec, s contract.Symptom) *contract.Target {
+	if f == nil || f.Op != "resync" {
+		return nil
+	}
+	kind, _ := f.Fields["kind"].(string)
+	name, _ := f.Fields["name"].(string)
+	if name == "" || name == s.Target.Name {
+		return nil
+	}
+	return &contract.Target{Kind: kind, Name: name, Namespace: s.Target.Namespace}
+}

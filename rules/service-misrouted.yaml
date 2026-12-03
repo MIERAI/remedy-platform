@@ -22,5 +22,7 @@ evidence:
 match: services_misrouted >= 1
 cause: "不久前改过的 Service 到不了它的 workload 的 Ready pod(selector 或 targetPort 和 pod 对不上): 被调用方健康, 调用方全部失败"
 layer: L1
+# 原因所在的对象(诊断里记下, 只出报告时下游也看得到; 不是症状所在的对象)
+target: {kind: Service, name: $label_remedy_k8s_svc_misrouted_names}
 priority: 14
 manual: "把 Service $label_remedy_k8s_svc_misrouted_names 的 selector / targetPort 改回和 pod 一致(gitops 仓库里的改动就回退那次提交, 集群外的改动就重新同步)"

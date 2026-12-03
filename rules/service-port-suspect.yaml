@@ -24,5 +24,7 @@ evidence:
 match: suspect == 1 && backend_before >= 0.05 && backend_now < 0.1 * backend_before
 cause: "不久前改过的 Service $label_remedy_k8s_svc_port_suspect_name 的 targetPort 和 pod 声明的端口对不上, 而且它的 workload 收到的请求塌了: 流量到不了"
 layer: L1
+# 原因所在的对象(诊断里记下, 只出报告时下游也看得到; 不是症状所在的对象)
+target: {kind: Service, name: $label_remedy_k8s_svc_port_suspect_name}
 priority: 9
 manual: "把 Service $label_remedy_k8s_svc_port_suspect_name 的 targetPort 改回 pod 实际监听的端口(gitops 仓库里的改动就回退那次提交, 集群外的改动就重新同步)"

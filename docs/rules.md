@@ -92,6 +92,12 @@ fix: { plugin: api-factory, op: set-load, file: $label_design_file, path: 负载
 
 诊断时平台把这两个证据的值(3 位有效数字)写进 `fields.qps` 和 `fields.p99_seconds`,api-factory 修复插件再写成设计书的 `负载:`。
 
+### `target`: 原因所在的对象
+
+原因不在症状所在的对象上时(调用方的可用性消耗, 原因是被调用的 Service / 被缩到 0 的依赖), 写
+`target: {kind: Service, name: $label_…}`(模板展开, namespace 默认是症状的)。诊断里记成 `diagnosis.target`, 报告写
+「原因所在的对象」——只出报告时下游也看得到, 不只是症状的服务。名字展开成 `none` 时不记。
+
 ### 平台的事实做修法: `resync`
 
 `drift-resync` 的修法是 gitops 插件的 `resync`(`fields: {kind, name}`): 字段值只从 kube_state 的漂移标签来

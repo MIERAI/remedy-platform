@@ -118,6 +118,9 @@ func RenderReport(inc port.Incident, run *ai.Run) string {
 		b.WriteString(i18n.T("rep.by", byText(d)))
 		b.WriteString(i18n.T("rep.cause", c.Cause))
 		b.WriteString(i18n.T("rep.category", c.Category, layerText(c.Layer)))
+		if d.Target != nil { // the entity the cause is in, when it is not the symptom's target
+			b.WriteString(i18n.T("rep.diag-target", targetText(*d.Target)))
+		}
 		if d.By == "ai" {
 			b.WriteString(i18n.T("rep.confidence", c.Confidence))
 		}

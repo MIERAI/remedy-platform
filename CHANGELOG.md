@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `diagnosis.target` / rule `target`: the entity the cause is in when it is not the symptom's target (a misrouting
+  Service, a drifted dependency), recorded with every diagnosis and shown in reports — report-only consumers no longer
+  see only the symptom's service (AIOpsLab feedback). Set by drift-resync, service-misrouted, service-port-suspect and
+  by the platform-built resync of an AI config_drift conclusion.
 - gitops rollback restores the whole previous image reference of a kustomize `images:` entry (newName, newTag,
   digest), not only the tag: a bad release that also changed the repository kept the wrong repository (found via the
   ITBench benchmark). Helm values still roll back the tag key only.

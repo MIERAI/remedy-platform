@@ -202,6 +202,8 @@ type Rendered struct {
 	Verify   *contract.VerifySpec
 	// Mitigation: the rule's mitigation, expanded; its verify (when given) is always marked Mitigation.
 	Mitigation *contract.Mitigation
+	// Target: the diagnosed entity (rule.Target expanded; nil = the symptom's target).
+	Target *contract.Target
 }
 
 // Render expands evidence queries, fix (every string, nested Fields and Value included) and verify.
@@ -255,6 +257,23 @@ func (c *Compiled) Render(s contract.Symptom) (Rendered, error) {
 			}
 			vs.Mitigation = true
 			out.Mitigation.Verify = &vs
+		}
+	}
+	if t := c.Target; t != nil {
+		var terrs []error
+		exp := func(s string) string {
+			r, err := v.Expand(s)
+			terrs = append(terrs, err)
+			return r
+		}
+		tg := contract.Target{Kind: exp(t.Kind), Name: exp(t.Name), Namespace: exp(t.Namespace)}
+		if tg.Namespace == "" {
+			tg.Namespace = s.Target.Namespace
+		}
+		if err := errors.Join(terrs...); err != nil {
+			errs = append(errs, fmt.Errorf("target: %w", err))
+		} else if tg.Name != "" && tg.Name != "none" {
+			out.Target = &tg
 		}
 	}
 	return out, errors.Join(errs...)

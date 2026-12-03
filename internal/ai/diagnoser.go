@@ -286,6 +286,7 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 				}
 				if fix == nil && ferr == nil {
 					fix = PlatformFix(conc, s) // categories whose fix comes from platform facts only (config_drift → resync)
+					diag.Target = PlatformTarget(fix, s)
 				}
 				switch {
 				case ferr != nil:
