@@ -22,7 +22,10 @@ Do not edit files owned by another workstream. If you need an interface change, 
 
 - Go 1.27, module `github.com/MIERAI/remedy-platform`. Allowed deps: `gopkg.in/yaml.v3`, `github.com/expr-lang/expr`, `modernc.org/sqlite` (pure Go, no cgo), stdlib. Ask before adding others.
 - `go vet ./...` and `go test ./...` must pass. Tests run offline (no network, no cluster) unless guarded by an env var (`REMEDY_E2E=1`).
-- Code comments and identifiers in English; user-facing text (PR bodies, reports, CLI output meant for reviewers) in Chinese.
+- Code comments and identifiers in English. Generated user-facing text (reports, PR titles / bodies, issue drafts,
+  runbook drafts, reasons, zoo summaries) goes through the catalog `internal/i18n` (`language`: zh default, ja, en):
+  add a key with all three texts; `go test ./internal/i18n` checks completeness, fmt verbs and unused keys. Rule
+  text (cause / issue title / mitigation why) is written in Chinese in the rule file, translations in the catalog.
 - Read-only toward observed systems, always. The only write the platform does is a branch + PR (and comments).
 - Never auto-merge. Never fill a field listed in `needs_human`.
 - Evidence holds only aggregates or short excerpts — no keys, no raw records.

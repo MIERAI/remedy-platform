@@ -12,6 +12,8 @@ gate:
 # 修法和症状对得上(design §6.6): 加内存要有 OOM / 接近上限, 加 CPU / 副本要有 CPU 饱和, 改探针要有重启 / 没就绪
 consistency: {source: prometheus}
 mode: pr
+# output language of reports / PRs / reasons (ZOO_LANGUAGE: zh default, ja, en; the runner renders @LANG@)
+language: "@LANG@"
 sources:
   prometheus: {type: prometheus, url: "http://127.0.0.1:@PROM@", timeout: 20s}
 rules: ["@REPO@/rules"]

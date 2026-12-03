@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
 )
 
@@ -144,9 +145,9 @@ func (v *Verifier) Check(ctx context.Context, inc port.Incident) (Decision, erro
 		res, err := src.Query(ctx, port.Query{Source: spec.Source, Expr: tq, At: now, Name: "verify-trigger"})
 		switch {
 		case err != nil:
-			triggerOK, triggerNote = false, "触发告警查询失败: "+err.Error()
+			triggerOK, triggerNote = false, i18n.T("vf.trigger-error")+err.Error()
 		case res.Value != nil && *res.Value > 0:
-			triggerOK, triggerNote = false, fmt.Sprintf("确认条件成立, 但触发这个事件的告警 %s 还在响(修法没有对准触发信号)", inc.Symptom.Labels["alertname"])
+			triggerOK, triggerNote = false, i18n.T("vf.trigger-firing", inc.Symptom.Labels["alertname"])
 		}
 		d.Note = joinNote(d.Note, triggerNote)
 	}
@@ -166,7 +167,7 @@ func (v *Verifier) Check(ctx context.Context, inc port.Incident) (Decision, erro
 
 	if pass && held && now.Sub(since) >= hold && !since.Add(hold).After(deadline) {
 		return v.decide(d, inc, contract.OutcomeResolved, StateResolved, now,
-			fmt.Sprintf("%s %s 连续 %s 成立(%s 起)%s", query, spec.Expect, hold, since.Format(time.RFC3339), causeNote(spec, d))), nil
+			i18n.T("vf.resolved", query, spec.Expect, hold, since.Format(time.RFC3339), causeNote(spec, d))), nil
 	}
 	if spec.Mitigation && symptomHeldLong {
 		return v.decide(d, inc, contract.OutcomeMitigated, StateMitigated, now,
@@ -175,11 +176,11 @@ func (v *Verifier) Check(ctx context.Context, inc port.Incident) (Decision, erro
 	if now.After(deadline) {
 		if symptomHeldLong && spec.Cause != nil {
 			return v.decide(d, inc, contract.OutcomeMitigated, StateMitigated, now,
-				fmt.Sprintf("上线后 %s 内症状消失(%s %s), 但原因信号仍在%s; 只算止血, 重新诊断", within, query, spec.Expect, causeNote(spec, d))), nil
+				i18n.T("vf.mitigated-cause", within, query, spec.Expect, causeNote(spec, d))), nil
 		}
-		note := fmt.Sprintf("上线后 %s 内 %s %s 没有连续 %s 成立", within, query, spec.Expect, hold)
+		note := i18n.T("vf.not-effective", within, query, spec.Expect, hold)
 		if d.Note != "" {
-			note += "(最后一次: " + d.Note + ")"
+			note += i18n.T("vf.last", d.Note)
 		}
 		return v.decide(d, inc, contract.OutcomeNotEffective, StateNotEffective, now, note), nil
 	}
@@ -230,11 +231,11 @@ func causeNote(spec contract.VerifySpec, d Decision) string {
 	if spec.Cause == nil {
 		return ""
 	}
-	got := "无数据"
+	got := i18n.T("vf.no-data")
 	if d.CauseObserved != nil {
 		got = fmt.Sprintf("%g", *d.CauseObserved)
 	}
-	return fmt.Sprintf("; 原因信号 %s %s: 观测 %s", Template(spec.Cause.Query, contract.Symptom{}), spec.Cause.Expect, got)
+	return i18n.T("vf.cause", Template(spec.Cause.Query, contract.Symptom{}), spec.Cause.Expect, got)
 }
 
 func joinNote(a, b string) string {
@@ -462,7 +463,7 @@ func Template(q string, s contract.Symptom) string {
 
 func mitigatedNote(inc port.Incident, query, expect string, hold time.Duration) string {
 	if IsMitigation(inc) {
-		return fmt.Sprintf("止血: %s %s 已连续 %s 成立, 服务恢复; 止血不算修好, 事件继续处理根因", query, expect, hold)
+		return i18n.T("vf.mitigated", query, expect, hold)
 	}
-	return fmt.Sprintf("止血修法: %s %s 已连续 %s 成立, 症状暂时消失; 止血不算修好, 重新诊断根因", query, expect, hold)
+	return i18n.T("vf.mitigated-fix", query, expect, hold)
 }

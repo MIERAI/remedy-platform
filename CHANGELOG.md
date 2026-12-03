@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Output language: `language: zh | ja | en` in remedy.yaml (default zh, unchanged output). Reports, PR titles and
+  bodies (fix and mitigation), issue drafts, runbook drafts, diagnosis / gate / verification reasons, the gitops
+  plugin's change summaries and the fault zoo summaries come from one catalog (`internal/i18n`); fixer plugins inherit
+  it (`REMEDY_LANGUAGE`), the zoo takes `ZOO_LANGUAGE`. With a language set, the AI prompt asks for the model's free
+  text in that language; without one the prompt is unchanged.
+
 ## v0.1.0 — 2026-12-03
 
 First public release. Experimental.

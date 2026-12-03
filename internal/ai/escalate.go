@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 )
 
 // Escalation triggers (design §4.2): when the primary model's outcome matches one of them, the same
@@ -72,28 +73,28 @@ func (p EscalationPolicy) Match(r *Run, err error) (trigger, why string) {
 			}
 		}
 		if n > 0 {
-			return WhenRecheckFailed, fmt.Sprintf("主模型结论里有 %d 条声明复核不成立", n)
+			return WhenRecheckFailed, i18n.T("esc.recheck", n)
 		}
 	}
 	if on(WhenNoConclusion) && (err != nil || d.Conclusion == nil) {
 		if err != nil {
-			return WhenNoConclusion, "主模型调用失败：" + truncate(err.Error(), 200)
+			return WhenNoConclusion, i18n.T("esc.primary-failed") + truncate(err.Error(), 200)
 		}
-		return WhenNoConclusion, "主模型没有结论：" + truncate(orStr(d.Reason, "（无说明）"), 200)
+		return WhenNoConclusion, i18n.T("esc.no-conclusion") + truncate(orStr(d.Reason, i18n.T("esc.no-reason")), 200)
 	}
 	c := d.Conclusion
 	if c == nil {
 		return "", ""
 	}
 	if on(WhenUnknown) && c.Category == "unknown" {
-		return WhenUnknown, "主模型的结论是 unknown（证据不支持任何类别）"
+		return WhenUnknown, i18n.T("esc.unknown")
 	}
 	min := p.MinConfidence
 	if min == 0 {
 		min = DefaultMinConfidence
 	}
 	if on(WhenLowConfidence) && c.Confidence < min {
-		return WhenLowConfidence, fmt.Sprintf("主模型自报置信度 %.2f 低于 %.2f", c.Confidence, min)
+		return WhenLowConfidence, i18n.T("esc.low-confidence", c.Confidence, min)
 	}
 	return "", ""
 }
@@ -161,9 +162,9 @@ func (e *Escalator) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 		esc.CostUSD = r.CostUSD
 	}
 	if err != nil {
-		what := "升级模型调用失败：" + truncate(err.Error(), 200)
+		what := i18n.T("esc.failed") + truncate(err.Error(), 200)
 		if errors.Is(err, ErrBudget) {
-			what = "升级模型预算已用完：" + truncate(err.Error(), 200)
+			what = i18n.T("esc.budget-out") + truncate(err.Error(), 200)
 		}
 		return keep(what)
 	}

@@ -107,7 +107,7 @@ for p in "${plan[@]}"; do
       "$W/bin/remedy" regress check "$REG" || log "regression fixtures: check failed (see above)"
       ZOO_REPLAY_OUT=$DATA/zoo/replay/results "$ZOO/zoo.sh" replay --regression -n 1 -label "$REG_LABEL" -replay-deadline 07:00 \
         > "$LOGDIR/$DAY-regression.log" 2>&1 || log "regression replay failed (exit $?), see $LOGDIR/$DAY-regression.log"
-      grep -m1 '得分' "$DATA/zoo/replay/results/$REG_LABEL/summary.md" 2>/dev/null | sed 's/^/[nightly] regression /'
+      grep -m1 -E '得分|スコア|Score' "$DATA/zoo/replay/results/$REG_LABEL/summary.md" 2>/dev/null | sed 's/^/[nightly] regression /'
     else
       log "no regression fixtures in $REG"
     fi

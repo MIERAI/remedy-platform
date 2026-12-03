@@ -77,7 +77,7 @@ func TestDefaultVerifyOpensPR(t *testing.T) {
 func TestNoVerifyIsReportOnly(t *testing.T) {
 	p, f := scopeProposer(t, nil)
 	r, err := p.Handle(context.Background(), Input{Incident: "inc-1", Symptom: gitopsSymptom(), Diagnosis: gitopsDiagnosis("probe_misconfiguration", probeFix, nil)})
-	if err != nil || r.Action != ActionNone || !strings.Contains(r.Reason, NoVerifyNote) || !strings.Contains(r.Reason, "verify.defaults") {
+	if err != nil || r.Action != ActionNone || !strings.Contains(r.Reason, NoVerifyNote()) || !strings.Contains(r.Reason, "verify.defaults") {
 		t.Fatalf("%+v %v", r, err)
 	}
 	if r.Proposal == nil || r.Proposal.Verify != nil || f.checkouts != 0 || len(f.opened) != 0 {

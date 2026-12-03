@@ -157,7 +157,7 @@ func TestBodyGoldenRule(t *testing.T) {
 	p, _ := Build("inc-20261215-0003", symptomA("/r"), diagnosisA(0.93), nil, t0)
 	body := Body(p, BodyInput{Symptom: symptomA("/r"), FixSummary: "AdjustStock 的设计书: 同时抢 改成 是"})
 	golden(t, "body-rule.md", "# "+Title(p)+"\n\n"+body)
-	for _, s := range []string{"## 发生了什么", "## 为什么是这个原因(证据)", "## 为什么修在这一层(排除了哪些修法)", "## 合并后怎么确认修好了", Footer} {
+	for _, s := range []string{"## 发生了什么", "## 为什么是这个原因(证据)", "## 为什么修在这一层(排除了哪些修法)", "## 合并后怎么确认修好了", Footer()} {
 		if !strings.Contains(body, s) {
 			t.Errorf("body lacks %q", s)
 		}

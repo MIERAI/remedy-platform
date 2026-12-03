@@ -112,7 +112,7 @@ func TestAIProposalWithoutVerifyIsReportOnly(t *testing.T) {
 	if inc.State != StateReportOnly || len(r.PRs) != 0 || f.checkouts != 0 || f.n != 0 {
 		t.Fatalf("%s PRs %v checkouts %d", inc.State, r.PRs, f.checkouts)
 	}
-	if len(h.ledger.got) != 1 || h.ledger.got[0].State != contract.OutcomeReportOnly || !strings.Contains(h.ledger.got[0].Note, propose.NoVerifyNote) {
+	if len(h.ledger.got) != 1 || h.ledger.got[0].State != contract.OutcomeReportOnly || !strings.Contains(h.ledger.got[0].Note, propose.NoVerifyNote()) {
 		t.Fatalf("ledger %+v", h.ledger.got)
 	}
 	if inc.Proposal == nil || inc.Proposal.Category != "probe_misconfiguration" {

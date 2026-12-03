@@ -14,6 +14,7 @@ import (
 	"fmt"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
 )
 
@@ -105,10 +106,10 @@ func (g *Accuracy) AllowModel(ctx context.Context, category string, layer contra
 		gated = map[string]bool{"ai": true}
 	}
 	if !gated[by] {
-		return true, fmt.Sprintf("%s 诊断不受准确率门控", by), nil
+		return true, i18n.T("gate.not-gated", by), nil
 	}
 	if layer != contract.L0NoFix && layer != contract.L1Config && layer != contract.L2Spec {
-		return false, fmt.Sprintf("修复层 %s 只出报告（只有 L0/L1/L2 允许 AI 直接开 PR）", layer), nil
+		return false, i18n.T("gate.layer", layer), nil
 	}
 	w, minN, th := g.params()
 	// Ask for more than the window: outcomes of other layers of the same category are skipped.
@@ -126,12 +127,12 @@ func (g *Accuracy) AllowModel(ctx context.Context, category string, layer contra
 		}
 	}
 	now := Compute(mine, layer, w)
-	key := fmt.Sprintf("类别 %s / %s", category, layer)
+	key := i18n.T("gate.key", category, layer)
 	if model != "" {
-		key += "（模型 " + model + "）"
+		key += i18n.T("gate.model", model)
 	}
 	if now.Samples >= minN && now.Accuracy >= th {
-		return true, fmt.Sprintf("%s：最近 %d 个样本准确率 %.0f%%（%d/%d），达到门槛（≥%.0f%%，样本 ≥%d）",
+		return true, i18n.T("gate.open",
 			key, now.Samples, now.Accuracy*100, now.Correct, now.Samples, th*100, minN), nil
 	}
 	// Was it open one outcome ago? Then this is an automatic downgrade.
@@ -142,12 +143,12 @@ func (g *Accuracy) AllowModel(ctx context.Context, category string, layer contra
 	}
 	switch {
 	case downgraded:
-		return false, fmt.Sprintf("%s：准确率跌到 %.0f%%（%d/%d），低于 %.0f%%，已自动退回只出报告，请检查最近的误诊",
+		return false, i18n.T("gate.downgraded",
 			key, now.Accuracy*100, now.Correct, now.Samples, th*100), nil
 	case now.Samples < minN:
-		return false, fmt.Sprintf("%s：已标注样本 %d 个，不足 %d 个，只出报告", key, now.Samples, minN), nil
+		return false, i18n.T("gate.few", key, now.Samples, minN), nil
 	default:
-		return false, fmt.Sprintf("%s：最近 %d 个样本准确率 %.0f%%（%d/%d），低于 %.0f%%，只出报告",
+		return false, i18n.T("gate.low",
 			key, now.Samples, now.Accuracy*100, now.Correct, now.Samples, th*100), nil
 	}
 }
@@ -183,7 +184,7 @@ func (g *Accuracy) AllowMitigationModel(ctx context.Context, op, by, model strin
 		gated = map[string]bool{"ai": true}
 	}
 	if !gated[by] {
-		return true, fmt.Sprintf("%s 诊断不受准确率门控", by), nil
+		return true, i18n.T("gate.not-gated", by), nil
 	}
 	w, minN, th := g.params()
 	all, err := g.Ledger.Outcomes(ctx, "", by, 0)
@@ -210,15 +211,15 @@ func (g *Accuracy) AllowMitigationModel(ctx context.Context, op, by, model strin
 	if s.Samples > 0 {
 		s.Accuracy = float64(s.Correct) / float64(s.Samples)
 	}
-	key := "止血 " + op
+	key := i18n.T("gate.mit-key", op)
 	if model != "" {
-		key += "（模型 " + model + "）"
+		key += i18n.T("gate.model", model)
 	}
 	if s.Samples >= minN && s.Accuracy >= th {
-		return true, fmt.Sprintf("%s：最近 %d 个样本准确率 %.0f%%（%d/%d），达到门槛", key, s.Samples, s.Accuracy*100, s.Correct, s.Samples), nil
+		return true, i18n.T("gate.mit-open", key, s.Samples, s.Accuracy*100, s.Correct, s.Samples), nil
 	}
 	if s.Samples < minN {
-		return false, fmt.Sprintf("%s：已标注样本 %d 个，不足 %d 个，只出报告", key, s.Samples, minN), nil
+		return false, i18n.T("gate.few", key, s.Samples, minN), nil
 	}
-	return false, fmt.Sprintf("%s：最近 %d 个样本准确率 %.0f%%（%d/%d），低于 %.0f%%，只出报告", key, s.Samples, s.Accuracy*100, s.Correct, s.Samples, th*100), nil
+	return false, i18n.T("gate.low", key, s.Samples, s.Accuracy*100, s.Correct, s.Samples, th*100), nil
 }

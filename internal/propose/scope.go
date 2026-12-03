@@ -1,9 +1,8 @@
 package propose
 
 import (
-	"fmt"
-
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/rule"
 )
 
@@ -13,7 +12,7 @@ import (
 // incident would sit in `merged` forever.
 
 // NoVerifyNote: the report-only reason of a proposal without a verify spec.
-const NoVerifyNote = "没有确认条件, 合并后无法判断是否修好, 只出报告"
+func NoVerifyNote() string { return i18n.T("scope.no-verify") }
 
 // CodeLevel: the proposal is a code-level problem (L3 / L4, or its fix is an issue for a human).
 func CodeLevel(p contract.Proposal) bool {
@@ -44,22 +43,22 @@ func DefaultVerify(p *contract.Proposal, s contract.Symptom, defaults map[string
 // the description of what would have been proposed, plus the Chinese reason.
 func (p *Proposer) scope(prop *contract.Proposal, s contract.Symptom) (ok, keep bool, why string) {
 	if CodeLevel(*prop) {
-		why = fmt.Sprintf("修复层 %s(%s): 代码层的问题不开 PR, 只出报告", prop.Layer, prop.Category)
+		why = i18n.T("scope.code", prop.Layer, prop.Category)
 		if p.NoIssues {
 			return false, false, why + "(propose.issues: false)"
 		}
 		if prop.Change.Plugin == "issue" {
 			if t, _ := prop.Change.Fields["title"].(string); t != "" {
-				why += "; 建议由人开 issue:「" + t + "」"
+				why += i18n.T("scope.issue", t)
 			}
 		}
 		return false, true, why
 	}
 	if err := DefaultVerify(prop, s, p.VerifyDefaults); err != nil {
-		return false, true, fmt.Sprintf("类别 %s 的默认确认条件无法展开(%v), %s", prop.Category, err, NoVerifyNote)
+		return false, true, i18n.T("scope.verify-expand", prop.Category, err, NoVerifyNote())
 	}
 	if prop.Verify == nil {
-		return false, true, fmt.Sprintf("%s(类别 %s 没有 verify; 使用方配置 verify.defaults 里可以给这个类别配默认确认条件)", NoVerifyNote, prop.Category)
+		return false, true, i18n.T("scope.no-verify-cat", NoVerifyNote(), prop.Category)
 	}
 	return true, true, ""
 }

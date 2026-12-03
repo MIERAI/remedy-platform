@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/intake"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/propose"
@@ -263,7 +264,7 @@ func (s *Server) Once(ctx context.Context) (Report, error) {
 		}
 		if sy.EndsAt != nil { // Alertmanager says resolved
 			if existing != nil {
-				s.symptomGone(ctx, &r, *existing, now, "告警已恢复")
+				s.symptomGone(ctx, &r, *existing, now, i18n.T("srv.alert-resolved"))
 			}
 			continue
 		}
@@ -291,7 +292,7 @@ func (s *Server) Once(ctx context.Context) (Report, error) {
 				// re-checked against the present anyway)
 				inc.State, inc.UpdatedAt = StateResolved, now
 				s.put(ctx, &r, inc)
-				r.Skipped = append(r.Skipped, inc.ID+": 诊断前告警已恢复")
+				r.Skipped = append(r.Skipped, inc.ID+": "+i18n.T("srv.resolved-before"))
 				continue
 			}
 			if s.o.Settle > 0 && now.Sub(inc.Symptom.StartsAt) < s.o.Settle {
@@ -319,7 +320,7 @@ func (s *Server) Once(ctx context.Context) (Report, error) {
 		}
 		for _, inc := range todo {
 			if fromCompleteScanner(inc.Symptom) && !active[inc.Symptom.Fingerprint] {
-				s.symptomGone(ctx, &r, inc, now, "症状消失")
+				s.symptomGone(ctx, &r, inc, now, i18n.T("srv.symptom-gone"))
 			}
 		}
 	}
@@ -425,7 +426,7 @@ func (s *Server) diagnose(ctx context.Context, r *Report, inc port.Incident, now
 	inc.Symptom = sy
 	if max := s.maxAttempts(); max > 0 && len(inc.PreviousFixes) >= max {
 		inc.State, inc.UpdatedAt = StateReportOnly, now
-		o := outcome(inc, contract.OutcomeReportOnly, now, fmt.Sprintf("已经试了 %d 个修法都没有修好(%s), 平台不再提修法, 交给人", len(inc.PreviousFixes), strings.Join(inc.PreviousFixes, ", ")))
+		o := outcome(inc, contract.OutcomeReportOnly, now, i18n.T("srv.tried-all", len(inc.PreviousFixes), strings.Join(inc.PreviousFixes, ", ")))
 		inc.Outcome = &o
 		if s.put(ctx, r, inc) {
 			s.record(ctx, r, o)
@@ -464,7 +465,7 @@ func (s *Server) diagnose(ctx context.Context, r *Report, inc port.Incident, now
 	switch {
 	case d.Conclusion == nil || (d.ReportOnly && !mitigate):
 		inc.State = StateReportOnly
-		o := outcome(inc, contract.OutcomeReportOnly, now, firstNonEmpty(d.Reason, "没有可复核的结论"))
+		o := outcome(inc, contract.OutcomeReportOnly, now, firstNonEmpty(d.Reason, i18n.T("srv.no-conclusion")))
 		inc.Outcome = &o
 		if s.put(ctx, r, inc) {
 			s.record(ctx, r, o)
@@ -477,7 +478,7 @@ func (s *Server) diagnose(ctx context.Context, r *Report, inc port.Incident, now
 		// (design §6.4) — never left open like an L0 conclusion
 		inc.State = StateReportOnly
 		o := outcome(inc, contract.OutcomeReportOnly, now, firstNonEmpty(joinReasonCN(
-			fmt.Sprintf("结论 %s(%s) 需要修改, 但没有平台能落地的修法: 只出报告, 交给人", d.Conclusion.Category, d.Conclusion.Layer), d.Reason)))
+			i18n.T("srv.no-landable-fix", d.Conclusion.Category, d.Conclusion.Layer), d.Reason)))
 		inc.Outcome = &o
 		if s.put(ctx, r, inc) {
 			s.record(ctx, r, o)
@@ -492,7 +493,7 @@ func (s *Server) diagnose(ctx context.Context, r *Report, inc port.Incident, now
 // (ledger), and the human-readable report. Whatever the diagnosis would have led to is only described.
 func (s *Server) reportOnly(ctx context.Context, r *Report, inc port.Incident, now time.Time) {
 	inc.State = StateReportOnly
-	note := "report-only 模式: 只出报告, 不提修法、不开 PR"
+	note := i18n.T("srv.report-only-mode")
 	if d := inc.Diagnosis; d != nil && d.Reason != "" {
 		note += "; " + d.Reason
 	}
@@ -536,9 +537,9 @@ func (s *Server) propose(ctx context.Context, r *Report, inc port.Incident, now 
 					continue
 				}
 			}
-			reason := "修复插件拒绝: " + ref.Reason
+			reason := i18n.T("srv.plugin-refused") + ref.Reason
 			if revised[ref.Track] {
-				reason = "修复插件拒绝(按拒绝理由改过一次, 仍被拒绝或没有改): " + ref.Reason
+				reason = i18n.T("srv.plugin-refused-again") + ref.Reason
 			}
 			if ref.Track == contract.TrackMitigation && d.Mitigation != nil {
 				m := *d.Mitigation
@@ -549,7 +550,7 @@ func (s *Server) propose(ctx context.Context, r *Report, inc port.Incident, now 
 			}
 			inc.Diagnosis = &d
 			inc.State, inc.UpdatedAt = StateReportOnly, now
-			o := outcome(inc, contract.OutcomeReportOnly, now, reason+"; 平台不再提修法, 交给人")
+			o := outcome(inc, contract.OutcomeReportOnly, now, reason+i18n.T("srv.handover"))
 			inc.Outcome = &o
 			if s.put(ctx, r, inc) {
 				s.record(ctx, r, o)
@@ -614,7 +615,7 @@ func (s *Server) pollPR(ctx context.Context, r *Report, inc port.Incident, now t
 		if pr.ClosedAt != nil {
 			at = *pr.ClosedAt
 		}
-		reason := firstNonEmpty(pr.Reason, "PR 被关闭(没有说明)")
+		reason := firstNonEmpty(pr.Reason, i18n.T("srv.pr-closed"))
 		pr.Reason = reason
 		if inc.Proposal != nil {
 			if err := propose.RecordRejection(ctx, s.d.Store, *inc.Proposal, pr, at); err != nil {
@@ -627,7 +628,7 @@ func (s *Server) pollPR(ctx context.Context, r *Report, inc port.Incident, now t
 		inc.Outcome = &o
 		if verify.IsMitigation(inc) {
 			// a rejected mitigation does not end the incident: the root track goes on (design §6.7)
-			o.Note = "止血 PR 被拒绝: " + reason + "; 继续处理根因"
+			o.Note = i18n.T("srv.mit-rejected", reason)
 			inc = verify.EndMitigation(inc, &o, now)
 			inc.Outcome = &o
 		}
@@ -749,14 +750,14 @@ func (s *Server) revise(ctx context.Context, d *contract.Diagnosis, sy contract.
 			m.Why = d.Mitigation.Why
 		}
 		d.Mitigation = &m
-		note = "止血"
+		note = i18n.T("srv.note.mitigation")
 	case ref.Track == "" && fix != nil && d.Fix != nil && fix.Plugin == d.Fix.Plugin && fix.Op == d.Fix.Op:
 		d.Fix = fix
-		note = "修法"
+		note = i18n.T("srv.note.fix")
 	default:
 		return false, cost
 	}
-	d.Reason = joinReasonCN(d.Reason, fmt.Sprintf("修复插件拒绝了%s(%s); 按拒绝理由改了一次", note, ref.Reason))
+	d.Reason = joinReasonCN(d.Reason, i18n.T("srv.revised", note, ref.Reason))
 	return true, cost
 }
 

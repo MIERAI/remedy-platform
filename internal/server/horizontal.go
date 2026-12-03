@@ -20,6 +20,7 @@ import (
 
 	"github.com/MIERAI/remedy-platform/internal/ai"
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/scan"
 )
@@ -123,9 +124,9 @@ func (s *Server) horizontal(ctx context.Context, r *Report, inc port.Incident, n
 	}
 	md := rep.Markdown()
 	if len(opened) > 0 {
-		md += "\n实验环境(open_prs): 这些发现开成了事件, 走正常的提案路径(闸门照旧): " + strings.Join(opened, ", ") + "\n"
+		md += i18n.T("hs.opened", strings.Join(opened, ", "))
 	} else if len(rep.Findings) > 0 {
-		md += "\n只出报告(horizontal_scan.open_prs 没开, 或者没有机械的修法 / 已有事件在处理)。\n"
+		md += i18n.T("hs.report-only")
 	}
 	dir := h.Reports
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -159,7 +160,7 @@ func (s *Server) openFinding(ctx context.Context, from port.Incident, t scan.Tri
 	sy := contract.Symptom{Schema: contract.SchemaSymptom, ID: "scan-" + from.ID + "-" + strings.ReplaceAll(key, "/", "-"),
 		Fingerprint: SourceHorizontalScan + "/" + key, Kind: "custom", Source: SourceHorizontalScan, StartsAt: now,
 		Target:  contract.Target{Kind: "k8s-workload", Namespace: f.Namespace, Name: f.Workload, Repo: t.Target.Repo},
-		Summary: fmt.Sprintf("横向扫描(%s 修好之后): %s", from.ID, f.Summary),
+		Summary: i18n.T("hs.summary", from.ID, f.Summary),
 		Labels:  map[string]string{"remedy_scan_from": from.ID, "remedy_scan_checks": strings.Join(f.Checks, ","), "namespace": f.Namespace}}
 	if ex, err := s.d.Store.FindOpenByFingerprint(ctx, sy.Fingerprint); err != nil || ex != nil {
 		return "", err
@@ -171,7 +172,7 @@ func (s *Server) openFinding(ctx context.Context, from port.Incident, t scan.Tri
 	d := contract.Diagnosis{Schema: contract.SchemaDiagnosis, ID: "diag-" + sy.ID, Symptom: sy.ID, By: "rule", Rule: "horizontal-scan/" + f.Class,
 		Hypotheses: []contract.Hypothesis{{Statement: f.Summary, Claims: claims, Accepted: true}},
 		Conclusion: &contract.Conclusion{Category: f.Category, Layer: layer,
-			Cause: fmt.Sprintf("和 %s/%s 已确认修好的问题(%s)相同的缺陷: %s", t.Target.Namespace, t.Target.Name, t.Incident, f.Summary)},
+			Cause: i18n.T("hs.cause", t.Target.Namespace, t.Target.Name, t.Incident, f.Summary)},
 		Fix: f.Fix, At: now}
 	inc := port.Incident{ID: incidentID(sy), Symptom: sy, State: StateDiagnosed, Diagnosis: &d, CreatedAt: now, UpdatedAt: now}
 	if err := s.d.Store.PutIncident(ctx, inc); err != nil {

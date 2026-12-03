@@ -2,10 +2,10 @@ package ai
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 )
 
 // Vote runs independent diagnoses of the same symptom and concludes only when at least Agree of them
@@ -93,14 +93,14 @@ func (v *Vote) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 		merged.Removed = append(merged.Removed, r.Removed...)
 	}
 	merged.Votes = votes
-	tally := fmt.Sprintf("%d 次独立诊断: %s", len(runs), strings.Join(votes, ", "))
+	tally := i18n.T("vote.tally", len(runs), strings.Join(votes, ", "))
 	if winner == "" {
 		d := merged.Diagnosis
 		d.Conclusion, d.Fix, d.Mitigation, d.ReportOnly = nil, nil, nil, true
-		d.Reason = joinReason("多次诊断结论不一致, 不下结论("+tally+")", d.Reason)
+		d.Reason = joinReason(i18n.T("vote.split", tally), d.Reason)
 		merged.Diagnosis = d
 	} else {
-		merged.Diagnosis.Reason = joinReason(merged.Diagnosis.Reason, fmt.Sprintf("%d/%d 一致(%s)", count[winner], len(runs), tally))
+		merged.Diagnosis.Reason = joinReason(merged.Diagnosis.Reason, i18n.T("vote.agree", count[winner], len(runs), tally))
 	}
 	return &merged, nil
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/diagnose"
 	"github.com/MIERAI/remedy-platform/internal/fixer/gitops"
 	"github.com/MIERAI/remedy-platform/internal/gate"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/intake"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/propose"
@@ -71,10 +72,14 @@ type Config struct {
 	// fixer plugins and the forge are never built or called (no PR, no comment) — the safe start;
 	// "pr" = the full loop (branches + PRs in the configured repos, never merged by remedy).
 	Mode string `yaml:"mode"`
-	// Reports: directory for the per-incident Chinese Markdown reports (required in report-only mode).
-	Reports string         `yaml:"reports"`
-	AI      *AIConfig      `yaml:"ai"`
-	Extra   map[string]any `yaml:",inline"`
+	// Reports: directory for the per-incident Markdown reports (required in report-only mode).
+	Reports string `yaml:"reports"`
+	// Language of every generated text (reports, PR titles / bodies, issue drafts, runbook drafts, reasons):
+	// zh (default), ja or en. Model prose stays as the model wrote it; the AI prompt asks for this language
+	// only when it is set. Fixer plugins inherit it (REMEDY_LANGUAGE).
+	Language string         `yaml:"language,omitempty"`
+	AI       *AIConfig      `yaml:"ai"`
+	Extra    map[string]any `yaml:",inline"`
 
 	// PR scope (scope.go): propose switches.
 	Propose ProposeConfig `yaml:"propose"`
@@ -311,6 +316,10 @@ func LoadConfig(path string) (*Config, error) {
 	if err := c.check(); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	if c.Language != "" {
+		l, _ := i18n.Parse(c.Language) // checked
+		i18n.Set(l)
+	}
 	return &c, nil
 }
 
@@ -323,6 +332,9 @@ func (c *Config) Path(p string) string {
 }
 
 func (c *Config) check() error {
+	if _, err := i18n.Parse(c.Language); err != nil {
+		return err
+	}
 	for n, s := range c.Sources {
 		if s.Type != "prometheus" {
 			return fmt.Errorf("source %s: type %q (supported: prometheus)", n, s.Type)

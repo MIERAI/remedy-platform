@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 )
 
 // compare: `runner -compare out.md run-1 run-2 …` — the stability table over several runs of the same catalog:
@@ -48,15 +50,15 @@ func compare(out string, dirs []string) error {
 		return nil
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "# 故障动物园稳定性（%d 次运行）\n\n", len(runs))
+	b.WriteString(i18n.T("zoo.st.h1", len(runs)))
 	for i, r := range runs {
-		fmt.Fprintf(&b, "- %s: %s → %s, remedy `%s`, 模型 `%s`\n", names[i], r.Started.Local().Format("01-02 15:04"), r.Finished.Local().Format("15:04"), r.Remedy, r.Model)
+		b.WriteString(i18n.T("zoo.st.run", names[i], r.Started.Local().Format("01-02 15:04"), r.Finished.Local().Format("15:04"), r.Remedy, r.Model))
 	}
-	b.WriteString("\n| 场景 | 期望 |")
+	b.WriteString(i18n.T("zoo.st.head"))
 	for _, n := range names {
 		b.WriteString(" " + n + " |")
 	}
-	b.WriteString(" 分类 |\n|---|---|")
+	b.WriteString(i18n.T("zoo.st.class"))
 	for range names {
 		b.WriteString("---|")
 	}
@@ -75,7 +77,7 @@ func compare(out string, dirs []string) error {
 			}
 			exp = x.Category + " / " + outcomeName(x.ExpectedOutcome)
 			if x.Control {
-				exp = "无故障 / 没有事件"
+				exp = i18n.T("zoo.st.control")
 			}
 			total++
 			ok := x.DiagnosisCorrect && x.OutcomeMatches
@@ -84,7 +86,7 @@ func compare(out string, dirs []string) error {
 			}
 			d := orDash(x.Diagnosed)
 			if x.Control {
-				d = fmt.Sprintf("误报 %d", x.FPIncidents)
+				d = i18n.T("zoo.st.fp", x.FPIncidents)
 			}
 			cells = append(cells, fmt.Sprintf("%s %s / %s", mark(ok), d, outcomeName(x.Outcome)))
 			sigs[d+"|"+x.Outcome] = true

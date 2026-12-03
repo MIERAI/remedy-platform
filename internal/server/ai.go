@@ -14,6 +14,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/context/signals"
 	"github.com/MIERAI/remedy-platform/internal/context/workloadspec"
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/source/prometheus"
 )
@@ -160,7 +161,7 @@ func (f *AIFallback) admitEscalation() string {
 		n, usd = max(n, m.Diagnoses), m.USD
 	}
 	if f.EscalateMaxPerDay > 0 && n >= f.EscalateMaxPerDay {
-		return fmt.Sprintf("升级模型今日额度已用完（%d/天），用主模型的诊断", f.EscalateMaxPerDay)
+		return i18n.T("esc.quota", f.EscalateMaxPerDay)
 	}
 	if f.EscalateBudgetPerDay > 0 {
 		reserve := f.EscalateReserve
@@ -169,7 +170,7 @@ func (f *AIFallback) admitEscalation() string {
 		}
 		left := f.EscalateBudgetPerDay - usd
 		if left < reserve {
-			return fmt.Sprintf("升级模型今日预算剩 $%.2f(上限 $%.2f, 一次诊断预留 $%.2f), 用主模型的诊断", max(left, 0), f.EscalateBudgetPerDay, reserve)
+			return i18n.T("esc.budget", max(left, 0), f.EscalateBudgetPerDay, reserve)
 		}
 		if b, ok := f.Escalate.Model.(interface {
 			Spent() float64

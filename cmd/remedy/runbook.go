@@ -23,6 +23,7 @@ import (
 
 	"github.com/MIERAI/remedy-platform/internal/ai"
 	"github.com/MIERAI/remedy-platform/internal/forge/github"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/runbook"
 	"github.com/MIERAI/remedy-platform/internal/store"
 )
@@ -103,7 +104,7 @@ func runRunbook(ctx context.Context, out io.Writer, args []string) error {
 		}
 		defer m.Close()
 		prose = func(ctx context.Context, facts string) (string, string, error) {
-			sys := "你是 SRE 文档编辑。把给出的事实改写成 2～3 句中文概要, 只用给出的事实, 不加新事实、不加建议、不说任何修改已经做了(事实里只有提案), 不用列表、不用 Markdown 标题。"
+			sys := i18n.T("runbook.prose-system") // the language hook: REMEDY_LANGUAGE
 			txt, err := m.CompleteSystem(ctx, sys, facts)
 			return txt, *model, err
 		}

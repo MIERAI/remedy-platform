@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
 )
 
@@ -98,6 +99,7 @@ func (c *Client) call(ctx context.Context, plugin string, req contract.PluginReq
 	}
 	cmd := exec.CommandContext(ctx, exe)
 	cmd.Stdin = bytes.NewReader(in)
+	cmd.Env = append(os.Environ(), i18n.EnvVar+"="+string(i18n.Current())) // the plugin writes in our language
 	out := &limitedWriter{limit: limit}
 	var stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = out, &stderr

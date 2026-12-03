@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 )
 
 // helmWriter: a Helm component (chart <app>/<dir>/chart, values <app>/<dir>/values-<env>.yaml). The
@@ -260,7 +262,7 @@ func (w *helmWriter) write() (*result, error) {
 			return nil, err
 		}
 	}
-	if err := p.check(cont, l.kind+"/"+l.name+" 容器 "+l.container+"("+l.valuesFile+")"); err != nil {
+	if err := p.check(cont, l.kind+"/"+l.name+i18n.T("gx.container", l.container)+"("+l.valuesFile+")"); err != nil {
 		return nil, err
 	}
 	if err := p.fileOK(l.valuesFile); err != nil {
