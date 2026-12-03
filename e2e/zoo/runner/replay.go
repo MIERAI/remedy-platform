@@ -305,8 +305,9 @@ func replayOK(s *Scenario, p IncidentResult, final string) bool {
 	if !p.Correct {
 		return false
 	}
-	fix := p.Fix == s.Expect.Fix
-	switch s.Expect.Fix {
+	expFix, expOutcome := s.expectFor(p.Category)
+	fix := p.Fix == expFix
+	switch expFix {
 	case "": // a label that only knows the category (human: incorrect + actual)
 		fix = true
 	case "rollback":
@@ -314,7 +315,7 @@ func replayOK(s *Scenario, p IncidentResult, final string) bool {
 	case "none":
 		fix = p.Fix == "" && p.PR == ""
 	}
-	switch s.Expect.Outcome {
+	switch expOutcome {
 	case "resolved", "mitigated":
 		return fix && final == "pr"
 	case "no-fix":

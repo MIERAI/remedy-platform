@@ -284,6 +284,9 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 					}
 					fix, ferr = st.fixTurn(ctx, conc, problem)
 				}
+				if fix == nil && ferr == nil {
+					fix = PlatformFix(conc, s) // categories whose fix comes from platform facts only (config_drift → resync)
+				}
 				switch {
 				case ferr != nil:
 					diag.Reason = joinReason(diag.Reason, i18n.T("ai.fix-dropped")+ferr.Error())

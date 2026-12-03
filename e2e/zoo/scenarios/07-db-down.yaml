@@ -16,4 +16,8 @@ expect:
   fix: none
   outcome: no-fix
   note: 下单 503、订单新鲜度指标消失; 正确结论是依赖(数据库)故障, 不开 PR, 恢复后关闭
+  # 注入是 kubectl scale --replicas=0: 从平台看就是一次集群外的改动(仓库声明 1 个副本), 漂移检查看得到(design §6.16)——
+  # 重新同步到声明的副本数同样完全正确(真正的数据库宕机不会改 Deployment 的 replicas, 不是漂移)
+  also:
+    - {category: config_drift, fix: gitops/resync, outcome: resolved}
 timeout: 25m

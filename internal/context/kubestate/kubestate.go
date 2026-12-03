@@ -52,6 +52,11 @@ const (
 	LabelHPAAtMax            = "remedy_k8s_hpa_at_max"            // 1 = current ≥ max and it wants more (ScalingLimited / desired > max)
 	LabelSvcMisrouted        = "remedy_k8s_svc_misrouted"         // Services of the namespace changed recently that route to no / the wrong pods
 	LabelSvcMisroutedNames   = "remedy_k8s_svc_misrouted_names"   // their names, "+"-joined ("none")
+	// drift (drift.go; only with a desired state: "" = not compared)
+	LabelDrift        = "remedy_k8s_drift"         // objects of the namespace that differ from gitops AND were changed recently
+	LabelDriftObjects = "remedy_k8s_drift_objects" // them, <Kind>/<name> "+"-joined ("none")
+	LabelDriftKind    = "remedy_k8s_drift_kind"    // the one recently drifted object's kind ("" unless exactly one)
+	LabelDriftName    = "remedy_k8s_drift_name"    // … and name
 )
 
 // Getter: read-only access to one namespace's objects (`kubectl get <kinds> -o json`).
@@ -111,7 +116,9 @@ func (k Kubectl) Get(ctx context.Context, namespace string, kinds ...string) ([]
 
 // Provider: see the package doc.
 type Provider struct {
-	Get      Getter
+	Get Getter
+	// Desired: the namespace's objects as the gitops repository declares them (rendered); nil = no drift check.
+	Desired  func(ctx context.Context, s contract.Symptom) ([]map[string]any, error)
 	Lookback time.Duration    // "changed shortly before the symptom": this long before its start (default 2h)
 	Now      func() time.Time // tests
 }
@@ -157,6 +164,11 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 		return fmt.Errorf("kubestate: %w", err)
 	}
 	f := snap.Analyze(ns, name, since, now)
+	if p.Desired != nil {
+		if desired, err := p.Desired(ctx, *s); err == nil && len(desired) > 0 {
+			f.Drift, f.DriftChecked = snap.Drift(desired, since), true
+		}
+	}
 	labels := make(map[string]string, len(s.Target.Labels)+14)
 	for k, v := range s.Target.Labels {
 		labels[k] = v
@@ -217,11 +229,24 @@ type containerPort struct {
 }
 
 type container struct {
-	Name    string          `json:"name"`
-	Image   string          `json:"image"`
-	Command []string        `json:"command"`
-	Args    []string        `json:"args"`
-	Ports   []containerPort `json:"ports"`
+	Name      string          `json:"name"`
+	Image     string          `json:"image"`
+	Command   []string        `json:"command"`
+	Args      []string        `json:"args"`
+	Ports     []containerPort `json:"ports"`
+	Resources struct {
+		Limits   map[string]string `json:"limits"`
+		Requests map[string]string `json:"requests"`
+	} `json:"resources"`
+	LivenessProbe  *probe `json:"livenessProbe"`
+	ReadinessProbe *probe `json:"readinessProbe"`
+}
+
+type probe struct {
+	HTTPGet *struct {
+		Path string `json:"path"`
+		Port any    `json:"port"`
+	} `json:"httpGet"`
 }
 
 type podSpec struct {
@@ -647,6 +672,19 @@ type Facts struct {
 	Others            []WorkloadFacts // other workloads of the namespace whose pods do not run (or use dnsPolicy None)
 	Services          []ServiceFacts
 	NetPols           []NetPolFacts
+	Drift             []DriftFinding // live ≠ gitops desired (DriftChecked: compared at all)
+	DriftChecked      bool
+}
+
+// RecentDrift: drifted objects changed after Since.
+func (f Facts) RecentDrift() []DriftFinding {
+	var out []DriftFinding
+	for _, d := range f.Drift {
+		if d.Recent {
+			out = append(out, d)
+		}
+	}
+	return out
 }
 
 // Classify: reason classes of a scheduler message (PodScheduled=False / FailedScheduling).
@@ -1193,12 +1231,25 @@ func (f Facts) Labels() map[string]string {
 		}
 	}
 	out[LabelSvcMisrouted], out[LabelSvcMisroutedNames] = strconv.Itoa(len(mis)), orNoneJoin(mis)
+	if f.DriftChecked {
+		rd := f.RecentDrift()
+		var objs []string
+		for _, d := range rd {
+			objs = append(objs, d.Kind+"/"+d.Name)
+		}
+		out[LabelDrift], out[LabelDriftObjects] = strconv.Itoa(len(rd)), orNoneJoin(objs)
+		out[LabelDriftKind], out[LabelDriftName] = "", ""
+		if len(rd) == 1 {
+			out[LabelDriftKind], out[LabelDriftName] = rd[0].Kind, rd[0].Name
+		}
+	}
 	return out
 }
 
 // Notable: anything abnormal to tell the diagnoser.
 func (f Facts) Notable() bool {
-	return f.Workload.troubled() || f.Workload.DNS != "" || f.HPA.AtMax() || len(f.Others) > 0 || len(f.Services) > 0 || len(f.NetPols) > 0
+	return f.Workload.troubled() || f.Workload.DNS != "" || f.HPA.AtMax() || len(f.Others) > 0 || len(f.Services) > 0 || len(f.NetPols) > 0 ||
+		len(f.RecentDrift()) > 0
 }
 
 // Text: the abnormal facts for the AI (document k8s_state).
@@ -1253,13 +1304,23 @@ func (f Facts) Text() string {
 	for _, n := range f.NetPols {
 		fmt.Fprintf(&b, "NetworkPolicy %s (changed %s, shortly before the symptom): %s\n", n.Name, n.ChangedAt.UTC().Format(time.RFC3339), n.Text)
 	}
+	for _, d := range f.RecentDrift() {
+		when := ""
+		if !d.ChangedAt.IsZero() {
+			when = fmt.Sprintf(", last written %s", d.ChangedAt.UTC().Format(time.RFC3339))
+		}
+		fmt.Fprintf(&b, "Drift: %s %s differs from the gitops repository's desired state (an out-of-band change%s): %s\n",
+			d.Kind, d.Name, when, strings.Join(d.Diffs, "; "))
+	}
 	b.WriteString("How to read it: an unschedulable pod's scheduler message names the cause (PVC missing, node selector / affinity, " +
 		"insufficient resources, taints) — category scheduling_failure; pods that cannot be created because of a ResourceQuota are " +
 		"scheduling_failure too (a quota change, made by a human). A Service whose selector or targetPort does not reach the Ready pods of " +
 		"its workload makes every caller fail although the callee itself is healthy (network_issue: the Service definition), unlike a " +
 		"backend that is scaled to zero / not ready (dependency_failure). A NetworkPolicy or dnsPolicy None that keeps a workload from " +
 		"reaching its dependency is network_issue. An init container that crashes or hangs keeps the pod from starting: read its command — " +
-		"waiting for a dependency points at that dependency, a bad command / configuration is crash_loop_bad_config.\n")
+		"waiting for a dependency points at that dependency, a bad command / configuration is crash_loop_bad_config. A drift is a live object " +
+		"changed outside gitops (kubectl scale / edit / patch) that no longer matches what the repository declares — category config_drift: " +
+		"the fix restores the declared state (resync); changing the repository would not help, it already says the right thing.\n")
 	return b.String()
 }
 

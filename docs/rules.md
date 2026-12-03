@@ -92,6 +92,11 @@ fix: { plugin: api-factory, op: set-load, file: $label_design_file, path: 负载
 
 诊断时平台把这两个证据的值(3 位有效数字)写进 `fields.qps` 和 `fields.p99_seconds`,api-factory 修复插件再写成设计书的 `负载:`。
 
+### 平台的事实做修法: `resync`
+
+`drift-resync` 的修法是 gitops 插件的 `resync`(`fields: {kind, name}`): 字段值只从 kube_state 的漂移标签来
+(`$label_remedy_k8s_drift_kind` / `_name`), 不写死对象。`resync` / `revert` 只由平台提出, 不在 AI 的白名单里。
+
 ### priority
 
 两条规则的 `when` 有重叠、priority 又相同,`remedy rule lint` 会报出来;运行时两条同时命中也会报错(不会随便挑一条)。

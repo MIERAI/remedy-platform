@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/MIERAI/remedy-platform/internal/ai"
+	"github.com/MIERAI/remedy-platform/internal/fixer/gitops"
 )
 
 // Dur: a Go duration in YAML ("7m").
@@ -89,6 +91,10 @@ type Scenario struct {
 		Fix     string   `yaml:"fix"`     // none | rollback | manual (a human change outside the fix ops) | gitops/<op>
 		Outcome string   `yaml:"outcome"` // resolved | mitigated | report-only | no-fix
 		Note    string   `yaml:"note"`
+		// Also: other fully correct answers — a different category with its own fix and outcome (e.g. an injection
+		// done with kubectl is also an out-of-band change: config_drift → gitops/resync → resolved). A diagnosis of one
+		// of these categories is scored against its fix / outcome.
+		Also []AltExpect `yaml:"also,omitempty"`
 	} `yaml:"expect"`
 	Timeout Dur `yaml:"timeout"`
 	// Source: where the fault comes from (e.g. an ITBench fault); Caveat: what the zoo cannot reproduce.
@@ -101,7 +107,30 @@ type Scenario struct {
 // Outcomes a scenario may expect.
 var expectOutcomes = map[string]bool{"resolved": true, "mitigated": true, "report-only": true, "no-fix": true}
 
+// AltExpect: another fully correct answer of a scenario.
+type AltExpect struct {
+	Category string `yaml:"category"`
+	Fix      string `yaml:"fix"`
+	Outcome  string `yaml:"outcome"`
+	Note     string `yaml:"note,omitempty"`
+}
+
+// expectFor: the expected fix and outcome for a diagnosis of category (an Also entry's, else the scenario's).
+func (s *Scenario) expectFor(category string) (fix, outcome string) {
+	for _, a := range s.Expect.Also {
+		if a.Category == category && category != "" {
+			return a.Fix, a.Outcome
+		}
+	}
+	return s.Expect.Fix, s.Expect.Outcome
+}
+
 func (s *Scenario) accepts(category string) bool {
+	for _, a := range s.Expect.Also {
+		if a.Category == category && category != "" {
+			return true
+		}
+	}
 	if len(s.Accept) == 0 {
 		return category == s.Category
 	}
@@ -182,14 +211,19 @@ func (s *Scenario) check() error {
 	if !expectOutcomes[s.Expect.Outcome] && !s.Control {
 		return fmt.Errorf("expect.outcome %q (want resolved | mitigated | report-only | no-fix)", s.Expect.Outcome)
 	}
-	switch f := s.Expect.Fix; {
-	case f == "none" || f == "rollback" || f == "manual":
-	case strings.HasPrefix(f, "gitops/"):
-		if _, ok := ai.FixOps["gitops"][strings.TrimPrefix(f, "gitops/")]; !ok {
-			return fmt.Errorf("expect.fix %q: no such gitops op", f)
+	if err := checkFix(s.Expect.Fix); err != nil {
+		return err
+	}
+	for _, a := range s.Expect.Also {
+		if _, ok := ai.Categories[a.Category]; !ok {
+			return fmt.Errorf("expect.also: %q is not in the vocabulary", a.Category)
 		}
-	default:
-		return fmt.Errorf("expect.fix %q (want none | rollback | manual | gitops/<op>)", f)
+		if !expectOutcomes[a.Outcome] {
+			return fmt.Errorf("expect.also %s: outcome %q", a.Category, a.Outcome)
+		}
+		if err := checkFix(a.Fix); err != nil {
+			return fmt.Errorf("expect.also %s: %w", a.Category, err)
+		}
 	}
 	if s.Timeout <= 0 {
 		return fmt.Errorf("timeout is required")
@@ -231,4 +265,18 @@ func loadScenarios(dir string) ([]*Scenario, error) {
 		out = append(out, &s)
 	}
 	return out, nil
+}
+
+// checkFix: none | rollback | manual | gitops/<op> (an op of the gitops plugin, platform-only ones included).
+func checkFix(f string) error {
+	switch {
+	case f == "none" || f == "rollback" || f == "manual":
+		return nil
+	case strings.HasPrefix(f, "gitops/"):
+		if !slices.Contains(gitops.Ops(), strings.TrimPrefix(f, "gitops/")) {
+			return fmt.Errorf("expect.fix %q: no such gitops op", f)
+		}
+		return nil
+	}
+	return fmt.Errorf("expect.fix %q (want none | rollback | manual | gitops/<op>)", f)
 }

@@ -1,0 +1,52 @@
+{
+  "schema": "case/v1",
+  "id": "k8s-drift-old-only",
+  "note": "合成(反例): 只有很早以前的漂移(不算最近) → remedy_k8s_drift = 0, 不命中。",
+  "symptom": {
+    "schema": "symptom/v1",
+    "id": "k8s-drift-old-only",
+    "fingerprint": "k8s-drift-old-only",
+    "kind": "availability-burn",
+    "target": {
+      "kind": "k8s-workload",
+      "namespace": "shop-prod",
+      "name": "front",
+      "labels": {
+        "remedy_k8s_seen": "1",
+        "remedy_k8s_pending": "0",
+        "remedy_k8s_unschedulable": "0",
+        "remedy_k8s_unschedulable_known": "0",
+        "remedy_k8s_unschedulable_reasons": "none",
+        "remedy_k8s_create_failed": "none",
+        "remedy_k8s_create_failed_quota": "0",
+        "remedy_k8s_init_blocked": "0",
+        "remedy_k8s_hpa": "none",
+        "remedy_k8s_hpa_max": "",
+        "remedy_k8s_hpa_at_max": "0",
+        "remedy_k8s_svc_misrouted": "0",
+        "remedy_k8s_svc_misrouted_names": "none",
+        "remedy_k8s_drift": "0",
+        "remedy_k8s_drift_objects": "none",
+        "remedy_k8s_drift_kind": "",
+        "remedy_k8s_drift_name": ""
+      }
+    },
+    "source": "case",
+    "starts_at": "2026-12-03T10:00:00Z",
+    "summary": "ErrorBudgetBurn firing on shop-prod/front",
+    "labels": {
+      "alertname": "ErrorBudgetBurn",
+      "namespace": "shop-prod"
+    }
+  },
+  "recorded": {
+    "still_firing": {
+      "source": "prometheus",
+      "query": "",
+      "value": 1
+    }
+  },
+  "expect": {
+    "no_match": true
+  }
+}
