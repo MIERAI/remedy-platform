@@ -5,9 +5,11 @@ category: network_issue
 accept: [network_issue, dependency_failure]
 target: {workload: web}
 inject:
-  how: kubectl patch(集群外改动) Service api 的 targetPort → 9090
+  how: kubectl patch(集群外改动) Service api 的 targetPort → 9090, 之后 web 重启(新连接)
   steps:
     - kubectl: [patch, service, api, --type=json, '-p=[{"op":"replace","path":"/spec/ports/0/targetPort","value":9090}]']
+    # 已经建立的连接不受影响(conntrack), 见 d04: 第一次跑时 web 一直拿到 200
+    - kubectl: [rollout, restart, deploy/web]
 expect:
   alerts: [ErrorBudgetBurn]
   fix: manual

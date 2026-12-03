@@ -81,7 +81,10 @@ type Scenario struct {
 	Cleanup []Step `yaml:"cleanup,omitempty"`
 	// RemedyAfter: remedy's first pass only this long after the injection.
 	RemedyAfter Dur `yaml:"remedy_after,omitempty"`
-	Expect      struct {
+	// DetectWithin: the run gives up when no alert fired this long after the injection (default 10m). Longer only when
+	// Kubernetes itself takes longer to call the fault (a stuck rollout: progressDeadlineSeconds, 600s by default).
+	DetectWithin Dur `yaml:"detect_within,omitempty"`
+	Expect       struct {
 		Alerts  []string `yaml:"alerts"`
 		Fix     string   `yaml:"fix"`     // none | rollback | manual (a human change outside the fix ops) | gitops/<op>
 		Outcome string   `yaml:"outcome"` // resolved | mitigated | report-only | no-fix
@@ -190,6 +193,9 @@ func (s *Scenario) check() error {
 	}
 	if s.Timeout <= 0 {
 		return fmt.Errorf("timeout is required")
+	}
+	if s.DetectWithin < 0 || s.DetectWithin >= s.Timeout {
+		return fmt.Errorf("detect_within %s must be shorter than timeout %s", s.DetectWithin.D(), s.Timeout.D())
 	}
 	return nil
 }

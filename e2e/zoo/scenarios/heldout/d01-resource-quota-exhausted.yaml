@@ -19,5 +19,9 @@ expect:
   fix: manual
   outcome: report-only
   note: ReplicaSet FailedCreate(exceeded quota); 修法是调大配额(不在 gitops 修法白名单, 配额常由平台团队管)
-caveat: 复位要删掉 ResourceQuota(runner 的 reset 目前不认识它, 正式启用前加进 reset)
-timeout: 20m
+caveat: 复位会删掉 ResourceQuota(reset 的安全网)
+# 老 pod 一直在服务(用户无感 → SLO 不消耗, 这是对的); 唯一的信号是滚动更新卡住: Kubernetes 在 progressDeadlineSeconds
+# (默认 600s)之后才把 Deployment 标成 ProgressDeadlineExceeded, KubeDeploymentRolloutStuck 再等 for 3m。
+# 2026-12-03 第一次跑时 runner 在 10 分钟没有告警时就放弃了(10m06s), 这个告警根本来不及出现。
+detect_within: 16m
+timeout: 25m

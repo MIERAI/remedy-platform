@@ -154,6 +154,18 @@ func main() {
 		if err := r.reset(context.Background()); err != nil {
 			log.Fatal(err)
 		}
+		// the other lanes, when `zoo.sh lanes` added them
+		for _, l := range lanes[1:] {
+			if _, err := r.kubectl(context.Background(), "get", "namespace", l.ns()); err != nil {
+				continue
+			}
+			lr := *r
+			lr.lane, lr.ns, lr.pf, lr.prs = l, l.ns(), nil, nil
+			if err := lr.reset(context.Background()); err != nil {
+				log.Fatal(err)
+			}
+			lr.stopPF()
+		}
 		log.Printf("reset: baseline, no alert firing")
 		return
 	}
@@ -304,8 +316,22 @@ func main() {
 		r.recordFixtures(ctx, all)
 	}
 	log.Printf("reset after the last scenario")
+	r.resetLanes(ctx, *nLanes)
+}
+
+// resetLanes resets the first n lanes (each lane's last scenario leaves its own namespace behind; 2026-12-03 the
+// final reset covered only lane zoo and zoob kept a bad image all day).
+func (r *runner) resetLanes(ctx context.Context, n int) {
 	if err := r.reset(ctx); err != nil {
-		log.Printf("final reset: %v", err)
+		log.Printf("final reset %s: %v", r.ns, err)
+	}
+	for i := 1; i < n && i < len(lanes); i++ {
+		lr := *r
+		lr.lane, lr.ns, lr.pf, lr.prs, lr.dirty = lanes[i], lanes[i].ns(), nil, nil, true // its last scenario is unknown here: replace its pods
+		if err := lr.reset(ctx); err != nil {
+			log.Printf("final reset %s: %v", lr.ns, err)
+		}
+		lr.stopPF()
 	}
 }
 
@@ -599,6 +625,8 @@ func (r *runner) reset(ctx context.Context) error {
 		r.waitRollouts(ctx, 150*time.Second)
 		r.dirty = false
 	}
+	// pods that read a Secret / ConfigMap at start and started before it was put back (stale.go)
+	r.replaceStalePods(ctx)
 	// pods with restarts (or not ready) carry the last scenario's history into restart-count queries
 	out, err := r.kubectl(ctx, "-n", r.ns, "get", "pods", "-o", `jsonpath={range .items[*]}{.metadata.name} {.metadata.ownerReferences[0].kind} {range .status.containerStatuses[*]}{.restartCount}{" "}{.ready}{end}{"\n"}{end}`)
 	if err == nil {
@@ -613,8 +641,12 @@ func (r *runner) reset(ctx context.Context) error {
 		}
 	}
 	r.waitRollouts(ctx, 120*time.Second)
-	// quiet: two polls in a row without a firing alert (max 12 min)
-	quiet, deadline := 0, time.Now().Add(12*time.Minute)
+	// quiet: two polls in a row without a firing alert (max 12 min). The multi-window burn alerts clear within their
+	// short window (1m / 3m) once the SLI is good again, so alerts still firing after a few minutes mean the baseline
+	// itself is broken (state the reset did not undo): restart every workload once — a fresh process per pod is the
+	// baseline — and keep waiting.
+	start := time.Now()
+	quiet, deadline, restarted := 0, start.Add(12*time.Minute), false
 	var last []string
 	for time.Now().Before(deadline) {
 		f, err := r.firing()
@@ -626,6 +658,14 @@ func (r *runner) reset(ctx context.Context) error {
 			}
 		} else {
 			quiet, last = 0, f
+			if !restarted && time.Since(start) > 4*time.Minute {
+				restarted = true
+				log.Printf("reset: still firing after %s (%s): restarting every workload once", time.Since(start).Round(time.Second), strings.Join(f, ", "))
+				if _, err := r.kubectl(ctx, "-n", r.ns, "rollout", "restart", "deploy/web", "deploy/api", "deploy/worker", "deploy/postgres"); err != nil {
+					log.Printf("reset: %v", err)
+				}
+				r.waitRollouts(ctx, 150*time.Second)
+			}
 		}
 		time.Sleep(20 * time.Second)
 	}
