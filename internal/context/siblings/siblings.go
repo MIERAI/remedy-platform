@@ -107,9 +107,9 @@ type Facts struct {
 }
 
 // workloadOf: the PromQL wrapper adding a "workload" label derived from "pod" (StatefulSet <name>-<n>, then
-// Deployment <name>-<hash>-<5> / DaemonSet, Job <name>-<5>).
+// Deployment <name>-<hash>-<5> / DaemonSet, Job <name>-<5>; generated parts use Kubernetes' safe alphabet: no vowels).
 func workloadOf(inner string) string {
-	return fmt.Sprintf(`sum by (workload) (label_replace(label_replace(%s, "workload", "$1", "pod", "^(.+)-[0-9]+$"), "workload", "$1", "pod", "^(.+?)(?:-[a-z0-9]{6,10})?-[a-z0-9]{5}$"))`, inner)
+	return fmt.Sprintf(`sum by (workload) (label_replace(label_replace(%s, "workload", "$1", "pod", "^(.+)-[0-9]+$"), "workload", "$1", "pod", "^(.+?)(?:-[bcdfghjklmnpqrstvwxz2456789]{6,10})?-[bcdfghjklmnpqrstvwxz2456789]{5}$"))`, inner)
 }
 
 // Queries for one counter (exported for docs and tests).
