@@ -1229,6 +1229,26 @@ var catalog = map[string]entry{
 	"dg.manual": {"规则 %s: 没有平台能做的修法, 需要人工修改: %s",
 		"ルール %s: 仕組みが適用できる直し方がない。人が変更する: %s",
 		"rule %s: no fix the platform can make; a human changes: %s"},
+
+	// ---- fault zoo run notes ----
+	"zoo.run.timeout": {"超时(%s)",
+		"タイムアウト(%s)",
+		"timeout (%s)"},
+	"zoo.run.no-alert": {"%s 内没有告警",
+		"%s 以内にアラートなし",
+		"no alert within %s"},
+	"zoo.run.proxy-outcome": {"zoo runner 代记: 场景结束时事件是 %s, 平台还没有写 outcome",
+		"zoo ランナーによる代理記録: シナリオ終了時のインシデントは %s で、仕組みはまだ outcome を書いていない",
+		"recorded by the zoo runner: the incident was %s when the scenario ended and the platform had not written an outcome"},
+	"zoo.run.merged-unverified": {"(PR 已合并, 确认窗口内没有确认修好)",
+		"(PR は merge 済みだが、確認の窓の中で直ったと確認できなかった)",
+		" (PR merged, not verified within the window)"},
+	"zoo.run.label": {"zoo/synthetic: 故障动物园场景 %s 的标准答案 %s 自动标注(不是人工标注)",
+		"zoo/synthetic: fault zoo のシナリオ %s の正解 %s で自動ラベル付け(人のラベルではない)",
+		"zoo/synthetic: labeled automatically with the ground truth %[2]s of fault zoo scenario %[1]s (not a human label)"},
+	"zoo.run.label-control": {"zoo/synthetic: 故障动物园对照场景 %s(没有故障)自动标注: 只有 L0 且不提修法才算对",
+		"zoo/synthetic: fault zoo の対照シナリオ %s(故障なし)の自動ラベル: L0 で直し方を出さないときだけ正しい",
+		"zoo/synthetic: fault zoo control scenario %s (no fault), labeled automatically: right only when L0 with no fix"},
 	// ---- end of catalog ----
 }
 
