@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `deploy/alerts/kube-scaled-to-zero.yaml`: alert KubeDeploymentScaledToZero — a Deployment at 0 replicas that was
+  above 0 within the last hour and has a same-named Service (KubeDeploymentReplicasMismatch is quiet at desired =
+  available = 0). Intentionally idle (0 for over an hour) or Service-less Deployments do not alert. Applied by the zoo
+  on up / start. AIOpsLab feedback.
 - `diagnosis.target` / rule `target`: the entity the cause is in when it is not the symptom's target (a misrouting
   Service, a drifted dependency), recorded with every diagnosis and shown in reports — report-only consumers no longer
   see only the symptom's service (AIOpsLab feedback). Set by drift-resync, service-misrouted, service-port-suspect and

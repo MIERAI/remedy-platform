@@ -636,6 +636,8 @@ set-replicas：「gitops already declares 2 replicas」。需要的修法是**�
 不再响（加上 §6.3 的 workload 健康、回退检测）。反例案例：两个对象都漂移（不猜）、只有早就漂移的、告警已经停了。高于 `service-misrouted`
 （14，只出报告）：Service 被集群外改了时直接恢复；仓库里改错的 Service 没有漂移，照旧由 `service-misrouted` 出报告。
 
+**缩到 0 没有告警**（`deploy/alerts/kube-scaled-to-zero.yaml`，2026-12-03，来自 AIOpsLab 的反馈）：kube-prometheus 的 KubeDeploymentReplicasMismatch 在 desired = 0 = available 时不响，一个依赖被 `kubectl scale --replicas=0` 只能从调用方的 SLO（如果有）看到。附带一条告警 `KubeDeploymentScaledToZero`：spec.replicas 现在是 0、一小时内还 > 0、并且有同名的 Service（有人要调它）；持续 2 分钟。已经 0 超过一小时（有意闲置）或者没有 Service（没有调用方）的不响。intake 的 kube-prometheus 预设把 `KubeDeployment*` 映射到那个 Deployment（rollout-stuck），漂移检查再分「集群外缩的（resync）」和「仓库里声明的」。动物园 `up` / `start` 时应用。在一份 live TSDB 上验证过：db-down（postgres 被缩到 0）期间命中，恢复后不命中。
+
 **闸门照旧**：L 层（L1）、按操作的精度（`gitops/resync` 单独计数）、按提案 id 去重、拒绝记忆、每仓库 PR 上限、永不自动合并、插件的渲染检查。
 
 ### 6.17 日志作为证据（2026-12-03）
