@@ -7,6 +7,17 @@ package contract
 
 import "time"
 
+// ContractVersion: the minor version of the v1 contracts as a whole. The wire schema ids stay "<name>/v1"; the
+// minor version only grows by additions (optional fields, new enum values) and is listed in CHANGELOG.md.
+//
+//	1.0  v0.1.0
+//	1.1  outcome.verified, outcome state "regressed", diagnosis.target, rule.target, annotations remedy.eval_at /
+//	     remedy.eval_pinned
+//
+// A consumer built against an older minor version ignores unknown fields and treats an unknown outcome state as
+// unresolved: the incident is not closed, the fix is not counted as effective (design §0「版本化契约」).
+const ContractVersion = "1.1"
+
 // Schema identifiers. Every top-level document carries one in its "schema" field.
 const (
 	SchemaSymptom   = "symptom/v1"

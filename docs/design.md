@@ -10,7 +10,7 @@
 
 1. **通用核心**：核心只懂「症状 → 诊断 → 提案 → 效果确认」这个闭环，不懂任何具体系统。
 2. **环境插件**：症状从哪来（Prometheus、Alertmanager、日志、追踪）、上下文从哪取（部署历史、API 清单）、修法写到哪（api-factory 的设计书、GitOps 仓库、issue），全部是插件。
-3. **版本化契约**：部件之间只通过带 `schema` 版本的契约连接（`symptom/v1`、`diagnosis/v1`、`proposal/v1`、`outcome/v1`、`case/v1`）。
+3. **版本化契约**：部件之间只通过带 `schema` 版本的契约连接（`symptom/v1`、`diagnosis/v1`、`proposal/v1`、`outcome/v1`、`case/v1`）。v1 之内只做加法（可选字段、新的枚举值），每次加法把契约的 minor 版本（`contract.ContractVersion`，各 schema 的 `$comment`，当前 1.1）加一并写进 CHANGELOG；读的一方忽略不认识的字段，**不认识的 `outcome.state` 一律当作「未解决」**（不关事件、不算修法有效）。其他改动是新的 schema 版本（`/v2`），分两步引入。
 4. **只读 + 只开 PR**：平台对被观察的系统永远只读；唯一的「写」是开 PR / issue。**永远不自动合并**。
 5. **确定性优先**：能写成规则的不用 AI；AI 的每个输出后面都有确定性的检查兜底。
 6. **经验在 AI 外面**：经验存成可审查、可测试的规则和案例，不存在模型权重或提示词里。

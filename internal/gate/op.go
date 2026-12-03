@@ -54,8 +54,8 @@ func OpSample(o contract.Outcome) (effective, sample bool) {
 		return true, true
 	case contract.OutcomeMitigated:
 		return o.Track == contract.TrackMitigation, true // a root fix that only mitigated did not fix
-	case contract.OutcomeNotEffective:
-		return false, true
+	case contract.OutcomeNotEffective, contract.OutcomeRegressed:
+		return false, true // regressed: it went live and made things worse
 	}
 	return false, false // rejected, report-only, no-fix: never went live
 }

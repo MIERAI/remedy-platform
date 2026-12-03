@@ -76,7 +76,7 @@ func gitOut(ctx context.Context, dir string, args ...string) (string, error) {
 func incidentOf(branch string) string {
 	s := strings.TrimPrefix(branch, branchPrefix)
 	states := []string{contract.OutcomeNotEffective, contract.OutcomeReportOnly, contract.OutcomeNoFix,
-		contract.OutcomeResolved, contract.OutcomeMitigated, contract.OutcomeRejected}
+		contract.OutcomeResolved, contract.OutcomeMitigated, contract.OutcomeRejected, contract.OutcomeRegressed}
 	for _, st := range states {
 		if strings.HasSuffix(s, "-"+st) {
 			return strings.TrimSuffix(s, "-"+st)

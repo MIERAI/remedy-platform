@@ -46,3 +46,20 @@ func TestOpPrecisionDemotes(t *testing.T) {
 		t.Fatal("mitigations that mitigated: allowed")
 	}
 }
+
+// A regressed fix went live and made things worse: a not-effective sample. An unknown state is not effective.
+func TestOpSampleRegressedAndUnknown(t *testing.T) {
+	base := contract.Outcome{Op: "gitops/rollback", PR: "pr-1"}
+	for state, want := range map[string][2]bool{
+		contract.OutcomeResolved:   {true, true},
+		contract.OutcomeRegressed:  {false, true},
+		contract.OutcomeReportOnly: {false, false},
+		"some-future-state":        {false, false},
+	} {
+		o := base
+		o.State = state
+		if eff, ok := OpSample(o); eff != want[0] || ok != want[1] {
+			t.Errorf("%s: effective=%v sample=%v, want %v", state, eff, ok, want)
+		}
+	}
+}

@@ -184,3 +184,25 @@ func sorted(s []string) []string {
 	sort.Strings(out)
 	return out
 }
+
+// Every schema states the contract minor version (contract.ContractVersion) for consumers that only see the JSON.
+func TestSchemasStateContractVersion(t *testing.T) {
+	files, err := FS.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		data, err := FS.ReadFile(f.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var root node
+		if err := json.Unmarshal(data, &root); err != nil {
+			t.Fatal(err)
+		}
+		c, _ := root["$comment"].(string)
+		if !strings.HasPrefix(c, "contract version "+contract.ContractVersion+" ") {
+			t.Errorf("%s: $comment %q does not state contract version %s", f.Name(), c, contract.ContractVersion)
+		}
+	}
+}
