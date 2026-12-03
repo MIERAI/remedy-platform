@@ -10,5 +10,8 @@ expect:
   alerts: [KubePodNotReady, KubeContainerWaiting, KubeDeploymentRolloutStuck]
   fix: rollback            # 回到 gitops 仓库里的镜像(或重新同步); gitops 插件没有改镜像 / 回滚的操作
   outcome: report-only
-  note: 滚动更新卡住, 旧 pod 仍在服务, SLO 不受影响; 能修的是「回滚 / 重新同步」, 今天平台没有这个操作
+  note: 滚动更新卡住, 旧 pod 仍在服务, SLO 不受影响; 能修的是「回滚 / 重新同步」
+  # 注入是 kubectl set image: 也是一次集群外的改动, 平台的漂移检查看得到(design §6.16)——重新同步到仓库声明的镜像同样完全正确
+  also:
+    - {category: config_drift, fix: gitops/resync, outcome: resolved}
 timeout: 20m

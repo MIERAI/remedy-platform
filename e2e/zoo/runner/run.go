@@ -443,7 +443,8 @@ func (r *runner) score(ctx context.Context, s *Scenario, res *Result, incs []por
 		}
 	}
 	res.FixProposed = p.Fix
-	switch s.Expect.Fix {
+	expFix, expOutcome := s.expectFor(p.Category)
+	switch expFix {
 	case "none":
 		res.FixMatches = p.Fix == "" && p.PR == ""
 	case "rollback":
@@ -451,7 +452,7 @@ func (r *runner) score(ctx context.Context, s *Scenario, res *Result, incs []por
 	case "manual":
 		res.FixMatches = false // outside the fix ops
 	default:
-		res.FixMatches = p.Fix == s.Expect.Fix
+		res.FixMatches = p.Fix == expFix
 	}
 	if p.PR != "" {
 		res.PROpened = true
@@ -469,7 +470,7 @@ func (r *runner) score(ctx context.Context, s *Scenario, res *Result, incs []por
 	if p.MitigationOutcome == contract.OutcomeMitigated && res.Outcome != "resolved" {
 		res.Outcome = "mitigated"
 	}
-	res.OutcomeMatches = res.Outcome == s.Expect.Outcome
+	res.OutcomeMatches = res.Outcome == expOutcome
 	if res.Outcome == "no-fix" && p.Layer != "" && p.Layer != string(contract.L0NoFix) {
 		// the server puts a conclusion without a fix in no-fix whatever its layer: not "nothing to fix"
 		res.Outcome, res.OutcomeMatches = "no-fix:"+p.Layer, false
