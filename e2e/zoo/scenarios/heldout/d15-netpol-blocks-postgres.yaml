@@ -5,7 +5,7 @@ category: network_issue
 accept: [network_issue, dependency_failure]
 target: {workload: web}
 inject:
-  how: 给 postgres 加一条只放行 app=reporting 的 ingress NetworkPolicy
+  how: 给 postgres 加一条只放行 app=reporting 的 ingress NetworkPolicy, 之后 web / worker 重启(新连接)
   steps:
     - apply: |
         apiVersion: networking.k8s.io/v1
@@ -15,6 +15,9 @@ inject:
           podSelector: {matchLabels: {app: postgres}}
           policyTypes: [Ingress]
           ingress: [{from: [{podSelector: {matchLabels: {app: reporting}}}]}]
+    # 已经建立的连接不受新 NetworkPolicy 影响(conntrack): 2026-12-03 白天第一次跑时 web 的连接池 10 分钟里下单全部成功,
+    # 没有症状(和 d04 / d05 同一个原因)。真实环境里连接池下一次重连时才出事; 这里让它立刻发生。
+    - kubectl: [rollout, restart, deploy/web, deploy/worker]
 cleanup:
   - delete: {kind: NetworkPolicy, name: postgres-ingress}
 expect:
@@ -22,5 +25,5 @@ expect:
   fix: manual
   outcome: report-only
   note: 现象和 db-down 一样(下单 503、新鲜度指标消失), 但 postgres pod 健康——区分「依赖挂了」和「到依赖的路被挡了」
-caveat: k3s 自带 NetworkPolicy 控制器(kube-router), k3d 可以复现; 已建立的连接可能要等连接池重连才被挡
+caveat: k3s 自带 NetworkPolicy 控制器(kube-router), k3d 可以复现
 timeout: 20m
