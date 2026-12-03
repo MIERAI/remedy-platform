@@ -13,7 +13,8 @@ import (
 
 // Regression watch (design §6.3「合并后的回退检测」, after STRATUS' transactional no-regression): while a merged fix is
 // verified, the namespace must not get worse than it was before the merge. An alert that fires now in the target's
-// namespace and did not fire just before the fix went live — held for the hold window — makes the outcome
+// namespace and was neither pending nor firing at any moment between the symptom's start (−5m) and the merge — held
+// for the hold window — makes the outcome
 // regressed: the incident is re-diagnosed and the platform proposes a revert of the fix through the normal gates
 // (server: regression.go). SLO burn alerts are alerts too, so a rising burn counts.
 //
@@ -24,6 +25,14 @@ import (
 // alertsQuery: the firing alerts of a namespace.
 func alertsQuery(ns string) string {
 	return fmt.Sprintf(`ALERTS{alertstate="firing",namespace=%q,alertname!~"Watchdog|InfoInhibitor",severity!="none"}`, ns)
+}
+
+// beforeQuery: every alert of the namespace that was pending or firing at any moment of the window before the merge
+// (from shortly before the symptom started). An alert that fires only after the merge but was already pending before
+// it — a consequence of the original fault reaching its `for:` — is not a regression the fix caused.
+func beforeQuery(ns string, window time.Duration) string {
+	return fmt.Sprintf(`max_over_time(ALERTS{alertstate=~"firing|pending",namespace=%q,alertname!~"Watchdog|InfoInhibitor",severity!="none"}[%ds])`,
+		ns, int(window.Seconds()))
 }
 
 // k8sSafe: the alphabet of generated name parts (ReplicaSet pod-template hashes, pod suffixes: Kubernetes'
@@ -64,9 +73,9 @@ func alertKey(l map[string]string) (key, workload string) {
 	return l["alertname"] + "/" + about, workload
 }
 
-// firing: the alert identities firing in ns at t (key → workload).
-func firing(ctx context.Context, src vectorSource, ns string, t time.Time) (map[string]string, error) {
-	ss, err := src.Vector(ctx, alertsQuery(ns), t)
+// firing: the alert identities a query of ALERTS returns at t (key → workload).
+func firing(ctx context.Context, src vectorSource, q string, t time.Time) (map[string]string, error) {
+	ss, err := src.Vector(ctx, q, t)
 	if err != nil {
 		return nil, err
 	}
@@ -98,11 +107,15 @@ func checkRegression(ctx context.Context, src port.Source, inc port.Incident, no
 	if inc.PR != nil && inc.PR.MergedAt != nil && inc.PR.MergedAt.Before(*inc.LiveAt) {
 		before = inc.PR.MergedAt.Add(-time.Minute)
 	}
-	was, err := firing(ctx, vs, ns, before)
+	window := time.Minute
+	if !inc.Symptom.StartsAt.IsZero() && inc.Symptom.StartsAt.Before(before) {
+		window = min(before.Sub(inc.Symptom.StartsAt)+5*time.Minute, 2*time.Hour)
+	}
+	was, err := firing(ctx, vs, beforeQuery(ns, window), before)
 	if err != nil {
 		return RegressionResult{}, err
 	}
-	is, err := firing(ctx, vs, ns, now)
+	is, err := firing(ctx, vs, alertsQuery(ns), now)
 	if err != nil {
 		return RegressionResult{}, err
 	}

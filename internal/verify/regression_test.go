@@ -31,7 +31,7 @@ func (s *nsSrc) Query(_ context.Context, q port.Query) (port.Result, error) {
 	return port.Result{Value: f(0.05)}, nil
 }
 func (s *nsSrc) Vector(_ context.Context, expr string, at time.Time) ([]prometheus.Sample, error) {
-	if !strings.HasPrefix(expr, "ALERTS{") {
+	if !strings.HasPrefix(expr, "ALERTS{") && !strings.HasPrefix(expr, "max_over_time(ALERTS{") {
 		return nil, nil
 	}
 	if at.Before(live) {
@@ -91,6 +91,23 @@ func TestRegressionWatchIgnoresPreexistingOwnSymptoms(t *testing.T) {
 	c.add(30 * time.Second)
 	if d = runUntilDecided(t, v, c, d.Incident, 30*time.Second, 40); d.Outcome.State != contract.OutcomeResolved {
 		t.Fatalf("%s: %s", d.Outcome.State, d.Outcome.Note)
+	}
+}
+
+// A consequence of the original fault that was already pending before the merge and fires only after it (an SLO burn
+// reaching its for:) is no regression: the before-set is every alert pending or firing since the symptom started.
+func TestRegressionWatchCountsPendingBeforeMerge(t *testing.T) {
+	src := &nsSrc{before: []prometheus.Sample{alert("ErrorBudgetBurn", "slo", "web-availability", "alertstate", "pending")},
+		after: []prometheus.Sample{alert("ErrorBudgetBurn", "slo", "web-availability", "alertstate", "firing")}}
+	c := &clock{t: live.Add(30 * time.Second)}
+	v := &Verifier{Sources: reg{"prometheus": src}, Hold: NewMemHold(), Now: c.now, Trigger: true, Regression: true}
+	inc := cpuFixOnCrashingWorkload()
+	inc.Symptom.StartsAt = live.Add(-6 * time.Minute)
+	if d := runUntilDecided(t, v, c, inc, 30*time.Second, 40); d.Outcome.State == contract.OutcomeRegressed {
+		t.Fatalf("pending-before alert counted: %s", d.Outcome.Note)
+	}
+	if q := beforeQuery("shop", 11*time.Minute); !strings.Contains(q, `alertstate=~"firing|pending"`) || !strings.Contains(q, "[660s]") {
+		t.Fatal(q)
 	}
 }
 
