@@ -1249,6 +1249,8 @@ var catalog = map[string]entry{
 	"zoo.run.label-control": {"zoo/synthetic: 故障动物园对照场景 %s(没有故障)自动标注: 只有 L0 且不提修法才算对",
 		"zoo/synthetic: fault zoo の対照シナリオ %s(故障なし)の自動ラベル: L0 で直し方を出さないときだけ正しい",
 		"zoo/synthetic: fault zoo control scenario %s (no fault), labeled automatically: right only when L0 with no fix"},
+	"gx.refused":   {"拒绝", "拒否", "refused"},
+	"gx.ambiguous": {"目标不明确", "対象が特定できない", "ambiguous target"},
 	// ---- end of catalog ----
 }
 
