@@ -881,7 +881,7 @@ func (s *Snapshot) eventsFor(owners, pods map[string]bool, since time.Time) []st
 	}
 	m := map[string]*agg{}
 	for _, e := range s.Events {
-		if !(owners[e.InvolvedObject.Name] || pods[e.InvolvedObject.Name]) || e.at().Before(since) {
+		if (!owners[e.InvolvedObject.Name] && !pods[e.InvolvedObject.Name]) || e.at().Before(since) {
 			continue
 		}
 		msg := podSuffix.ReplaceAllString(truncate(redact(e.Message), 240), "-…")

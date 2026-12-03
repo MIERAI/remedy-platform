@@ -247,7 +247,7 @@ func TestBackendScaledToZeroIsNotMisrouted(t *testing.T) {
 	dep["status"] = map[string]any{"readyReplicas": 0}
 	var items []map[string]any
 	for _, o := range objs["items"] {
-		if !(o["kind"] == "Pod" && strings.HasPrefix(o["metadata"].(map[string]any)["name"].(string), "postgres-")) {
+		if o["kind"] != "Pod" || !strings.HasPrefix(o["metadata"].(map[string]any)["name"].(string), "postgres-") {
 			items = append(items, o)
 		}
 	}
