@@ -165,10 +165,24 @@ func TestValidation(t *testing.T) {
 			}
 		})
 	}
-	// Fix required unless L0.
+	// Fix (or manual) required unless L0.
 	y := sample[:strings.Index(sample, "fix:")]
-	if _, err := Parse([]byte(y), "t.yaml"); err == nil || !strings.Contains(err.Error(), "fix is required") {
+	if _, err := Parse([]byte(y), "t.yaml"); err == nil || !strings.Contains(err.Error(), "fix (or manual: the change a human makes) is required") {
 		t.Fatalf("want fix required, got %v", err)
+	}
+	// manual instead of a fix: a human change; templated; not with a fix, not for L0 / L3
+	if _, err := Parse([]byte(y+"manual: \"raise the quota of $namespace\"\n"), "t.yaml"); err != nil {
+		t.Fatalf("manual: %v", err)
+	}
+	for want, yy := range map[string]string{
+		"exclusive":  sample + "manual: \"x\"\n",
+		"L0 means":   strings.Replace(y, "layer: L2", "layer: L0", 1) + "manual: \"x\"\n",
+		"are issues": strings.Replace(y, "layer: L2", "layer: L3", 1) + "manual: \"x\"\n",
+		"unknown":    y + "manual: \"$nosuch\"\n",
+	} {
+		if _, err := Parse([]byte(yy), "t.yaml"); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("want %q, got %v", want, err)
+		}
 	}
 }
 

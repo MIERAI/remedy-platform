@@ -74,3 +74,29 @@ func TestValidateRefusesBrokenRender(t *testing.T) {
 		t.Fatalf("broken overlay accepted: %v", err)
 	}
 }
+
+// TestSpecTextPodFields: scheduling / DNS / volume / init fields of the pod template are shown when set.
+func TestSpecTextPodFields(t *testing.T) {
+	r := &Rendered{Kind: "Deployment", Name: "w", Source: "t", Object: map[string]any{"spec": map[string]any{"template": map[string]any{"spec": map[string]any{
+		"nodeSelector": map[string]any{"disk": "ssd"},
+		"dnsPolicy":    "None", "dnsConfig": map[string]any{"nameservers": []any{"10.0.0.53"}},
+		"volumes": []any{map[string]any{"name": "data", "persistentVolumeClaim": map[string]any{"claimName": "pg-data"}},
+			map[string]any{"name": "creds", "secret": map[string]any{"secretName": "pg"}}},
+		"initContainers": []any{map[string]any{"name": "wait", "image": "busybox", "command": []any{"sh", "-c", "until nc -z db 5432; do sleep 1; done"}}},
+		"containers":     []any{map[string]any{"name": "w"}},
+	}}}}}
+	txt := r.SpecText()
+	for _, want := range []string{"nodeSelector: {disk: ssd}", "dnsPolicy: None", "dnsConfig: {nameservers: [10.0.0.53]}",
+		"volumes: data (persistentVolumeClaim pg-data); creds (secret pg)", "initContainer wait: image busybox, command [sh, -c, until nc -z db 5432; do sleep 1; done]"} {
+		if !strings.Contains(txt, want) {
+			t.Errorf("lacks %q:\n%s", want, txt)
+		}
+	}
+	plain := (&Rendered{Kind: "Deployment", Name: "w", Source: "t", Object: map[string]any{"spec": map[string]any{"template": map[string]any{"spec": map[string]any{
+		"containers": []any{map[string]any{"name": "w"}}}}}}}).SpecText()
+	for _, no := range []string{"nodeSelector", "volumes", "initContainer", "dns"} {
+		if strings.Contains(plain, no) {
+			t.Errorf("unset %s shown:\n%s", no, plain)
+		}
+	}
+}

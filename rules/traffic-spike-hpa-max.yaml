@@ -1,0 +1,35 @@
+# 流量高峰, 但副本数归 HPA 管, 而 HPA 已经到了 maxReplicas 还想要更多: 和 traffic-spike-scale-out 同样的证据
+# (请求量开始时和诊断时都是平时的 3 倍以上 + CPU 饱和), 只是修法不同 —— 改清单里的 replicas 会被 HPA 覆盖, 要调大的是
+# HPA 的 maxReplicas。HPA 常不在应用的 gitops 清单里 / 修法插件没有这个操作: 只出报告。
+# 事实来源: signals (请求量) + kube_state (HPA: current ≥ max, 并且 desired > max 或 ScalingLimited=TooManyReplicas)。
+# 优先级高于 traffic-spike-scale-out (12): 两条都命中时用这条。
+schema: rule/v1
+id: traffic-spike-hpa-max
+category: traffic_spike
+when:
+  symptom: [cpu-throttling, latency-burn, availability-burn]
+  target_kind: [k8s-workload]
+evidence:
+  - name: load_ratio
+    source: literal
+    query: '$label_remedy_load_ratio'
+  - name: load_ratio_now
+    source: literal
+    query: '$label_remedy_load_ratio_now'
+  # 1 = 目标的 HPA 已在 maxReplicas、还想扩
+  - name: hpa_at_max
+    source: literal
+    query: '$label_remedy_k8s_hpa_at_max'
+  - name: cpu_throttled
+    source: prometheus
+    query: '(sum(rate(container_cpu_cfs_throttled_periods_total{namespace="$namespace",pod=~"$name-([a-z0-9]+-[a-z0-9]+|[0-9]+)",container!=""}[5m])) / sum(rate(container_cpu_cfs_periods_total{namespace="$namespace",pod=~"$name-([a-z0-9]+-[a-z0-9]+|[0-9]+)",container!=""}[5m]))) or vector(0)'
+    window: 5m
+  - name: cpu_near_limit
+    source: prometheus
+    query: '(sum(rate(container_cpu_usage_seconds_total{namespace="$namespace",pod=~"$name-([a-z0-9]+-[a-z0-9]+|[0-9]+)",container!=""}[5m])) / sum(kube_pod_container_resource_limits{namespace="$namespace",pod=~"$name-([a-z0-9]+-[a-z0-9]+|[0-9]+)",resource="cpu"})) or vector(0)'
+    window: 5m
+match: hpa_at_max == 1 && load_ratio >= 3 && load_ratio_now >= 3 && (cpu_throttled > 0.1 || cpu_near_limit > 0.8)
+cause: "请求量是平时的 3 倍以上, CPU 饱和, 而 HPA 已经到了 maxReplicas: 扩不出来的原因是 HPA 的上限(改清单里的副本数会被 HPA 覆盖)"
+layer: L1
+priority: 13
+manual: "调大 HPA $label_remedy_k8s_hpa 的 maxReplicas(现在 $label_remedy_k8s_hpa_max), 让它能按流量扩容; 不要改 Deployment 的 replicas(会被 HPA 覆盖)"

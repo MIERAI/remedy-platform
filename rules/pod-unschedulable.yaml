@@ -1,0 +1,47 @@
+# 调度不了: 目标的 pod 停在 Pending, 调度器在 PodScheduled=False(Unschedulable) 里写了原因, 而且原因是已知的那几类
+# (PVC 不存在 / 没绑定、nodeSelector / 节点亲和性、pod 亲和 / 反亲和、资源不够、污点、节点被封锁)。
+# 事实来源: 上下文插件 kube_state (Kubernetes API, 只读 get; design §6.14)。原因归类只是给人看的提示, 规则只要求
+# 「每个调度不了的 pod 都有已知原因」: 调度器说的话是确定的, 不需要推理。
+# 修法不在修法插件里(删 / 建 PVC、改 nodeSelector、调配额、加节点 —— 选哪个要看原因和意图), 所以只出报告, 交给人。
+# 不命中: 没配 kube_state、调度器的话是没见过的格式(other)、pod 已经调度了(镜像拉不下来 / 初始化卡住是别的原因)。
+schema: rule/v1
+id: pod-unschedulable
+category: scheduling_failure
+when:
+  symptom: [pod-not-ready, rollout-stuck]
+  target_kind: [k8s-workload]
+evidence:
+  # 目标里 PodScheduled=False / Unschedulable 的 pod 数
+  - name: unschedulable
+    source: literal
+    query: '$label_remedy_k8s_unschedulable'
+  # 1 = 每个调度不了的 pod, 调度器的原因都能归到已知的类
+  - name: reason_known
+    source: literal
+    query: '$label_remedy_k8s_unschedulable_known'
+match: unschedulable >= 1 && reason_known == 1
+cause: "pod 调度不了(Pending): 调度器给出了明确的原因(见证据和 k8s_state 文档), 不是应用本身的故障"
+layer: L1
+priority: 14
+manual: "按调度器给的原因($label_remedy_k8s_unschedulable_reasons)改: 缺 PVC → 建 PVC 或改回卷的名字; nodeSelector / 亲和性 → 改回能匹配的节点标签; 资源不够 → 降低 requests 或加节点; 污点 → 加容忍或换节点"
+---
+# 配额挡住了: 目标的新 pod 根本建不出来 —— ReplicaSet 的 ReplicaFailure(FailedCreate) 说「exceeded quota」。
+# 老 pod 往往还在跑(用户可能无感), 唯一的现象是滚动更新卡住 / 副本不够。
+# 事实来源: kube_state (ReplicaSet 的 status.conditions, 没有时看最近 10 分钟的 FailedCreate 事件)。
+# 修法是改 namespace 的 ResourceQuota 或降低 pod 的 requests / limits —— 配额常由平台团队管, 不在修法插件里: 只出报告。
+schema: rule/v1
+id: pod-create-quota
+category: scheduling_failure
+when:
+  symptom: [pod-not-ready, rollout-stuck]
+  target_kind: [k8s-workload]
+evidence:
+  # 1 = 建 pod 被 ResourceQuota 拒绝
+  - name: quota_refused
+    source: literal
+    query: '$label_remedy_k8s_create_failed_quota'
+match: quota_refused == 1
+cause: "新 pod 建不出来: namespace 的 ResourceQuota 不够(exceeded quota), 滚动更新卡住"
+layer: L1
+priority: 13
+manual: "调大 namespace 的 ResourceQuota(或降低 $name 的 requests / limits), 让新 pod 能建出来; 配额通常由平台团队管理"

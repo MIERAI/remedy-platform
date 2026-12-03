@@ -49,3 +49,31 @@ func TestRuleFixThroughTemplates(t *testing.T) {
 		t.Fatalf("refused template: %q %q", op, reason)
 	}
 }
+
+// TestManualRule: a rule with manual (no plugin makes the change) concludes without a fix; the reason carries the
+// expanded human change.
+func TestManualRule(t *testing.T) {
+	set, err := rule.LoadDir("../../rules")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{
+		"k8s-quota-blocks-rollout":     "调大 namespace 的 ResourceQuota(或降低 api 的",
+		"k8s-pending-pvc-missing":      "按调度器给的原因(pvc_missing)改",
+		"k8s-service-selector-recent":  "把 Service catalog 的 selector",
+		"k8s-traffic-spike-hpa-at-max": "调大 HPA front 的 maxReplicas(现在 1)",
+	} {
+		c, err := LoadCase("../../testdata/cases/" + id + ".json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := &Engine{Rules: set, Sources: casesrc.NewSources(c), Now: func() time.Time { return c.Symptom.StartsAt }}
+		d, err := e.Diagnose(context.Background(), c.Symptom)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.Fix != nil || d.Conclusion == nil || d.Conclusion.Layer != "L1" || !strings.Contains(d.Reason, "需要人工修改: "+want) {
+			t.Errorf("%s: fix %v conclusion %+v reason %q", id, d.Fix, d.Conclusion, d.Reason)
+		}
+	}
+}

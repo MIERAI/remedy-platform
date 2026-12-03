@@ -1,0 +1,42 @@
+{
+  "schema": "case/v1",
+  "id": "k8s-create-admission-denied",
+  "note": "合成反例: 建 pod 被准入策略拒绝(violates PodSecurity), 不是配额 → 配额规则不命中。",
+  "symptom": {
+    "schema": "symptom/v1",
+    "id": "k8s-create-admission-denied",
+    "fingerprint": "k8s-create-admission-denied",
+    "kind": "rollout-stuck",
+    "target": {
+      "kind": "k8s-workload",
+      "namespace": "shop-prod",
+      "name": "api",
+      "labels": {
+        "remedy_k8s_seen": "1",
+        "remedy_k8s_pending": "0",
+        "remedy_k8s_unschedulable": "0",
+        "remedy_k8s_unschedulable_known": "0",
+        "remedy_k8s_unschedulable_reasons": "none",
+        "remedy_k8s_create_failed": "admission",
+        "remedy_k8s_create_failed_quota": "0",
+        "remedy_k8s_init_blocked": "0",
+        "remedy_k8s_hpa": "none",
+        "remedy_k8s_hpa_max": "",
+        "remedy_k8s_hpa_at_max": "0",
+        "remedy_k8s_svc_misrouted": "0",
+        "remedy_k8s_svc_misrouted_names": "none"
+      }
+    },
+    "source": "case",
+    "starts_at": "2026-12-03T10:00:00Z",
+    "summary": "KubeDeploymentRolloutStuck firing on shop-prod/api",
+    "labels": {
+      "alertname": "KubeDeploymentRolloutStuck",
+      "namespace": "shop-prod"
+    }
+  },
+  "recorded": {},
+  "expect": {
+    "no_match": true
+  }
+}

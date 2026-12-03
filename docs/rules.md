@@ -42,6 +42,12 @@ verify:                           # 合并上线后怎么确认修好了
   hold: 1h
 ```
 
+### `manual`: 修法插件做不了的人工改动
+
+原因明确、但改动不在任何修法插件里(调大 ResourceQuota、改回 Service 的 selector、调大 HPA 的 maxReplicas)时, 不写 `fix`,
+写 `manual`: 一句话说人要改什么(模板变量照样替换)。结论照常(L1 / L2), 没有 FixSpec → 事件只出报告, 报告里写这句话。
+`fix` 和 `manual` 互斥; L0 两个都不能写; L3 / L4 不能写 `manual`(它们是 issue)。例: `rules/pod-unschedulable.yaml`。
+
 ### 模板变量
 
 evidence 的 query、fix 的所有字符串(包括 `value` 和 `fields` 里嵌套的)、verify 的 query / expect / within / hold 都会替换:

@@ -216,6 +216,34 @@ func (r *Rendered) SpecText() string {
 	if r.Kind == "CronJob" {
 		tplObj, _ = getAny(o, "spec", "jobTemplate").(map[string]any)
 	}
+	// pod-level fields that decide where / whether the pods run and how they resolve names (held-out zoo: the
+	// model ruled faults in these fields out because it could not see them); only the ones that are set
+	if ps, _ := getAny(tplObj, "spec", "template", "spec").(map[string]any); ps != nil {
+		for _, k := range []string{"nodeSelector", "affinity", "tolerations", "dnsPolicy", "dnsConfig", "serviceAccountName", "hostNetwork"} {
+			if v := ps[k]; v != nil {
+				fmt.Fprintf(&b, "%s: %s\n", k, flowString(v))
+			}
+		}
+		if vols, _ := ps["volumes"].([]any); len(vols) > 0 {
+			parts := make([]string, 0, len(vols))
+			for _, v := range vols {
+				parts = append(parts, volumeText(v))
+			}
+			fmt.Fprintf(&b, "volumes: %s\n", strings.Join(parts, "; "))
+		}
+		if ics, _ := ps["initContainers"].([]any); len(ics) > 0 {
+			for _, ic := range ics {
+				c, _ := ic.(map[string]any)
+				fmt.Fprintf(&b, "initContainer %s: image %s", getPath(c, "name"), getPath(c, "image"))
+				for _, k := range []string{"command", "args"} {
+					if v := getAny(c, k); v != nil {
+						fmt.Fprintf(&b, ", %s %s", k, redactValue(flowString(v)))
+					}
+				}
+				b.WriteString("\n")
+			}
+		}
+	}
 	names, byName := containers(tplObj)
 	for _, n := range names {
 		c := byName[n]
@@ -260,6 +288,30 @@ func (r *Rendered) SpecText() string {
 		}
 	}
 	return b.String()
+}
+
+// volumeText: a volume's name and source kind with the referenced object (a PVC's claimName, a Secret's /
+// ConfigMap's name), never its content.
+func volumeText(v any) string {
+	m, _ := v.(map[string]any)
+	name, _ := m["name"].(string)
+	for _, k := range []string{"persistentVolumeClaim", "secret", "configMap", "emptyDir", "hostPath", "projected", "downwardAPI", "ephemeral"} {
+		src, ok := m[k]
+		if !ok {
+			continue
+		}
+		ref := ""
+		if sm, _ := src.(map[string]any); sm != nil {
+			for _, rk := range []string{"claimName", "secretName", "name", "path"} {
+				if r, _ := sm[rk].(string); r != "" {
+					ref = " " + r
+					break
+				}
+			}
+		}
+		return fmt.Sprintf("%s (%s%s)", name, k, ref)
+	}
+	return name
 }
 
 // flowString: a value as compact one-line YAML-ish text.

@@ -244,12 +244,20 @@ func Compile(r contract.Rule) (*Compiled, error) {
 			bad("evidence %q: %v", e.Name, err)
 		}
 	}
-	if r.Layer == contract.L0NoFix {
-		if r.Fix != nil {
-			bad("layer L0 means no fix; remove fix")
+	switch {
+	case r.Layer == contract.L0NoFix:
+		if r.Fix != nil || r.Manual != "" {
+			bad("layer L0 means no fix; remove fix / manual")
 		}
-	} else if r.Fix == nil {
-		bad("fix is required for layer %s", r.Layer)
+	case r.Fix != nil && r.Manual != "":
+		bad("fix and manual are exclusive (manual = no plugin makes this change)")
+	case r.Fix == nil && r.Manual == "":
+		bad("fix (or manual: the change a human makes) is required for layer %s", r.Layer)
+	case r.Manual != "" && (r.Layer == contract.L3Code || r.Layer == contract.L4Factory):
+		bad("manual is for L1 / L2 changes outside the fixer plugins; %s causes are issues", r.Layer)
+	}
+	if err := CheckTemplate(r.Manual); err != nil {
+		bad("manual: %v", err)
 	}
 	if r.Fix != nil {
 		if r.Fix.Plugin == "" || r.Fix.Op == "" {
