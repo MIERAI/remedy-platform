@@ -122,6 +122,7 @@ func main() {
 	regDir := flag.String("regression", "", "the regression fixture directory (capture target; live runs add their misses to it)")
 	origin := flag.String("origin", "", "capture-regression: where the fixtures come from (free text)")
 	replayDeadline := flag.String("replay-deadline", "", "replay: no replay job starts after this time (HH:MM / RFC3339)")
+	sanity := flag.String("verify-sanity", "", "verifier sanity: over the TSDB copy -tsdb, check that every live root fix of this run directory fails the resolved conditions just before it went live and holds them at the resolved decision; writes <dir>/verify-sanity.md, then exit")
 	onlyFailing := flag.String("only-failing", "", "run only the scenarios that were not fully right in this earlier run (directory with results.json)")
 	flag.Parse()
 	if r.language != "" {
@@ -132,6 +133,22 @@ func main() {
 		i18n.Set(l) // the summaries; remedy gets it through @LANG@ (and inherits REMEDY_LANGUAGE)
 	}
 	r.regression = *regDir
+	if *sanity != "" {
+		rd := *replayDir
+		if rd == "" {
+			rd = filepath.Join(r.work, "replay")
+		}
+		rows, err := verifySanity(context.Background(), *sanity, rd, *tsdbID)
+		if err != nil {
+			log.Fatal(err)
+		}
+		md := sanityMarkdown(rows)
+		if err := os.WriteFile(filepath.Join(*sanity, "verify-sanity.md"), []byte(md), 0o644); err != nil {
+			log.Fatal(err)
+		}
+		fmt.Print(md)
+		return
+	}
 	if *mkFix != "" || *replay || *capReg != "" {
 		ro := replayOpts{deadline: *replayDeadline, capture: *capReg, regression: *regDir, origin: *origin}
 		if err := replayMain(r, *mkFix, *replay, *fixtures, *replayDir, *tsdbID, *label, *nRep, *jobs, *maxPer, flag.Args(), ro); err != nil {

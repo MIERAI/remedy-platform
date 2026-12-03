@@ -146,3 +146,19 @@ func TestHealthSkipsMitigationsAndNonWorkloads(t *testing.T) {
 		t.Fatal("pod regex")
 	}
 }
+
+// The zoo's verifier sanity: before the fix (restarts, crash loop) the resolved conditions fail even though the
+// symptom query (CPU throttling) already holds — a symptom-only check could not tell; after, they hold.
+func TestConditionsAt(t *testing.T) {
+	src := &healthSrc{restarts: 3, waiting: []prometheus.Sample{{Labels: map[string]string{"reason": "CrashLoopBackOff"}, Value: 1}}}
+	v := &Verifier{Sources: reg{"prometheus": src}, Trigger: true, Health: &Health{}}
+	inc := cpuFixOnCrashingWorkload()
+	c, err := v.ConditionsAt(context.Background(), inc, live.Add(-30*time.Second))
+	if err != nil || !c.Symptom || !c.Trigger || c.Health || c.All() {
+		t.Fatalf("%+v %v", c, err)
+	}
+	src.restarts, src.waiting = 0, nil
+	if c, _ = v.ConditionsAt(context.Background(), inc, live.Add(5*time.Minute)); !c.All() {
+		t.Fatalf("%+v", c)
+	}
+}
