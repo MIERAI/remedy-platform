@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -392,5 +393,27 @@ func TestProposerDoesNotRepeatATriedFix(t *testing.T) {
 	r, err := p.Handle(ctx, in)
 	if err != nil || r.Action != ActionNone || r.PR != nil || !strings.Contains(r.Reason, "已经试过") {
 		t.Fatalf("%+v %v", r, err)
+	}
+}
+
+// proposal.target is the object the change edits: a resync of a Service while the symptom is on its caller targets
+// the Service (AIOpsLab feedback); every other change, and a resync of the symptom's own workload, the symptom's target.
+func TestChangedTarget(t *testing.T) {
+	s := contract.Symptom{Target: contract.Target{Kind: "k8s-workload", Name: "frontend", Namespace: "shop-prod", Repo: "r"}}
+	resync := func(kind, name string) contract.FixSpec {
+		return contract.FixSpec{Plugin: "gitops", Op: "resync", Fields: map[string]any{"kind": kind, "name": name}}
+	}
+	for _, tc := range []struct {
+		c    contract.FixSpec
+		want contract.Target
+	}{
+		{resync("Service", "users"), contract.Target{Kind: "Service", Name: "users", Namespace: "shop-prod", Repo: "r"}},
+		{resync("Deployment", "users"), contract.Target{Kind: "k8s-workload", Name: "users", Namespace: "shop-prod", Repo: "r"}},
+		{resync("Deployment", "frontend"), s.Target},
+		{contract.FixSpec{Plugin: "gitops", Op: "rollback", Fields: map[string]any{"name": "users"}}, s.Target},
+	} {
+		if got := ChangedTarget(s, tc.c); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%v: %+v, want %+v", tc.c.Fields, got, tc.want)
+		}
 	}
 }
