@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- gitops rollback restores the whole previous image reference of a kustomize `images:` entry (newName, newTag,
+  digest), not only the tag: a bad release that also changed the repository kept the wrong repository (found via the
+  ITBench benchmark). Helm values still roll back the tag key only.
 - kube_state: a Service targetPort that only disagrees with the pods' DECLARED ports while its endpoints are Ready is
   `port_suspect`, informational (declared container ports are documentation; found via the AIOpsLab benchmark, where
   such a harmless mismatch pulled every diagnosis to the wrong Service). Only an unresolvable named targetPort stays
