@@ -222,6 +222,10 @@ func TestServiceTargetPort(t *testing.T) {
 		{7000, "port http (8080) targets 7000, which no selected container declares (they declare http 8080, metrics 9090)"},
 		{"grpc", `targets the named port "grpc", which no selected container declares`},
 	} {
+		// a numeric targetPort that only disagrees with the DECLARED container ports while the endpoints are Ready is
+		// suspect, not misrouted: declared ports are documentation (an external benchmark's chart had 8080 vs a declared
+		// 8081 and worked); the rule needs traffic evidence for it
+		suspect := tc.target == 9090 || tc.target == 7000
 		objs := healthy()
 		svc := find(objs, "Service", "api")
 		svc["spec"].(map[string]any)["ports"].([]any)[0].(map[string]any)["targetPort"] = tc.target
@@ -231,6 +235,13 @@ func TestServiceTargetPort(t *testing.T) {
 		if tc.want == "" {
 			if txt != "" || s.Target.Labels[LabelSvcMisrouted] != "0" {
 				t.Errorf("%v: unexpected\n%s", tc.target, txt)
+			}
+			continue
+		}
+		if suspect {
+			if !strings.Contains(txt, "[port_suspect]") || !strings.Contains(txt, tc.want) || s.Target.Labels[LabelSvcMisrouted] != "0" ||
+				s.Target.Labels[LabelSvcPortSuspect] != "1" || s.Target.Labels[LabelSvcPortSuspectName] != "api" {
+				t.Errorf("%v: labels %v\n%s", tc.target, s.Target.Labels, txt)
 			}
 			continue
 		}

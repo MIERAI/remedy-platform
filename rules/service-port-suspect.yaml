@@ -1,0 +1,28 @@
+# Service 的 targetPort 和 pod「声明」的端口对不上, 但 endpoints 是 Ready 的(kube_state: port_suspect)。
+# 声明的容器端口只是文档: 应用照样可以在没声明的端口上监听, 所以「对不上」本身不说明流量到不了(外部基准测试 AIOpsLab
+# 的一个 chart 里 targetPort 8080 / 声明 8081, 流量正常, 原来的 service-misrouted 把它当成了原因, 每个症状都指向它)。
+# 只有同时看到「流量到不了」才命中: Service 同名 workload 收到的请求在症状前还有、现在塌了(< 10%)。
+# 指标名默认 http_requests_total(和 signals 的请求量一样); 应用用别的名字时这条规则不命中(没有数据 = 没有证据)。
+schema: rule/v1
+id: service-port-suspect
+category: network_issue
+when:
+  symptom: [availability-burn, latency-burn, sli-absent, freshness-burn, probe-failure]
+  target_kind: [k8s-workload]
+evidence:
+  # 不久前改过、端口和声明对不上但 endpoints Ready 的 Service 个数 (kube_state)
+  - name: suspect
+    source: literal
+    query: '$label_remedy_k8s_svc_port_suspect'
+  # 那个 Service 同名 workload 现在 / 30 分钟前收到的请求 (req/s)
+  - name: backend_now
+    source: prometheus
+    query: 'sum(rate(http_requests_total{namespace="$namespace",pod=~"$label_remedy_k8s_svc_port_suspect_name-.*"}[5m])) or vector(0)'
+  - name: backend_before
+    source: prometheus
+    query: 'sum(rate(http_requests_total{namespace="$namespace",pod=~"$label_remedy_k8s_svc_port_suspect_name-.*"}[5m] offset 30m)) or vector(0)'
+match: suspect == 1 && backend_before >= 0.05 && backend_now < 0.1 * backend_before
+cause: "不久前改过的 Service $label_remedy_k8s_svc_port_suspect_name 的 targetPort 和 pod 声明的端口对不上, 而且它的 workload 收到的请求塌了: 流量到不了"
+layer: L1
+priority: 9
+manual: "把 Service $label_remedy_k8s_svc_port_suspect_name 的 targetPort 改回 pod 实际监听的端口(gitops 仓库里的改动就回退那次提交, 集群外的改动就重新同步)"

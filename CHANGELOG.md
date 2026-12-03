@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- kube_state: a Service targetPort that only disagrees with the pods' DECLARED ports while its endpoints are Ready is
+  `port_suspect`, informational (declared container ports are documentation; found via the AIOpsLab benchmark, where
+  such a harmless mismatch pulled every diagnosis to the wrong Service). Only an unresolvable named targetPort stays
+  `port_mismatch`. New rule `service-port-suspect`: a suspect port AND the workload's requests collapsed (< 10% of
+  30 minutes before). One counter-example and one hit case.
 - Fault zoo: one shared lock (`$W/zoo.lock`) for every `zoo.sh` command that changes the cluster (up, run, start, stop,
   lanes, down); a busy lock is waited for (`ZOO_LOCK_TIMEOUT`), then exit 75. The scheduled eval runs "when idle": the
   LaunchAgent checks every 30 minutes and starts a full eval only when the lock is free and main has an unevaluated

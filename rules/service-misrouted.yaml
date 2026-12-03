@@ -1,6 +1,9 @@
 # Service 指错了: 症状发生前不久改过的 Service, 现在到不了它的 workload 的 Ready pod ——
 #   - selector 一个 pod 都选不到, 而同名的 workload 有 Ready 的 pod (selector 和 pod 的标签对不上), 或
-#   - targetPort 不是 pod 的那个端口 (端口名 http 指到了 pod 的 metrics 端口; 或者指到 pod 没声明的端口)。
+#   - targetPort 根本解析不了 (指向一个 pod 没有的端口名: endpoints 里没有这个端口)。
+#   targetPort 只是和 pod「声明」的端口对不上、endpoints 却 Ready 的 (kube_state: port_suspect) 不算在这里: 声明的端口只是
+#   文档, 流量可能照常 (外部基准测试 AIOpsLab 里就是这样, 原来的写法把它当成了原因); 要有「流量到不了」的证据, 见规则
+#   service-port-suspect。
 # 被调用方自己是健康的, 所有调用方失败 / 降级: 所以症状在调用方 (可用性 / 延迟 / SLI 缺失), 不在 Service 的 workload。
 # 「不久前改过」(Service 的 managedFields 时间在症状前 2h 内) 是为了不把一个早就坏了、和这次症状无关的 Service 算进来。
 # 区别于依赖挂了: 同名 workload 缩到 0 / 没有 Ready pod 时 kube_state 记为 backend_*, 不算在这里 (交给 AI: dependency_failure)。

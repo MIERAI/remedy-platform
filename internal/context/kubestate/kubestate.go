@@ -52,6 +52,10 @@ const (
 	LabelHPAAtMax            = "remedy_k8s_hpa_at_max"            // 1 = current ≥ max and it wants more (ScalingLimited / desired > max)
 	LabelSvcMisrouted        = "remedy_k8s_svc_misrouted"         // Services of the namespace changed recently that route to no / the wrong pods
 	LabelSvcMisroutedNames   = "remedy_k8s_svc_misrouted_names"   // their names, "+"-joined ("none")
+	// port_suspect Services changed recently (a targetPort that disagrees only with the declared container ports while
+	// the endpoints are Ready): a cause only with evidence that traffic stops arriving (rule service-misrouted)
+	LabelSvcPortSuspect     = "remedy_k8s_svc_port_suspect"
+	LabelSvcPortSuspectName = "remedy_k8s_svc_port_suspect_name" // the one such Service ("none" unless exactly one)
 	// drift (drift.go; only with a desired state: "" = not compared)
 	LabelDrift        = "remedy_k8s_drift"         // objects of the namespace that differ from gitops AND were changed recently
 	LabelDriftObjects = "remedy_k8s_drift_objects" // them, <Kind>/<name> "+"-joined ("none")
@@ -644,8 +648,13 @@ func (h *HPAFacts) AtMax() bool {
 
 // ServiceFacts: a Service that does not route where it should.
 type ServiceFacts struct {
-	Name      string
-	Problem   string // selector_mismatch | backend_scaled_to_zero | backend_not_ready | no_pods | port_mismatch | no_ready_endpoints
+	Name string
+	// Problem: selector_mismatch | backend_scaled_to_zero | backend_not_ready | no_pods | port_mismatch | port_suspect |
+	// no_ready_endpoints. port_mismatch = routing that cannot work (a named targetPort no selected container has: the
+	// endpoints carry no port for it); port_suspect = a targetPort that differs from what the containers DECLARE while
+	// the endpoints are Ready — declared container ports are documentation only (an app listening on an undeclared port
+	// serves fine), so it is informational, never a cause by itself.
+	Problem   string
 	Detail    string
 	ChangedAt time.Time
 	Recent    bool // changed within the lookback before the symptom
@@ -998,7 +1007,11 @@ func (s *Snapshot) services(since time.Time) []ServiceFacts {
 				sf.Detail = fmt.Sprintf("selector %s matches no pod (no workload of the same name)", sel)
 			}
 		default:
-			if d := portMismatch(svc, match); d != "" {
+			if d, definite := portMismatch(svc, match); d != "" && definite {
+				sf.Problem, sf.Detail = "port_mismatch", d
+			} else if d != "" && eps > 0 {
+				sf.Problem, sf.Detail = "port_suspect", d+fmt.Sprintf(" — but the Service has %d ready endpoints: declared container ports are documentation, the app may listen there anyway (informational, not a routing failure by itself)", eps)
+			} else if d != "" {
 				sf.Problem, sf.Detail = "port_mismatch", d
 			} else if ready > 0 && eps == 0 && len(s.Slices) > 0 {
 				sf.Problem = "no_ready_endpoints"
@@ -1032,7 +1045,9 @@ func labelText(l, sel map[string]string) string {
 // portMismatch: a Service port whose targetPort is not the selected pods' port: a named targetPort no container
 // declares, or a number that no container declares while they declare ports, or a number that is a port with another
 // name while the containers have a port named like the Service port (http → the pods' metrics port, while they have http).
-func portMismatch(svc Service, pods []Pod) string {
+// portMismatch: how a Service port's targetPort disagrees with the selected containers' declared ports; definite =
+// Kubernetes cannot route it at all (a named targetPort no container declares), else only the declarations disagree.
+func portMismatch(svc Service, pods []Pod) (string, bool) {
 	byName, byNum := map[string]int{}, map[int]string{}
 	for _, p := range pods {
 		for _, c := range p.Spec.Containers {
@@ -1045,7 +1060,7 @@ func portMismatch(svc Service, pods []Pod) string {
 		}
 	}
 	if len(byNum) == 0 {
-		return "" // the pods declare no ports: nothing to compare
+		return "", false // the pods declare no ports: nothing to compare
 	}
 	for _, sp := range svc.Spec.Ports {
 		tp := sp.TargetPort
@@ -1057,7 +1072,7 @@ func portMismatch(svc Service, pods []Pod) string {
 			if n, err := strconv.Atoi(v); err == nil {
 				tp = float64(n)
 			} else if _, ok := byName[v]; !ok {
-				return fmt.Sprintf("port %s targets the named port %q, which no selected container declares (they declare %s)", portLabel(sp.Name, sp.Port), v, declared(byName, byNum))
+				return fmt.Sprintf("port %s targets the named port %q, which no selected container declares (they declare %s)", portLabel(sp.Name, sp.Port), v, declared(byName, byNum)), true
 			} else {
 				continue
 			}
@@ -1070,14 +1085,14 @@ func portMismatch(svc Service, pods []Pod) string {
 		name, declaredNum := byNum[num]
 		switch {
 		case !declaredNum:
-			return fmt.Sprintf("port %s targets %d, which no selected container declares (they declare %s)", portLabel(sp.Name, sp.Port), num, declared(byName, byNum))
+			return fmt.Sprintf("port %s targets %d, which no selected container declares (they declare %s)", portLabel(sp.Name, sp.Port), num, declared(byName, byNum)), false
 		case sp.Name != "" && name != "" && name != sp.Name:
 			if want, has := byName[sp.Name]; has && want != num {
-				return fmt.Sprintf("port %s targets %d, the pods' port %q; the pods' port %q is %d", portLabel(sp.Name, sp.Port), num, name, sp.Name, want)
+				return fmt.Sprintf("port %s targets %d, the pods' port %q; the pods' port %q is %d", portLabel(sp.Name, sp.Port), num, name, sp.Name, want), false
 			}
 		}
 	}
-	return ""
+	return "", false
 }
 
 func portLabel(name string, port int) string {
@@ -1231,6 +1246,16 @@ func (f Facts) Labels() map[string]string {
 		}
 	}
 	out[LabelSvcMisrouted], out[LabelSvcMisroutedNames] = strconv.Itoa(len(mis)), orNoneJoin(mis)
+	var sus []string
+	for _, s := range f.Services {
+		if s.Problem == "port_suspect" && s.Recent {
+			sus = append(sus, s.Name)
+		}
+	}
+	out[LabelSvcPortSuspect], out[LabelSvcPortSuspectName] = strconv.Itoa(len(sus)), "none"
+	if len(sus) == 1 {
+		out[LabelSvcPortSuspectName] = sus[0]
+	}
 	if f.DriftChecked {
 		rd := f.RecentDrift()
 		var objs []string
