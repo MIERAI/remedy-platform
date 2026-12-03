@@ -385,8 +385,8 @@ type Rule struct {
 	// Manual: instead of Fix, for a cause that needs a change no fixer plugin makes (a ResourceQuota, a Service
 	// selector, an HPA's maxReplicas): what a human has to change, templated like evidence. The incident is
 	// reported (report-only), never a PR.
-	Manual string `json:"manual,omitempty" yaml:"manual,omitempty"`
-	Verify   *VerifySpec    `json:"verify,omitempty" yaml:"verify,omitempty"`
+	Manual string      `json:"manual,omitempty" yaml:"manual,omitempty"`
+	Verify *VerifySpec `json:"verify,omitempty" yaml:"verify,omitempty"`
 	// Mitigation: a fast, generic change to restore service while the cause is worked on (§6.7).
 	Mitigation *RuleMitigation `json:"mitigation,omitempty" yaml:"mitigation,omitempty"`
 	// Priority: when several rules match, the highest priority wins; ties are a rule-set error.
