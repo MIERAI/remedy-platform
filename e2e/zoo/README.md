@@ -179,7 +179,7 @@ timeout: 25m
   每份几百 MB，不进数据仓库）并写 `<run>/fixtures/`。`zoo.sh replay` 默认读 `$REMEDY_DATA_REPO/zoo/replay/fixtures/` 下最新的一组
   （`ZOO_FIXTURES` 可指定）；没有 TSDB 的 fixture 只有记录下来的查询结果（「部分」，默认不用）。
 - **回放时**：本机 docker 起一个 Prometheus（和 zoo 同版本）读 TSDB 的副本；每个事件一个代理（没带时间的查询 = 规则的查询，
-  钉在 live 诊断的时刻；AI 的查询本来就带症状开始的时刻），全新的状态目录、gitops 仓库（localgit：开 PR = 一个分支）、经验库；
+  钉在 live 的评估时刻；AI 的查询也在这个时刻，`"at":"start"` 的在症状开始时刻，design §4.2「证据的时刻」），全新的状态目录、gitops 仓库（localgit：开 PR = 一个分支）、经验库；
   `remedy once --symptom` 和 live 同一个二进制，最多再跑两轮。有 TSDB 时 `recent_change` 重新查；配置的 intake 规则会忽略的
   告警不回放。
 - **输出**（`$REMEDY_DATA_REPO/zoo/replay/results/<label>/`）：`summary.md`（每个场景 N 次的主事件诊断类别分布、修法 / 止血、

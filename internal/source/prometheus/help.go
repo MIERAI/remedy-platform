@@ -12,7 +12,10 @@ func (s *Source) QueryLanguage() string {
 	n := s.name
 	var b strings.Builder
 	fmt.Fprintf(&b, `QUERY LANGUAGE (source %q; every query and claim uses "source":%q and one PromQL expression as "expr"):
-  PromQL INSTANT queries only, evaluated at the incident start time. There is no range API: to look back, put the
+  PromQL INSTANT queries only. TIME: a query or claim is evaluated at the diagnosis time (eval_at in the alert
+  document: now, when the fault has had time to show); add "at":"start" to a query or claim to evaluate it at the
+  alert's start (starts_at) instead. A claim about a CHANGE ("restarts rose since the alert started") is two claims:
+  the same expression with "at":"start" and without. There is no range API: to look back, put the
   window inside the query: max_over_time(x[1h]), increase(x[30m]), rate(x[5m]), changes(x[1h]), deriv(x[1h]), x offset 1h.
   Result: value = the MAXIMUM over all returned series, n = number of series.`, n, n)
 	if s.series > 0 {
@@ -64,7 +67,7 @@ func (s *Source) QueryLanguage() string {
                   the callers' own request metrics whose route proxies to the target). ~0 calls → no_traffic;
                   calls > 0 while the target's series stays absent → observability_gap (instrumentation / name / scrape).
   Spend your queries so the caller-side check still fits in the query limit.
-  Every claim must be a query the platform can re-run as written (same expression, same incident time): only claim
+  Every claim must be a query the platform can re-run as written (same expression, same "at"): only claim
   results you have seen. Numeric expects compare against the max; text expects ("contains OOMKilled") against the
   series text.
 `)

@@ -405,7 +405,7 @@ func (rp *replayer) replayIncident(ctx context.Context, f Fixture, fi FixtureInc
 	if err != nil {
 		return nil, "", []string{err.Error()}
 	}
-	sym := fi.Symptom
+	sym := pinnedSymptom(fi)
 	sym.Target.Repo = ""
 	symPath := filepath.Join(dir, "symptom.json")
 	if err := writeJSON(symPath, sym); err != nil {
@@ -525,7 +525,7 @@ func (rp *replayer) renderConfig(dir string, port int, tsdb bool) (string, error
 // query without a time gets the live diagnosis time. Without: instant queries are answered from the recorded
 // results (exact expression), anything else is an empty vector.
 func promProxy(upstream string, fi FixtureIncident) http.Handler {
-	at := strconv.FormatFloat(float64(fi.EvalAt.UnixMilli())/1000, 'f', 3, 64)
+	at := strconv.FormatFloat(float64(evalAt(fi).UnixMilli())/1000, 'f', 3, 64)
 	if upstream != "" {
 		u, _ := url.Parse(upstream)
 		p := httputil.NewSingleHostReverseProxy(u)
@@ -949,4 +949,27 @@ func pruneTSDB(dir string, keep int) {
 		log.Printf("record fixtures: pruned tsdb copy %s", names[0])
 		names = names[1:]
 	}
+}
+
+// evalAt: the instant the live pass looked at the system — the symptom's own evaluation time (fixtures collected
+// since design §4.2「证据的时刻」), else the live diagnosis time.
+func evalAt(fi FixtureIncident) time.Time {
+	if t := contract.EvalAt(fi.Symptom); !t.IsZero() {
+		return t
+	}
+	return fi.EvalAt
+}
+
+// pinnedSymptom: the fixture's symptom carrying its evaluation time, so the replayed diagnosis evaluates its
+// queries (AI claims included) at the same instant as live, every repeat (the server keeps a handed-in time).
+func pinnedSymptom(fi FixtureIncident) contract.Symptom {
+	sy := fi.Symptom
+	ann := make(map[string]string, len(sy.Annotations)+1)
+	for k, v := range sy.Annotations {
+		ann[k] = v
+	}
+	delete(ann, contract.AnnotationEvalPinned)
+	ann[contract.AnnotationEvalAt] = evalAt(fi).UTC().Format(time.RFC3339)
+	sy.Annotations = ann
+	return sy
 }

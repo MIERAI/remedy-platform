@@ -131,6 +131,7 @@ func (d *Diagnoser) Diagnose(ctx context.Context, s contract.Symptom) (contract.
 type queryReq struct {
 	Source string `json:"source"`
 	Expr   string `json:"expr"`
+	At     string `json:"at,omitempty"` // "" / now = the evaluation time, start = the alert's start
 }
 
 type claimReq struct {
@@ -138,6 +139,7 @@ type claimReq struct {
 	Source string `json:"source"`
 	Expr   string `json:"expr"`
 	Expect string `json:"expect"`
+	At     string `json:"at,omitempty"`
 }
 
 type hypReq struct {
@@ -261,7 +263,7 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 		case "query":
 			qs := rep.Queries
 			if rep.Expr != "" {
-				qs = append([]queryReq{{rep.Source, rep.Expr}}, qs...)
+				qs = append([]queryReq{{Source: rep.Source, Expr: rep.Expr}}, qs...)
 			}
 			fb := st.runQueries(ctx, turn, qs, maxQ)
 			t.Feedback = fb
@@ -428,14 +430,14 @@ func (st *runState) runQueries(ctx context.Context, turn int, qs []queryReq, max
 			break
 		}
 		st.run.Queries++
-		res, err := st.query(ctx, q.Source, q.Expr)
+		res, _, err := st.query(ctx, q.Source, q.Expr, q.At)
 		var body string
 		if err != nil {
 			body = "error: " + err.Error()
 		} else {
 			body = formatResult(res)
 		}
-		fmt.Fprintf(&sb, "  %s %s →\n", q.Source, oneLine(q.Expr))
+		fmt.Fprintf(&sb, "  %s %s%s →\n", q.Source, oneLine(q.Expr), atNote(q.At))
 		sb.WriteString(st.wrap(fmt.Sprintf("r%d", st.run.Queries), body))
 		fb = append(fb, q.Expr+" → "+body)
 	}
@@ -448,22 +450,59 @@ func (st *runState) runQueries(ctx context.Context, turn int, qs []queryReq, max
 	return fb
 }
 
-// query runs one read-only query against an allowlisted source, records it, and returns the raw result.
-func (st *runState) query(ctx context.Context, source, expr string) (port.Result, error) {
+// EvalTimes: when a query of the model is evaluated (design §4.2「证据的时刻」). The default is the symptom's
+// evaluation time (contract.AnnotationEvalAt: when the platform started this diagnosis — by then a fault that
+// takes minutes to show has shown); "start" is the alert's start, for claims about change (a value at the start
+// next to the same value now). Without an evaluation time (offline cases, eval bundles) both are the start.
+func EvalTimes(s contract.Symptom) (now, start time.Time) {
+	start = s.StartsAt
+	if now = contract.EvalAt(s); now.IsZero() {
+		now = start
+	}
+	return now, start
+}
+
+// atTime: the evaluation time for the "at" of a query or claim ("" / now / start).
+func (st *runState) atTime(at string) (time.Time, error) {
+	now, start := EvalTimes(st.s)
+	switch strings.ToLower(strings.TrimSpace(at)) {
+	case "", "now", "eval", "eval_at":
+		return now, nil
+	case "start", "starts_at":
+		return start, nil
+	}
+	return time.Time{}, fmt.Errorf(`"at" must be "now" (default) or "start", not %q`, at)
+}
+
+// atNote: how a query's time is shown in the investigation log.
+func atNote(at string) string {
+	if a := strings.ToLower(strings.TrimSpace(at)); a == "start" || a == "starts_at" {
+		return " @start"
+	}
+	return ""
+}
+
+// query runs one read-only query against an allowlisted source, records it, and returns the raw result and the
+// time it was evaluated at.
+func (st *runState) query(ctx context.Context, source, expr, at string) (port.Result, time.Time, error) {
 	source, expr = st.normalize(source, expr)
+	when, err := st.atTime(at)
+	if err != nil {
+		return port.Result{}, when, err
+	}
 	if !st.allowed[source] {
-		return port.Result{}, fmt.Errorf("source %q not allowed (allowed: %s)", source, strings.Join(st.d.Allowed, ", "))
+		return port.Result{}, when, fmt.Errorf("source %q not allowed (allowed: %s)", source, strings.Join(st.d.Allowed, ", "))
 	}
 	src, ok := st.d.Sources.Get(source)
 	if !ok {
-		return port.Result{}, fmt.Errorf("source %q not available", source)
+		return port.Result{}, when, fmt.Errorf("source %q not available", source)
 	}
 	maxLen := st.d.MaxExprLen
 	if maxLen <= 0 {
 		maxLen = 400
 	}
 	if len(expr) > maxLen {
-		return port.Result{}, fmt.Errorf("query longer than %d chars", maxLen)
+		return port.Result{}, when, fmt.Errorf("query longer than %d chars", maxLen)
 	}
 	timeout := st.d.QueryTimeout
 	if timeout == 0 {
@@ -471,11 +510,15 @@ func (st *runState) query(ctx context.Context, source, expr string) (port.Result
 	}
 	qctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	res, err := src.Query(qctx, port.Query{Source: source, Expr: expr, At: st.s.StartsAt})
+	res, err := src.Query(qctx, port.Query{Source: source, Expr: expr, At: when})
 	if err == nil {
-		st.run.Recorded[expr] = contract.Recorded{Source: source, Query: expr, Value: res.Value, Text: res.Text}
+		key := expr
+		if now, _ := EvalTimes(st.s); !when.Equal(now) {
+			key = "@start " + expr // the same expression at the evaluation time keeps the plain key
+		}
+		st.run.Recorded[key] = contract.Recorded{Source: source, Query: expr, Value: res.Value, Text: res.Text}
 	}
-	return res, err
+	return res, when, err
 }
 
 // normalize repairs the notation when exactly one source is allowed: a missing source, or the start of
@@ -579,11 +622,12 @@ func (st *runState) evaluate(ctx context.Context, rep reply, attempt int) ([]con
 				name = fmt.Sprintf("h%d.c%d", hi, ci)
 			}
 			claim := contract.Claim{
-				Evidence: contract.Evidence{Name: name, Source: c.Source, Query: c.Expr, At: st.s.StartsAt},
+				Evidence: contract.Evidence{Name: name, Source: c.Source, Query: c.Expr},
 				Expect:   c.Expect,
 			}
-			// Re-check: run the query again ourselves; never trust a value the model reports.
-			res, err := st.query(ctx, c.Source, c.Expr)
+			// Re-check: run the query again ourselves, at the time the claim names; never trust a value the model reports.
+			res, when, err := st.query(ctx, c.Source, c.Expr, c.At)
+			claim.Evidence.At = when
 			claim.Rechecked = true
 			got := ""
 			if err != nil {

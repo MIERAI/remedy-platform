@@ -123,9 +123,14 @@ type Load struct {
 // Probes: kubelet probe results (sums over the target's containers) in the window before the start.
 type Probes struct {
 	LivenessFailed, LivenessOK, ReadinessFailed, ReadinessOK float64
-	Seen                                                     bool                          // any prober series at all
-	PerContainer                                             map[string]map[string]float64 // container → "Liveness/failed" → n
-	Query                                                    string
+	Seen                                                     bool // any prober series at all
+	// AtDiagnosis: no probe failed in the window before the start, but some did before the evaluation time
+	// (contract.AnnotationEvalAt): the result is the later window (a readiness probe that is wrong from the start
+	// has failed only a few times when a pod-not-ready alert fires seconds after the pod was created).
+	AtDiagnosis  bool
+	At           time.Time
+	PerContainer map[string]map[string]float64 // container → "Liveness/failed" → n
+	Query        string
 }
 
 // Queries: the request-rate and baseline queries for a target (exported for tests and docs).
@@ -159,6 +164,16 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 	if err != nil {
 		return fmt.Errorf("signals: %w", err)
 	}
+	if ev := contract.EvalAt(*s); pr.LivenessFailed == 0 && pr.ReadinessFailed == 0 && ev.After(s.StartsAt) {
+		later, err := p.Probes(ctx, ns, name, ev)
+		if err != nil {
+			return fmt.Errorf("signals: %w", err)
+		}
+		if later.LivenessFailed > 0 || later.ReadinessFailed > 0 {
+			later.AtDiagnosis = true
+			pr = later
+		}
+	}
 	labels := make(map[string]string, len(s.Target.Labels)+9)
 	for k, v := range s.Target.Labels {
 		labels[k] = v
@@ -187,7 +202,7 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 		ann[AnnotationLoad] = l.Text(ns, name, s.StartsAt, s.Kind == KindCPUThrottling)
 	}
 	if pr.LivenessFailed > 0 || pr.ReadinessFailed > 0 {
-		ann[AnnotationProbes] = pr.Text(ns, name, s.StartsAt, or(p.ProbeWindow, DefaultProbeWindow))
+		ann[AnnotationProbes] = pr.Text(ns, name, pr.At, or(p.ProbeWindow, DefaultProbeWindow))
 	}
 	s.Annotations = ann
 	return nil
@@ -248,7 +263,7 @@ func Suggest(replicas int, ratio float64) int {
 func (p *Provider) Probes(ctx context.Context, ns, name string, at time.Time) (Probes, error) {
 	q := fmt.Sprintf(`sum by (container, probe_type, result) (increase(prober_probe_total{%s}[%s]))`,
 		recentchange.Selector(ns, name), promDuration(or(p.ProbeWindow, DefaultProbeWindow)))
-	out := Probes{Query: q, PerContainer: map[string]map[string]float64{}}
+	out := Probes{Query: q, PerContainer: map[string]map[string]float64{}, At: at}
 	ss, err := p.Src.Vector(ctx, q, at)
 	if err != nil {
 		return out, err
@@ -368,7 +383,11 @@ func (p Probes) LivenessWrong() bool {
 // Text: the probe facts for the AI (document probes).
 func (p Probes) Text(ns, name string, at time.Time, window time.Duration) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Kubelet probe results of %s/%s in the %s before the symptom start %s (%s):\n", ns, name, promDuration(window), at.UTC().Format(time.RFC3339), p.Query)
+	when := "the symptom start"
+	if p.AtDiagnosis {
+		when = "the diagnosis time (eval_at; no probe had failed yet before the symptom start)"
+	}
+	fmt.Fprintf(&b, "Kubelet probe results of %s/%s in the %s before %s %s (%s):\n", ns, name, promDuration(window), when, at.UTC().Format(time.RFC3339), p.Query)
 	if !p.Seen {
 		b.WriteString("  no data (the kubelet's /metrics/probes is not scraped, or the containers have no probes)\n")
 		return b.String()

@@ -45,7 +45,7 @@ func TestQueryLanguageMatchesBehaviour(t *testing.T) {
 	s := New("prom", "http://unused", WithSeriesText(5), WithMaxQueryLen(600))
 	h := s.QueryLanguage()
 	for _, want := range []string{`QUERY LANGUAGE (source "prom"`, "INSTANT", "MAXIMUM", "up to 5 series", "Max 600 chars",
-		"kube_pod_container_status_last_terminated_reason", "histogram_quantile", "re-run",
+		"kube_pod_container_status_last_terminated_reason", "histogram_quantile", "re-run", `"at":"start"`, "eval_at",
 		"scrape_samples_scraped", "caller side", "no_traffic", "observability_gap"} {
 		if !strings.Contains(h, want) {
 			t.Errorf("help lacks %q", want)

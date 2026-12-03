@@ -159,6 +159,31 @@ const (
 // AnnotationTried: symptom annotation carrying JSON []PreviousFix when an incident is re-diagnosed.
 const AnnotationTried = "remedy.tried"
 
+// Evaluation time (design §4.2「证据的时刻」): the moment a diagnosis looks at the system. The server sets
+// AnnotationEvalAt (RFC3339, UTC) when it starts diagnosing an incident; queries without an explicit time (AI
+// queries and claims, rule evidence, "now" context facts) are evaluated then, not at the alert's start — a
+// pod-not-ready alert starts seconds after the pod was created, before the fault shows. A symptom that already
+// carries AnnotationEvalAt when it is handed in (a replay, a manual symptom) is pinned: the server marks it with
+// AnnotationEvalPinned and keeps that time for the first diagnosis, so a replay sees the same instant as live.
+const (
+	AnnotationEvalAt     = "remedy.eval_at"
+	AnnotationEvalPinned = "remedy.eval_pinned"
+)
+
+// EvalAt: the symptom's evaluation time; zero when none was set (offline cases, eval bundles: callers fall back
+// to StartsAt).
+func EvalAt(s Symptom) time.Time {
+	v := s.Annotations[AnnotationEvalAt]
+	if v == "" {
+		return time.Time{}
+	}
+	t, err := time.Parse(time.RFC3339, v)
+	if err != nil {
+		return time.Time{}
+	}
+	return t.UTC()
+}
+
 // PreviousFix: a fix already tried for an incident and what happened after it went live. Fed back into
 // re-diagnosis so the diagnoser does not repeat it and reconsiders the cause.
 type PreviousFix struct {

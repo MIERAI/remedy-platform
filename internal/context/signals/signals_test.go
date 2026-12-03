@@ -16,6 +16,7 @@ type fakeProm struct {
 	rate, baseline, replicas []prometheus.Sample
 	rateNow                  []prometheus.Sample // the query with no time (diagnosis time); nil = same as rate
 	probes                   []prometheus.Sample
+	probesLater              []prometheus.Sample // at a time after start (nil = same as probes)
 	at                       map[string]time.Time
 }
 
@@ -40,6 +41,9 @@ func (f *fakeProm) Vector(_ context.Context, expr string, at time.Time) ([]prome
 		return f.replicas, nil
 	case strings.Contains(expr, "prober_probe_total"):
 		f.at["probes"] = at
+		if f.probesLater != nil && at.After(start) {
+			return f.probesLater, nil
+		}
 		return f.probes, nil
 	}
 	return nil, nil
@@ -189,3 +193,30 @@ func TestFlatCPUThrottling(t *testing.T) {
 }
 
 func ptr(x float64) *float64 { return &x }
+
+// design §4.2「证据的时刻」: no probe failed before a pod-not-ready alert that fired seconds after the pod was
+// created; by the diagnosis time the readiness probe has failed — the facts come from that later window.
+func TestProbesAtDiagnosisWhenNoneFailedAtStart(t *testing.T) {
+	s := sym("api")
+	eval := start.Add(4 * time.Minute)
+	s.Annotations = map[string]string{contract.AnnotationEvalAt: eval.Format(time.RFC3339)}
+	f := &fakeProm{probes: []prometheus.Sample{probe("api", "Readiness", "successful", 0)},
+		probesLater: []prometheus.Sample{probe("api", "Readiness", "failed", 38), probe("api", "Liveness", "successful", 20)}}
+	if err := (&Provider{Src: f}).Enrich(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	if !f.at["probes"].Equal(eval) || s.Target.Labels[LabelReadinessFailed] != "38" {
+		t.Fatalf("probes at %v, labels %v", f.at["probes"], s.Target.Labels)
+	}
+	if txt := s.Annotations[AnnotationProbes]; !strings.Contains(txt, "diagnosis time") || !strings.Contains(txt, eval.Format(time.RFC3339)) {
+		t.Fatalf("text %q", txt)
+	}
+	// failures already at the start: the start window stays (rules keep their evidence)
+	s2 := sym("api")
+	s2.Annotations = map[string]string{contract.AnnotationEvalAt: eval.Format(time.RFC3339)}
+	f2 := &fakeProm{probes: []prometheus.Sample{probe("api", "Liveness", "failed", 5)}, probesLater: []prometheus.Sample{probe("api", "Liveness", "failed", 50)}}
+	_ = (&Provider{Src: f2}).Enrich(context.Background(), s2)
+	if s2.Target.Labels[LabelLivenessFailed] != "5" {
+		t.Fatalf("start window replaced: %v", s2.Target.Labels)
+	}
+}
