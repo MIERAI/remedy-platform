@@ -84,7 +84,7 @@ type Scenario struct {
 	// DetectWithin: the run gives up when no alert fired this long after the injection (default 10m). Longer only when
 	// Kubernetes itself takes longer to call the fault (a stuck rollout: progressDeadlineSeconds, 600s by default).
 	DetectWithin Dur `yaml:"detect_within,omitempty"`
-	Expect      struct {
+	Expect       struct {
 		Alerts  []string `yaml:"alerts"`
 		Fix     string   `yaml:"fix"`     // none | rollback | manual (a human change outside the fix ops) | gitops/<op>
 		Outcome string   `yaml:"outcome"` // resolved | mitigated | report-only | no-fix
