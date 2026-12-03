@@ -101,6 +101,14 @@ recent_change:
 signals:
   source: prometheus
   # requests: 'sum(rate(http_requests_total{$selector}[$window]))'   # 请求量的查询(默认); $selector = namespace + 目标的 pod
+# Kubernetes API 的只读事实(design §6.14, kubectl get): Pending 的 pod 和调度器给的原因、配额挡住的 pod、init container、
+# 指不到 Ready pod 的 Service、到了 maxReplicas 的 HPA、症状前改过的 NetworkPolicy / dnsPolicy None。规则 pod-unschedulable /
+# pod-create-quota / service-misrouted / traffic-spike-hpa-max 和 AI 的文档 k8s_state 靠它; 不配置 → 这几条规则不命中。
+# kubeconfig 用只读身份(只能 get / list 的 ServiceAccount; 要读 pods, replicasets, deployments, statefulsets, services,
+# endpointslices, horizontalpodautoscalers, networkpolicies, persistentvolumeclaims, events)。
+# kube_state:
+#   kubeconfig: /etc/remedy/kubeconfig-readonly
+#   lookback: 2h                     # Service / NetworkPolicy 在症状前这么久以内改过 = 「不久前改过」
 propose:
   issues: true                     # L3/L4(代码)的结论永远不开 PR; false = 报告里也不附 issue 草稿
 # AI 诊断(design §4.2): 规则都不命中时才用。结论都要过证据复核和按类别 × 模型的准确率闸门(§5)。

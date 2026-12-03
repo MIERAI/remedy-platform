@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Context `kube_state` (read-only `kubectl get`, design §6.14): Pending pods with the scheduler's reason, pods a
+  ResourceQuota keeps from being created, init containers that crash or hang, Services whose selector / targetPort
+  reach no Ready pod, an HPA at its maxReplicas, recently changed NetworkPolicies and dnsPolicy None — as target labels
+  for rules and, only when something is abnormal, as the AI document `k8s_state`.
+- Rules `pod-unschedulable`, `pod-create-quota`, `service-misrouted`, `traffic-spike-hpa-max`; `rule/v1` gets `manual`
+  (a change no fixer plugin makes: the incident is reported with what a human has to change).
+
 ## v0.1.0 — 2026-12-03
 
 First public release. Experimental.

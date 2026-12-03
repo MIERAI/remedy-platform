@@ -202,6 +202,9 @@ func (e *Engine) fromRule(s contract.Symptom, rr *RuleResult) (contract.Diagnosi
 		Mitigation: rr.rendered.Mitigation,
 		At:         e.now(),
 	}
+	if rr.rendered.Manual != "" {
+		d.Reason = fmt.Sprintf("规则 %s: 没有平台能做的修法, 需要人工修改: %s", r.ID, rr.rendered.Manual)
+	}
 	if d.Fix != nil {
 		if f, tpl, err := ruleFixTemplate(r.Category, *d.Fix); err != nil {
 			d.Fix, d.Reason = nil, fmt.Sprintf("规则 %s 的修法没有通过修法模板 %s 的检查: %v", r.ID, tpl, err)
