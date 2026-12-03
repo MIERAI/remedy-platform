@@ -1,0 +1,76 @@
+package propose
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+
+	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/port"
+)
+
+// ErrFixerRefused: the fixer plugin answered and refused the change (as opposed to a forge / plugin
+// failure, which is worth retrying).
+var ErrFixerRefused = errors.New("fixer refused the change")
+
+// Refusal: the fixer plugin refused one proposal's change (errors.Is(err, ErrFixerRefused) holds). Terminal for
+// that change: the loop may ask the diagnoser once for a revised one, then hands the incident to a human.
+type Refusal struct {
+	Proposal string
+	Track    string // "" = root fix, mitigation
+	Reason   string // the plugin's message (Chinese)
+}
+
+func (r *Refusal) Error() string {
+	return fmt.Sprintf("propose: apply %s: %v: %s", r.Proposal, ErrFixerRefused, r.Reason)
+}
+
+func (r *Refusal) Unwrap() error { return ErrFixerRefused }
+
+// Opener: forge.Checkout → fixer.Apply → forge.Open. The working copy is always removed; a failure
+// before forge.Open leaves nothing on the forge, and forge.Open itself is all-or-nothing.
+type Opener struct {
+	Forge port.Forge
+	Fixer port.Fixer
+}
+
+// Open lands the proposal's change and opens its PR. The body is rendered after the fixer ran, so it
+// can carry the plugin's summary.
+func (o *Opener) Open(ctx context.Context, p contract.Proposal, in BodyInput) (pr port.PR, err error) {
+	repo := p.Target.Repo
+	if repo == "" {
+		return port.PR{}, errors.New("propose: target has no repo")
+	}
+	workdir, err := o.Forge.Checkout(ctx, repo)
+	if err != nil {
+		return port.PR{}, fmt.Errorf("propose: checkout %s: %w", repo, err)
+	}
+	defer os.RemoveAll(workdir)
+	change := p.Change
+	change.Fields = map[string]any{}
+	for k, v := range p.Change.Fields {
+		change.Fields[k] = v
+	}
+	change.Fields[ProposalField] = p.ID
+	if p.Track != "" {
+		change.Fields[TrackField] = p.Track
+	}
+	resp, err := o.Fixer.Apply(ctx, change.Plugin, workdir, p.Target, change)
+	if err != nil && resp.Schema == contract.SchemaPlugin && !resp.OK && resp.Error != "" {
+		// the plugin answered and said no (the client reports that as an error too): a refusal, not a failure
+		return port.PR{}, &Refusal{Proposal: p.ID, Track: p.Track, Reason: resp.Error}
+	}
+	if err != nil {
+		return port.PR{}, fmt.Errorf("propose: apply %s: %w", p.ID, err)
+	}
+	if !resp.OK {
+		return port.PR{}, &Refusal{Proposal: p.ID, Track: p.Track, Reason: resp.Error}
+	}
+	in.FixSummary = resp.Summary
+	pr, err = o.Forge.Open(ctx, repo, Branch(p.ID), Title(p), Body(p, in), workdir)
+	if err != nil {
+		return port.PR{}, fmt.Errorf("propose: open PR for %s: %w", p.ID, err)
+	}
+	return pr, nil
+}

@@ -1,0 +1,43 @@
+# remedy.yaml for a first month on a real system: REPORT-ONLY. The loop reads alerts, diagnoses them
+# (rules first, then the AI against Prometheus) and writes one Chinese report per incident. It never
+# builds the proposer / fixer plugins / forge: no PR, no comment, nothing written to the observed system.
+mode: report-only
+reports: /var/lib/remedy/reports      # <date>/<incident>.md (+ <incident>.ai.json: what the AI queried)
+state: /var/lib/remedy                # SQLite store (in-flight incidents)
+interval: 5m
+sources:
+  prometheus:
+    type: prometheus
+    url: http://kps-prometheus.monitoring:9090   # read-only: GET /api/v1/query only
+    timeout: 30s
+rules: [/app/rules]                   # optional with ai: every symptom no rule explains goes to the AI
+intake:
+  alerts:                             # polls ALERTS{alertstate="firing"}
+    source: prometheus
+    rules:                            # the instance's own rules come first (ignore / remap)
+      - {match: {namespace: "other-team-.*"}, ignore: true}
+    presets: [ignore-meta, slo-platform, kube-prometheus]   # internal/intake/presets.go
+ai:
+  model: qwen3:8b                     # pinned id: any Ollama model you have pulled (larger = better diagnoses)
+  command: [python3, /app/eval/ollama-model.py]   # plain-text model command (OLLAMA_URL from the environment); omit for the claude CLI
+  timeout: 15m                        # per model call
+  samples: 1                          # > 1: majority vote over that many runs
+  max_turns: 10
+  max_queries: 16                     # per diagnosis (re-checks not counted)
+  max_per_day: 20                     # AI diagnoses per UTC day; the rest wait
+  sources: [prometheus]               # what the AI may query
+  # escalate:                         # a second model when the first cannot settle an incident (design §4.2)
+  #   model: claude-sonnet-5-5        # no command = the claude CLI = a CLOUD model
+  #   cloud_ok: true                  # required for a cloud model: incident data leaves the environment.
+  #                                   # Only where the data may leave your environment (never business / customer data).
+  #   max_per_day: 10                 # its own quota; used up → the primary's diagnosis stands
+  #   budget: 5                       # USD per process
+  #   max_queries: 24                 # default 24 (ai.max_queries stays the primary's, default 16)
+  #   when: [no_conclusion, recheck_failed, unknown, low_confidence]
+  #   min_confidence: 0.5
+ledger:
+  repo: /var/lib/remedy/ledger        # local git data repo: outcome/v1 report-only per incident (no forge PR)
+# runbook:                            # `remedy runbook --config remedy.yaml`: drafts from repeated incidents (design §6.12)
+#   dir: docs/runbooks                # default: the described workload's OWN repository, this directory
+#   repos:                            # app = namespace without -dev/-staging/-prod…; first match wins
+#     - {app: my-app, repo: my-org/my-app}

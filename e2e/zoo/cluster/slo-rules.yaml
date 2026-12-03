@@ -1,0 +1,183 @@
+# SLOs of storefront in the zoo, in the shape slo-platform renders (Pyrra-style multi-window burn-rate alerts
+# ErrorBudgetBurn {slo, long, short, severity} + SLOMetricAbsent), with the windows scaled down for a test bed:
+# (5m, 1m) ×14 critical and (15m, 3m) ×6 warning instead of (1h, 5m) / (6h, 30m). Expressions are inlined (Pyrra uses
+# recording rules) so the alert rule remedy hands the AI (context alertrule) shows the SLI itself. The labels
+# namespace + workload give remedy the target (intake DefaultTargetLabels).
+# Kept in the harness, not in the gitops repo: SLOs belong to the SLO platform, not to the application.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: storefront-slos
+  namespace: monitoring
+spec:
+  groups:
+    - name: slo-web-availability
+      rules:
+        - alert: ErrorBudgetBurn
+          expr: |-
+            (sum(rate(http_requests_total{namespace="storefront-zoo", app="web", route="GET /{$}", result!="ok"}[5m])) / sum(rate(http_requests_total{namespace="storefront-zoo", app="web", route="GET /{$}"}[5m]))) > (14 * 0.005)
+            and
+            (sum(rate(http_requests_total{namespace="storefront-zoo", app="web", route="GET /{$}", result!="ok"}[1m])) / sum(rate(http_requests_total{namespace="storefront-zoo", app="web", route="GET /{$}"}[1m]))) > (14 * 0.005)
+          for: 1m
+          labels: {slo: web-availability, long: 5m, short: 1m, severity: critical, namespace: storefront-zoo, workload: web}
+          annotations:
+            description: 'SLO web-availability (99.5%): 页面完整返回(不是 5xx，也不是缺商品的降级页). 错误预算按 14 倍速度消耗(5m/1m 两个窗口都超过)'
+        - alert: ErrorBudgetBurn
+          expr: |-
+            (sum(rate(http_requests_total{namespace="storefront-zoo", app="web", route="GET /{$}", result!="ok"}[15m])) / sum(rate(http_requests_total{namespace="storefront-zoo", app="web", route="GET /{$}"}[15m]))) > (6 * 0.005)
+            and
+            (sum(rate(http_requests_total{namespace="storefront-zoo", app="web", route="GET /{$}", result!="ok"}[3m])) / sum(rate(http_requests_total{namespace="storefront-zoo", app="web", route="GET /{$}"}[3m]))) > (6 * 0.005)
+          for: 2m
+          labels: {slo: web-availability, long: 15m, short: 3m, severity: warning, namespace: storefront-zoo, workload: web}
+          annotations:
+            description: 'SLO web-availability (99.5%): 页面完整返回(不是 5xx，也不是缺商品的降级页). 错误预算按 6 倍速度消耗(15m/3m 两个窗口都超过)'
+        - alert: SLOMetricAbsent
+          expr: absent(http_requests_total{namespace="storefront-zoo", app="web", route="GET /{$}"})
+          for: 2m
+          labels: {slo: web-availability, severity: warning, namespace: storefront-zoo, workload: web}
+          annotations:
+            description: 'SLO web-availability 的 SLI 指标没有数据: SLO 看不见了'
+    - name: slo-web-latency
+      rules:
+        - alert: ErrorBudgetBurn
+          expr: |-
+            (1 - sum(rate(http_request_duration_seconds_bucket{namespace="storefront-zoo", app="web", route="GET /{$}", le="0.5"}[5m])) / sum(rate(http_request_duration_seconds_count{namespace="storefront-zoo", app="web", route="GET /{$}"}[5m]))) > (14 * 0.01)
+            and
+            (1 - sum(rate(http_request_duration_seconds_bucket{namespace="storefront-zoo", app="web", route="GET /{$}", le="0.5"}[1m])) / sum(rate(http_request_duration_seconds_count{namespace="storefront-zoo", app="web", route="GET /{$}"}[1m]))) > (14 * 0.01)
+          for: 1m
+          labels: {slo: web-latency, long: 5m, short: 1m, severity: critical, namespace: storefront-zoo, workload: web}
+          annotations:
+            description: 'SLO web-latency (99.0%): 页面 500ms 内返回. 错误预算按 14 倍速度消耗(5m/1m 两个窗口都超过)'
+        - alert: ErrorBudgetBurn
+          expr: |-
+            (1 - sum(rate(http_request_duration_seconds_bucket{namespace="storefront-zoo", app="web", route="GET /{$}", le="0.5"}[15m])) / sum(rate(http_request_duration_seconds_count{namespace="storefront-zoo", app="web", route="GET /{$}"}[15m]))) > (6 * 0.01)
+            and
+            (1 - sum(rate(http_request_duration_seconds_bucket{namespace="storefront-zoo", app="web", route="GET /{$}", le="0.5"}[3m])) / sum(rate(http_request_duration_seconds_count{namespace="storefront-zoo", app="web", route="GET /{$}"}[3m]))) > (6 * 0.01)
+          for: 2m
+          labels: {slo: web-latency, long: 15m, short: 3m, severity: warning, namespace: storefront-zoo, workload: web}
+          annotations:
+            description: 'SLO web-latency (99.0%): 页面 500ms 内返回. 错误预算按 6 倍速度消耗(15m/3m 两个窗口都超过)'
+        - alert: SLOMetricAbsent
+          expr: absent(http_request_duration_seconds_count{namespace="storefront-zoo", app="web", route="GET /{$}"})
+          for: 2m
+          labels: {slo: web-latency, severity: warning, namespace: storefront-zoo, workload: web}
+          annotations:
+            description: 'SLO web-latency 的 SLI 指标没有数据: SLO 看不见了'
+    - name: slo-api-availability
+      rules:
+        - alert: ErrorBudgetBurn
+          expr: |-
+            (sum(rate(http_requests_total{namespace="storefront-zoo", app="api", route="GET /products", result!="ok"}[5m])) / sum(rate(http_requests_total{namespace="storefront-zoo", app="api", route="GET /products"}[5m]))) > (14 * 0.001)
+            and
+            (sum(rate(http_requests_total{namespace="storefront-zoo", app="api", route="GET /products", result!="ok"}[1m])) / sum(rate(http_requests_total{namespace="storefront-zoo", app="api", route="GET /products"}[1m]))) > (14 * 0.001)
+          for: 1m
+          labels: {slo: api-availability, long: 5m, short: 1m, severity: critical, namespace: storefront-zoo, workload: api}
+          annotations:
+            description: 'SLO api-availability (99.9%): GET /products 没有服务端错误(api 自己的计数). 错误预算按 14 倍速度消耗(5m/1m 两个窗口都超过)'
+        - alert: ErrorBudgetBurn
+          expr: |-
+            (sum(rate(http_requests_total{namespace="storefront-zoo", app="api", route="GET /products", result!="ok"}[15m])) / sum(rate(http_requests_total{namespace="storefront-zoo", app="api", route="GET /products"}[15m]))) > (6 * 0.001)
+            and
+            (sum(rate(http_requests_total{namespace="storefront-zoo", app="api", route="GET /products", result!="ok"}[3m])) / sum(rate(http_requests_total{namespace="storefront-zoo", app="api", route="GET /products"}[3m]))) > (6 * 0.001)
+          for: 2m
+          labels: {slo: api-availability, long: 15m, short: 3m, severity: warning, namespace: storefront-zoo, workload: api}
+          annotations:
+            description: 'SLO api-availability (99.9%): GET /products 没有服务端错误(api 自己的计数). 错误预算按 6 倍速度消耗(15m/3m 两个窗口都超过)'
+        - alert: SLOMetricAbsent
+          expr: absent(http_requests_total{namespace="storefront-zoo", app="api", route="GET /products"})
+          for: 2m
+          labels: {slo: api-availability, severity: warning, namespace: storefront-zoo, workload: api}
+          annotations:
+            description: 'SLO api-availability 的 SLI 指标没有数据: SLO 看不见了'
+    - name: slo-api-latency
+      rules:
+        - alert: ErrorBudgetBurn
+          expr: |-
+            (1 - sum(rate(http_request_duration_seconds_bucket{namespace="storefront-zoo", app="api", route="GET /products", le="0.1"}[5m])) / sum(rate(http_request_duration_seconds_count{namespace="storefront-zoo", app="api", route="GET /products"}[5m]))) > (14 * 0.01)
+            and
+            (1 - sum(rate(http_request_duration_seconds_bucket{namespace="storefront-zoo", app="api", route="GET /products", le="0.1"}[1m])) / sum(rate(http_request_duration_seconds_count{namespace="storefront-zoo", app="api", route="GET /products"}[1m]))) > (14 * 0.01)
+          for: 1m
+          labels: {slo: api-latency, long: 5m, short: 1m, severity: critical, namespace: storefront-zoo, workload: api}
+          annotations:
+            description: 'SLO api-latency (99.0%): GET /products 100ms 内返回. 错误预算按 14 倍速度消耗(5m/1m 两个窗口都超过)'
+        - alert: ErrorBudgetBurn
+          expr: |-
+            (1 - sum(rate(http_request_duration_seconds_bucket{namespace="storefront-zoo", app="api", route="GET /products", le="0.1"}[15m])) / sum(rate(http_request_duration_seconds_count{namespace="storefront-zoo", app="api", route="GET /products"}[15m]))) > (6 * 0.01)
+            and
+            (1 - sum(rate(http_request_duration_seconds_bucket{namespace="storefront-zoo", app="api", route="GET /products", le="0.1"}[3m])) / sum(rate(http_request_duration_seconds_count{namespace="storefront-zoo", app="api", route="GET /products"}[3m]))) > (6 * 0.01)
+          for: 2m
+          labels: {slo: api-latency, long: 15m, short: 3m, severity: warning, namespace: storefront-zoo, workload: api}
+          annotations:
+            description: 'SLO api-latency (99.0%): GET /products 100ms 内返回. 错误预算按 6 倍速度消耗(15m/3m 两个窗口都超过)'
+        - alert: SLOMetricAbsent
+          expr: absent(http_request_duration_seconds_count{namespace="storefront-zoo", app="api", route="GET /products"})
+          for: 2m
+          labels: {slo: api-latency, severity: warning, namespace: storefront-zoo, workload: api}
+          annotations:
+            description: 'SLO api-latency 的 SLI 指标没有数据: SLO 看不见了'
+    - name: slo-order-intake
+      rules:
+        - alert: ErrorBudgetBurn
+          expr: |-
+            (sum(rate(http_requests_total{namespace="storefront-zoo", app="web", route="POST /orders", result!="ok"}[5m])) / sum(rate(http_requests_total{namespace="storefront-zoo", app="web", route="POST /orders"}[5m]))) > (14 * 0.005)
+            and
+            (sum(rate(http_requests_total{namespace="storefront-zoo", app="web", route="POST /orders", result!="ok"}[1m])) / sum(rate(http_requests_total{namespace="storefront-zoo", app="web", route="POST /orders"}[1m]))) > (14 * 0.005)
+          for: 1m
+          labels: {slo: order-intake, long: 5m, short: 1m, severity: critical, namespace: storefront-zoo, workload: web}
+          annotations:
+            description: 'SLO order-intake (99.5%): POST /orders 没有服务端错误(订单存下或 4xx). 错误预算按 14 倍速度消耗(5m/1m 两个窗口都超过)'
+        - alert: ErrorBudgetBurn
+          expr: |-
+            (sum(rate(http_requests_total{namespace="storefront-zoo", app="web", route="POST /orders", result!="ok"}[15m])) / sum(rate(http_requests_total{namespace="storefront-zoo", app="web", route="POST /orders"}[15m]))) > (6 * 0.005)
+            and
+            (sum(rate(http_requests_total{namespace="storefront-zoo", app="web", route="POST /orders", result!="ok"}[3m])) / sum(rate(http_requests_total{namespace="storefront-zoo", app="web", route="POST /orders"}[3m]))) > (6 * 0.005)
+          for: 2m
+          labels: {slo: order-intake, long: 15m, short: 3m, severity: warning, namespace: storefront-zoo, workload: web}
+          annotations:
+            description: 'SLO order-intake (99.5%): POST /orders 没有服务端错误(订单存下或 4xx). 错误预算按 6 倍速度消耗(15m/3m 两个窗口都超过)'
+        - alert: SLOMetricAbsent
+          expr: absent(http_requests_total{namespace="storefront-zoo", app="web", route="POST /orders"})
+          for: 2m
+          labels: {slo: order-intake, severity: warning, namespace: storefront-zoo, workload: web}
+          annotations:
+            description: 'SLO order-intake 的 SLI 指标没有数据: SLO 看不见了'
+    - name: slo-order-latency
+      rules:
+        - alert: ErrorBudgetBurn
+          expr: |-
+            (1 - sum(rate(http_request_duration_seconds_bucket{namespace="storefront-zoo", app="web", route="POST /orders", le="0.5"}[5m])) / sum(rate(http_request_duration_seconds_count{namespace="storefront-zoo", app="web", route="POST /orders"}[5m]))) > (14 * 0.01)
+            and
+            (1 - sum(rate(http_request_duration_seconds_bucket{namespace="storefront-zoo", app="web", route="POST /orders", le="0.5"}[1m])) / sum(rate(http_request_duration_seconds_count{namespace="storefront-zoo", app="web", route="POST /orders"}[1m]))) > (14 * 0.01)
+          for: 1m
+          labels: {slo: order-latency, long: 5m, short: 1m, severity: critical, namespace: storefront-zoo, workload: web}
+          annotations:
+            description: 'SLO order-latency (99.0%): POST /orders 500ms 内返回(写一次 Postgres). 错误预算按 14 倍速度消耗(5m/1m 两个窗口都超过)'
+        - alert: ErrorBudgetBurn
+          expr: |-
+            (1 - sum(rate(http_request_duration_seconds_bucket{namespace="storefront-zoo", app="web", route="POST /orders", le="0.5"}[15m])) / sum(rate(http_request_duration_seconds_count{namespace="storefront-zoo", app="web", route="POST /orders"}[15m]))) > (6 * 0.01)
+            and
+            (1 - sum(rate(http_request_duration_seconds_bucket{namespace="storefront-zoo", app="web", route="POST /orders", le="0.5"}[3m])) / sum(rate(http_request_duration_seconds_count{namespace="storefront-zoo", app="web", route="POST /orders"}[3m]))) > (6 * 0.01)
+          for: 2m
+          labels: {slo: order-latency, long: 15m, short: 3m, severity: warning, namespace: storefront-zoo, workload: web}
+          annotations:
+            description: 'SLO order-latency (99.0%): POST /orders 500ms 内返回(写一次 Postgres). 错误预算按 6 倍速度消耗(15m/3m 两个窗口都超过)'
+        - alert: SLOMetricAbsent
+          expr: absent(http_request_duration_seconds_count{namespace="storefront-zoo", app="web", route="POST /orders"})
+          for: 2m
+          labels: {slo: order-latency, severity: warning, namespace: storefront-zoo, workload: web}
+          annotations:
+            description: 'SLO order-latency 的 SLI 指标没有数据: SLO 看不见了'
+    - name: slo-order-freshness
+      rules:
+        - alert: ErrorBudgetBurn
+          expr: (time() - max(orders_processed_through_timestamp_seconds{namespace="storefront-zoo", app="web"})) > 60
+          for: 2m
+          labels: {slo: order-freshness, slo_age: 60s, severity: critical, namespace: storefront-zoo, workload: worker}
+          annotations:
+            description: 'SLO order-freshness: 60 秒以前创建的订单都已处理(最老的未处理订单 > 60s 即违反)'
+        - alert: SLOMetricAbsent
+          expr: absent(orders_processed_through_timestamp_seconds{namespace="storefront-zoo", app="web"})
+          for: 2m
+          labels: {slo: order-freshness, severity: warning, namespace: storefront-zoo, workload: web}
+          annotations:
+            description: 'SLO order-freshness 的 SLI 指标没有数据(web 问不到数据库时不导出)'

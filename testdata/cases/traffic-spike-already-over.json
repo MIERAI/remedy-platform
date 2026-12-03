@@ -1,0 +1,45 @@
+{
+  "schema": "case/v1",
+  "id": "traffic-spike-already-over",
+  "note": "反例(动物园 live, cpu-stress 紧接着 traffic-spike): 症状开始时 api 的 5 分钟速率里还有上一个高峰的尾巴(×3.44), 诊断时已回到平时(×0.007) → 不命中。",
+  "symptom": {
+    "schema": "symptom/v1",
+    "id": "traffic-spike-already-over",
+    "fingerprint": "traffic-spike-already-over",
+    "kind": "cpu-throttling",
+    "target": {
+      "kind": "k8s-workload",
+      "namespace": "storefront-zoo",
+      "name": "api",
+      "labels": {
+        "remedy_load_rate": "1940",
+        "remedy_load_baseline": "564",
+        "remedy_load_ratio": "3.44",
+        "remedy_load_rate_now": "4",
+        "remedy_load_ratio_now": "0.00709",
+        "remedy_load_replicas": "2",
+        "remedy_load_replicas_suggested": "8"
+      }
+    },
+    "source": "case",
+    "starts_at": "2026-12-01T21:51:06Z",
+    "summary": "CPUThrottlingHigh firing on storefront-zoo/api",
+    "labels": {
+      "alertname": "CPUThrottlingHigh",
+      "namespace": "storefront-zoo"
+    }
+  },
+  "recorded": {
+    "cpu_throttled": {
+      "source": "prometheus",
+      "value": 0.8
+    },
+    "cpu_near_limit": {
+      "source": "prometheus",
+      "value": 0.99
+    }
+  },
+  "expect": {
+    "no_match": true
+  }
+}

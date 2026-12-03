@@ -1,0 +1,38 @@
+{
+  "schema": "case/v1",
+  "id": "output-violation-stale",
+  "note": "症状还在,但 7 天里已经没有违反的记录(记录被清理 / 已经修好上线): 不再提例子。",
+  "symptom": {
+    "schema": "symptom/v1",
+    "id": "output-violation-stale",
+    "fingerprint": "output-violation/jobs.get-job-summary/output-violation-stale",
+    "kind": "output-violation",
+    "target": {
+      "kind": "factory-api",
+      "api": "jobs.get-job-summary"
+    },
+    "source": "capture",
+    "starts_at": "2026-11-30T15:02:23Z",
+    "summary": "jobs.get-job-summary 的输出违反了设计书的约束: success_rate=1.25 > 1",
+    "labels": {
+      "capture_reason": "output-violation",
+      "rpc": "factory.jobs.v1.JobService/GetJobSummary"
+    },
+    "annotations": {
+      "capture": "{\"schema\":\"factory.capture/v1\",\"api\":\"jobs.get-job-summary\",\"rpc\":\"factory.jobs.v1.JobService/GetJobSummary\",\"reason\":\"output-violation\",\"at\":\"2026-11-30T15:02:23Z\",\"now\":\"2026-12-01 00:02:23.361689\",\"request\":{\"job_type\":\"promo\",\"period_end\":\"2026-11-30 00:00\",\"period_start\":\"2026-11-28 00:00\"},\"rows\":{\"jobs\":[{\"created_at\":\"2026-11-28 10:00\",\"finished_at\":\"2026-11-28 10:00:30\",\"id\":1,\"status\":\"SUCCEEDED\"},{\"created_at\":\"2026-11-28 11:00\",\"finished_at\":\"2026-11-28 11:07\",\"id\":2,\"status\":\"SUCCEEDED\"},{\"created_at\":\"2026-11-28 12:00\",\"finished_at\":\"2026-11-28 12:00:20\",\"id\":3,\"status\":\"SUCCEEDED\"},{\"created_at\":\"2026-11-28 13:00\",\"finished_at\":\"2026-11-28 13:06:40\",\"id\":4,\"status\":\"SUCCEEDED\"},{\"created_at\":\"2026-11-28 14:00\",\"finished_at\":\"2026-11-28 14:00:10\",\"id\":5,\"status\":\"SUCCEEDED\"},{\"created_at\":\"2026-11-28 15:00\",\"finished_at\":\"2026-11-28 15:00:05\",\"id\":6,\"status\":\"FAILED\"}]},\"output\":{\"avg_duration_seconds\":147.5,\"failed\":1,\"health\":\"DEGRADED\",\"pending\":0,\"sla_breaches\":2,\"succeeded\":5,\"success_rate\":1.25,\"total\":6},\"error\":\"\",\"violations\":[\"success_rate=1.25 > 1\"],\"masked\":[]}",
+      "capture_file": "jobs.get-job-summary.20261130T150223.371Z.output-violation.3c2e16.json",
+      "violations": "success_rate > 1",
+      "count": "1"
+    }
+  },
+  "recorded": {
+    "violations_7d": {
+      "source": "capture",
+      "query": "capture:count:jobs.get-job-summary:7d:output-violation",
+      "value": 0
+    }
+  },
+  "expect": {
+    "no_match": true
+  }
+}

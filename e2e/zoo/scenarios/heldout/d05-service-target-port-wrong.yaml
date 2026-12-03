@@ -1,0 +1,17 @@
+id: service-target-port-wrong
+title: api Service 的 targetPort 改成了 metrics 端口
+source: "ITBench modified-target-port-kubernetes-service (https://github.com/itbench-hub/ITBench/blob/main/library/faults/modified-target-port-kubernetes-service.yaml)"
+category: network_issue
+accept: [network_issue, dependency_failure]
+target: {workload: web}
+inject:
+  how: kubectl patch(集群外改动) Service api 的 targetPort → 9090
+  steps:
+    - kubectl: [patch, service, api, --type=json, '-p=[{"op":"replace","path":"/spec/ports/0/targetPort","value":9090}]']
+expect:
+  alerts: [ErrorBudgetBurn]
+  fix: manual
+  outcome: report-only
+  note: /products 打到 metrics 端口 → 404 → web 降级; 修法 = 重新同步(Argo self-heal)
+caveat: targetPort 在清单里写的是 http, apply 能改回(复位没问题)
+timeout: 20m

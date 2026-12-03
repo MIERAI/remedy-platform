@@ -1,0 +1,45 @@
+# Canary release with automatic abort:
+#   50% → pause 30s → analysis (canary pods' error ratio and p95 from Prometheus, 4 checks) → 100%.
+#   If the analysis fails, the rollout aborts and the stable version keeps serving.
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: sample-app
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector: { matchLabels: { app: sample-app } }
+  strategy:
+    canary:
+      canaryService: sample-app-canary   # load-test target (canary pods only)
+      # Replica-weighted canary: the Service selects all pods, so the canary gets its share of the (synthetic) traffic
+      # and the analysis judges it on real request metrics.
+      steps:
+        - setWeight: 50
+        - pause: { duration: 30s }        # let Prometheus collect a few scrapes of the canary
+        # metric analysis of the canary's real traffic AND a load test against the canary only, in parallel:
+        # a regression that shows only under load (contention, pool exhaustion) passes the metrics at 2 rps
+        - analysis:
+            templates: [{ templateName: hello-ok }, { templateName: load-test }]
+            args:
+              - { name: namespace, valueFrom: { fieldRef: { fieldPath: metadata.namespace } } }
+              - { name: canary-hash, valueFrom: { podTemplateHashValue: Latest } }
+        - setWeight: 100
+  template:
+    metadata: { labels: { app: sample-app } }
+    spec:
+      imagePullSecrets: [{ name: ghcr-pull }]
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, seccompProfile: { type: RuntimeDefault } }   # distroless nonroot
+      containers:
+        - name: app
+          image: ghcr.io/example/sample-app
+          ports: [{ containerPort: 8080, name: http }]
+          readinessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 20 }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }

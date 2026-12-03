@@ -1,0 +1,18 @@
+=== sample-app/overlays/prod/kustomization.yaml
+@@ line 14
++  - path: patch-sample-app.yaml  # remedy: resource_limit_misconfiguration/api/0a1b2c3d
++    target: { group: argoproj.io, version: v1alpha1, kind: Rollout, name: sample-app }
+=== sample-app/overlays/prod/patch-sample-app.yaml
+@@ line 1
++# prod only: JSON patch for Rollout/sample-app (base: sample-app/base/rollout.yaml). A custom resource: a strategic-merge patch would
++# replace its whole containers list. Created by remedy-platform; edit freely.
++- op: test
++  path: /spec/template/spec/containers/0/name
++  value: app
++- op: add
++  path: /spec/template/spec/containers/0/resources/limits/cpu
++  value: 1  # remedy: resource_limit_misconfiguration/api/0a1b2c3d
++- op: add
++  path: /spec/template/spec/containers/0/resources/limits/memory
++  value: 128Mi  # remedy: resource_limit_misconfiguration/api/0a1b2c3d
++

@@ -1,0 +1,10 @@
+# zoo: the only environment. Images are built by the zoo harness from the storefront repository and imported into
+# the cluster (no registry): the tag is the storefront commit.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: storefront-zoo
+resources: [../../base]
+images:
+  - { name: storefront-web, newName: remedy-zoo/storefront-web, newTag: "@TAG@" }
+  - { name: storefront-api, newName: remedy-zoo/storefront-api, newTag: "@TAG@" }
+  - { name: storefront-worker, newName: remedy-zoo/storefront-worker, newTag: "@TAG@" }

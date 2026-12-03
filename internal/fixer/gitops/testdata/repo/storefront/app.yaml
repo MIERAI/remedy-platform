@@ -1,0 +1,17 @@
+# storefront: the one place this application is registered (trimmed copy of gitops-manifests storefront/app.yaml).
+name: storefront
+repo: example/storefront          # its release workflows build the images and set them in dev
+signedImages: true               # images must be signed by the shared build workflow (public repository)
+environments:
+  - name: dev
+  - name: staging
+    promotion: { from: dev, soak: 5m }
+  - name: prod
+    promotion: { from: staging, soak: 10m }
+components:                      # how it is deployed: one Argo CD Application <component>-<env> each
+  - { name: storefront, kustomize: overlays }        # overlays/<env>/kustomization.yaml (web + api)
+  - { name: storefront-worker, helm: worker }        # worker/chart + worker/values-<env>.yaml
+services:                        # released (workflow release-<name>) and promoted (its image) on its own
+  - { name: web, image: ghcr.io/example/storefront-web, component: storefront }
+  - { name: api, image: ghcr.io/example/storefront-api, component: storefront }
+  - { name: worker, image: ghcr.io/example/storefront-worker, component: storefront-worker }

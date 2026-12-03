@@ -1,0 +1,22 @@
+=== storefront/overlays/prod/kustomization.yaml
+@@ line 11
++patches:
++  - path: patch-api.yaml  # remedy: resource_limit_misconfiguration/api/0a1b2c3d
+=== storefront/overlays/prod/patch-api.yaml
+@@ line 1
++# prod only: overrides for Deployment/api (base: storefront/base/api.yaml). Created by remedy-platform; edit freely.
++apiVersion: apps/v1
++kind: Deployment
++metadata:
++  name: api
++spec:
++  template:
++    spec:
++      containers:
++        - name: api
++          resources:
++            limits:
++              memory: 128Mi  # remedy: resource_limit_misconfiguration/api/0a1b2c3d
++            requests:
++              memory: 32Mi  # remedy: resource_limit_misconfiguration/api/0a1b2c3d
++

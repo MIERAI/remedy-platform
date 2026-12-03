@@ -1,0 +1,224 @@
+{
+  "$defs": {
+    "FixSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "fields": {
+          "additionalProperties": {},
+          "type": "object"
+        },
+        "file": {
+          "type": "string"
+        },
+        "needs_human": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "op": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "plugin": {
+          "type": "string"
+        },
+        "value": {}
+      },
+      "required": [
+        "plugin",
+        "op"
+      ],
+      "type": "object"
+    },
+    "Layer": {
+      "enum": [
+        "L0",
+        "L1",
+        "L2",
+        "L3",
+        "L4"
+      ],
+      "type": "string"
+    },
+    "RuleEvidence": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "window": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "source",
+        "query"
+      ],
+      "type": "object"
+    },
+    "RuleMitigation": {
+      "additionalProperties": false,
+      "properties": {
+        "fix": {
+          "$ref": "#/$defs/FixSpec"
+        },
+        "verify": {
+          "$ref": "#/$defs/VerifySpec"
+        },
+        "why": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "fix"
+      ],
+      "type": "object"
+    },
+    "RuleWhen": {
+      "additionalProperties": false,
+      "properties": {
+        "symptom": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "target_kind": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "VerifyCheck": {
+      "additionalProperties": false,
+      "properties": {
+        "expect": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "query",
+        "expect"
+      ],
+      "type": "object"
+    },
+    "VerifySpec": {
+      "additionalProperties": false,
+      "properties": {
+        "cause": {
+          "$ref": "#/$defs/VerifyCheck"
+        },
+        "expect": {
+          "type": "string"
+        },
+        "hold": {
+          "type": "string"
+        },
+        "mitigation": {
+          "type": "boolean"
+        },
+        "query": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "within": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "query",
+        "expect",
+        "within"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://github.com/MIERAI/remedy-platform/contracts/rule.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "category": {
+      "type": "string"
+    },
+    "cause": {
+      "type": "string"
+    },
+    "evidence": {
+      "items": {
+        "$ref": "#/$defs/RuleEvidence"
+      },
+      "type": "array"
+    },
+    "excludes": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "fix": {
+      "$ref": "#/$defs/FixSpec"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "layer": {
+      "$ref": "#/$defs/Layer"
+    },
+    "match": {
+      "type": "string",
+      "description": "expr-lang boolean expression over evidence names (float64) and label (merged target/symptom labels)"
+    },
+    "mitigation": {
+      "$ref": "#/$defs/RuleMitigation"
+    },
+    "priority": {
+      "type": "integer",
+      "description": "highest wins when several rules match; a tie between rules that can co-match is a rule-set error"
+    },
+    "schema": {
+      "const": "rule/v1"
+    },
+    "verify": {
+      "$ref": "#/$defs/VerifySpec"
+    },
+    "when": {
+      "$ref": "#/$defs/RuleWhen"
+    }
+  },
+  "required": [
+    "schema",
+    "id",
+    "category",
+    "when",
+    "evidence",
+    "match",
+    "cause",
+    "layer"
+  ],
+  "title": "rule/v1: a known pattern (authored as YAML)",
+  "type": "object"
+}

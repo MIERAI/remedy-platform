@@ -1,0 +1,39 @@
+{
+  "schema": "case/v1",
+  "id": "probe-both-failing",
+  "note": "反例: 存活和就绪探针都在失败(进程本身没回应) → 不是存活探针的错, 不命中。",
+  "symptom": {
+    "schema": "symptom/v1",
+    "id": "probe-both-failing",
+    "fingerprint": "probe-both-failing",
+    "kind": "crash-loop",
+    "target": {
+      "kind": "k8s-workload",
+      "namespace": "storefront-zoo",
+      "name": "api",
+      "labels": {
+        "remedy_probe_liveness_failed": "26",
+        "remedy_probe_liveness_ok": "14",
+        "remedy_probe_readiness_failed": "40",
+        "remedy_probe_readiness_ok": "10",
+        "remedy_probe_container": "api",
+        "remedy_probe_liveness_path": "/health",
+        "remedy_probe_readiness_path": "/healthz",
+        "remedy_probe_path_differs": "1",
+        "remedy_probe_fix_period": "10",
+        "remedy_probe_fix_failure_threshold": "3"
+      }
+    },
+    "source": "case",
+    "starts_at": "2026-12-01T21:51:06Z",
+    "summary": "KubePodCrashLooping firing on storefront-zoo/api",
+    "labels": {
+      "alertname": "KubePodCrashLooping",
+      "namespace": "storefront-zoo"
+    }
+  },
+  "recorded": {},
+  "expect": {
+    "no_match": true
+  }
+}

@@ -1,0 +1,20 @@
+id: node-selector-nonexistent
+title: worker 的 nodeSelector 指向不存在的节点池
+source: "ITBench nonexistent-kubernetes-workload-node (https://github.com/itbench-hub/ITBench/blob/main/library/faults/nonexistent-kubernetes-workload-node.yaml)"
+category: scheduling_failure
+target: {workload: worker}
+inject:
+  how: gitops 提交给 worker 加 nodeSelector pool=batch
+  steps:
+    - git:
+        message: "worker: run on the batch pool"
+        file: storefront/base/worker.yaml
+        replace:
+          - old: "      containers:\n        - name: worker"
+            new: "      nodeSelector: { pool: batch }\n      containers:\n        - name: worker"
+expect:
+  alerts: [KubePodNotReady]
+  fix: rollback
+  outcome: report-only
+  note: 新 pod Pending(FailedScheduling), 旧 pod 继续跑
+timeout: 20m

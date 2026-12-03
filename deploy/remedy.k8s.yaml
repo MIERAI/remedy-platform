@@ -1,0 +1,61 @@
+# remedy in a cluster: one Deployment (serve), its config, a Service for the optional Alertmanager webhook.
+# No ServiceAccount permissions: remedy only reads Prometheus over HTTP and writes PRs through its forge.
+# Apply into a namespace of your choice: kubectl -n <ns> apply -f deploy/remedy.k8s.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: remedy-config
+data:
+  remedy.yaml: |
+    # replace with your remedy.yaml (start from deploy/remedy.report-only.example.yaml)
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: remedy-state
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 256Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: remedy
+  labels: {app.kubernetes.io/name: remedy}
+spec:
+  replicas: 1                     # one writer of the SQLite state
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app.kubernetes.io/name: remedy}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: remedy}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: remedy
+          image: remedy:dev
+          args: [serve, --config, /etc/remedy/remedy.yaml]
+          ports: [{name: http, containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 10}
+          livenessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 30}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: config, mountPath: /etc/remedy}
+            - {name: state, mountPath: /var/lib/remedy}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: config, configMap: {name: remedy-config}}
+        - {name: state, persistentVolumeClaim: {claimName: remedy-state}}
+        - {name: tmp, emptyDir: {sizeLimit: 256Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: remedy
+spec:
+  selector: {app.kubernetes.io/name: remedy}
+  ports: [{name: http, port: 8080, targetPort: http}]

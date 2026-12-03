@@ -1,0 +1,31 @@
+# 计算的 API 的输出违反了设计书推出的约束(api-factory 的错误记录 factory.capture/v1,design §2 场景 B、§8)。
+# 记录里有那一次的请求和读到的行: 逻辑是纯函数,`factory replay` 能在当前的代码上确定地重放。
+# 修法 = 设计书的「计算例子」加一条: 输入 / 输入行 = 记录里的,结果 = 待确认(正确的值只有人知道;
+# 闸门在人填之前不让合并)。之后 AI 改计算函数直到通过含新例子的验收(工厂现有流程)。
+schema: rule/v1
+id: output-violation-replay
+category: logic-error
+when:
+  symptom: [output-violation]
+  target_kind: [factory-api]
+evidence:
+  - name: violations_7d
+    source: capture
+    query: 'capture:count:$api:7d:output-violation'
+    window: 7d
+match: violations_7d >= 1
+cause: "计算函数的逻辑错误: 输出违反了设计书的约束(例子没覆盖到这种输入)"
+layer: L2
+excludes: [L3-code-only]          # 只改代码不加例子: 这个输入以后没有验收守着
+fix:
+  plugin: api-factory
+  op: append-example
+  fields:
+    capture: $annotation_capture
+  needs_human: [结果]
+verify:
+  source: capture
+  query: 'capture:count:$api:1h:output-violation'
+  expect: '== 0'
+  within: 14d   # hold 7d 之外留出余量: within <= hold 时永远确认不了
+  hold: 7d

@@ -1,0 +1,45 @@
+{
+  "schema": "case/v1",
+  "id": "traffic-no-baseline",
+  "note": "反例: 平时几乎没有流量(比值算不出来, 标签为空) → 缺少证据, 不命中。",
+  "symptom": {
+    "schema": "symptom/v1",
+    "id": "traffic-no-baseline",
+    "fingerprint": "traffic-no-baseline",
+    "kind": "cpu-throttling",
+    "target": {
+      "kind": "k8s-workload",
+      "namespace": "storefront-zoo",
+      "name": "web",
+      "labels": {
+        "remedy_load_rate": "30",
+        "remedy_load_baseline": "0.01",
+        "remedy_load_ratio": "",
+        "remedy_load_replicas": "2",
+        "remedy_load_replicas_suggested": "",
+        "remedy_load_ratio_now": "",
+        "remedy_load_rate_now": "30"
+      }
+    },
+    "source": "case",
+    "starts_at": "2026-12-01T21:51:06Z",
+    "summary": "CPUThrottlingHigh firing on storefront-zoo/web",
+    "labels": {
+      "alertname": "CPUThrottlingHigh",
+      "namespace": "storefront-zoo"
+    }
+  },
+  "recorded": {
+    "cpu_throttled": {
+      "source": "prometheus",
+      "value": 0.7
+    },
+    "cpu_near_limit": {
+      "source": "prometheus",
+      "value": 0.9
+    }
+  },
+  "expect": {
+    "no_match": true
+  }
+}

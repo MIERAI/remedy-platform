@@ -1,0 +1,43 @@
+{
+  "schema": "case/v1",
+  "id": "write-rule-stale-alert",
+  "note": "最近 1 小时没有被拒绝的写入: 不提案。",
+  "symptom": {
+    "schema": "symptom/v1",
+    "id": "write-rule-stale-alert",
+    "fingerprint": "write-rule-stale-alert",
+    "kind": "write-rejected",
+    "target": {
+      "kind": "factory-api",
+      "name": "inventory",
+      "namespace": "storefront-v2",
+      "api": "inventory.adjust-stock",
+      "repo": "storefront-v2",
+      "labels": {
+        "api_kind": "write",
+        "concurrent": "",
+        "default_p99_seconds": "0.5",
+        "default_qps": "20",
+        "design_file": "design/inventory/AdjustStock.yaml",
+        "procedure": "/inventory.v1.InventoryService/AdjustStock"
+      }
+    },
+    "source": "case",
+    "starts_at": "2026-12-15T12:00:00Z",
+    "summary": "write_rejected_total 增加",
+    "labels": {
+      "constraint": "stock_quantity_check",
+      "table": "stock"
+    }
+  },
+  "recorded": {
+    "rejected_1h": {
+      "source": "prometheus",
+      "query": "sum(increase(write_rejected_total{table=\"stock\",constraint=\"stock_quantity_check\"}[1h]))",
+      "value": 0
+    }
+  },
+  "expect": {
+    "no_match": true
+  }
+}

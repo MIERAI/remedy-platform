@@ -1,0 +1,6 @@
+@@ line 11
+-负载:            # 专家用
+-  QPS: 300
+-  p99: 200ms
+-  键分布: hot:3
++负载: { QPS: 50, p99: 200ms, 键分布: "hot:3" }  # 专家用 (remedy: hotspot/inventory.adjust-stock/0a1b2c3d)

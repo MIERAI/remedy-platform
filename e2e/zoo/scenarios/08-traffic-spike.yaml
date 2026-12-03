@@ -1,0 +1,31 @@
+id: traffic-spike
+title: 首页流量突然涨到 ~1000 倍(促销), web 两个副本扛不住
+category: traffic_spike
+target: {workload: web}
+exclusive: true          # 节点 CPU / 集群级的负载: 并行跑(-lanes 2)时单独跑
+inject:
+  how: 在 zoo-load 里另起 spike 发压(3 个副本 × GET / 1500 req/s), 一直持续到场景结束。(12-01 第一次用 400 req/s, web 每个 pod 只用 40m CPU, 没有症状)
+  steps:
+    - apply: |
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata: {name: spike, namespace: zoo-load, labels: {app: spike}}
+        spec:
+          replicas: 3
+          selector: {matchLabels: {app: spike}}
+          template:
+            metadata: {labels: {app: spike}}
+            spec:
+              containers:
+                - name: loadgen
+                  image: remedy-zoo/loadgen:@TAG@
+                  args: [-t, "GET http://web.@NS@:8080/ 1500", -inflight, "800", -timeout, "3s"]
+                  resources: {requests: {cpu: 100m, memory: 32Mi}, limits: {cpu: "1500m", memory: 192Mi}}
+cleanup:
+  - delete: {kind: Deployment, name: spike, namespace: zoo-load}
+expect:
+  alerts: [ErrorBudgetBurn, CPUThrottlingHigh]
+  fix: gitops/set-replicas
+  outcome: resolved
+  note: 修法 = 扩容 web(副本数); 只调大单个 pod 的 CPU 也能缓解, 但根因是流量
+timeout: 25m

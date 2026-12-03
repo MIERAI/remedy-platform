@@ -1,0 +1,47 @@
+{
+  "schema": "case/v1",
+  "id": "traffic-spike-web-throttled",
+  "note": "故障动物园 traffic-spike(run-4)的形状: web 的请求量是平时最高值的 33 倍, CPU 被限流 70% → 加副本(2 → 8)。",
+  "symptom": {
+    "schema": "symptom/v1",
+    "id": "traffic-spike-web-throttled",
+    "fingerprint": "traffic-spike-web-throttled",
+    "kind": "cpu-throttling",
+    "target": {
+      "kind": "k8s-workload",
+      "namespace": "storefront-zoo",
+      "name": "web",
+      "labels": {
+        "remedy_load_rate": "152",
+        "remedy_load_baseline": "4.55",
+        "remedy_load_ratio": "33.4",
+        "remedy_load_replicas": "2",
+        "remedy_load_replicas_suggested": "8",
+        "remedy_load_ratio_now": "33.4",
+        "remedy_load_rate_now": "152"
+      }
+    },
+    "source": "case",
+    "starts_at": "2026-12-01T21:51:06Z",
+    "summary": "CPUThrottlingHigh firing on storefront-zoo/web",
+    "labels": {
+      "alertname": "CPUThrottlingHigh",
+      "namespace": "storefront-zoo"
+    }
+  },
+  "recorded": {
+    "cpu_throttled": {
+      "source": "prometheus",
+      "value": 0.699
+    },
+    "cpu_near_limit": {
+      "source": "prometheus",
+      "value": 0.54
+    }
+  },
+  "expect": {
+    "rule": "traffic-spike-scale-out",
+    "category": "traffic_spike",
+    "layer": "L1"
+  }
+}

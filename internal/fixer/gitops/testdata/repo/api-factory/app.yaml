@@ -1,0 +1,11 @@
+# api-factory: registered here (format and what follows from it: storefront/app.yaml).
+name: api-factory
+repo: example/api-factory
+environments:
+  - { name: dev }
+  - name: prod
+    promotion: { from: dev, soak: 10m }
+components:
+  - { name: api-factory, kustomize: overlays }   # overlays/<env>: the API + its migration image (moved together)
+services:
+  - { name: api, image: ghcr.io/example/api-factory, component: api-factory, workload: { name: api-factory, container: api } }

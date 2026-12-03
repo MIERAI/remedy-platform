@@ -1,0 +1,3 @@
+@@ line 11
+-同时抢: 是        # 很多提交方同时扣同一个任务类型的额度(批量提交的高峰)→ 分桶的生产线(docs/design/hotspots.md)
++同时抢: 否        # 很多提交方同时扣同一个任务类型的额度(批量提交的高峰)→ 分桶的生产线(docs/design/hotspots.md) (remedy: hotspot/inventory.adjust-stock/0a1b2c3d)

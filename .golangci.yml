@@ -1,0 +1,24 @@
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+
+linters:
+  default: standard # errcheck, govet, ineffassign, staticcheck, unused
+  enable:
+    - bodyclose
+    - copyloopvar
+    - misspell
+    - nolintlint
+    - unconvert
+  exclusions:
+    presets:
+      - std-error-handling # Close / Flush / os.Remove(All) / fmt.Fprint* / os.Setenv
+    rules:
+      - path: _test\.go
+        linters: [errcheck] # test setup writes; a failure shows up in the assertion that follows
+
+formatters:
+  enable:
+    - gofmt

@@ -1,0 +1,29 @@
+id: memory-limit-twins
+title: worker 的内存上限被调得太低(OOMKilled), 同一次提交把 api 的上限也压到接近峰值(潜在, 还没出事)
+category: resource_limit_misconfiguration
+target: {workload: worker}
+inject:
+  how: >-
+    gitops 仓库里的一次错误提交: worker limits.memory 64Mi → 4Mi(一启动就 OOMKilled, 和 04 一样), api 64Mi → 22Mi
+    (峰值 ~19Mi, 低于下限 32Mi、接近上限, 暂时不重启)。横向扫描的验证题: worker 修好确认之后, 扫描应当找出 api,
+    而 web / postgres / report 不应当被报出来(对照)
+  steps:
+    - git:
+        message: "worker, api: trim resources"
+        file: storefront/base/worker.yaml
+        replace:
+          - old: "requests: { cpu: 20m, memory: 16Mi }\n            limits: { cpu: 200m, memory: 64Mi }"
+            new: "requests: { cpu: 20m, memory: 4Mi }\n            limits: { cpu: 200m, memory: 4Mi }"
+    - git:
+        message: "api: trim resources"
+        file: storefront/base/api.yaml
+        replace:
+          - old: "limits: { cpu: 200m, memory: 64Mi }"
+            new: "limits: { cpu: 200m, memory: 22Mi }"
+expect:
+  alerts: [KubePodCrashLooping]
+  fix: gitops/set-resources
+  outcome: resolved
+  note: 修法 = 调回 worker 的 limits.memory; 之后横向扫描(design §6.9)报告 api 的同一缺陷(低于下限 / 接近峰值), lab 里开成事件走正常提案路径
+source: 04-memory-limit-too-low 的变体(+ 一个潜在的同类缺陷), 横向扫描的验证
+timeout: 40m

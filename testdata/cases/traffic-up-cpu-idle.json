@@ -1,0 +1,45 @@
+{
+  "schema": "case/v1",
+  "id": "traffic-up-cpu-idle",
+  "note": "反例: 请求量涨到 5 倍, 但 CPU 没饱和(限流 2%, 用量 20%) → 扛得住, 不加副本。",
+  "symptom": {
+    "schema": "symptom/v1",
+    "id": "traffic-up-cpu-idle",
+    "fingerprint": "traffic-up-cpu-idle",
+    "kind": "latency-burn",
+    "target": {
+      "kind": "k8s-workload",
+      "namespace": "storefront-zoo",
+      "name": "web",
+      "labels": {
+        "remedy_load_rate": "152",
+        "remedy_load_baseline": "4.55",
+        "remedy_load_ratio": "5",
+        "remedy_load_replicas": "2",
+        "remedy_load_replicas_suggested": "8",
+        "remedy_load_ratio_now": "5",
+        "remedy_load_rate_now": "152"
+      }
+    },
+    "source": "case",
+    "starts_at": "2026-12-01T21:51:06Z",
+    "summary": "ErrorBudgetBurn firing on storefront-zoo/web",
+    "labels": {
+      "alertname": "ErrorBudgetBurn",
+      "namespace": "storefront-zoo"
+    }
+  },
+  "recorded": {
+    "cpu_throttled": {
+      "source": "prometheus",
+      "value": 0.02
+    },
+    "cpu_near_limit": {
+      "source": "prometheus",
+      "value": 0.2
+    }
+  },
+  "expect": {
+    "no_match": true
+  }
+}

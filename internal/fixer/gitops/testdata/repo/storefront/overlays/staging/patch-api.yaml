@@ -1,0 +1,12 @@
+# staging only: api gets more memory while the catalogue import runs (synthetic fixture)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          resources:
+            limits: { memory: 96Mi }   # import peak 80Mi

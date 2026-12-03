@@ -1,0 +1,10 @@
+# prod: the images are set by promotions
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: storefront-prod
+resources: [../../base]
+images:
+  - name: ghcr.io/example/storefront-web
+    newTag: "8583a3a"
+  - name: ghcr.io/example/storefront-api
+    newTag: "8583a3a"

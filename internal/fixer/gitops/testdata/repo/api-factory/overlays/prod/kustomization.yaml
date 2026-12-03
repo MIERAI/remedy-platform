@@ -1,0 +1,13 @@
+# prod: promote workflow 开 PR(dev 的版本 → prod),人批准后合并
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: api-factory-prod
+resources: [../../base]
+replicas:
+  - name: api-factory
+    count: 2
+images:
+  - name: ghcr.io/example/api-factory
+    newTag: "0d68c31"
+  - name: ghcr.io/example/api-factory-schema
+    newTag: "0d68c31"

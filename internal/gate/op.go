@@ -1,0 +1,108 @@
+package gate
+
+// Per-op precision (design §5「按操作的精度」): of the changes of one op type (gitops/set-resources ...) that went
+// live, how many did what they were for — resolved (root fix) / mitigated (mitigation) as opposed to not-effective,
+// with the post-action check against the triggering signal (verify) deciding which. When an op's precision drops
+// below the threshold over enough samples, that op is demoted to report-only for every diagnoser (rules
+// included): the op itself is not doing its job here. Independent of the per-category accuracy gate and not
+// bypassed by gate.lab_bypass.
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/port"
+)
+
+// OpPrecision: see the file comment. Zero values = defaults.
+type OpPrecision struct {
+	Ledger     port.Ledger
+	Window     int     // most recent landed changes of the op considered; default 20
+	MinSamples int     // below it the op is never demoted; default 5
+	Threshold  float64 // demote below this precision; default 0.5
+}
+
+// OpStats: landed changes of one op.
+type OpStats struct {
+	Samples, Effective int
+	Precision          float64
+}
+
+func (g *OpPrecision) params() (int, int, float64) {
+	w, m, t := g.Window, g.MinSamples, g.Threshold
+	if w == 0 {
+		w = 20
+	}
+	if m == 0 {
+		m = 5
+	}
+	if t == 0 {
+		t = 0.5
+	}
+	return w, m, t
+}
+
+// OpSample: whether an outcome is a landed change of its op, and whether it was effective.
+func OpSample(o contract.Outcome) (effective, sample bool) {
+	if o.Op == "" || o.PR == "" {
+		return false, false
+	}
+	switch o.State {
+	case contract.OutcomeResolved:
+		return true, true
+	case contract.OutcomeMitigated:
+		return o.Track == contract.TrackMitigation, true // a root fix that only mitigated did not fix
+	case contract.OutcomeNotEffective:
+		return false, true
+	}
+	return false, false // rejected, report-only, no-fix: never went live
+}
+
+// Stats over outcomes (most recent first) of op on track.
+func (g *OpPrecision) Stats(outcomes []contract.Outcome, op, track string) OpStats {
+	w, _, _ := g.params()
+	var s OpStats
+	for _, o := range outcomes {
+		if s.Samples >= w {
+			break
+		}
+		if o.Op != op || o.Track != track {
+			continue
+		}
+		eff, ok := OpSample(o)
+		if !ok {
+			continue
+		}
+		s.Samples++
+		if eff {
+			s.Effective++
+		}
+	}
+	if s.Samples > 0 {
+		s.Precision = float64(s.Effective) / float64(s.Samples)
+	}
+	return s
+}
+
+// AllowOp: may a change of op ("<plugin>/<op>") on track ("" root, mitigation) become a PR?
+func (g *OpPrecision) AllowOp(ctx context.Context, op, track string) (bool, string, error) {
+	if g == nil || g.Ledger == nil {
+		return true, "", nil
+	}
+	w, minN, th := g.params()
+	all, err := g.Ledger.Outcomes(ctx, "", "", w*20)
+	if err != nil {
+		return false, "", fmt.Errorf("op gate: ledger: %w", err)
+	}
+	s := g.Stats(all, op, track)
+	what := op
+	if track == contract.TrackMitigation {
+		what += "(止血)"
+	}
+	if s.Samples >= minN && s.Precision < th {
+		return false, fmt.Sprintf("操作 %s 最近 %d 次上线只有 %d 次见效(%.0f%% < %.0f%%), 已自动降为只出报告; 请检查这个操作为什么不起作用",
+			what, s.Samples, s.Effective, s.Precision*100, th*100), nil
+	}
+	return true, fmt.Sprintf("操作 %s: 最近 %d 次上线 %d 次见效", what, s.Samples, s.Effective), nil
+}

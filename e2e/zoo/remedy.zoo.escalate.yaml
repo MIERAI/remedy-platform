@@ -1,0 +1,119 @@
+# remedy.yaml of the fault zoo, with ai.escalate (remedy.zoo.yaml + a second model) (the runner renders @W@ = zoo work dir, @REPO@ = this checkout, @STATE@ = the
+# scenario's own state dir, @PROM@ = the Prometheus port-forward, @MODEL@ = $ZOO_MODEL). PR mode against the zoo's local gitops repo.
+#
+# LAB ONLY: `lab: true` + `gate.lab_bypass` let AI conclusions (L0/L1/L2) through the accuracy gate without labeled
+# samples (internal/server/lab.go). Everything this config touches is the zoo's own: the k3d cluster remedy-zoo, the
+# gitops repo @W@/gitops and the zoo ledger @W@/ledger (never the real data repo).
+lab: true
+gate:
+  lab_bypass: true
+  # 按操作的精度(design §5): 某个操作最近上线 ≥5 次、见效 < 50% → 自动降为只出报告(不受 lab_bypass 影响)
+  op_precision: {window: 20, min_samples: 5, threshold: 0.5}
+# 修法和症状对得上(design §6.6): 加内存要有 OOM / 接近上限, 加 CPU / 副本要有 CPU 饱和, 改探针要有重启 / 没就绪
+consistency: {source: prometheus}
+mode: pr
+sources:
+  prometheus: {type: prometheus, url: "http://127.0.0.1:@PROM@", timeout: 20s}
+rules: ["@REPO@/rules"]
+interval: 30s
+state: "@STATE@"
+fixers_dir: "@W@/bin"
+ledger: {repo: "@W@/ledger"}
+workload_repos:
+  - {namespace: "storefront-.*", repo: "@W@/gitops"}
+intake:
+  alerts:
+    source: prometheus
+    selector: 'namespace="@NS@"'   # 这个 lane 的 namespace(并行跑时每个 lane 一个 remedy)
+    settle: 1m
+    dedupe: kind
+    # 发压的 loadgen(namespace zoo-load: users / spike)不是被测系统: 它被限流不是故障, 不当诊断目标
+    rules: [{match: {namespace: zoo-load}, ignore: true}]
+    presets: [ignore-meta, slo-platform, kube-prometheus]
+    default_kind: custom
+ai:
+  model: "@MODEL@"   # ZOO_MODEL (the runner renders it; default qwen3:8b)
+  command: [python3, "@REPO@/eval/ollama-model.py"]   # OLLAMA_URL from the runner's environment
+  timeout: 15m
+  samples: 1
+  max_turns: 10
+  max_queries: 16
+  sources: [prometheus]
+  # 升级: qwen 没有结论 / 复核失败 / unknown / 置信度低时, 交给 claude-sonnet-5-5(claude CLI)。zoo 的数据是合成的,
+  # 发给云端模型没问题(cloud_ok)。
+  escalate:
+    model: claude-sonnet-5-5
+    cloud_ok: true
+    timeout: 15m
+    max_per_day: 30
+    # 硬上限: 一天(UTC)所有进程合计 $2(store + 经验库里记的每次调用, usage.go); 剩不到 $0.5 不再升级,
+    # 升级时模型的进程预算设成当天剩下的额度
+    budget_per_day: 2
+    reserve: 0.5
+    budget: 2
+    when: [no_conclusion, recheck_failed, unknown, low_confidence]
+limits: {prs_per_repo_per_day: 100}
+# 最近变更(design §6.7): 回滚止血要平台自己看到「症状前目标换过镜像」
+recent_change: {source: prometheus, lookback: 2h}
+# 请求量相对平时 + kubelet 的探针结果(design §6.13): 规则 traffic-spike-scale-out / probe-liveness-wrong-path, AI 的文档 load / probes
+signals: {source: prometheus}
+# 目标 workload 在 gitops 仓库里渲染出的样子(探针 / env / 镜像 / 资源 / 副本), 给诊断和修法模板用
+workload_spec: true
+# 横向扫描(design §6.9): 一个修法确认修好之后, 同一 namespace 的其他 workload 有没有同样的缺陷(规则检查: 渲染后的清单 +
+# Prometheus)。open_prs 只限实验环境: 发现开成事件, 走正常的提案路径(L 层 / 修法模板 / 一致性 / 操作精度 / PR 上限)。
+# scope namespace: 两个 lane 共用一个 gitops 仓库, 不扫另一个 lane
+horizontal_scan: {source: prometheus, scope: namespace, open_prs: true, reports: "@STATE@/scan"}
+# 事件 → 回归 fixture(design §6.10): 平台自己的收集(标注只来自确认修好; zoo 的场景标注由 runner 写进回归集合)
+regression: {dir: "@STATE@/regression", data_class: synthetic, instance: zoo}
+# live_after: 0 = live at merge (the runner applies main right after merging, like Argo CD with auto-sync)
+verify:
+  # LAB ONLY(需要 lab: true): 所有确认窗口缩短(规则里写的是生产尺度, 如回滚止血 hold 15m / within 2h)
+  hold: 2m
+  within: 10m
+  trigger: true   # 上线后的确认还要求触发事件的告警停了(design §6.3)
+  # zoo-scaled defaults (deploy/remedy.pr.example.yaml has the production-sized ones): hold 2m, within 12m, [3m] windows
+  defaults:
+    probe_misconfiguration:
+      source: prometheus
+      query: '(sum(increase(kube_pod_container_status_restarts_total{namespace="$namespace",pod=~"$name-.*"}[3m])) or vector(0)) + (sum(kube_pod_status_ready{namespace="$namespace",pod=~"$name-.*",condition="false"}) or vector(0))'
+      expect: '== 0'
+      within: 12m
+      hold: 2m
+    resource_limit_misconfiguration:
+      source: prometheus
+      query: 'sum(increase(kube_pod_container_status_restarts_total{namespace="$namespace",pod=~"$name-.*"}[3m])) or vector(0)'
+      expect: '== 0'
+      within: 12m
+      hold: 2m
+    crash_loop_bad_config:
+      source: prometheus
+      query: 'sum(increase(kube_pod_container_status_restarts_total{namespace="$namespace",pod=~"$name-.*"}[3m])) or vector(0)'
+      expect: '== 0'
+      within: 12m
+      hold: 2m
+    cpu_saturation:
+      source: prometheus
+      query: '(sum(rate(container_cpu_cfs_throttled_periods_total{namespace="$namespace",pod=~"$name-.*",container!=""}[2m])) / sum(rate(container_cpu_cfs_periods_total{namespace="$namespace",pod=~"$name-.*",container!=""}[2m]))) or vector(0)'
+      expect: '< 0.25'
+      within: 12m
+      hold: 2m
+    traffic_spike:
+      source: prometheus
+      query: 'histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{namespace="$namespace",app="$name"}[2m])))'
+      expect: '< 0.5'
+      within: 12m
+      hold: 2m
+  # 止血(design §6.7)的确认条件, zoo 缩短为 hold 2m / within 12m(默认 15m / 2h)
+  mitigation:
+    "*":
+      source: prometheus
+      query: 'max(ALERTS{alertname="$label_alertname",alertstate="firing",namespace="$namespace"}) or vector(0)'
+      expect: '== 0'
+      within: 12m
+      hold: 2m
+    set-resources:
+      source: prometheus
+      query: 'sum(increase(kube_pod_container_status_restarts_total{namespace="$namespace",pod=~"$name-.*"}[3m])) or vector(0)'
+      expect: '== 0'
+      within: 12m
+      hold: 2m

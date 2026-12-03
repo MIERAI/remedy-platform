@@ -1,0 +1,57 @@
+# 流量高峰: 目标的 CPU 饱和(被限流 / 用量接近上限), 而且请求量是平时的 3 倍以上 (design §6.13)。
+# 原因是进来的流量, 不是 CPU 上限太小: 修法 = 加副本 (gitops set-replicas, 经修法模板检查), 不是调大 CPU 上限。
+# 请求量相对平时来自上下文插件 signals (症状开始时刻的 5 分钟速率 / 症状前 1h15m〜15m 每分钟速率的中位数;
+# 诊断时 = 最近 3 分钟里最忙的 1 分钟速率);
+# 没有配置 signals、或没有请求量指标 / 平时几乎没有流量时, 下面的 $label_remedy_load_* 是空的, 这条规则不命中。
+# 反例: CPU 被 pod 里自己的东西吃满 (流量没变, 比值 ≈ 1) → 不命中, 交给 AI (cpu_saturation / set-cpu)。
+# 比值要在症状开始时和诊断时都 ≥ 3: 动物园里 cpu-stress 紧接着 traffic-spike 跑时, 症状开始时 api 的 5 分钟速率里还有
+# 上一个场景高峰的尾巴, 诊断时已经回到平时 —— 第一版只看开始时刻, 把它判成了流量高峰。
+# 平时用中位数: 第一版用最大值, 下一次 traffic-spike 在上一次之后 1 小时内跑, 平时被上一次高峰抬到 2980 req/s(平常 4.5)→ 没命中。
+# 副本数 = 现在的副本 × ceil(两个比值里小的那个), 至少 2 倍、一次最多 4 倍、不超过 50 (signals.Suggest); 还不够时确认失败 → 重新诊断再扩。
+schema: rule/v1
+id: traffic-spike-scale-out
+category: traffic_spike
+when:
+  symptom: [cpu-throttling, latency-burn, availability-burn]
+  target_kind: [k8s-workload]
+evidence:
+  # 请求量 / 平时 (上下文插件给的事实, 症状开始时刻)
+  - name: load_ratio
+    source: literal
+    query: '$label_remedy_load_ratio'
+  # 同一个查询在诊断时刻 / 平时: 高峰已经过去 (症状开始时的速率窗口里只剩高峰的尾巴) 就不是流量高峰
+  - name: load_ratio_now
+    source: literal
+    query: '$label_remedy_load_ratio_now'
+  # 按比值建议的副本数 (空 = 现在的副本数不知道)
+  - name: replicas_suggested
+    source: literal
+    query: '$label_remedy_load_replicas_suggested'
+  - name: replicas_now
+    source: literal
+    query: '$label_remedy_load_replicas'
+  # CPU 饱和: 被限流的 CFS 周期比例, 或用量 / 上限 (诊断时刻)
+  - name: cpu_throttled
+    source: prometheus
+    query: '(sum(rate(container_cpu_cfs_throttled_periods_total{namespace="$namespace",pod=~"$name-([a-z0-9]+-[a-z0-9]+|[0-9]+)",container!=""}[5m])) / sum(rate(container_cpu_cfs_periods_total{namespace="$namespace",pod=~"$name-([a-z0-9]+-[a-z0-9]+|[0-9]+)",container!=""}[5m]))) or vector(0)'
+    window: 5m
+  - name: cpu_near_limit
+    source: prometheus
+    query: '(sum(rate(container_cpu_usage_seconds_total{namespace="$namespace",pod=~"$name-([a-z0-9]+-[a-z0-9]+|[0-9]+)",container!=""}[5m])) / sum(kube_pod_container_resource_limits{namespace="$namespace",pod=~"$name-([a-z0-9]+-[a-z0-9]+|[0-9]+)",resource="cpu"})) or vector(0)'
+    window: 5m
+match: load_ratio >= 3 && load_ratio_now >= 3 && replicas_suggested > replicas_now && (cpu_throttled > 0.1 || cpu_near_limit > 0.8)
+cause: "请求量是平时的 3 倍以上, 现有副本的 CPU 饱和: 原因是流量高峰, 需要更多副本(不是调大单个 pod 的 CPU 上限)"
+layer: L1
+# 低于 deploy-regression-rollback (15): 刚上线就出问题时先回滚; 高于 load-beyond-default (10, 只看工厂 API)。
+priority: 12
+fix:
+  plugin: gitops
+  op: set-replicas
+  value: $label_remedy_load_replicas_suggested
+# 修好 = 不再被限流 (每个 pod 分到的请求少了)
+verify:
+  source: prometheus
+  query: '(sum(rate(container_cpu_cfs_throttled_periods_total{namespace="$namespace",pod=~"$name-([a-z0-9]+-[a-z0-9]+|[0-9]+)",container!=""}[5m])) / sum(rate(container_cpu_cfs_periods_total{namespace="$namespace",pod=~"$name-([a-z0-9]+-[a-z0-9]+|[0-9]+)",container!=""}[5m]))) or vector(0)'
+  expect: '< 0.25'
+  within: 2h
+  hold: 30m

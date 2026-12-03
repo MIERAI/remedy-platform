@@ -1,0 +1,4 @@
+# synthetic fixture: see team/app.yaml
+name: team-a
+environments: [{ name: dev }]
+components: [{ name: team-a, kustomize: overlays }]

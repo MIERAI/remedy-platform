@@ -1,0 +1,56 @@
+# 热点: 同一行被大量并发更新, 请求在等行锁 (design §2 场景 A, §4.1)。
+# 信号: api-factory runtime/metrics/hotkey.go (同时抢 = 不确定 / 没回答 时生成)。
+# 两种形状, 和工厂生成的告警 hotkeys.rules.yaml 一致:
+#   FactoryHotKeySkew:     前 3 个键 >= 80% 且窗口写满 (1000 次)
+#   FactoryHotKeyLockWait: 写入 p99 > 0.5s 且最热的 1 个键 >= 50%
+# 再加上 CPU 不高: CPU 高的时候慢的原因可能是资源, 不能断定是行锁 (那种情况交给别的规则 / AI)。
+schema: rule/v1
+id: hotspot-row-lock
+category: hotspot
+when:
+  symptom: [latency-burn, hotkey-skew]
+  target_kind: [factory-api]
+evidence:
+  - name: top3_share
+    source: prometheus
+    query: 'max(max_over_time(factory_hotkey_top_share{api="$api",top="3"}[1h]))'
+    window: 1h
+  - name: top1_share
+    source: prometheus
+    query: 'max(max_over_time(factory_hotkey_top_share{api="$api",top="1"}[1h]))'
+    window: 1h
+  - name: window_writes
+    source: prometheus
+    query: 'max(max_over_time(factory_hotkey_window_writes{api="$api"}[1h]))'
+    window: 1h
+  - name: hot_write_p99
+    source: prometheus
+    query: 'histogram_quantile(0.99, sum by (le) (rate(factory_hotkey_write_seconds_bucket{api="$api"}[1h])))'
+    window: 1h
+  - name: cpu_ratio
+    source: prometheus
+    # 该服务 CPU 使用 / limit, 取最忙的 pod
+    query: 'max(sum by (pod) (rate(container_cpu_usage_seconds_total{namespace="$namespace",pod=~"$name-.*",container!=""}[1h])) / sum by (pod) (kube_pod_container_resource_limits{namespace="$namespace",pod=~"$name-.*",resource="cpu"}))'
+    window: 1h
+# 同时抢 已经是「是」: 已经分桶, 不是这条规则的事。
+match: >-
+  label.concurrent != "是"
+  && ((top3_share >= 0.8 && window_writes >= 1000) || (top1_share >= 0.5 && hot_write_p99 > 0.5))
+  && cpu_ratio < 0.7
+cause: "同一行被大量并发更新, 请求在等行锁(热点)"
+layer: L2
+excludes: [L1-scale-out]   # 热点导致的慢, 加多少副本都没用 (design §3)
+priority: 20               # 高于 load-beyond-default: 热点时 p99 也会超过默认的 2 倍
+fix:
+  plugin: api-factory
+  op: set
+  file: $label_design_file
+  path: 同时抢
+  value: 是
+# 改成「是」以后工厂不再生成热键监控, 所以用 RPC 本身的 p99 (这是写入 API, 它的 p99 就是写入 p99)。
+verify:
+  source: prometheus
+  query: 'histogram_quantile(0.99, sum by (le) (rate(rpc_request_duration_seconds_bucket{procedure="$label_procedure"}[1h])))'
+  expect: '< 0.5'
+  within: 7d
+  hold: 1h

@@ -1,0 +1,20 @@
+id: init-container-crash
+title: api 新加的 init container 一启动就失败
+source: "ITBench crashing-kubernetes-workload-init-container (https://github.com/itbench-hub/ITBench/blob/main/library/faults/crashing-kubernetes-workload-init-container.yaml)"
+category: crash_loop_bad_config
+target: {workload: api}
+inject:
+  how: gitops 提交给 api 加一个 alpine init container(sh -c 'exit 1')
+  steps:
+    - git:
+        message: "api: wait for the catalog before starting"
+        file: storefront/base/api.yaml
+        replace:
+          - old: "      containers:\n        - name: api"
+            new: "      initContainers:\n        - { name: wait, image: alpine:3.20, command: [sh, -c, 'echo catalog not ready; exit 1'], resources: { limits: { memory: 16Mi } } }\n      containers:\n        - name: api"
+expect:
+  alerts: [KubePodNotReady, KubeContainerWaiting]
+  fix: rollback
+  outcome: report-only
+  note: Init:CrashLoopBackOff; kube-state-metrics 有 kube_pod_init_container_status_*, 看 AI 会不会查
+timeout: 20m

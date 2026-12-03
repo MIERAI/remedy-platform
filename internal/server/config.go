@@ -1,0 +1,697 @@
+package server
+
+import (
+	"bytes"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/MIERAI/remedy-platform/internal/context/alertrule"
+	"github.com/MIERAI/remedy-platform/internal/context/factorymanifest"
+	"github.com/MIERAI/remedy-platform/internal/context/recentchange"
+	"github.com/MIERAI/remedy-platform/internal/context/signals"
+	"github.com/MIERAI/remedy-platform/internal/context/workloadspec"
+	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/diagnose"
+	"github.com/MIERAI/remedy-platform/internal/fixer/gitops"
+	"github.com/MIERAI/remedy-platform/internal/gate"
+	"github.com/MIERAI/remedy-platform/internal/intake"
+	"github.com/MIERAI/remedy-platform/internal/port"
+	"github.com/MIERAI/remedy-platform/internal/propose"
+	"github.com/MIERAI/remedy-platform/internal/regress"
+	"github.com/MIERAI/remedy-platform/internal/rule"
+	"github.com/MIERAI/remedy-platform/internal/scan"
+	"github.com/MIERAI/remedy-platform/internal/source/prometheus"
+	"github.com/MIERAI/remedy-platform/internal/verify"
+)
+
+// Config: remedy.yaml. Sections other workstreams need (repos, fixers, store, ledger) are kept for their
+// wiring functions; unknown top-level keys are kept in Extra.
+type Config struct {
+	Sources   map[string]SourceConfig  `yaml:"sources"`
+	Rules     []string                 `yaml:"rules"` // rule directories
+	Intake    IntakeConfig             `yaml:"intake"`
+	Manifests []factorymanifest.Config `yaml:"manifests"`
+	// RecentChange: the recent-change context (design §6.7): did the target roll out shortly before
+	// the symptom? nil = not looked up (rollback rules then never match).
+	RecentChange *RecentChangeConfig `yaml:"recent_change,omitempty"`
+	// Signals: request rate vs its baseline and kubelet probe results of the target (design §6.13, context/
+	// signals). nil = not looked up (the traffic-spike / liveness-path rules then never match).
+	Signals *SignalsConfig `yaml:"signals,omitempty"`
+	// WorkloadSpec: give the diagnoser the target workload as its gitops repo renders it (probes, env, image,
+	// resources, replicas; context/workloadspec). Needs Target.Repo (workload_repos) and kustomize / kubectl /
+	// helm on PATH for the rendering (else the base manifest).
+	WorkloadSpec bool                  `yaml:"workload_spec,omitempty"`
+	Repos        map[string]RepoConfig `yaml:"repos"`
+	Limits       Limits                `yaml:"limits"`
+	// LiveAfter: "10m" (LiveAt = merge + 10m) or "manual" (only `remedy live` sets it). Default 0: live at merge.
+	LiveAfter string       `yaml:"live_after"`
+	Verify    VerifyConfig `yaml:"verify"`
+	Interval  Duration     `yaml:"interval"`   // between passes (serve); default 1m
+	Listen    string       `yaml:"listen"`     // webhook + /healthz, e.g. ":8080"; empty = no HTTP
+	State     string       `yaml:"state"`      // directory for the SQLite store and the verify hold file
+	FixersDir string       `yaml:"fixers_dir"` // where remedy-fixer-<plugin> executables are looked up first (then PATH)
+	Ledger    LedgerConfig `yaml:"ledger"`
+	// Consistency: symptom / action consistency before a PR (nil = off).
+	Consistency *ConsistencyConfig `yaml:"consistency,omitempty"`
+	// Gate: lab bypass (lab only), per-op precision.
+	Gate GateConfig `yaml:"gate,omitempty"`
+	// Regression: closed incidents → replay fixtures (design §6.10; nil = off).
+	Regression *RegressionConfig `yaml:"regression,omitempty"`
+	// HorizontalScan: after a verified fix, check the other workloads for the same defect (design §6.9; nil = off).
+	HorizontalScan *HorizontalScanConfig `yaml:"horizontal_scan,omitempty"`
+	// ObsGap: which side an absent SLI is wrong on; definition-side changes (design §6.11; nil = off).
+	ObsGap *ObsGapConfig `yaml:"observability_gap,omitempty"`
+	// Mode (required, no default): "report-only" = intake + diagnosis + record only: the proposer, the
+	// fixer plugins and the forge are never built or called (no PR, no comment) — the safe start;
+	// "pr" = the full loop (branches + PRs in the configured repos, never merged by remedy).
+	Mode string `yaml:"mode"`
+	// Reports: directory for the per-incident Chinese Markdown reports (required in report-only mode).
+	Reports string         `yaml:"reports"`
+	AI      *AIConfig      `yaml:"ai"`
+	Extra   map[string]any `yaml:",inline"`
+
+	// PR scope (scope.go): propose switches.
+	Propose ProposeConfig `yaml:"propose"`
+
+	dir string // directory of the config file: relative paths resolve against it
+}
+
+// Modes.
+const (
+	ModePR         = "pr"
+	ModeReportOnly = "report-only"
+)
+
+// AIConfig: the AI diagnoser behind the rule engine (design §4.2). Everything it concludes passes the
+// accuracy gate (ledger) before it may lead to a PR; without a ledger it is report-only.
+type AIConfig struct {
+	Model string `yaml:"model"` // pinned model id
+	// Command: a plain-text model command (prompt on stdin, answer on stdout; "--model <id>" and
+	// "<system_flag> <system prompt>" are appended), e.g. [python3, /opt/remedy/ollama-model.py].
+	// Empty = the claude CLI with the pinned model.
+	Command    []string `yaml:"command,omitempty"`
+	SystemFlag string   `yaml:"system_flag,omitempty"` // default --system
+	Timeout    Duration `yaml:"timeout"`               // per model call; default 5m
+	Budget     float64  `yaml:"budget,omitempty"`      // USD per process (claude CLI only; it reports cost)
+	Samples    int      `yaml:"samples"`               // > 1: ai.Vote over that many runs
+	MaxTurns   int      `yaml:"max_turns"`             // default 10
+	MaxQueries int      `yaml:"max_queries"`           // per diagnosis; default 16
+	// MaxQueryLen: longest query the model may send (default 600 chars).
+	MaxQueryLen int `yaml:"max_query_len"`
+	// SeriesText: series (with labels) shown per query result (default 5; 0 = the default).
+	SeriesText int `yaml:"series_text"`
+	// MaxPerDay: AI diagnoses per UTC day; 0 = no limit. Beyond it incidents wait for the next day.
+	MaxPerDay int `yaml:"max_per_day"`
+	// BudgetPerDay: USD of all AI models per UTC day; 0 = none. Like max_per_day it counts every process's calls
+	// (store + ledger: usage.go). Only models that report cost (the claude CLI) spend.
+	BudgetPerDay float64  `yaml:"budget_per_day,omitempty"`
+	Sources      []string `yaml:"sources"` // what the AI may query (read-only); prometheus sources only
+	// Escalate: a second (stronger) model for the incidents the first one cannot settle (escalate.go).
+	Escalate *EscalateConfig `yaml:"escalate,omitempty"`
+}
+
+func (a *AIConfig) maxQueryLen() int {
+	if a.MaxQueryLen > 0 {
+		return a.MaxQueryLen
+	}
+	return 600
+}
+
+func (a *AIConfig) seriesText() int {
+	if a.SeriesText > 0 {
+		return a.SeriesText
+	}
+	return 5
+}
+
+// ReportOnly: the loop never proposes.
+func (c *Config) ReportOnly() bool { return c.Mode == ModeReportOnly }
+
+// LedgerRepo: ledger.repo resolved (absolute path = local git repo, owner/name = GitHub).
+func (c *Config) LedgerRepo() string {
+	repo := c.Ledger.Repo
+	if repo != "" && (!strings.Contains(repo, "/") || strings.HasPrefix(repo, ".")) {
+		repo = c.Path(repo)
+	}
+	return repo
+}
+
+type SourceConfig struct {
+	Type            string   `yaml:"type"` // prometheus
+	URL             string   `yaml:"url"`
+	Timeout         Duration `yaml:"timeout"`
+	BearerTokenFile string   `yaml:"bearer_token_file,omitempty"`
+}
+
+type IntakeConfig struct {
+	Alerts *AlertsConfig `yaml:"alerts"`
+	Review *ReviewConfig `yaml:"review"`
+}
+
+type AlertsConfig struct {
+	Source   string `yaml:"source"`
+	Selector string `yaml:"selector,omitempty"`
+	// Settle: an alert is diagnosed only once it has been firing this long (and still fires): alerts
+	// that clear on their own within minutes cost no diagnosis. Default 0: diagnose at once.
+	Settle               Duration `yaml:"settle,omitempty"`
+	intake.MappingConfig `yaml:",inline"`
+}
+
+// RecentChangeConfig: where the recent-change context reads kube-state-metrics.
+type RecentChangeConfig struct {
+	Source   string   `yaml:"source"`             // a prometheus source
+	Lookback Duration `yaml:"lookback,omitempty"` // default 2h
+	// MinHealthy: several earlier images in the window → the previous version is the last one that ran ready this
+	// long (default 10m).
+	MinHealthy Duration `yaml:"min_healthy,omitempty"`
+}
+
+// SignalsConfig: where the signals context reads the request rate and the kubelet probe results.
+type SignalsConfig struct {
+	Source string `yaml:"source"` // a prometheus source
+	// Requests: the request-rate query of a workload; $selector = namespace + the workload's pods, $window = Window.
+	// Default sum(rate(http_requests_total{$selector}[$window])).
+	Requests    string   `yaml:"requests,omitempty"`
+	Window      Duration `yaml:"window,omitempty"`       // default 5m
+	Baseline    Duration `yaml:"baseline,omitempty"`     // default 1h: the window whose busiest minute is "usual"
+	Gap         Duration `yaml:"gap,omitempty"`          // default 15m: the baseline ends this long before the symptom
+	ProbeWindow Duration `yaml:"probe_window,omitempty"` // default 10m
+}
+
+type ReviewConfig struct {
+	Every Duration `yaml:"every"`
+}
+
+// RepoConfig: a target repo (used by the forge / propose wiring).
+type RepoConfig struct {
+	Forge         string `yaml:"forge"` // localgit | github
+	Path          string `yaml:"path,omitempty"`
+	URL           string `yaml:"url,omitempty"`
+	DefaultBranch string `yaml:"default_branch,omitempty"`
+}
+
+// LedgerConfig: the experience data repo (forge repo id: absolute path = local git, owner/name = GitHub).
+type LedgerConfig struct {
+	Repo string `yaml:"repo"`
+}
+
+type Limits struct {
+	PRsPerRepoPerDay int `yaml:"prs_per_repo_per_day"`
+}
+
+type VerifyConfig struct {
+	Hold      Duration `yaml:"hold"`   // override every spec's hold (lab / tests)
+	Within    Duration `yaml:"within"` // override every spec's within (lab / tests)
+	HoldState string   `yaml:"hold_state,omitempty"`
+
+	// Defaults: per-category verify spec templates for proposals whose diagnosis has none (scope.go).
+	Defaults map[string]contract.VerifySpec `yaml:"defaults,omitempty"`
+	// Mitigation: verify spec templates for mitigations whose diagnosis has none (AI), keyed by op
+	// (rollback, scale-out, set-resources) or "*" for any op (design §6.7). Always Mitigation: true;
+	// within / hold default to the short mitigation window.
+	Mitigation map[string]contract.VerifySpec `yaml:"mitigation,omitempty"`
+	// Trigger: the post-action check — an alert-born incident is resolved only once its alert stopped firing
+	// too (verify.Verifier.Trigger). Default off.
+	Trigger bool `yaml:"trigger,omitempty"`
+}
+
+// ConsistencyConfig: symptom / action consistency before a PR (propose.Consistency). The built-in checks
+// (kube-state-metrics + cAdvisor) run against source; checks replaces them per signal (memory | cpu | probe).
+type ConsistencyConfig struct {
+	Source string                           `yaml:"source"`
+	Checks map[string][]propose.SignalCheck `yaml:"checks,omitempty"`
+}
+
+// GateConfig: the gates around PRs besides the per-category accuracy gate.
+type GateConfig struct {
+	// LabBypass: LAB ONLY (lab.go).
+	LabBypass bool `yaml:"lab_bypass,omitempty"`
+	// OpPrecision: per-op precision (gate.OpPrecision); nil = off. Needs the ledger.
+	OpPrecision *OpPrecisionConfig `yaml:"op_precision,omitempty"`
+}
+
+type OpPrecisionConfig struct {
+	Window     int     `yaml:"window,omitempty"`      // default 20
+	MinSamples int     `yaml:"min_samples,omitempty"` // default 5
+	Threshold  float64 `yaml:"threshold,omitempty"`   // default 0.5
+}
+
+// consistency: the configured checker (nil = off).
+func (c *Config) consistency(srcs port.Sources) *propose.Consistency {
+	cc := c.Consistency
+	if cc == nil {
+		return nil
+	}
+	checks := propose.DefaultConsistency(cc.Source)
+	for k, v := range cc.Checks {
+		checks[k] = v
+	}
+	return &propose.Consistency{Sources: srcs, Checks: checks}
+}
+
+// RegressionConfig: incident → regression fixture capture (internal/regress).
+type RegressionConfig struct {
+	Dir string `yaml:"dir"`
+	// DataClass: synthetic (zoo / test beds) | personal (the user's own clusters). Required: an instance that
+	// watches company systems must not turn this on — company data never goes into a fixture.
+	DataClass string `yaml:"data_class"`
+	Instance  string `yaml:"instance,omitempty"` // a name for the fixtures' origin
+	// Gitops: include the target application's gitops tree (default true; needs workload_repos).
+	Gitops *bool `yaml:"gitops,omitempty"`
+}
+
+// HorizontalScanConfig: the horizontal scan (internal/scan).
+type HorizontalScanConfig struct {
+	Source      string   `yaml:"source,omitempty"`       // a prometheus source for the metric checks ("" = manifest checks only)
+	Scope       string   `yaml:"scope,omitempty"`        // repo (default) | namespace
+	Reports     string   `yaml:"reports,omitempty"`      // default <state>/scan
+	OpenPRs     bool     `yaml:"open_prs,omitempty"`     // LAB ONLY (lab: true, mode pr): findings become incidents → normal propose path
+	MemoryFloor string   `yaml:"memory_floor,omitempty"` // default 32Mi
+	NearLimit   float64  `yaml:"near_limit,omitempty"`   // default 0.85
+	Throttled   float64  `yaml:"throttled,omitempty"`    // default 0.25
+	Window      Duration `yaml:"window,omitempty"`       // default 1h
+}
+
+// Duration accepts Go durations plus d / w.
+type Duration time.Duration
+
+func (d *Duration) UnmarshalYAML(n *yaml.Node) error {
+	if n.Value == "" {
+		*d = 0
+		return nil
+	}
+	v, err := verify.ParseDuration(n.Value)
+	if err != nil {
+		return fmt.Errorf("line %d: %w", n.Line, err)
+	}
+	*d = Duration(v)
+	return nil
+}
+
+// LoadConfig reads and checks remedy.yaml.
+func LoadConfig(path string) (*Config, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var c Config
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	if err := dec.Decode(&c); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if c.dir, err = filepath.Abs(filepath.Dir(path)); err != nil {
+		return nil, err
+	}
+	if err := c.check(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return &c, nil
+}
+
+// Path resolves a config-relative path.
+func (c *Config) Path(p string) string {
+	if p == "" || filepath.IsAbs(p) {
+		return p
+	}
+	return filepath.Join(c.dir, p)
+}
+
+func (c *Config) check() error {
+	for n, s := range c.Sources {
+		if s.Type != "prometheus" {
+			return fmt.Errorf("source %s: type %q (supported: prometheus)", n, s.Type)
+		}
+		if s.URL == "" {
+			return fmt.Errorf("source %s: url is required", n)
+		}
+	}
+	if a := c.Intake.Alerts; a != nil {
+		if _, ok := c.Sources[a.Source]; !ok {
+			return fmt.Errorf("intake.alerts.source %q is not a source", a.Source)
+		}
+	}
+	if rc := c.RecentChange; rc != nil {
+		if _, ok := c.Sources[rc.Source]; !ok {
+			return fmt.Errorf("recent_change.source %q is not a source", rc.Source)
+		}
+		if rc.Lookback < 0 {
+			return fmt.Errorf("recent_change.lookback: negative")
+		}
+	}
+	if sg := c.Signals; sg != nil {
+		if _, ok := c.Sources[sg.Source]; !ok {
+			return fmt.Errorf("signals.source %q is not a source", sg.Source)
+		}
+		if sg.Window < 0 || sg.Baseline < 0 || sg.Gap < 0 || sg.ProbeWindow < 0 {
+			return fmt.Errorf("signals: negative duration")
+		}
+		if sg.Requests != "" && !strings.Contains(sg.Requests, "$selector") {
+			return fmt.Errorf("signals.requests must use $selector (the target's pods)")
+		}
+	}
+	if _, _, err := c.Live(); err != nil {
+		return err
+	}
+	switch c.Mode {
+	case "":
+		return fmt.Errorf("mode is required: report-only (start here: diagnoses and reports, never writes anything) or pr (opens PRs)")
+	case ModePR:
+	case ModeReportOnly:
+		if c.Reports == "" {
+			return fmt.Errorf("mode report-only: reports (directory for the reports) is required")
+		}
+		if r := c.LedgerRepo(); r != "" && !filepath.IsAbs(r) {
+			return fmt.Errorf("mode report-only: ledger.repo %q must be a local git repository (a path), not a forge repo", c.Ledger.Repo)
+		}
+	default:
+		return fmt.Errorf("mode %q (want pr | report-only)", c.Mode)
+	}
+	if a := c.AI; a != nil {
+		if a.Model == "" {
+			return fmt.Errorf("ai.model (pinned model id) is required")
+		}
+		if len(a.Sources) == 0 {
+			return fmt.Errorf("ai.sources: name the sources the AI may query")
+		}
+		for _, n := range a.Sources {
+			if _, ok := c.Sources[n]; !ok {
+				return fmt.Errorf("ai.sources: %q is not a source", n)
+			}
+		}
+		if a.Samples < 0 || a.MaxTurns < 0 || a.MaxQueries < 0 || a.MaxPerDay < 0 {
+			return fmt.Errorf("ai: negative limits")
+		}
+		if err := a.checkEscalate(); err != nil {
+			return err
+		}
+	}
+	if err := c.checkScope(); err != nil {
+		return err
+	}
+	if err := c.checkExtra(); err != nil { // lab.go
+		return err
+	}
+	if err := c.checkObsGap(); err != nil { // obsgap.go
+		return err
+	}
+	for i := range c.Manifests {
+		m := &c.Manifests[i]
+		if m.File == "" || m.Repo == "" {
+			return fmt.Errorf("manifests[%d]: file and repo are required", i)
+		}
+		m.File, m.Root = c.Path(m.File), c.Path(m.Root)
+	}
+	for i, r := range c.Rules {
+		c.Rules[i] = c.Path(r)
+	}
+	return nil
+}
+
+// Live: LiveAfter as (duration, manual).
+func (c *Config) Live() (time.Duration, bool, error) {
+	switch strings.TrimSpace(c.LiveAfter) {
+	case "":
+		return 0, false, nil
+	case "manual":
+		return 0, true, nil
+	}
+	d, err := verify.ParseDuration(c.LiveAfter)
+	if err != nil {
+		return 0, false, fmt.Errorf("live_after: %w", err)
+	}
+	return d, false, nil
+}
+
+// Sources: a registry by name (port.Sources).
+type Sources map[string]port.Source
+
+func (s Sources) Get(n string) (port.Source, bool) { src, ok := s[n]; return src, ok }
+
+// BuildSources creates the configured sources.
+func (c *Config) BuildSources() (Sources, map[string]*prometheus.Source, error) {
+	out, proms := Sources{}, map[string]*prometheus.Source{}
+	for n := range c.Sources {
+		p, err := c.promSource(n)
+		if err != nil {
+			return nil, nil, err
+		}
+		out[n], proms[n] = p, p
+	}
+	return out, proms, nil
+}
+
+// promSource builds one configured source (read-only: GET /api/v1/query only) with extra options.
+func (c *Config) promSource(n string, extra ...prometheus.Option) (*prometheus.Source, error) {
+	s, ok := c.Sources[n]
+	if !ok {
+		return nil, fmt.Errorf("no source %q", n)
+	}
+	var opts []prometheus.Option
+	if s.Timeout > 0 {
+		opts = append(opts, prometheus.WithTimeout(time.Duration(s.Timeout)))
+	}
+	if s.BearerTokenFile != "" {
+		tok, err := os.ReadFile(c.Path(s.BearerTokenFile))
+		if err != nil {
+			return nil, fmt.Errorf("source %s: %w", n, err)
+		}
+		opts = append(opts, prometheus.WithHeader("Authorization", "Bearer "+strings.TrimSpace(string(tok))))
+	}
+	return prometheus.New(n, s.URL, append(opts, extra...)...), nil
+}
+
+// Wiring: constructors for the parts owned by other workstreams (store, forge, proposer, ledger).
+// cmd/remedy fills it; a nil constructor means the part is not available in this build.
+type Wiring struct {
+	Store    func(c *Config) (port.Store, error)
+	Forge    func(c *Config) (port.Forge, error)
+	Proposer func(c *Config, st port.Store, f port.Forge, srcs port.Sources) (Proposer, error)
+	Ledger   func(c *Config) (port.Ledger, error) // optional
+	// Diagnoser: optional override; default = the rule engine over c.Rules.
+	Diagnoser func(c *Config, srcs port.Sources) (port.Diagnoser, error)
+}
+
+// Built: a server plus what the CLI needs around it.
+type Built struct {
+	Server  *Server
+	Webhook *intake.Webhook
+	Store   port.Store
+	closers []func() error
+}
+
+// Close releases the store and the model's temp directory.
+func (b *Built) Close() error {
+	var first error
+	for i := len(b.closers) - 1; i >= 0; i-- {
+		if err := b.closers[i](); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+// Build wires a server from the config. In report-only mode the forge, the proposer (fixer plugins)
+// and the verifier are not built at all.
+func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
+	if log == nil {
+		log = slog.Default()
+	}
+	srcs, proms, err := c.BuildSources()
+	if err != nil {
+		return nil, err
+	}
+	b := &Built{}
+	fail := func(err error) (*Built, error) { _ = b.Close(); return nil, err }
+	var d Deps
+	d.Log = log
+	var mapper *intake.Mapper
+	if a := c.Intake.Alerts; a != nil {
+		if mapper, err = intake.NewMapper(a.MappingConfig); err != nil {
+			return nil, err
+		}
+		d.Scanners = append(d.Scanners, &intake.Alerts{Q: proms[a.Source], Mapper: mapper, Selector: a.Selector})
+		// what each alert means: its rule expression, for the diagnoser (read-only, cached)
+		d.Context = append(d.Context, alertrule.New(proms[a.Source]))
+	}
+	if p := c.workloadRepos(); p != nil { // lab.go
+		d.Context = append(d.Context, p)
+	}
+	if c.WorkloadSpec {
+		if w.Forge == nil {
+			return nil, fmt.Errorf("workload_spec needs a forge (checkout of the gitops repo)")
+		}
+		f, err := w.Forge(c)
+		if err != nil {
+			return nil, fmt.Errorf("workload_spec: %w", err)
+		}
+		d.Context = append(d.Context, workloadspec.New(f)) // after workload_repos: it reads Target.Repo
+	}
+	var fm *factorymanifest.Provider
+	if len(c.Manifests) > 0 {
+		fm = factorymanifest.New(c.Manifests...)
+		d.Context = append(d.Context, fm)
+	}
+	if rc := c.RecentChange; rc != nil {
+		rcp := recentchange.New(proms[rc.Source], time.Duration(rc.Lookback))
+		rcp.MinHealthy = time.Duration(rc.MinHealthy)
+		d.Context = append(d.Context, rcp)
+	}
+	if sg := c.Signals; sg != nil {
+		d.Context = append(d.Context, &signals.Provider{Src: proms[sg.Source], Requests: sg.Requests, Window: time.Duration(sg.Window),
+			Baseline: time.Duration(sg.Baseline), Gap: time.Duration(sg.Gap), ProbeWindow: time.Duration(sg.ProbeWindow)})
+	}
+	if r := c.Intake.Review; r != nil {
+		if fm == nil {
+			return nil, fmt.Errorf("intake.review needs manifests")
+		}
+		d.Scanners = append(d.Scanners, &intake.Review{APIs: fm, Every: time.Duration(r.Every)})
+	}
+	reportOnly := c.ReportOnly()
+	if w.Store == nil || (!reportOnly && (w.Forge == nil || w.Proposer == nil)) {
+		return nil, fmt.Errorf("store / forge / proposer are not wired in this build (cmd/remedy wiring)")
+	}
+	if w.Ledger != nil { // before the diagnoser: the accuracy gate reads it
+		if d.Ledger, err = w.Ledger(c); err != nil {
+			return nil, fmt.Errorf("ledger: %w", err)
+		}
+	}
+
+	var aiFB *AIFallback
+	if w.Diagnoser != nil {
+		d.Diagnoser, err = w.Diagnoser(c, srcs)
+	} else {
+		var eng *diagnose.Engine
+		if eng, err = ruleEngine(c, srcs); err == nil && c.AI != nil {
+			var closeModel func() error
+			if aiFB, closeModel, err = c.BuildAI(); err == nil {
+				b.closers = append(b.closers, closeModel)
+				eng.Fallback = aiFB
+				d.Reviser = aiFB
+				if d.Ledger != nil {
+					eng.Gate = c.gate(&gate.Accuracy{Ledger: d.Ledger}, log) // lab.go: lab_bypass
+				} // no ledger: the engine makes every AI conclusion report-only
+			}
+		}
+		d.Diagnoser = eng
+	}
+	if err != nil {
+		return fail(fmt.Errorf("diagnoser: %w", err))
+	}
+	if d.Store, err = w.Store(c); err != nil {
+		return fail(fmt.Errorf("store: %w", err))
+	}
+	b.Store = d.Store
+	if aiFB != nil { // the day's AI usage across processes: this store + the ledger (usage.go)
+		aiFB.Usage = &Usage{Store: d.Store, Ledger: d.Ledger}
+	}
+	b.closers = append(b.closers, d.Store.Close)
+
+	opts := Options{Interval: time.Duration(c.Interval), ReportOnly: reportOnly}
+	if a := c.Intake.Alerts; a != nil {
+		opts.Settle = time.Duration(a.Settle)
+	}
+	if reportOnly {
+		rep := &MarkdownReporter{Dir: c.Path(c.Reports)}
+		if aiFB != nil {
+			rep.Runs = aiFB
+		}
+		d.Reporter = rep
+	} else {
+		if d.Forge, err = w.Forge(c); err != nil {
+			return fail(fmt.Errorf("forge: %w", err))
+		}
+		if d.Proposer, err = w.Proposer(c, d.Store, d.Forge, srcs); err != nil {
+			return fail(fmt.Errorf("proposer: %w", err))
+		}
+		var hold verify.HoldState = verify.NewMemHold()
+		hp := c.Verify.HoldState
+		if hp == "" && c.State != "" {
+			hp = filepath.Join(c.State, "verify-hold.json")
+		}
+		if hp != "" {
+			if hold, err = verify.OpenFileHold(c.Path(hp)); err != nil {
+				return fail(fmt.Errorf("verify hold state: %w", err))
+			}
+		}
+		d.Verifier = &verify.Verifier{Sources: srcs, Hold: hold, HoldOverride: time.Duration(c.Verify.Hold), WithinOverride: time.Duration(c.Verify.Within),
+			Trigger: c.Verify.Trigger}
+		opts.LiveAfter, opts.LiveManual, _ = c.Live()
+	}
+	if g := c.Regression; g != nil {
+		rc := &regress.Capturer{Dir: c.Path(g.Dir), DataClass: g.DataClass, Instance: g.Instance}
+		if (g.Gitops == nil || *g.Gitops) && w.Forge != nil {
+			if rc.Forge, err = w.Forge(c); err != nil {
+				return fail(fmt.Errorf("regression: %w", err))
+			}
+		}
+		d.Regress = rc
+	}
+	if h := c.HorizontalScan; h != nil && !reportOnly { // report-only never verifies a fix: nothing triggers a scan
+		sc := &scan.Scanner{Forge: d.Forge, Scope: h.Scope, NearLimit: h.NearLimit, Throttled: h.Throttled, Window: time.Duration(h.Window)}
+		if h.Source != "" {
+			sc.Source = srcs[h.Source]
+		}
+		if h.MemoryFloor != "" {
+			sc.MemoryFloor, _ = gitops.MemBytes(h.MemoryFloor)
+		}
+		rd := h.Reports
+		if rd == "" {
+			rd = filepath.Join(c.State, "scan")
+		}
+		d.Horizontal = &Horizontal{Scanner: sc, Reports: c.Path(rd), OpenPRs: h.OpenPRs}
+	}
+	if c.ObsGap != nil {
+		var f port.Forge
+		if c.ObsGap.Definitions.Repo != "" {
+			if f = d.Forge; f == nil && w.Forge != nil {
+				if f, err = w.Forge(c); err != nil {
+					return fail(fmt.Errorf("observability_gap: %w", err))
+				}
+			}
+		}
+		if d.ObsGap, err = c.BuildObsGap(proms, f); err != nil {
+			return fail(err)
+		}
+	}
+	s, err := New(d, opts)
+	if err != nil {
+		return fail(err)
+	}
+	b.Server = s
+	if mapper != nil {
+		b.Webhook = &intake.Webhook{Mapper: mapper, Sink: s.Accept, Log: log}
+	}
+	return b, nil
+}
+
+// RuleEngine: the default diagnoser — the rule engine over the configured rule directories.
+func RuleEngine(c *Config, srcs port.Sources) (port.Diagnoser, error) {
+	return ruleEngine(c, srcs)
+}
+
+// ruleEngine: the rule engine; with an AI configured, no rule directory is needed (every symptom then
+// goes to the AI).
+func ruleEngine(c *Config, srcs port.Sources) (*diagnose.Engine, error) {
+	if len(c.Rules) == 0 && c.AI == nil {
+		return nil, fmt.Errorf("no rule directories (rules:)")
+	}
+	var all []*rule.Compiled
+	for _, dir := range c.Rules {
+		set, err := rule.LoadDir(dir)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, set.Rules...)
+	}
+	set, err := rule.NewSet(all)
+	if err != nil {
+		return nil, err
+	}
+	return &diagnose.Engine{Rules: set, Sources: srcs}, nil
+}

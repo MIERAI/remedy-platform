@@ -1,0 +1,27 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: batch }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: batch } }
+  template:
+    metadata: { labels: { app: batch } }
+    spec:
+      containers:
+        - name: batch
+          image: ghcr.io/example/batch
+          ports: [{ containerPort: 8080, name: http }]
+          livenessProbe: { tcpSocket: { port: http }, periodSeconds: 10 }
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+        - name: proxy
+          image: ghcr.io/example/proxy
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: batch }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: batch }
+  minReplicas: 1
+  maxReplicas: 4

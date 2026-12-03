@@ -1,0 +1,39 @@
+{
+  "schema": "case/v1",
+  "id": "probe-liveness-rare-failures",
+  "note": "反例(动物园 traffic-spike 的 web): 过载时存活探针偶尔超时(失败 3 / 成功 54), 就绪探针大多成功 → 不是探针配错, 不命中。",
+  "symptom": {
+    "schema": "symptom/v1",
+    "id": "probe-liveness-rare-failures",
+    "fingerprint": "probe-liveness-rare-failures",
+    "kind": "crash-loop",
+    "target": {
+      "kind": "k8s-workload",
+      "namespace": "storefront-zoo",
+      "name": "api",
+      "labels": {
+        "remedy_probe_liveness_failed": "3",
+        "remedy_probe_liveness_ok": "54",
+        "remedy_probe_readiness_failed": "13",
+        "remedy_probe_readiness_ok": "216",
+        "remedy_probe_container": "api",
+        "remedy_probe_liveness_path": "/health",
+        "remedy_probe_readiness_path": "/healthz",
+        "remedy_probe_path_differs": "1",
+        "remedy_probe_fix_period": "10",
+        "remedy_probe_fix_failure_threshold": "3"
+      }
+    },
+    "source": "case",
+    "starts_at": "2026-12-01T21:51:06Z",
+    "summary": "KubePodCrashLooping firing on storefront-zoo/api",
+    "labels": {
+      "alertname": "KubePodCrashLooping",
+      "namespace": "storefront-zoo"
+    }
+  },
+  "recorded": {},
+  "expect": {
+    "no_match": true
+  }
+}

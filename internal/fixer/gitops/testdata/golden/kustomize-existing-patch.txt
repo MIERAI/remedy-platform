@@ -1,0 +1,4 @@
+=== storefront/overlays/staging/patch-api.yaml
+@@ line 12
+-            limits: { memory: 96Mi }   # import peak 80Mi
++            limits: { memory: 128Mi, cpu: 500m }   # import peak 80Mi (remedy: resource_limit_misconfiguration/api/0a1b2c3d)

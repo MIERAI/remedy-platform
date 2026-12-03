@@ -1,0 +1,51 @@
+# 上线引起的回归: 目标 workload 的镜像换了之后 30 分钟以内, 错误 / 延迟的 SLO 开始消耗错误预算, 而且现在还在消耗。
+# 先止血 (design §6.7): 回滚到上一个版本 (gitops 修复插件, 上一个版本取自 gitops 仓库的历史, 和平台的上线记录核对)。
+# 回滚只是止血, 不关闭事件; 根因在新版本的代码里 (L3): 出报告 + issue 草稿, 由人修代码后再上线。
+# 「最近变更」来自上下文插件 recent_change (kube-state-metrics: kube_pod_container_info + kube_pod_start_time,
+# 按症状开始时刻查询); 没有配置这个插件时, 下面的 $label_remedy_change_* 不存在, 这条规则不适用。
+# 只看镜像变更: 配置 / 环境变量 / 资源的变更 (remedy_change = restart) 回滚不了镜像, 不命中。
+schema: rule/v1
+id: deploy-regression-rollback
+category: bad_deployment
+when:
+  symptom: [latency-burn, availability-burn]
+evidence:
+  # 1 = 目标的镜像在症状开始前换过 (上下文插件给的事实, 不是查询)
+  - name: image_changed
+    source: literal
+    query: '$label_remedy_change_image'
+  # 症状开始时刻 - 第一个新 pod 启动的时刻 (秒)
+  - name: change_lead_seconds
+    source: literal
+    query: '$label_remedy_change_lead_seconds'
+  # 诊断时告警还在响: 已经自己恢复的不回滚
+  - name: still_burning
+    source: prometheus
+    query: 'max(ALERTS{alertname="$label_alertname",alertstate="firing",slo="$label_slo"}) or vector(0)'
+match: image_changed == 1 && change_lead_seconds >= 0 && change_lead_seconds <= 1800 && still_burning >= 1
+cause: "症状在这个 workload 换成新版本之后很快开始: 新版本引入了问题(上线引起的回归)"
+layer: L3
+# 高于 load-beyond-default (10): 刚上线就出问题, 先回滚再谈负载假设; 低于 hotspot-row-lock (20): 等锁的证据更具体。
+priority: 15
+fix:
+  plugin: issue
+  op: open-issue
+  fields:
+    title: "$label_remedy_change_image_to 引入的回归(已回滚到 $label_remedy_change_image_from 止血)"
+    body: "症状在镜像换成 $label_remedy_change_image_to 之后 $label_remedy_change_lead_seconds 秒开始。修好代码、补上能复现的测试之后再上线。"
+mitigation:
+  fix:
+    plugin: gitops
+    op: rollback
+    fields:
+      container: $label_remedy_change_container
+      from: $label_remedy_change_tag_to    # 出问题的版本: 仓库里现在必须是它, 否则不回滚
+      to: $label_remedy_change_tag_from    # 上一个版本: 必须和仓库历史里的上一个版本一致
+  why: "症状在容器 $label_remedy_change_container 的镜像从 $label_remedy_change_image_from 换成 $label_remedy_change_image_to 之后 $label_remedy_change_lead_seconds 秒开始(平台的上线记录); 先回滚止血"
+  # 止血的确认: 告警不再响, 连续 15 分钟; 2 小时内做不到 → 止血无效, 重新诊断 (时间对上了不等于是上线引起的)
+  verify:
+    source: prometheus
+    query: 'max(ALERTS{alertname="$label_alertname",alertstate="firing",slo="$label_slo"}) or vector(0)'
+    expect: '== 0'
+    within: 2h
+    hold: 15m

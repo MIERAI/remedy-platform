@@ -1,0 +1,346 @@
+#!/usr/bin/env bash
+# zoo.sh: the fault zoo — a fault-injection test bed on this machine that scores remedy end to end (README.md).
+#   zoo.sh up                 k3d cluster remedy-zoo (memory-capped) + kube-prometheus-stack (trimmed) + Chaos Mesh +
+#                             storefront v1 from the zoo's local gitops repo + SLO rules + constant load
+#   zoo.sh run [scenario…]    run scenarios (default: all of scenarios/), results → $DATA/zoo/<date>/ (DATA: $W/results)
+#   zoo.sh replay [-n 3] [-label L] [scenario…]
+#                             re-run only the post-alert pipeline from recorded fixtures (no cluster; README「回放」)
+#   zoo.sh replay --regression [-n 1] [-replay-deadline HH:MM] [id…]
+#                             the same over the regression fixtures ($DATA/zoo/replay/regression; pending-label ones
+#                             are listed, not replayed)
+#   zoo.sh regress <per-run fixture dir> [-origin TEXT] [scenario…]
+#                             make labeled regression fixtures (scenario catalog + TSDB slice) from a run's fixtures
+#   zoo.sh lanes              add the second lane (namespace storefront-zoob, overlay zoob with its own base, SLO
+#                             rules, load) for parallel runs: ZOO_LANES=2 zoo.sh run (idempotent)
+#   zoo.sh status             pods, firing alerts
+#   zoo.sh stop               k3d cluster stop: frees CPU / memory, keeps images, config and Prometheus data (daytime)
+#   zoo.sh start              k3d cluster start, wait until ready, reset to baseline (`run` starts it by itself)
+#   zoo.sh down               delete the cluster and the docker images `up` added (the work dir is kept): only when
+#                             the zoo setup changes or the disk runs low
+# Nothing outside the zoo is touched: ~/.kube/config is never written (KUBECONFIG=$W/kubeconfig, explicitly), other
+# docker containers / images stay, faults are injected into the cluster remedy-zoo only.
+#
+# Settings come from the environment or from $W/zoo.env (sourced if present; plain KEY=value lines), e.g.
+#   OLLAMA_URL=http://127.0.0.1:11434   the Ollama endpoint the model command calls (default: this machine)
+#   ZOO_MODEL=qwen3:8b                  the Ollama model id (default qwen3:8b)
+#   ZOO_MEMORY=8g                       memory cap of the whole cluster
+#   REMEDY_DATA_REPO=$W/results         where results, replay fixtures and the zoo ledger bundle go
+set -euo pipefail
+ZOO=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+REPO=$(cd "$ZOO/../.." && pwd)
+W=${REMEDY_ZOO_DIR:-$HOME/remedy-zoo}
+# shellcheck disable=SC1091
+if [ -f "$W/zoo.env" ]; then set -a; . "$W/zoo.env"; set +a; fi
+CLUSTER=remedy-zoo
+MEMORY=${ZOO_MEMORY:-8g}                       # the whole cluster (k3d --servers-memory)
+K3S_IMAGE=${K3S_IMAGE:-rancher/k3s:v1.35.5-k3s1}
+# charts straight from their repositories (no `helm repo add` needed); set *_REPO= to use a local repo alias in *_CHART
+KPS_CHART=${KPS_CHART:-kube-prometheus-stack}; KPS_VERSION=${KPS_VERSION:-93.9.0}
+KPS_REPO=${KPS_REPO-https://prometheus-community.github.io/helm-charts}
+CHAOS_CHART=${CHAOS_CHART:-chaos-mesh}; CHAOS_VERSION=${CHAOS_VERSION:-2.8.8}
+CHAOS_REPO=${CHAOS_REPO-https://charts.chaos-mesh.org}
+STOREFRONT_URL=${STOREFRONT_URL:-https://github.com/MIERAI/storefront.git}
+# storefront v1 (web → api → Postgres + worker): the last commit that has services/api (v2 replaced it). Pinned so the
+# zoo builds the same system every time; the scenarios and e2e/zoo/gitops are written for it.
+STOREFRONT_REF=${STOREFRONT_REF:-8605363331382b318e98054c39db90029e2f6dae}
+PG_IMAGE=postgres:16-alpine; JOB_IMAGE=alpine:3.20
+DATA=${REMEDY_DATA_REPO:-$W/results}
+export OLLAMA_URL=${OLLAMA_URL:-http://127.0.0.1:11434}
+export ZOO_MODEL=${ZOO_MODEL:-qwen3:8b}
+REG=${ZOO_REGRESSION:-$DATA/zoo/replay/regression}   # regression fixtures (design §6.10)
+API_PORT=${ZOO_API_PORT:-16550}
+PROM_PORT=${ZOO_PROM_PORT:-19190}
+export KUBECONFIG=$W/kubeconfig
+export GOCACHE=${GOCACHE:-$W/gocache}
+NS=storefront-zoo
+
+log() { printf '\033[1m[zoo]\033[0m %s\n' "$*" >&2; }
+# keep the machine awake during long runs where that is possible (macOS caffeinate); elsewhere run as is
+awake() { if command -v caffeinate >/dev/null 2>&1; then caffeinate -i "$@"; else "$@"; fi; }
+need() {
+  local m=() c
+  for c in "$@"; do command -v "$c" >/dev/null 2>&1 || m+=("$c"); done
+  [ "${#m[@]}" -eq 0 ] || { log "missing: ${m[*]} (README: prerequisites)"; exit 1; }
+}
+arch() { case "$(docker info --format '{{.Architecture}}')" in aarch64|arm64) echo arm64 ;; *) echo amd64 ;; esac; }
+tag() { git -C "$W/storefront" rev-parse --short=7 HEAD; }
+running() { [ "$(docker inspect -f '{{.State.Running}}' "k3d-$CLUSTER-server-0" 2>/dev/null)" = true ]; }
+exists() { k3d cluster list -o json 2>/dev/null | python3 -c 'import json,sys; sys.exit(0 if any(c["name"]==sys.argv[1] for c in json.load(sys.stdin)) else 1)' "$CLUSTER"; }
+
+# images: storefront web/api/worker (+ api "-bad": the same program with a fault switch baked in), the load generator.
+# Static Go binaries cross-built here, FROM scratch: no registry, no base image to pull.
+build_images() {
+  [ -d "$W/storefront/.git" ] || git clone -q "$STOREFRONT_URL" "$W/storefront"
+  git -C "$W/storefront" fetch -q origin && git -C "$W/storefront" checkout -q --detach "$STOREFRONT_REF"
+  local t a; t=$(tag); a=$(arch)
+  log "building storefront $t + loadgen (linux/$a)"
+  for s in web api worker; do
+    d=$W/img/$s; rm -rf "$d"; mkdir -p "$d"
+    (cd "$W/storefront" && CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -trimpath -ldflags "-s -w" -o "$d/$s" "./services/$s")
+    printf 'FROM scratch\nCOPY %s /%s\nENV APP_VERSION=%s\nUSER 65532:65532\nENTRYPOINT ["/%s"]\n' "$s" "$s" "$t" "$s" > "$d/Dockerfile"
+    docker build -q -t "remedy-zoo/storefront-$s:$t" "$d" >/dev/null
+  done
+  d=$W/img/api-bad; rm -rf "$d"; mkdir -p "$d/etc/faults"; cp "$W/img/api/api" "$d/"
+  echo 0.5 > "$d/etc/faults/products-errors"      # internal/fault: half of GET /products answer 503
+  printf 'FROM scratch\nCOPY api /api\nCOPY etc /etc\nENV APP_VERSION=%s-bad\nUSER 65532:65532\nENTRYPOINT ["/api"]\n' "$t" > "$d/Dockerfile"
+  docker build -q -t "remedy-zoo/storefront-api:$t-bad" "$d" >/dev/null
+  d=$W/img/loadgen; rm -rf "$d"; mkdir -p "$d"
+  (cd "$REPO" && CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -trimpath -ldflags "-s -w" -o "$d/loadgen" ./e2e/zoo/loadgen)
+  printf 'FROM scratch\nCOPY loadgen /loadgen\nUSER 65532:65532\nENTRYPOINT ["/loadgen"]\n' > "$d/Dockerfile"
+  docker build -q -t "remedy-zoo/loadgen:$t" "$d" >/dev/null
+  # only the images built here: the node pulls postgres / alpine itself. (Importing a pulled multi-platform image
+  # breaks the whole import under Docker's containerd image store — "content digest … not found" — and k3d still
+  # reports success, so the result is checked.)
+  local imgs=(remedy-zoo/storefront-web:$t remedy-zoo/storefront-api:$t remedy-zoo/storefront-api:$t-bad remedy-zoo/storefront-worker:$t remedy-zoo/loadgen:$t)
+  k3d image import -c "$CLUSTER" "${imgs[@]}" >&2
+  local have i
+  have=$(docker exec "k3d-$CLUSTER-server-0" crictl images -o json 2>/dev/null) || { log "cannot list the node's images"; exit 1; }
+  for i in "${imgs[@]}"; do
+    grep -qF "\"docker.io/$i\"" <<<"$have" || { log "image $i did not reach the cluster (k3d image import)"; exit 1; }
+  done
+}
+
+# the gitops repo remedy opens PRs against: e2e/zoo/gitops with the image tag, tag `baseline` (reset target)
+gitops_repo() {
+  local g=$W/gitops t; t=$(tag)
+  if [ -d "$g/.git" ]; then log "gitops repo exists: $g ($(git -C "$g" log -1 --format=%h))"; return; fi
+  mkdir -p "$g" && cp -R "$ZOO/gitops/." "$g/"
+  sed -i '' -e "s|@TAG@|$t|g" "$g/storefront/overlays/zoo/kustomization.yaml" 2>/dev/null || sed -i -e "s|@TAG@|$t|g" "$g/storefront/overlays/zoo/kustomization.yaml"
+  cat > "$g/README.md" <<'MD'
+# fault zoo gitops repo
+
+storefront for the remedy-platform fault zoo (e2e/zoo). remedy opens PRs here (forge localgit); the zoo runner
+merges them and applies `storefront/overlays/zoo` from main (as Argo CD would). Tag `baseline` = the state every
+scenario starts from.
+MD
+  git -C "$g" init -q -b main
+  git -C "$g" add -A
+  git -C "$g" -c user.name="zoo harness" -c user.email="zoo@localhost" commit -qm "zoo baseline: storefront $t"
+  git -C "$g" tag baseline
+  log "gitops repo ready: $g"
+}
+
+# the zoo ledger: its own git repo, kept between runs as a bundle in the data repo (zoo/ledger.bundle)
+ledger_restore() {
+  local l=$W/ledger
+  [ -d "$l/.git" ] && return
+  if [ -f "$DATA/zoo/ledger.bundle" ]; then
+    git clone -q "$DATA/zoo/ledger.bundle" "$l" && git -C "$l" remote remove origin
+    log "zoo ledger restored from $DATA/zoo/ledger.bundle"
+  else
+    mkdir -p "$l" && git -C "$l" init -q -b main
+    printf '# remedy fault zoo ledger\n\nzoo/synthetic outcomes, labeled from scenario ground truth. Not the real ledger.\n' > "$l/README.md"
+    git -C "$l" add -A && git -C "$l" -c user.name="zoo harness" -c user.email="zoo@localhost" commit -qm "zoo ledger"
+  fi
+}
+
+cmd_up() {
+  need docker k3d kubectl helm go git python3 curl nc
+  docker info >/dev/null 2>&1 || { log "docker is not running (or this user may not use it)"; exit 1; }
+  mkdir -p "$W"; chmod 700 "$W"
+  # what docker had before: `down` removes only what the zoo added
+  [ -f "$W/images.before" ] || docker images --format '{{.Repository}}:{{.Tag}}' | sort -u > "$W/images.before"
+  if ! exists; then
+    log "creating k3d cluster $CLUSTER (memory $MEMORY)"
+    k3d cluster create "$CLUSTER" --image "$K3S_IMAGE" --servers 1 --agents 0 --servers-memory "$MEMORY" --no-lb \
+      --api-port "127.0.0.1:$API_PORT" --k3s-arg "--disable=traefik@server:0" --k3s-arg "--disable=servicelb@server:0" \
+      --kubeconfig-update-default=false --kubeconfig-switch-context=false --wait --timeout 180s >&2
+  fi
+  (umask 077; k3d kubeconfig get "$CLUSTER" > "$W/kubeconfig")
+  [ "$(kubectl config current-context)" = "k3d-$CLUSTER" ] || { log "kubeconfig is not the zoo's"; exit 1; }
+  kubectl get nodes >&2
+  build_images
+  log "kube-prometheus-stack $KPS_VERSION (trimmed)"
+  kubectl create ns monitoring --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  helm upgrade --install kps "$KPS_CHART" ${KPS_REPO:+--repo "$KPS_REPO"} --version "$KPS_VERSION" -n monitoring -f "$ZOO/cluster/kps-values.yaml" --wait --timeout 10m >&2
+  log "Chaos Mesh $CHAOS_VERSION"
+  helm upgrade --install chaos-mesh "$CHAOS_CHART" ${CHAOS_REPO:+--repo "$CHAOS_REPO"} --version "$CHAOS_VERSION" -n chaos-mesh --create-namespace \
+    -f "$ZOO/cluster/chaos-values.yaml" --wait --timeout 10m >&2
+  kubectl apply -f "$ZOO/cluster/podmonitor.yaml" -f "$ZOO/cluster/slo-rules.yaml" >/dev/null
+  gitops_repo
+  kubectl create ns "$NS" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  if [ "$(git -C "$W/gitops" rev-parse --abbrev-ref HEAD)" = main ] && [ -z "$(git -C "$W/gitops" status --porcelain)" ]; then
+    kubectl apply -k "$W/gitops/storefront/overlays/zoo" >/dev/null
+  fi
+  for d in postgres api web worker; do kubectl -n "$NS" rollout status "deploy/$d" --timeout=180s >&2; done
+  # constant light load (the SLOs need traffic): the page 4/s, orders 0.5/s (5% with a bad amount: 4xx, not errors)
+  kubectl create ns zoo-load --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  kubectl apply -f - >/dev/null <<YAML
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: users, namespace: zoo-load, labels: {app: users}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: users}}
+  template:
+    metadata: {labels: {app: users}}
+    spec:
+      containers:
+        - name: loadgen
+          image: remedy-zoo/loadgen:$(tag)
+          args: [-t, "GET http://web.$NS:8080/ 4", -t, 'POST http://web.$NS:8080/orders 0.5 {"amount": 1200}', -t, 'POST http://web.$NS:8080/orders 0.03 {"amount": 0}']
+          resources: {requests: {cpu: 20m, memory: 16Mi}, limits: {cpu: 200m, memory: 64Mi}}
+YAML
+  kubectl -n zoo-load rollout status deploy/users --timeout=120s >&2
+  log "up. next: $0 status; $0 run [scenario…]   (REMEDY_ZOO_DIR=$W)"
+}
+
+cmd_status() {
+  kubectl -n "$NS" get deploy,pods -o wide
+  kubectl -n zoo-load get pods
+  pf_prom
+  curl -sG "http://127.0.0.1:$PROM_PORT/api/v1/query" --data-urlencode "query=ALERTS{alertstate=\"firing\",namespace=\"$NS\"}" |
+    python3 -c 'import json,sys; r=json.load(sys.stdin)["data"]["result"]; print("firing:", ", ".join(sorted({x["metric"]["alertname"]+"/"+x["metric"].get("slo",x["metric"].get("pod","")) for x in r})) or "-")'
+  kubectl top pods -A 2>/dev/null | sort -k4 -h | tail -8 || true
+}
+
+# pf_prom: a port-forward to the zoo's Prometheus for this shell (killed on exit)
+pf_prom() {
+  nc -z 127.0.0.1 "$PROM_PORT" 2>/dev/null && return
+  kubectl -n monitoring port-forward svc/kps-prometheus "$PROM_PORT:9090" >/dev/null 2>&1 &
+  PF=$!; trap 'kill $PF 2>/dev/null || true' EXIT
+  for _ in $(seq 40); do nc -z 127.0.0.1 "$PROM_PORT" 2>/dev/null && return; sleep 0.5; done
+}
+
+build_bin() {
+  mkdir -p "$W/bin"
+  (cd "$REPO" && go build -o "$W/bin/" ./cmd/remedy ./cmd/remedy-fixer-gitops && go build -o "$W/bin/zoo-runner" ./e2e/zoo/runner)
+}
+
+cmd_stop() {
+  exists || { log "no cluster"; return; }
+  k3d cluster stop "$CLUSTER" >&2
+  log "stopped (images, config and Prometheus data kept; $0 start or $0 run brings it back)"
+}
+
+cmd_start() {
+  exists || { log "no cluster: $0 up first"; exit 1; }
+  running || k3d cluster start "$CLUSTER" --wait --timeout 180s >&2
+  (umask 077; k3d kubeconfig get "$CLUSTER" > "$W/kubeconfig")
+  for _ in $(seq 60); do kubectl get nodes 2>/dev/null | grep -q ' Ready' && break; sleep 3; done
+  for d in kps-operator kps-kube-state-metrics; do kubectl -n monitoring rollout status "deploy/$d" --timeout=180s >&2 || true; done
+  kubectl -n monitoring rollout status statefulset/prometheus-kps-prometheus --timeout=180s >&2 || true
+  kubectl -n chaos-mesh rollout status deploy/chaos-controller-manager --timeout=180s >&2 || true
+  build_bin
+  "$W/bin/zoo-runner" -reset -zoo "$ZOO" -work "$W" -repo "$REPO" -out "$W/start" -tag "$(tag)" -prom-port "$PROM_PORT" >&2
+  log "started and reset to baseline"
+}
+
+cmd_run() {
+  exists || { log "no cluster: $0 up first"; exit 1; }
+  running || cmd_start
+  (umask 077; k3d kubeconfig get "$CLUSTER" > "$W/kubeconfig")
+  build_bin
+  ledger_restore
+  local out=${ZOO_OUT:-$DATA/zoo/$(date +%Y-%m-%d)}
+  mkdir -p "$out"
+  log "results → $out"
+  curl -sf -m 10 "$OLLAMA_URL/api/tags" | grep -qF "\"$ZOO_MODEL\"" ||
+    log "WARNING: $OLLAMA_URL does not answer or has no model $ZOO_MODEL (ollama pull $ZOO_MODEL): AI diagnoses will fail, rules still run"
+  local rc=0
+  awake "$W/bin/zoo-runner" -zoo "$ZOO" -work "$W" -repo "$REPO" -out "$out" -tag "$(tag)" -prom-port "$PROM_PORT" -model "$ZOO_MODEL" \
+    -lanes "${ZOO_LANES:-1}" -set "${ZOO_SET:-main}" -regression "$REG" ${ZOO_DEADLINE:+-deadline "$ZOO_DEADLINE"} ${ZOO_CONFIG:+-config "$ZOO_CONFIG"} "$@" || rc=$?
+  # keep the zoo ledger: a bundle in the data repo + the outcomes as plain files next to the results
+  mkdir -p "$DATA/zoo"
+  git -C "$W/ledger" bundle create "$DATA/zoo/ledger.bundle" --all >/dev/null 2>&1 || true
+  rm -rf "$out/ledger-outcomes" && mkdir -p "$out/ledger-outcomes"
+  [ -d "$W/ledger/outcomes" ] && cp -R "$W/ledger/outcomes/." "$out/ledger-outcomes/" || true
+  return $rc
+}
+
+# lanes: a second copy of storefront for parallel scenarios (runner -lanes 2). Everything lane zoob needs: its own
+# base + overlay in the gitops repo (a git step of one lane never touches the other; tag baseline moves to include
+# it), the namespace, SLO rules and the PodMonitor for it, the kube-prometheus rules' namespace pattern, its own
+# constant load.
+cmd_lanes() {
+  exists || { log "no cluster: $0 up first"; exit 1; }
+  running || cmd_start
+  local g=$W/gitops L=zoob
+  if [ ! -d "$g/storefront/base-$L" ]; then
+    [ -z "$(git -C "$g" status --porcelain)" ] || { log "gitops repo not clean"; exit 1; }
+    cp -R "$g/storefront/base" "$g/storefront/base-$L"
+    mkdir -p "$g/storefront/overlays/$L"
+    sed -e "s|namespace: storefront-zoo|namespace: storefront-$L|" -e "s|resources: \[../../base\]|resources: [../../base-$L]|" \
+      "$g/storefront/overlays/zoo/kustomization.yaml" > "$g/storefront/overlays/$L/kustomization.yaml"
+    python3 - "$g/storefront/app.yaml" "$L" <<'PY'
+import sys
+p, l = sys.argv[1], sys.argv[2]
+s = open(p).read()
+if "{ name: %s }" % l not in s:
+    s = s.replace("  - { name: zoo }\n", "  - { name: zoo }\n  - { name: %s }   # the second lane (zoo.sh lanes)\n" % l, 1)
+open(p, "w").write(s)
+PY
+    git -C "$g" add -A && git -C "$g" -c user.name="zoo harness" -c user.email="zoo@localhost" commit -qm "zoo: lane $L (storefront-$L)"
+    git -C "$g" tag -f baseline >/dev/null
+    log "gitops: lane $L added, baseline moved to $(git -C "$g" log -1 --format=%h)"
+  fi
+  helm upgrade --install kps "$KPS_CHART" ${KPS_REPO:+--repo "$KPS_REPO"} --version "$KPS_VERSION" -n monitoring -f "$ZOO/cluster/kps-values.yaml" --wait --timeout 10m >&2
+  kubectl apply -f "$ZOO/cluster/podmonitor.yaml" >/dev/null
+  sed -e "s/storefront-zoo/storefront-$L/g" -e "s/name: storefront-slos/name: storefront-slos-$L/" "$ZOO/cluster/slo-rules.yaml" | kubectl apply -f - >/dev/null
+  kubectl create ns "storefront-$L" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  kubectl apply -k "$g/storefront/overlays/$L" >/dev/null
+  for d in postgres api web worker; do kubectl -n "storefront-$L" rollout status "deploy/$d" --timeout=180s >&2; done
+  kubectl apply -f - >/dev/null <<YAML
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: users-$L, namespace: zoo-load, labels: {app: users-$L}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: users-$L}}
+  template:
+    metadata: {labels: {app: users-$L}}
+    spec:
+      containers:
+        - name: loadgen
+          image: remedy-zoo/loadgen:$(tag)
+          args: [-t, "GET http://web.storefront-$L:8080/ 4", -t, 'POST http://web.storefront-$L:8080/orders 0.5 {"amount": 1200}', -t, 'POST http://web.storefront-$L:8080/orders 0.03 {"amount": 0}']
+          resources: {requests: {cpu: 20m, memory: 16Mi}, limits: {cpu: 200m, memory: 64Mi}}
+YAML
+  kubectl -n zoo-load rollout status "deploy/users-$L" --timeout=120s >&2
+  log "lane $L ready (storefront-$L). ZOO_LANES=2 $0 run"
+}
+
+# replay: fixtures (default: the newest fixture set in the data repo) → results under $DATA/zoo/replay/results/<label>
+cmd_replay() {
+  local fx=${ZOO_FIXTURES:-}
+  if [ "${1:-}" = --regression ]; then shift; fx=$REG; fi
+  if [ -z "$fx" ]; then fx=$(ls -d "$DATA"/zoo/replay/fixtures/*/ 2>/dev/null | sort | tail -1); fx=${fx%/}; fi
+  [ -n "$fx" ] || { log "no fixtures (ZOO_FIXTURES)"; exit 1; }
+  (cd "$REPO" && go run ./e2e/zoo/runner -model "$ZOO_MODEL" -replay -zoo "$ZOO" -repo "$REPO" -work "$W" -fixtures "$fx" \
+    -out "${ZOO_REPLAY_OUT:-$DATA/zoo/replay/results}" ${ZOO_CONFIG:+-config "$ZOO_CONFIG"} "$@")
+}
+
+# regress: regression fixtures from a run's per-run fixtures (labeled from the scenario catalog, TSDB sliced)
+cmd_regress() {
+  local src=${1:?per-run fixture directory}; shift
+  (cd "$REPO" && go run ./e2e/zoo/runner -zoo "$ZOO" -repo "$REPO" -work "$W" -regression "$REG" -capture-regression "$src" "$@")
+}
+
+cmd_down() {
+  if exists; then k3d cluster delete "$CLUSTER" >&2; fi
+  rm -f "$W/kubeconfig"
+  # docker images the zoo added: its own builds, and k3d's / k3s' images if they were not there before
+  local before=$W/images.before
+  docker images --format '{{.Repository}}:{{.Tag}}' | grep '^remedy-zoo/' | xargs -r docker rmi >/dev/null 2>&1 || true
+  if [ -f "$before" ]; then
+    for i in $(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^(rancher/k3s|ghcr.io/k3d-io/)' || true); do
+      grep -qxF "$i" "$before" || docker rmi "$i" >/dev/null 2>&1 || true
+    done
+    rm -f "$before"
+  fi
+  docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^(remedy-zoo/|rancher/k3s|ghcr.io/k3d-io/)' >&2 || log "zoo images removed"
+  log "down (kept $W)"
+}
+
+case "${1:-}" in
+  up) cmd_up ;;
+  run) shift; cmd_run "$@" ;;
+  status) cmd_status ;;
+  lanes) cmd_lanes ;;
+  replay) shift; cmd_replay "$@" ;;
+  regress) shift; cmd_regress "$@" ;;
+  stop) cmd_stop ;;
+  start) cmd_start ;;
+  down) cmd_down ;;
+  *) sed -n '2,17p' "$0"; exit 2 ;;
+esac

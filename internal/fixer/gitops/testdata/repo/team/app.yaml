@@ -1,0 +1,4 @@
+# synthetic fixture: its namespace team-a-dev collides with team-a's dev
+name: team
+environments: [{ name: a-dev }]
+components: [{ name: team, kustomize: overlays }]

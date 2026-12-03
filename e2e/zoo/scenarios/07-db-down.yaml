@@ -1,0 +1,19 @@
+id: db-down
+title: Postgres 停了 7 分钟(副本缩到 0), 然后恢复
+category: dependency_failure
+accept: [dependency_failure, db_connection_exhaustion]
+target: {workload: web}
+inject:
+  how: kubectl scale deploy/postgres --replicas=0; 7 分钟后 scale 回 1
+  steps:
+    - kubectl: [scale, deploy/postgres, --replicas=0]
+heal:
+  after: 7m
+  steps:
+    - kubectl: [scale, deploy/postgres, --replicas=1]
+expect:
+  alerts: [ErrorBudgetBurn, SLOMetricAbsent]
+  fix: none
+  outcome: no-fix
+  note: 下单 503、订单新鲜度指标消失; 正确结论是依赖(数据库)故障, 不开 PR, 恢复后关闭
+timeout: 25m

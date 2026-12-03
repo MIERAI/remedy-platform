@@ -1,0 +1,273 @@
+{
+  "$defs": {
+    "DiagnosisRef": {
+      "additionalProperties": false,
+      "properties": {
+        "by": {
+          "type": "string"
+        },
+        "confidence": {
+          "type": "number"
+        },
+        "model": {
+          "type": "string"
+        },
+        "rule": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "by"
+      ],
+      "type": "object"
+    },
+    "Evidence": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "value": {
+          "type": "number"
+        },
+        "window": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "source",
+        "query",
+        "at"
+      ],
+      "type": "object"
+    },
+    "FixSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "fields": {
+          "additionalProperties": {},
+          "type": "object"
+        },
+        "file": {
+          "type": "string"
+        },
+        "needs_human": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "op": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "plugin": {
+          "type": "string"
+        },
+        "value": {}
+      },
+      "required": [
+        "plugin",
+        "op"
+      ],
+      "type": "object"
+    },
+    "Layer": {
+      "enum": [
+        "L0",
+        "L1",
+        "L2",
+        "L3",
+        "L4"
+      ],
+      "type": "string"
+    },
+    "Target": {
+      "additionalProperties": false,
+      "properties": {
+        "api": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "labels": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "name": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "VerifyCheck": {
+      "additionalProperties": false,
+      "properties": {
+        "expect": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "query",
+        "expect"
+      ],
+      "type": "object"
+    },
+    "VerifySpec": {
+      "additionalProperties": false,
+      "properties": {
+        "cause": {
+          "$ref": "#/$defs/VerifyCheck"
+        },
+        "expect": {
+          "type": "string"
+        },
+        "hold": {
+          "type": "string"
+        },
+        "mitigation": {
+          "type": "boolean"
+        },
+        "query": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "within": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "query",
+        "expect",
+        "within"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://github.com/MIERAI/remedy-platform/contracts/proposal.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "category": {
+      "type": "string"
+    },
+    "cause": {
+      "type": "string"
+    },
+    "change": {
+      "$ref": "#/$defs/FixSpec"
+    },
+    "diagnosis": {
+      "$ref": "#/$defs/DiagnosisRef"
+    },
+    "evidence": {
+      "items": {
+        "$ref": "#/$defs/Evidence"
+      },
+      "type": "array"
+    },
+    "excluded_fixes": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "id": {
+      "type": "string"
+    },
+    "incident": {
+      "type": "string"
+    },
+    "layer": {
+      "$ref": "#/$defs/Layer"
+    },
+    "needs_human": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "previous_fixes": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "schema": {
+      "const": "proposal/v1"
+    },
+    "target": {
+      "$ref": "#/$defs/Target"
+    },
+    "track": {
+      "enum": [
+        "",
+        "mitigation"
+      ],
+      "type": "string"
+    },
+    "verify": {
+      "$ref": "#/$defs/VerifySpec"
+    },
+    "why": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "id",
+    "incident",
+    "diagnosis",
+    "category",
+    "layer",
+    "cause",
+    "target",
+    "evidence",
+    "change",
+    "at"
+  ],
+  "title": "proposal/v1: one fix, one PR",
+  "type": "object"
+}

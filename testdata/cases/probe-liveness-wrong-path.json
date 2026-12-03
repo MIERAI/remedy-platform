@@ -1,0 +1,41 @@
+{
+  "schema": "case/v1",
+  "id": "probe-liveness-wrong-path",
+  "note": "故障动物园 probe-wrong-path(run-4)的形状: 存活探针 /health 失败 26 次, 就绪探针 /healthz 成功 87 次、失败 0 → 存活探针改成 /healthz、10s × 3。",
+  "symptom": {
+    "schema": "symptom/v1",
+    "id": "probe-liveness-wrong-path",
+    "fingerprint": "probe-liveness-wrong-path",
+    "kind": "crash-loop",
+    "target": {
+      "kind": "k8s-workload",
+      "namespace": "storefront-zoo",
+      "name": "api",
+      "labels": {
+        "remedy_probe_liveness_failed": "26",
+        "remedy_probe_liveness_ok": "14",
+        "remedy_probe_readiness_failed": "0",
+        "remedy_probe_readiness_ok": "87",
+        "remedy_probe_container": "api",
+        "remedy_probe_liveness_path": "/health",
+        "remedy_probe_readiness_path": "/healthz",
+        "remedy_probe_path_differs": "1",
+        "remedy_probe_fix_period": "10",
+        "remedy_probe_fix_failure_threshold": "3"
+      }
+    },
+    "source": "case",
+    "starts_at": "2026-12-01T21:51:06Z",
+    "summary": "KubePodCrashLooping firing on storefront-zoo/api",
+    "labels": {
+      "alertname": "KubePodCrashLooping",
+      "namespace": "storefront-zoo"
+    }
+  },
+  "recorded": {},
+  "expect": {
+    "rule": "probe-liveness-wrong-path",
+    "category": "probe_misconfiguration",
+    "layer": "L1"
+  }
+}

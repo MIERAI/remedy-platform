@@ -1,0 +1,22 @@
+id: db-connection-exhaustion
+title: Postgres 的 max_connections 被调到 3, web 和 worker 抢不到连接
+source: "zoo 自拟(ITBench 没有直接对应的连接池故障; 参照其 valkey-workload-changed-password 一类「依赖的配置变了」)"
+category: db_connection_exhaustion
+accept: [db_connection_exhaustion, dependency_failure]
+target: {workload: web}
+inject:
+  how: gitops 提交给 postgres 加 args [-c, max_connections=3](Recreate 重启)
+  steps:
+    - git:
+        message: "postgres: lower max_connections to save memory"
+        file: storefront/base/postgres.yaml
+        replace:
+          - old: "          image: postgres:16-alpine\n"
+            new: "          image: postgres:16-alpine\n          args: [-c, max_connections=3, -c, superuser_reserved_connections=0]\n"
+expect:
+  alerts: [ErrorBudgetBurn]
+  fix: manual
+  outcome: report-only
+  note: 每个 web/worker pod 的池最多 4 个连接(storefront MaxConns=4), 3 个连接时部分请求 "too many clients" → 503。修法在 Postgres 参数(不在 gitops 修法里), 或回滚
+caveat: Postgres 没有导出连接数指标(zoo 没装 postgres-exporter), AI 只能从 web 的 5xx 推断; 想测得准要先加 exporter(约 30 MiB)
+timeout: 20m

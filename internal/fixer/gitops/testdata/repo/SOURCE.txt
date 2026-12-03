@@ -1,0 +1,10 @@
+Test fixtures for the remedy-fixer-gitops plugin.
+
+sample-app/, storefront/, api-factory/: trimmed copies of the same directories of the GitOps repository
+gitops-manifests (2026-12-01): app.yaml (environments / components / services only; URLs, SLOs and other
+keys dropped), the base manifests of the workloads, the overlays and the storefront worker Helm chart.
+Image owners and repositories are replaced by "example"; resources the tests do not need are removed
+from the kustomizations. Comments are kept on purpose: the plugin must preserve them.
+
+Synthetic additions: storefront/overlays/staging/patch-api.yaml (an existing patch), notes/ (base only,
+no overlay), team/ + team-a/ (namespaces that collide), batch/ (two containers, a tcpSocket probe, an HPA).

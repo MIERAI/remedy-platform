@@ -1,0 +1,4 @@
+# dev: image.tag is set by the worker's release workflow (example/storefront release-worker)
+image:
+  repository: ghcr.io/example/storefront-worker
+  tag: "b9e57e4"

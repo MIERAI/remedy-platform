@@ -1,0 +1,4 @@
+=== sample-app/overlays/dev/kustomization.yaml
+@@ line 7
+-    count: 2   # a canary at 50% = 1 of 2 pods
++    count: 3   # a canary at 50% = 1 of 2 pods (remedy: resource_limit_misconfiguration/api/0a1b2c3d)

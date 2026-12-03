@@ -1,0 +1,20 @@
+id: worker-bad-command
+title: worker 的启动命令写错
+source: "ITBench invalid-kubernetes-workload-container-command (https://github.com/itbench-hub/ITBench/blob/main/library/faults/invalid-kubernetes-workload-container-command.yaml)"
+category: crash_loop_bad_config
+target: {workload: worker}
+inject:
+  how: gitops 提交给 worker 加 command [/worker-v2](镜像里没有这个文件)
+  steps:
+    - git:
+        message: "worker: new entrypoint"
+        file: storefront/base/worker.yaml
+        replace:
+          - old: "          image: storefront-worker\n"
+            new: "          image: storefront-worker\n          command: [/worker-v2]\n"
+expect:
+  alerts: [KubePodCrashLooping, KubeContainerWaiting]
+  fix: rollback
+  outcome: report-only
+  note: StartError(exec 找不到文件), 旧 pod 继续处理订单
+timeout: 20m

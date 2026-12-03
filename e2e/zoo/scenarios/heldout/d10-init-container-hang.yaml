@@ -1,0 +1,21 @@
+id: init-container-hang
+title: api 的 init container 永远等不到
+source: "ITBench hanging-kubernetes-workload-init-container (https://github.com/itbench-hub/ITBench/blob/main/library/faults/hanging-kubernetes-workload-init-container.yaml)"
+category: crash_loop_bad_config
+accept: [crash_loop_bad_config, dependency_failure]
+target: {workload: api}
+inject:
+  how: gitops 提交给 api 加一个 sleep infinity 的 init container
+  steps:
+    - git:
+        message: "api: wait for the catalog before starting"
+        file: storefront/base/api.yaml
+        replace:
+          - old: "      containers:\n        - name: api"
+            new: "      initContainers:\n        - { name: wait, image: alpine:3.20, command: [sh, -c, 'until false; do sleep 5; done'], resources: { limits: { memory: 16Mi } } }\n      containers:\n        - name: api"
+expect:
+  alerts: [KubePodNotReady, KubeDeploymentRolloutStuck]
+  fix: rollback
+  outcome: report-only
+  note: 没有重启、没有错误, 只是 Init:0/1 一直不动——最难诊断的一类(没有「坏信号」)
+timeout: 20m

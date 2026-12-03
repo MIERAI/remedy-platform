@@ -1,0 +1,8 @@
+# notes: synthetic fixture: one kustomize component without overlays (base only)
+name: notes
+environments:
+  - { name: dev }
+components:
+  - { name: notes, kustomize: overlays }
+services:
+  - { name: notes, image: ghcr.io/example/notes, component: notes }

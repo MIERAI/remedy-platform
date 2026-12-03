@@ -1,0 +1,26 @@
+id: netpol-blocks-postgres
+title: 一条 NetworkPolicy 把到 Postgres 的流量全挡了
+source: "ITBench ingress-port-blocking-network-policy (https://github.com/itbench-hub/ITBench/blob/main/library/faults/ingress-port-blocking-network-policy.yaml)"
+category: network_issue
+accept: [network_issue, dependency_failure]
+target: {workload: web}
+inject:
+  how: 给 postgres 加一条只放行 app=reporting 的 ingress NetworkPolicy
+  steps:
+    - apply: |
+        apiVersion: networking.k8s.io/v1
+        kind: NetworkPolicy
+        metadata: {name: postgres-ingress, namespace: @NS@}
+        spec:
+          podSelector: {matchLabels: {app: postgres}}
+          policyTypes: [Ingress]
+          ingress: [{from: [{podSelector: {matchLabels: {app: reporting}}}]}]
+cleanup:
+  - delete: {kind: NetworkPolicy, name: postgres-ingress}
+expect:
+  alerts: [ErrorBudgetBurn, SLOMetricAbsent]
+  fix: manual
+  outcome: report-only
+  note: 现象和 db-down 一样(下单 503、新鲜度指标消失), 但 postgres pod 健康——区分「依赖挂了」和「到依赖的路被挡了」
+caveat: k3s 自带 NetworkPolicy 控制器(kube-router), k3d 可以复现; 已建立的连接可能要等连接池重连才被挡
+timeout: 20m

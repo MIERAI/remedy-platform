@@ -1,0 +1,65 @@
+{
+  "schema": "case/v1",
+  "id": "hotspot-row-lock-skew-alert",
+  "note": "工厂生成的 FactoryHotKeySkew 告警(前 3 个键 87%, 窗口写满), 还没影响到 SLO。",
+  "symptom": {
+    "schema": "symptom/v1",
+    "id": "hotspot-row-lock-skew-alert",
+    "fingerprint": "hotspot-row-lock-skew-alert",
+    "kind": "hotkey-skew",
+    "target": {
+      "kind": "factory-api",
+      "name": "inventory",
+      "namespace": "storefront-v2",
+      "api": "inventory.adjust-stock",
+      "repo": "storefront-v2",
+      "labels": {
+        "api_kind": "write",
+        "concurrent": "",
+        "default_p99_seconds": "0.5",
+        "default_qps": "20",
+        "design_file": "design/inventory/AdjustStock.yaml",
+        "procedure": "/inventory.v1.InventoryService/AdjustStock"
+      }
+    },
+    "source": "case",
+    "starts_at": "2026-12-15T12:00:00Z",
+    "summary": "最热的 3 个键占了 87% 的写入",
+    "labels": {
+      "alertname": "FactoryHotKeySkew",
+      "api": "inventory.adjust-stock"
+    }
+  },
+  "recorded": {
+    "cpu_ratio": {
+      "source": "prometheus",
+      "query": "max(sum by (pod) (rate(container_cpu_usage_seconds_total{namespace=\"storefront-v2\",pod=~\"inventory-.*\",container!=\"\"}[1h])) / sum by (pod) (kube_pod_container_resource_limits{namespace=\"storefront-v2\",pod=~\"inventory-.*\",resource=\"cpu\"}))",
+      "value": 0.2
+    },
+    "hot_write_p99": {
+      "source": "prometheus",
+      "query": "histogram_quantile(0.99, sum by (le) (rate(factory_hotkey_write_seconds_bucket{api=\"inventory.adjust-stock\"}[1h])))",
+      "value": 0.3
+    },
+    "top1_share": {
+      "source": "prometheus",
+      "query": "max(max_over_time(factory_hotkey_top_share{api=\"inventory.adjust-stock\",top=\"1\"}[1h]))",
+      "value": 0.42
+    },
+    "top3_share": {
+      "source": "prometheus",
+      "query": "max(max_over_time(factory_hotkey_top_share{api=\"inventory.adjust-stock\",top=\"3\"}[1h]))",
+      "value": 0.87
+    },
+    "window_writes": {
+      "source": "prometheus",
+      "query": "max(max_over_time(factory_hotkey_window_writes{api=\"inventory.adjust-stock\"}[1h]))",
+      "value": 1000
+    }
+  },
+  "expect": {
+    "rule": "hotspot-row-lock",
+    "category": "hotspot",
+    "layer": "L2"
+  }
+}

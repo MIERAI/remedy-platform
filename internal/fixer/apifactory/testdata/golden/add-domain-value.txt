@@ -1,0 +1,2 @@
+@@ line 53
++      VALUE_4: { 说明: 待确认, 数据库值: 4 }  # remedy: hotspot/inventory.adjust-stock/0a1b2c3d — 数据里出现了映射以外的值 4;名字和含义由人填写(也可能是脏数据: 那样的话关闭这个 PR 并写明理由)

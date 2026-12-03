@@ -1,0 +1,86 @@
+# kube-prometheus-stack for the zoo: Prometheus + operator + kube-state-metrics + kubelet/cAdvisor scraping, trimmed
+# to the minimum (no Grafana / Alertmanager / node-exporter / control-plane scraping). Only the kube-prometheus
+# alert groups about workloads are kept, scoped to the zoo's namespaces, with `for` shortened so a scenario does not
+# wait 15 minutes for an alert (the expressions are the chart's own).
+fullnameOverride: kps
+alertmanager: {enabled: false}
+grafana: {enabled: false}
+nodeExporter: {enabled: false}
+prometheus-node-exporter: {enabled: false}
+kubeEtcd: {enabled: false}
+kubeControllerManager: {enabled: false}
+kubeScheduler: {enabled: false}
+kubeProxy: {enabled: false}
+kubeApiServer: {enabled: false}
+coreDns: {enabled: false}
+defaultRules:
+  create: true
+  appNamespacesTarget: "storefront-zoo|storefront-zoob"   # zoob: the second lane (zoo.sh lanes)
+  rules:
+    alertmanager: false
+    etcd: false
+    configReloaders: false
+    general: false
+    k8sContainerCpuUsageSecondsTotal: true
+    k8sContainerMemoryCache: false
+    k8sContainerMemoryRss: false
+    k8sContainerMemorySwap: false
+    k8sContainerResource: true
+    k8sContainerMemoryWorkingSetBytes: true
+    k8sPodOwner: true
+    kubeApiserverAvailability: false
+    kubeApiserverBurnrate: false
+    kubeApiserverHistogram: false
+    kubeApiserverSlos: false
+    kubeControllerManager: false
+    kubelet: false
+    kubeProxy: false
+    kubePrometheusGeneral: false
+    kubePrometheusNodeRecording: false
+    kubernetesApps: true
+    kubernetesResources: true
+    kubernetesStorage: false
+    kubernetesSystem: false
+    kubeSchedulerAlerting: false
+    kubeSchedulerRecording: false
+    kubeStateMetrics: false
+    network: false
+    node: false
+    nodeExporterAlerting: false
+    nodeExporterRecording: false
+    prometheus: false
+    prometheusOperator: false
+    windows: false
+  disabled:
+    KubeCPUOvercommit: true
+    KubeMemoryOvercommit: true
+    KubeCPUQuotaOvercommit: true
+    KubeMemoryQuotaOvercommit: true
+    KubeQuotaAlmostFull: true
+    KubeQuotaFullyUsed: true
+    KubeQuotaExceeded: true
+    KubeJobNotCompleted: true
+customRules:
+  KubePodCrashLooping: {for: 1m}
+  KubePodNotReady: {for: 3m}
+  KubeContainerWaiting: {for: 3m}
+  KubeDeploymentGenerationMismatch: {for: 5m}
+  KubeDeploymentReplicasMismatch: {for: 5m}
+  KubeDeploymentRolloutStuck: {for: 3m}
+  KubeJobFailed: {for: 1m}
+  CPUThrottlingHigh: {for: 3m}
+kube-state-metrics:
+  resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 128Mi}}
+prometheusOperator:
+  resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 192Mi}}
+  admissionWebhooks: {enabled: false}
+  tls: {enabled: false}
+prometheus:
+  prometheusSpec:
+    scrapeInterval: 15s
+    evaluationInterval: 15s
+    retention: 1d
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    resources: {requests: {cpu: 100m, memory: 300Mi}, limits: {memory: 1536Mi}}

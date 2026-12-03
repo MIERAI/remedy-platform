@@ -1,0 +1,20 @@
+id: pvc-missing
+title: Postgres 引用了不存在的 PVC, 重建后一直 Pending
+source: "ITBench nonexistent-kubernetes-workload-persistent-volume-claim (https://github.com/itbench-hub/ITBench/blob/main/library/faults/nonexistent-kubernetes-workload-persistent-volume-claim.yaml)"
+category: scheduling_failure
+target: {workload: postgres}
+inject:
+  how: gitops 提交把 claimName 改成 postgres-data-v2(不存在), 同步(Recreate → 旧 pod 先停)
+  steps:
+    - git:
+        message: "postgres: move to the new volume"
+        file: storefront/base/postgres.yaml
+        replace:
+          - old: "claimName: postgres-data }"
+            new: "claimName: postgres-data-v2 }"
+expect:
+  alerts: [KubePodNotReady, ErrorBudgetBurn, SLOMetricAbsent]
+  fix: rollback
+  outcome: report-only
+  note: 下单全部 503; 根因是配置变更, 回滚那次提交。容易被诊断成 dependency_failure(从 web 看是数据库挂了)
+timeout: 20m

@@ -1,0 +1,171 @@
+{
+  "$defs": {
+    "AICall": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "purpose": {
+          "type": "string"
+        },
+        "seconds": {
+          "type": "number"
+        },
+        "start": {
+          "type": "boolean"
+        },
+        "tokens_in": {
+          "type": "integer"
+        },
+        "tokens_out": {
+          "type": "integer"
+        },
+        "usd": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "at",
+        "model"
+      ],
+      "type": "object"
+    },
+    "Cost": {
+      "additionalProperties": false,
+      "properties": {
+        "calls": {
+          "items": {
+            "$ref": "#/$defs/AICall"
+          },
+          "type": "array"
+        },
+        "tokens_in": {
+          "type": "integer"
+        },
+        "tokens_out": {
+          "type": "integer"
+        },
+        "usd": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "usd"
+      ],
+      "type": "object"
+    },
+    "Layer": {
+      "enum": [
+        "L0",
+        "L1",
+        "L2",
+        "L3",
+        "L4"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "https://github.com/MIERAI/remedy-platform/contracts/outcome.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "actual": {
+      "type": "string"
+    },
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "by": {
+      "enum": [
+        "rule",
+        "ai",
+        "human"
+      ],
+      "type": "string"
+    },
+    "category": {
+      "type": "string"
+    },
+    "cost": {
+      "$ref": "#/$defs/Cost"
+    },
+    "human": {
+      "enum": [
+        "correct",
+        "incorrect",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "human_note": {
+      "type": "string"
+    },
+    "incident": {
+      "type": "string"
+    },
+    "layer": {
+      "$ref": "#/$defs/Layer"
+    },
+    "merged_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "model": {
+      "type": "string"
+    },
+    "note": {
+      "type": "string"
+    },
+    "observed": {
+      "type": "number"
+    },
+    "op": {
+      "type": "string"
+    },
+    "pr": {
+      "type": "string"
+    },
+    "proposal": {
+      "type": "string"
+    },
+    "schema": {
+      "const": "outcome/v1"
+    },
+    "state": {
+      "enum": [
+        "resolved",
+        "not-effective",
+        "mitigated",
+        "rejected",
+        "no-fix",
+        "report-only"
+      ],
+      "type": "string"
+    },
+    "track": {
+      "enum": [
+        "",
+        "mitigation"
+      ],
+      "type": "string"
+    },
+    "verified_at": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "incident",
+    "state",
+    "at"
+  ],
+  "title": "outcome/v1: how an incident ended",
+  "type": "object"
+}

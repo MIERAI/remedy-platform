@@ -1,0 +1,28 @@
+# The nightly sales report (in the zoo: every minute). It fails while the optional ConfigMap report-flags has a
+# `fail` key — the zoo's stand-in for "the upstream export was missing" — and succeeds again once it is gone.
+apiVersion: batch/v1
+kind: CronJob
+metadata: { name: report }
+spec:
+  schedule: "* * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        metadata: { labels: { app: report } }
+        spec:
+          restartPolicy: Never
+          securityContext: { runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, seccompProfile: { type: RuntimeDefault } }
+          containers:
+            - name: report
+              image: alpine:3.20
+              command: [sh, -c, 'if [ -f /flags/fail ]; then echo "report: upstream export missing" >&2; exit 1; fi; echo "report: ok"']
+              resources:
+                requests: { cpu: 5m, memory: 8Mi }
+                limits: { memory: 32Mi }
+              securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+              volumeMounts: [{ name: flags, mountPath: /flags, readOnly: true }]
+          volumes: [{ name: flags, configMap: { name: report-flags, optional: true } }]

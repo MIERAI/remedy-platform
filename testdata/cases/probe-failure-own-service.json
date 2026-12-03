@@ -1,0 +1,35 @@
+{
+  "schema": "case/v1",
+  "id": "probe-failure-own-service",
+  "note": "自己的服务(external 不是 true)多个地点同时失败: 是自己的问题, 不是外部原因。",
+  "symptom": {
+    "schema": "symptom/v1",
+    "id": "probe-failure-own-service",
+    "fingerprint": "probe-failure-own-service",
+    "kind": "probe-failure",
+    "target": {
+      "kind": "k8s-workload",
+      "name": "storefront-web",
+      "namespace": "storefront-v2",
+      "labels": {
+        "external": "false"
+      }
+    },
+    "source": "case",
+    "starts_at": "2026-12-15T12:00:00Z",
+    "summary": "外部探测失败",
+    "labels": {
+      "slo_probe": "storefront-web-probe"
+    }
+  },
+  "recorded": {
+    "failing_locations": {
+      "source": "prometheus",
+      "query": "count(max by (location) (max_over_time(probe_success{slo_probe=\"storefront-web-probe\"}[10m])) == 0) or vector(0)",
+      "value": 3
+    }
+  },
+  "expect": {
+    "no_match": true
+  }
+}

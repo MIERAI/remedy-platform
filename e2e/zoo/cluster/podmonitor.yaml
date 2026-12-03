@@ -1,0 +1,12 @@
+# Scrape web, api and the worker (:9090 /metrics, storefront internal/obs). Label app tells the services apart.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: storefront
+  namespace: monitoring
+spec:
+  namespaceSelector: {matchNames: [storefront-zoo, storefront-zoob]}   # zoob: the second lane (zoo.sh lanes)
+  selector: {matchExpressions: [{key: app, operator: In, values: [web, api, worker]}]}
+  podTargetLabels: [app]
+  podMetricsEndpoints:
+    - {port: metrics, path: /metrics, interval: 15s}

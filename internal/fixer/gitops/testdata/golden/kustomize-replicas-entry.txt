@@ -1,0 +1,4 @@
+=== api-factory/overlays/prod/kustomization.yaml
+@@ line 8
+-    count: 2
++    count: 3  # remedy: resource_limit_misconfiguration/api/0a1b2c3d

@@ -1,0 +1,468 @@
+// Package verify: effect confirmation after a fix goes live (design §6.3). For an incident in merged /
+// verifying with LiveAt set, the proposal's VerifySpec is evaluated periodically; the condition must hold
+// continuously for `hold` (default 1h) before `within` (counted from LiveAt) expires → resolved. The
+// deadline passing first → not-effective, and the incident goes back to diagnosing with the fix in
+// PreviousFixes / Tried.
+//
+// A spec may also name a cause signal (VerifySpec.Cause): resolved then needs the symptom AND the cause
+// signal to hold. The symptom held but the cause did not (a leak whose limit was raised: no OOM for a
+// while, heap still growing) → mitigated, and the incident is re-diagnosed for the cause. A fix marked
+// VerifySpec.Mitigation is mitigated as soon as the symptom has held: it buys time, it never resolves.
+package verify
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/port"
+)
+
+// Incident states this package reads and writes (design §6.4).
+const (
+	StateMerged       = "merged"
+	StateVerifying    = "verifying"
+	StateResolved     = "resolved"
+	StateNotEffective = "not-effective"
+	StateMitigated    = "mitigated"
+	StateDiagnosing   = "diagnosing"
+	StateDiagnosed    = "diagnosed"
+)
+
+// DefaultHold: how long the condition must hold when the spec does not say.
+const DefaultHold = time.Hour
+
+// Verifier evaluates verify specs.
+type Verifier struct {
+	Sources port.Sources
+	Hold    HoldState
+	// Overrides (lab / tests): replace the spec's hold / within when > 0.
+	HoldOverride   time.Duration
+	WithinOverride time.Duration
+	Now            func() time.Time
+	// Trigger: the post-action check (design §6.3): an incident born from an alert is resolved / mitigated only
+	// when that alert has stopped firing too — the verify query alone can hold while the triggering signal
+	// persists (the fix acted on something else). At the deadline that is not-effective.
+	Trigger bool
+}
+
+// TriggerQuery: the triggering alert of an alert-born symptom, as "is it still firing" (> 0 = firing). Identity:
+// alertname, namespace, slo, and the target workload's pods instead of the (replaced) pod. "" = not alert-born.
+func TriggerQuery(s contract.Symptom) string {
+	name := s.Labels["alertname"]
+	if s.Source != "prometheus-alerts" || name == "" {
+		return ""
+	}
+	m := []string{fmt.Sprintf("alertname=%q", name), `alertstate="firing"`}
+	for _, k := range []string{"namespace", "slo", "deployment", "statefulset", "daemonset", "cronjob"} {
+		if v := s.Labels[k]; v != "" {
+			m = append(m, fmt.Sprintf("%s=%q", k, v))
+		}
+	}
+	if s.Labels["pod"] != "" && s.Target.Name != "" {
+		m = append(m, fmt.Sprintf("pod=~%q", regexp.QuoteMeta(s.Target.Name)+"-.*"))
+	}
+	return "max(ALERTS{" + strings.Join(m, ",") + "}) or vector(0)"
+}
+
+// Decision: the result of one check.
+type Decision struct {
+	Incident port.Incident     // the incident after the check (state may have changed)
+	Changed  bool              // Incident must be stored
+	Outcome  *contract.Outcome // set when the check decided (resolved / not-effective): record it in the ledger
+	Observed *float64
+	Holds    bool // the symptom query's expectation
+	// Cause signal (only when the spec has one and the symptom holds).
+	CauseObserved *float64
+	CauseHolds    bool
+	Note          string
+}
+
+func (v *Verifier) now() time.Time {
+	if v.Now != nil {
+		return v.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// Due: the incident is waiting for verification and its fix is live.
+func Due(inc port.Incident, now time.Time) bool {
+	return (inc.State == StateMerged || inc.State == StateVerifying) && inc.LiveAt != nil && !now.Before(*inc.LiveAt)
+}
+
+// Check evaluates one incident. Incidents that are not due are returned unchanged.
+func (v *Verifier) Check(ctx context.Context, inc port.Incident) (Decision, error) {
+	now := v.now()
+	d := Decision{Incident: inc}
+	if !Due(inc, now) {
+		return d, nil
+	}
+	if inc.Proposal == nil || inc.Proposal.Verify == nil {
+		return d, fmt.Errorf("verify: incident %s has no verify spec", inc.ID)
+	}
+	spec := *inc.Proposal.Verify
+	hold, within, err := v.windows(spec)
+	if err != nil {
+		return d, fmt.Errorf("verify: incident %s: %w", inc.ID, err)
+	}
+	if inc.State == StateMerged {
+		d.Incident.State = StateVerifying
+		d.Incident.UpdatedAt = now
+		d.Changed = true
+	}
+	deadline := inc.LiveAt.Add(within)
+
+	src, ok := v.Sources.Get(spec.Source)
+	if !ok {
+		return d, fmt.Errorf("verify: incident %s: unknown source %q", inc.ID, spec.Source)
+	}
+	query := Template(spec.Query, inc.Symptom)
+	res, qerr := src.Query(ctx, port.Query{Source: spec.Source, Expr: query, At: now, Name: "verify"})
+	if qerr == nil {
+		d.Observed = res.Value
+		d.Holds, d.Note, err = Holds(res.Value, spec.Expect)
+		if err != nil {
+			return d, fmt.Errorf("verify: incident %s: %w", inc.ID, err)
+		}
+	} else {
+		d.Note = "query failed: " + qerr.Error()
+	}
+
+	causeErr := error(nil)
+	if qerr == nil && d.Holds && spec.Cause != nil {
+		d.CauseHolds, causeErr = v.checkCause(ctx, inc, *spec.Cause, now, &d)
+		if causeErr != nil {
+			return d, causeErr
+		}
+	}
+	triggerOK, triggerNote := true, ""
+	if tq := TriggerQuery(inc.Symptom); v.Trigger && tq != "" && qerr == nil && d.Holds {
+		res, err := src.Query(ctx, port.Query{Source: spec.Source, Expr: tq, At: now, Name: "verify-trigger"})
+		switch {
+		case err != nil:
+			triggerOK, triggerNote = false, "触发告警查询失败: "+err.Error()
+		case res.Value != nil && *res.Value > 0:
+			triggerOK, triggerNote = false, fmt.Sprintf("确认条件成立, 但触发这个事件的告警 %s 还在响(修法没有对准触发信号)", inc.Symptom.Labels["alertname"])
+		}
+		d.Note = joinNote(d.Note, triggerNote)
+	}
+	// pass: everything resolved needs. symptomOK: the symptom alone (for mitigated).
+	pass := qerr == nil && d.Holds && triggerOK && (spec.Cause == nil || d.CauseHolds) && !spec.Mitigation
+	symptomOK := qerr == nil && d.Holds && triggerOK
+
+	since, held, err := v.track(inc.ID, qerr == nil, pass, now)
+	if err != nil {
+		return d, err
+	}
+	sSince, sHeld, err := v.track(inc.ID+"#symptom", qerr == nil, symptomOK, now)
+	if err != nil {
+		return d, err
+	}
+	symptomHeldLong := sHeld && now.Sub(sSince) >= hold
+
+	if pass && held && now.Sub(since) >= hold && !since.Add(hold).After(deadline) {
+		return v.decide(d, inc, contract.OutcomeResolved, StateResolved, now,
+			fmt.Sprintf("%s %s 连续 %s 成立(%s 起)%s", query, spec.Expect, hold, since.Format(time.RFC3339), causeNote(spec, d))), nil
+	}
+	if spec.Mitigation && symptomHeldLong {
+		return v.decide(d, inc, contract.OutcomeMitigated, StateMitigated, now,
+			mitigatedNote(inc, query, spec.Expect, hold)), nil
+	}
+	if now.After(deadline) {
+		if symptomHeldLong && spec.Cause != nil {
+			return v.decide(d, inc, contract.OutcomeMitigated, StateMitigated, now,
+				fmt.Sprintf("上线后 %s 内症状消失(%s %s), 但原因信号仍在%s; 只算止血, 重新诊断", within, query, spec.Expect, causeNote(spec, d))), nil
+		}
+		note := fmt.Sprintf("上线后 %s 内 %s %s 没有连续 %s 成立", within, query, spec.Expect, hold)
+		if d.Note != "" {
+			note += "(最后一次: " + d.Note + ")"
+		}
+		return v.decide(d, inc, contract.OutcomeNotEffective, StateNotEffective, now, note), nil
+	}
+	return d, nil
+}
+
+// track keeps the "since when has cond held" mark for key; a failed query (valid=false) neither breaks
+// nor extends it.
+func (v *Verifier) track(key string, valid, cond bool, now time.Time) (time.Time, bool, error) {
+	since, held := v.Hold.Get(key)
+	switch {
+	case !valid:
+	case cond && !held:
+		since, held = now, true
+		if err := v.Hold.Set(key, now); err != nil {
+			return since, held, err
+		}
+	case !cond && held:
+		held = false
+		if err := v.Hold.Clear(key); err != nil {
+			return since, held, err
+		}
+	}
+	return since, held, nil
+}
+
+func (v *Verifier) checkCause(ctx context.Context, inc port.Incident, c contract.VerifyCheck, now time.Time, d *Decision) (bool, error) {
+	src, ok := v.Sources.Get(c.Source)
+	if !ok {
+		return false, fmt.Errorf("verify: incident %s: unknown cause source %q", inc.ID, c.Source)
+	}
+	q := Template(c.Query, inc.Symptom)
+	res, err := src.Query(ctx, port.Query{Source: c.Source, Expr: q, At: now, Name: "verify-cause"})
+	if err != nil {
+		d.Note = joinNote(d.Note, "cause query failed: "+err.Error())
+		return false, nil // unknown cause state: not resolved yet
+	}
+	d.CauseObserved = res.Value
+	h, note, err := Holds(res.Value, c.Expect)
+	if err != nil {
+		return false, fmt.Errorf("verify: incident %s: cause: %w", inc.ID, err)
+	}
+	d.Note = joinNote(d.Note, "cause "+note)
+	return h, nil
+}
+
+func causeNote(spec contract.VerifySpec, d Decision) string {
+	if spec.Cause == nil {
+		return ""
+	}
+	got := "无数据"
+	if d.CauseObserved != nil {
+		got = fmt.Sprintf("%g", *d.CauseObserved)
+	}
+	return fmt.Sprintf("; 原因信号 %s %s: 观测 %s", Template(spec.Cause.Query, contract.Symptom{}), spec.Cause.Expect, got)
+}
+
+func joinNote(a, b string) string {
+	if a == "" {
+		return b
+	}
+	return a + "; " + b
+}
+
+// decide records the outcome; anything but resolved re-opens the incident for diagnosis.
+func (v *Verifier) decide(d Decision, inc port.Incident, outcome, state string, now time.Time, note string) Decision {
+	d.Outcome = v.outcome(inc, outcome, now, d.Observed, note)
+	switch {
+	case outcome == contract.OutcomeResolved:
+		d.Incident.State = state
+		d.Incident.UpdatedAt = now
+	case outcome == contract.OutcomeMitigated && IsMitigation(inc):
+		d.Incident = EndMitigation(d.Incident, d.Outcome, now)
+	default:
+		d.Incident = reopen(d.Incident, d.Outcome, now)
+	}
+	d.Incident.Outcome = d.Outcome
+	d.Changed = true
+	_ = v.Hold.Clear(inc.ID)
+	_ = v.Hold.Clear(inc.ID + "#symptom")
+	return d
+}
+
+// IsMitigation: the incident's current proposal is on the mitigation track (design §6.7).
+func IsMitigation(inc port.Incident) bool {
+	return inc.Proposal != nil && inc.Proposal.Track == contract.TrackMitigation
+}
+
+// tried: the incident with its current proposal remembered as tried. Root fixes count as attempts
+// (PreviousFixes); a mitigation is remembered in Tried only (its own limit, propose.MaxMitigations).
+func tried(inc port.Incident, o *contract.Outcome) port.Incident {
+	if p := inc.Proposal; p != nil {
+		if p.Track != contract.TrackMitigation {
+			inc.PreviousFixes = append(inc.PreviousFixes, p.ID)
+		}
+		inc.Tried = append(inc.Tried, contract.PreviousFix{
+			Proposal: p.ID, Category: p.Category, Layer: p.Layer, Cause: p.Cause,
+			Change: ChangeSummary(p.Change), Outcome: o.State, Note: o.Note, Track: p.Track,
+		})
+	}
+	return inc
+}
+
+// EndMitigation: the mitigation track of an incident ended (mitigated, or its PR was rejected): the
+// root track continues from the same diagnosis — the incident goes back to diagnosed with the
+// mitigation remembered in Tried, and the proposer now proposes the root fix (or reports it). The
+// diagnosis is kept on purpose: after a successful mitigation the symptom is gone, so diagnosing again
+// would look at a healthy system.
+func EndMitigation(inc port.Incident, o *contract.Outcome, now time.Time) port.Incident {
+	inc = tried(inc, o)
+	inc.State = StateDiagnosed
+	inc.Proposal = nil
+	inc.PR = nil
+	inc.LiveAt = nil
+	inc.UpdatedAt = now
+	return inc
+}
+
+// reopen: back to diagnosing, remembering the fix that did not work and what was observed. A
+// mitigation that did not restore service reopens too: the evidence it rested on (e.g. "the symptom
+// started right after the rollout") did not hold up, so the diagnosis is redone.
+func reopen(inc port.Incident, o *contract.Outcome, now time.Time) port.Incident {
+	inc = tried(inc, o)
+	inc.State = StateDiagnosing
+	inc.Diagnosis = nil
+	inc.Proposal = nil
+	inc.PR = nil
+	inc.LiveAt = nil
+	inc.UpdatedAt = now
+	return inc
+}
+
+func (v *Verifier) outcome(inc port.Incident, state string, now time.Time, observed *float64, note string) *contract.Outcome {
+	o := &contract.Outcome{Schema: contract.SchemaOutcome, Incident: inc.ID, State: state, Observed: observed, Note: note, At: now}
+	if p := inc.Proposal; p != nil {
+		o.Proposal, o.Category, o.Layer, o.By, o.Model = p.ID, p.Category, p.Layer, p.Diagnosis.By, p.Diagnosis.Model
+		o.Track, o.Op = p.Track, p.Change.Plugin+"/"+p.Change.Op
+	}
+	if inc.PR != nil {
+		o.PR = inc.PR.URL
+		if o.PR == "" {
+			o.PR = inc.PR.ID
+		}
+		o.MergedAt = inc.PR.MergedAt
+	}
+	if state == contract.OutcomeResolved {
+		t := now
+		o.VerifiedAt = &t
+	}
+	return o
+}
+
+// ChangeSummary: one line describing a structured change, e.g. "api-factory set 同时抢 = 是 (design.md)".
+func ChangeSummary(c contract.FixSpec) string {
+	s := c.Plugin + " " + c.Op
+	if c.Path != "" {
+		s += " " + c.Path
+	}
+	if c.Value != nil {
+		s += fmt.Sprintf(" = %v", c.Value)
+	}
+	if c.File != "" {
+		s += " (" + c.File + ")"
+	}
+	return s
+}
+
+func (v *Verifier) windows(s contract.VerifySpec) (hold, within time.Duration, err error) {
+	hold = DefaultHold
+	if s.Hold != "" {
+		if hold, err = ParseDuration(s.Hold); err != nil {
+			return 0, 0, fmt.Errorf("hold: %w", err)
+		}
+	}
+	if s.Within == "" {
+		return 0, 0, fmt.Errorf("verify spec without within")
+	}
+	if within, err = ParseDuration(s.Within); err != nil {
+		return 0, 0, fmt.Errorf("within: %w", err)
+	}
+	if v.HoldOverride > 0 {
+		hold = v.HoldOverride
+	}
+	if v.WithinOverride > 0 {
+		within = v.WithinOverride
+	}
+	return hold, within, nil
+}
+
+// ParseDuration: Go durations plus d (days) and w (weeks), e.g. 7d, 1w2d, 36h.
+func ParseDuration(s string) (time.Duration, error) {
+	s = strings.TrimSpace(s)
+	var total time.Duration
+	for s != "" {
+		i := 0
+		for i < len(s) && (s[i] >= '0' && s[i] <= '9' || s[i] == '.') {
+			i++
+		}
+		if i == 0 || i == len(s) {
+			break
+		}
+		unit := s[i]
+		if unit != 'd' && unit != 'w' {
+			break
+		}
+		n, err := strconv.ParseFloat(s[:i], 64)
+		if err != nil {
+			return 0, err
+		}
+		day := 24 * time.Hour
+		if unit == 'w' {
+			day *= 7
+		}
+		total += time.Duration(n * float64(day))
+		s = s[i+1:]
+	}
+	if s == "" {
+		if total <= 0 {
+			return 0, fmt.Errorf("empty duration")
+		}
+		return total, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, err
+	}
+	return total + d, nil
+}
+
+var expectRe = regexp.MustCompile(`^\s*(<=|>=|==|!=|<|>)\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*$`)
+
+// Holds evaluates an expectation like "< 0.5" on a numeric result. No value (empty result, NaN) does
+// not hold: "no data" is not evidence that the symptom is gone.
+func Holds(v *float64, expect string) (bool, string, error) {
+	m := expectRe.FindStringSubmatch(expect)
+	if m == nil {
+		return false, "", fmt.Errorf("expect %q: want <op> <number> (op: < <= > >= == !=)", expect)
+	}
+	want, _ := strconv.ParseFloat(m[2], 64)
+	if v == nil {
+		return false, "no data", nil
+	}
+	x := *v
+	var ok bool
+	switch m[1] {
+	case "<":
+		ok = x < want
+	case "<=":
+		ok = x <= want
+	case ">":
+		ok = x > want
+	case ">=":
+		ok = x >= want
+	case "==":
+		ok = x == want
+	case "!=":
+		ok = x != want
+	}
+	return ok, fmt.Sprintf("observed %g %s", x, expect), nil
+}
+
+var labelVar = regexp.MustCompile(`\$label_([A-Za-z0-9_]+)`)
+
+// Template fills $api, $namespace, $name and $label_<k> (target labels, then symptom labels) like rule
+// evidence (contract.RuleEvidence). Specs already templated by the diagnoser pass through unchanged.
+func Template(q string, s contract.Symptom) string {
+	q = labelVar.ReplaceAllStringFunc(q, func(m string) string {
+		k := m[len("$label_"):]
+		if v, ok := s.Target.Labels[k]; ok {
+			return v
+		}
+		if v, ok := s.Labels[k]; ok {
+			return v
+		}
+		return m
+	})
+	r := strings.NewReplacer("$api", s.Target.API, "$namespace", s.Target.Namespace, "$name", s.Target.Name)
+	return r.Replace(q)
+}
+
+func mitigatedNote(inc port.Incident, query, expect string, hold time.Duration) string {
+	if IsMitigation(inc) {
+		return fmt.Sprintf("止血: %s %s 已连续 %s 成立, 服务恢复; 止血不算修好, 事件继续处理根因", query, expect, hold)
+	}
+	return fmt.Sprintf("止血修法: %s %s 已连续 %s 成立, 症状暂时消失; 止血不算修好, 重新诊断根因", query, expect, hold)
+}

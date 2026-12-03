@@ -1,0 +1,29 @@
+# 数据里出现了映射表以外的值 (api-factory runtime/anomaly: data_anomaly_total{table,column})。
+# 可能是规格缺值, 也可能是脏数据: PR 加映射值, 「含义」由人填; 人认为是脏数据就关闭 PR (进拒绝记忆)。
+schema: rule/v1
+id: domain-value-unknown
+category: domain-gap
+when:
+  symptom: [data-anomaly]
+evidence:
+  - name: anomalies_1h
+    source: prometheus
+    query: 'sum(increase(data_anomaly_total{table="$label_table",column="$label_column"}[1h]))'
+    window: 1h
+match: anomalies_1h > 0
+cause: "数据里出现了映射表以外的值(规格缺这个值, 或者是脏数据)"
+layer: L2
+fix:
+  plugin: api-factory
+  op: add-domain-value
+  file: $label_design_file
+  fields:
+    table: $label_table
+    column: $label_column
+  needs_human: [含义]
+verify:
+  source: prometheus
+  query: 'sum(increase(data_anomaly_total{table="$label_table",column="$label_column"}[1d])) or vector(0)'
+  expect: '== 0'
+  within: 7d
+  hold: 1d

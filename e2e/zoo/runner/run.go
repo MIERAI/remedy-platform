@@ -1,0 +1,648 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/forge/localgit"
+	"github.com/MIERAI/remedy-platform/internal/ledger"
+	"github.com/MIERAI/remedy-platform/internal/port"
+	"github.com/MIERAI/remedy-platform/internal/server"
+)
+
+// Run: results.json.
+type Run struct {
+	Started  time.Time `json:"started"`
+	Finished time.Time `json:"finished"`
+	Model    string    `json:"model"`
+	Tag      string    `json:"storefront"` // storefront commit of the images
+	Remedy   string    `json:"remedy"`     // remedy-platform commit
+	Results  []Result  `json:"results"`
+}
+
+func (r *Run) put(res Result) {
+	for i := range r.Results {
+		if r.Results[i].ID == res.ID {
+			r.Results[i] = res
+			return
+		}
+	}
+	r.Results = append(r.Results, res)
+}
+
+// Result: one scenario. Times are seconds after the injection.
+type Result struct {
+	ID              string    `json:"id"`
+	Title           string    `json:"title"`
+	Category        string    `json:"category"` // ground truth
+	Accept          []string  `json:"accept,omitempty"`
+	ExpectedFix     string    `json:"expected_fix"`
+	ExpectedOutcome string    `json:"expected_outcome"`
+	Started         time.Time `json:"started"`
+	Invalid         string    `json:"invalid,omitempty"` // the run does not count (baseline not quiet, injection failed)
+
+	Detected    bool     `json:"detected"` // an alert fired for the namespace
+	DetectSec   *float64 `json:"detect_s,omitempty"`
+	Alerts      []string `json:"alerts,omitempty"`
+	Incident    bool     `json:"incident"` // remedy opened an incident
+	IncidentSec *float64 `json:"incident_s,omitempty"`
+
+	Diagnosed        string   `json:"diagnosed,omitempty"` // category of the primary incident
+	DiagnosedBy      string   `json:"diagnosed_by,omitempty"`
+	DiagnosisCorrect bool     `json:"diagnosis_correct"`
+	DiagnoseSec      *float64 `json:"diagnose_s,omitempty"`
+	FixProposed      string   `json:"fix_proposed,omitempty"` // plugin/op of the primary proposal
+	FixMatches       bool     `json:"fix_matches"`
+	PROpened         bool     `json:"pr_opened"`
+	PRSec            *float64 `json:"pr_s,omitempty"`
+	Outcome          string   `json:"outcome"` // resolved | mitigated | not-effective | report-only | no-fix | rejected | timeout:<state> | no-incident | undetected
+	OutcomeMatches   bool     `json:"outcome_matches"`
+	Recovered        bool     `json:"recovered"` // no alert firing at the end, after alerts fired
+	RecoverSec       *float64 `json:"recover_s,omitempty"`
+	Healed           bool     `json:"healed,omitempty"` // the scenario's own recovery ran (L0 faults)
+	// Control scenarios (no fault): what the platform did that it should not have.
+	Control     bool             `json:"control,omitempty"`
+	FPIncidents int              `json:"fp_incidents,omitempty"` // incidents not ending L0 without a fix / PR
+	FPPRs       int              `json:"fp_prs,omitempty"`
+	FPFixes     int              `json:"fp_fixes,omitempty"` // fixes proposed (PR or not)
+	Errors      []string         `json:"errors,omitempty"`
+	Incidents   []IncidentResult `json:"incidents,omitempty"`
+	DurationSec float64          `json:"duration_s"`
+	Scans       []string         `json:"scans,omitempty"` // horizontal scan reports remedy wrote (design §6.9)
+	Notes       []string         `json:"notes,omitempty"`
+}
+
+type IncidentResult struct {
+	ID       string             `json:"id"`
+	Kind     string             `json:"kind"`
+	Target   string             `json:"target"`
+	State    string             `json:"state"`
+	By       string             `json:"by,omitempty"`
+	Rule     string             `json:"rule,omitempty"`
+	Category string             `json:"category,omitempty"`
+	Layer    string             `json:"layer,omitempty"`
+	Correct  bool               `json:"correct"`
+	Fix      string             `json:"fix,omitempty"`
+	Change   *contract.FixSpec  `json:"change,omitempty"`
+	PR       string             `json:"pr,omitempty"`
+	Outcome  string             `json:"outcome,omitempty"`
+	Reason   string             `json:"reason,omitempty"` // report-only / no-conclusion reason
+	Seen     map[string]float64 `json:"seen"`             // state → first seen (s after injection)
+	Label    string             `json:"label,omitempty"`  // zoo ledger label written
+	// the mitigation track (design §6.7): op proposed (diagnosis.mitigation or tried), and how it ended
+	Mitigation        string   `json:"mitigation,omitempty"`
+	MitigationOutcome string   `json:"mitigation_outcome,omitempty"`
+	MitigationReason  string   `json:"mitigation_reason,omitempty"` // why it stayed report-only
+	PRs               []string `json:"prs,omitempty"`               // every PR the runner merged for it
+	Model             string   `json:"model,omitempty"`             // the model whose diagnosis was used (escalation)
+	// AI cost of the incident (every model call: diagnoses, escalation, revisions)
+	CostUSD   float64 `json:"cost_usd,omitempty"`
+	TokensIn  int     `json:"tokens_in,omitempty"`
+	TokensOut int     `json:"tokens_out,omitempty"`
+	AICalls   int     `json:"ai_calls,omitempty"`
+}
+
+func sec(t, t0 time.Time) *float64 {
+	v := t.Sub(t0).Round(time.Second).Seconds()
+	return &v
+}
+
+// terminal: the incident needs nothing more from this run. no-fix waits for its symptom to go (after a heal).
+func terminal(state string, healPending bool) bool {
+	switch state {
+	case server.StateResolved, server.StateReportOnly, server.StateRejected:
+		return true
+	case server.StateNoFix:
+		return !healPending
+	}
+	return false
+}
+
+func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
+	res := Result{ID: s.ID, Title: s.Title, Category: s.Category, Accept: s.Accept, ExpectedFix: s.Expect.Fix,
+		ExpectedOutcome: s.Expect.Outcome, Outcome: "undetected", Control: s.Control}
+	dir := filepath.Join(r.out, s.ID)
+	_ = os.RemoveAll(dir)
+	r.prs = map[string][]string{}
+	if err := os.MkdirAll(filepath.Join(dir, "state"), 0o755); err != nil {
+		res.Invalid = err.Error()
+		return res
+	}
+	log.Printf("%s: reset", s.ID)
+	if err := r.reset(ctx); err != nil {
+		res.Invalid = "reset: " + err.Error()
+		log.Printf("%s: INVALID %s", s.ID, res.Invalid)
+		return res
+	}
+	cfg, err := r.renderConfig(filepath.Join(dir, "state"))
+	if err != nil {
+		res.Invalid = err.Error()
+		return res
+	}
+	db := filepath.Join(dir, "state", "remedy.db")
+	remedyLog := filepath.Join(dir, "remedy.log")
+	timeline, _ := os.Create(filepath.Join(dir, "timeline.jsonl"))
+	defer timeline.Close()
+	event := func(kind string, v any) {
+		b, _ := json.Marshal(map[string]any{"t": time.Now().UTC().Format(time.RFC3339), "kind": kind, "v": v})
+		_, _ = timeline.Write(append(b, '\n'))
+	}
+	r.snapshot(ctx, filepath.Join(dir, "pods-before.txt"))
+
+	t0 := time.Now()
+	res.Started = t0.UTC()
+	log.Printf("%s: inject (%s)", s.ID, s.Inject.How)
+	for _, st := range s.Inject.Steps {
+		if err := r.step(ctx, st); err != nil {
+			res.Invalid = "inject: " + err.Error()
+			log.Printf("%s: INVALID %s", s.ID, res.Invalid)
+			r.cleanup(ctx, s)
+			return res
+		}
+	}
+	event("inject", s.Inject.How)
+	deadline := t0.Add(s.Timeout.D())
+	detectBy := t0.Add(10 * time.Minute)
+	healPending := s.Heal != nil
+	var healedAt time.Time
+	alertsSeen := map[string]bool{}
+	var recoveredAt time.Time
+	seen := map[string]map[string]time.Time{} // incident → state → first seen
+	merged := map[string]bool{}
+	errs := map[string]bool{}
+	var lastNew time.Time
+	snappedDetect := false
+	for {
+		now := time.Now()
+		if healPending && now.Sub(t0) >= s.Heal.After.D() {
+			log.Printf("%s: heal", s.ID)
+			for _, st := range s.Heal.Steps {
+				if err := r.step(ctx, st); err != nil {
+					errs["heal: "+err.Error()] = true
+				}
+			}
+			healPending, healedAt, res.Healed = false, time.Now(), true
+			event("heal", nil)
+		}
+		if f, err := r.firing(); err != nil {
+			log.Printf("%s: alerts: %v", s.ID, err)
+		} else {
+			event("alerts", f)
+			for _, a := range f {
+				name := strings.Fields(a)[0]
+				if !alertsSeen[name] {
+					alertsSeen[name] = true
+					log.Printf("%s: alert %s", s.ID, a)
+				}
+			}
+			if len(f) > 0 && !res.Detected {
+				res.Detected, res.DetectSec = true, sec(time.Now(), t0)
+			}
+			if res.Detected {
+				if len(f) == 0 && recoveredAt.IsZero() {
+					recoveredAt = time.Now()
+				} else if len(f) > 0 {
+					recoveredAt = time.Time{}
+				}
+			}
+			if res.Detected && !snappedDetect {
+				snappedDetect = true
+				r.snapshot(ctx, filepath.Join(dir, "pods-detected.txt"))
+			}
+		}
+		if now.Sub(t0) >= s.RemedyAfter.D() {
+			rep, err := r.once(ctx, cfg, remedyLog)
+			if err != nil {
+				errs["once: "+err.Error()] = true
+				log.Printf("%s: once: %v", s.ID, err)
+			}
+			for _, e := range rep.Errors {
+				if !errs[e] {
+					log.Printf("%s: remedy error: %s", s.ID, e)
+				}
+				errs[e] = true
+			}
+			for _, p := range rep.Scans {
+				log.Printf("%s: horizontal scan report %s", s.ID, p)
+				if rel, err := filepath.Rel(dir, p); err == nil {
+					p = rel
+				}
+				res.Scans = append(res.Scans, p)
+			}
+			event("pass", rep)
+		}
+		incs, err := incidents(ctx, db)
+		if err != nil {
+			errs["store: "+err.Error()] = true
+		}
+		allTerminal := len(incs) > 0
+		for _, inc := range incs {
+			m := seen[inc.ID]
+			if m == nil {
+				m = map[string]time.Time{}
+				seen[inc.ID] = m
+				lastNew = time.Now()
+				log.Printf("%s: incident %s %s %s/%s", s.ID, inc.ID, inc.Symptom.Kind, inc.Symptom.Target.Namespace, inc.Symptom.Target.Name)
+			}
+			if _, ok := m[inc.State]; !ok {
+				m[inc.State] = time.Now()
+				log.Printf("%s: %s → %s%s", s.ID, inc.ID, inc.State, diagText(inc))
+			}
+			if inc.State == server.StatePROpen && inc.PR != nil && !merged[inc.PR.Branch] {
+				merged[inc.PR.Branch] = true
+				r.prs[inc.ID] = append(r.prs[inc.ID], inc.PR.Branch)
+				if err := r.mergePR(ctx, dir, inc); err != nil {
+					errs["merge: "+err.Error()] = true
+					log.Printf("%s: merge: %v", s.ID, err)
+				}
+				event("merged", inc.PR.Branch)
+			}
+			if !terminal(inc.State, healPending || (!healedAt.IsZero() && time.Since(healedAt) < 5*time.Minute)) {
+				allTerminal = false
+			}
+		}
+		settled := !lastNew.IsZero() && time.Since(lastNew) > 90*time.Second
+		switch {
+		case allTerminal && settled && !healPending && !s.Control:
+			log.Printf("%s: all incidents done", s.ID)
+		case time.Now().After(deadline):
+			res.Notes = append(res.Notes, fmt.Sprintf("超时(%s)", s.Timeout.D()))
+			log.Printf("%s: timeout", s.ID)
+		case s.Control:
+			// a control runs its whole time: anything that happens is a false positive to count
+			time.Sleep(r.pass)
+			continue
+		case !res.Detected && time.Now().After(detectBy):
+			res.Notes = append(res.Notes, "10 分钟内没有告警")
+			log.Printf("%s: no alert within 10m", s.ID)
+		default:
+			time.Sleep(r.pass)
+			continue
+		}
+		break
+	}
+	res.DurationSec = time.Since(t0).Round(time.Second).Seconds()
+	for a := range alertsSeen {
+		res.Alerts = append(res.Alerts, a)
+	}
+	sort.Strings(res.Alerts)
+	if !recoveredAt.IsZero() {
+		res.Recovered, res.RecoverSec = true, sec(recoveredAt, t0)
+	}
+	r.snapshot(ctx, filepath.Join(dir, "pods-end.txt"))
+	if ev, err := r.kubectl(ctx, "-n", r.ns, "get", "events", "--sort-by=.lastTimestamp"); err == nil {
+		_ = os.WriteFile(filepath.Join(dir, "events.txt"), []byte(tail(ev, 20000)), 0o644)
+	}
+
+	incs, _ := incidents(ctx, db)
+	_ = writeJSON(filepath.Join(dir, "incidents.json"), incs)
+	r.score(ctx, s, &res, incs, seen, t0, cfg)
+	for e := range errs {
+		res.Errors = append(res.Errors, e)
+	}
+	sort.Strings(res.Errors)
+	r.cleanup(ctx, s)
+	return res
+}
+
+func diagText(inc port.Incident) string {
+	d := inc.Diagnosis
+	if d == nil {
+		return ""
+	}
+	s := " by " + d.By
+	if d.Rule != "" {
+		s += "/" + d.Rule
+	}
+	if d.Conclusion != nil {
+		s += fmt.Sprintf(" %s %s", d.Conclusion.Category, d.Conclusion.Layer)
+	} else {
+		s += " (no conclusion)"
+	}
+	if d.Fix != nil {
+		s += " fix " + d.Fix.Plugin + "/" + d.Fix.Op
+	}
+	if d.ReportOnly && d.Reason != "" {
+		s += " report-only: " + tail(d.Reason, 160)
+	}
+	return s
+}
+
+func (r *runner) cleanup(ctx context.Context, s *Scenario) {
+	for _, st := range s.Inject.Steps {
+		if strings.Contains(st.Apply, "chaos-mesh.org") {
+			r.dirty = true
+		}
+	}
+	for _, st := range s.Cleanup {
+		if err := r.step(ctx, st); err != nil {
+			log.Printf("%s: cleanup: %v", s.ID, err)
+		}
+	}
+}
+
+func (r *runner) snapshot(ctx context.Context, path string) {
+	out, _ := r.kubectl(ctx, "-n", r.ns, "get", "deploy,pods,cronjobs,jobs", "-o", "wide")
+	_ = os.WriteFile(path, []byte(out+"\n"), 0o644)
+}
+
+// mergePR: the runner plays the reviewer — keep the PR (body + diff) as evidence, merge, sync.
+func (r *runner) mergePR(ctx context.Context, dir string, inc port.Incident) error {
+	f := localgit.New()
+	repo := r.gitops()
+	branch := inc.PR.Branch
+	r.gitMu.Lock()
+	m, err := f.Show(ctx, repo, branch)
+	if err != nil {
+		r.gitMu.Unlock()
+		return err
+	}
+	diff, _ := gitOut(ctx, repo, "diff", "main..."+branch)
+	_ = os.MkdirAll(filepath.Join(dir, "prs"), 0o755)
+	name := strings.ReplaceAll(branch, "/", "_") + ".md"
+	_ = os.WriteFile(filepath.Join(dir, "prs", name), []byte(fmt.Sprintf("# %s\n\nbranch: %s\n\n%s\n\n## diff\n\n```diff\n%s\n```\n", m.Title, branch, m.Body, diff)), 0o644)
+	err = f.Merge(ctx, repo, branch)
+	r.gitMu.Unlock()
+	if err != nil {
+		return err
+	}
+	log.Printf("merged %s: %s", branch, m.Title)
+	return r.applyMain(ctx)
+}
+
+// score fills the scenario result from the incidents and labels each diagnosis in the zoo ledger.
+func (r *runner) score(ctx context.Context, s *Scenario, res *Result, incs []port.Incident, seen map[string]map[string]time.Time, t0 time.Time, cfg string) {
+	if s.Control {
+		r.scoreControl(ctx, s, res, incs, seen, t0)
+		return
+	}
+	if len(incs) == 0 {
+		if res.Detected {
+			res.Outcome = "no-incident"
+		}
+		res.OutcomeMatches = false
+		return
+	}
+	res.Incident = true
+	first := incs[0].CreatedAt
+	for _, inc := range incs {
+		if inc.CreatedAt.Before(first) {
+			first = inc.CreatedAt
+		}
+	}
+	res.IncidentSec = sec(first, t0)
+	for _, inc := range incs {
+		ir := incidentResult(s, inc, seen, t0)
+		if ir.PRs = r.prs[inc.ID]; ir.PR == "" && len(ir.PRs) > 0 {
+			ir.PR = ir.PRs[len(ir.PRs)-1]
+		}
+		res.Incidents = append(res.Incidents, ir)
+	}
+	// the primary incident: a correct diagnosis (with a PR first), else one with a PR, else the first diagnosed
+	pi := -1
+	rank := func(ir IncidentResult) int {
+		switch {
+		case ir.Correct && ir.PR != "":
+			return 0
+		case ir.Correct:
+			return 1
+		case ir.PR != "":
+			return 2
+		case ir.By != "":
+			return 3
+		}
+		return 4
+	}
+	for i := range res.Incidents {
+		if pi < 0 || rank(res.Incidents[i]) < rank(res.Incidents[pi]) {
+			pi = i
+		}
+	}
+	p := res.Incidents[pi]
+	res.Diagnosed, res.DiagnosedBy, res.DiagnosisCorrect = p.Category, p.By, p.Correct
+	if p.By != "" && p.Category == "" {
+		res.Diagnosed = "(无结论)"
+	}
+	for _, st := range []string{server.StateDiagnosed, server.StateNoFix, server.StateReportOnly, server.StateProposed, server.StatePROpen} {
+		if v, ok := p.Seen[st]; ok && (res.DiagnoseSec == nil || v < *res.DiagnoseSec) {
+			v := v
+			res.DiagnoseSec = &v
+		}
+	}
+	res.FixProposed = p.Fix
+	switch s.Expect.Fix {
+	case "none":
+		res.FixMatches = p.Fix == "" && p.PR == ""
+	case "rollback":
+		res.FixMatches = p.Mitigation == "gitops/rollback" // the mitigation track (design §6.7)
+	case "manual":
+		res.FixMatches = false // outside the fix ops
+	default:
+		res.FixMatches = p.Fix == s.Expect.Fix
+	}
+	if p.PR != "" {
+		res.PROpened = true
+		if v, ok := p.Seen[server.StatePROpen]; ok {
+			res.PRSec = &v
+		}
+	}
+	inc := incs[0]
+	for _, x := range incs {
+		if x.ID == p.ID {
+			inc = x
+		}
+	}
+	res.Outcome = outcomeOf(inc, p)
+	if p.MitigationOutcome == contract.OutcomeMitigated && res.Outcome != "resolved" {
+		res.Outcome = "mitigated"
+	}
+	res.OutcomeMatches = res.Outcome == s.Expect.Outcome
+	if res.Outcome == "no-fix" && p.Layer != "" && p.Layer != string(contract.L0NoFix) {
+		// the server puts a conclusion without a fix in no-fix whatever its layer: not "nothing to fix"
+		res.Outcome, res.OutcomeMatches = "no-fix:"+p.Layer, false
+	}
+	r.label(ctx, s, res, incs, cfg)
+}
+
+func outcomeOf(inc port.Incident, p IncidentResult) string {
+	o := ""
+	if inc.Outcome != nil {
+		o = inc.Outcome.State
+	}
+	switch {
+	case o == contract.OutcomeResolved && inc.PR != nil:
+		return "resolved"
+	case o == contract.OutcomeMitigated:
+		return "mitigated"
+	case o == contract.OutcomeNoFix || inc.State == server.StateNoFix:
+		return "no-fix"
+	case inc.State == server.StateReportOnly:
+		return "report-only"
+	case inc.State == server.StateRejected:
+		return "rejected"
+	case inc.State == server.StateResolved: // closed before diagnosis (alert cleared)
+		return "closed"
+	}
+	if _, ok := p.Seen[server.StateNotEffective]; ok {
+		return "not-effective"
+	}
+	return "timeout:" + inc.State
+}
+
+// label writes the scenario's ground truth on every diagnosed incident's outcome in the zoo ledger (an outcome
+// the platform has not recorded yet — still verifying, no-fix still open — is recorded by the runner first, marked
+// as such). The labels are zoo/synthetic: they go to the zoo's own ledger only.
+func (r *runner) label(ctx context.Context, s *Scenario, res *Result, incs []port.Incident, cfg string) {
+	repo := filepath.Join(r.work, "ledger")
+	l := ledger.New(localgit.New(), repo)
+	entries, err := l.Entries(ctx)
+	if err != nil {
+		res.Errors = append(res.Errors, "ledger: "+err.Error())
+		return
+	}
+	for i, inc := range incs {
+		ir := &res.Incidents[i]
+		if inc.Diagnosis == nil {
+			continue
+		}
+		if _, ok := ledger.Find(entries, inc.ID); !ok {
+			o := contract.Outcome{Schema: contract.SchemaOutcome, Incident: inc.ID, By: inc.Diagnosis.By, At: time.Now().UTC(), Cost: inc.Cost,
+				State: contract.OutcomeReportOnly, Note: fmt.Sprintf("zoo runner 代记: 场景结束时事件是 %s, 平台还没有写 outcome", inc.State)}
+			if c := inc.Diagnosis.Conclusion; c != nil {
+				o.Category, o.Layer = c.Category, c.Layer
+			}
+			if inc.PR != nil {
+				o.PR, o.State = inc.PR.Branch, contract.OutcomeNotEffective
+				o.Note += "(PR 已合并, 确认窗口内没有确认修好)"
+			}
+			if _, err := l.RecordOutcome(ctx, o, nil); err != nil {
+				res.Errors = append(res.Errors, "ledger record: "+err.Error())
+				continue
+			}
+		}
+		in := ledger.LabelInput{Human: ledger.HumanCorrect,
+			Note: fmt.Sprintf("zoo/synthetic: 故障动物园场景 %s 的标准答案 %s 自动标注(不是人工标注)", s.ID, s.Category)}
+		if s.Control {
+			in.Note = fmt.Sprintf("zoo/synthetic: 故障动物园对照场景 %s(没有故障)自动标注: 只有 L0 且不提修法才算对", s.ID)
+		}
+		if !ir.Correct {
+			in.Human, in.Actual = ledger.HumanIncorrect, s.Category
+			if s.Control {
+				in.Actual = "no-fault"
+			}
+		}
+		if _, err := l.Label(ctx, inc.ID, in); err != nil {
+			res.Errors = append(res.Errors, "ledger label: "+err.Error())
+			continue
+		}
+		ir.Label = in.Human
+	}
+}
+
+// incidentResult: the per-incident record (correct = the scenario accepts its category; for a control, L0).
+func incidentResult(s *Scenario, inc port.Incident, seen map[string]map[string]time.Time, t0 time.Time) IncidentResult {
+	ir := IncidentResult{ID: inc.ID, Kind: inc.Symptom.Kind, State: inc.State, Seen: map[string]float64{},
+		Target: inc.Symptom.Target.Namespace + "/" + inc.Symptom.Target.Name}
+	for st, t := range seen[inc.ID] {
+		ir.Seen[st] = *sec(t, t0)
+	}
+	if d := inc.Diagnosis; d != nil {
+		ir.By, ir.Rule, ir.Model = d.By, d.Rule, d.Model
+		if d.Conclusion != nil {
+			ir.Category, ir.Layer = d.Conclusion.Category, string(d.Conclusion.Layer)
+		}
+		if d.Fix != nil {
+			ir.Fix, ir.Change = d.Fix.Plugin+"/"+d.Fix.Op, d.Fix
+		}
+		if d.ReportOnly || d.Conclusion == nil {
+			ir.Reason = d.Reason
+		}
+	}
+	if inc.Proposal != nil && ir.Fix == "" {
+		ir.Fix, ir.Change = inc.Proposal.Change.Plugin+"/"+inc.Proposal.Change.Op, &inc.Proposal.Change
+	}
+	if inc.PR != nil {
+		ir.PR = inc.PR.Branch
+	}
+	if inc.Outcome != nil {
+		ir.Outcome = inc.Outcome.State
+		if inc.State == server.StateReportOnly && ir.Reason == "" {
+			ir.Reason = inc.Outcome.Note
+		}
+	}
+	if d := inc.Diagnosis; d != nil && d.Mitigation != nil {
+		ir.Mitigation = d.Mitigation.Fix.Plugin + "/" + d.Mitigation.Fix.Op
+		if d.Mitigation.ReportOnly {
+			ir.MitigationReason = d.Mitigation.Reason
+		}
+	}
+	for _, t := range inc.Tried {
+		if t.Track == contract.TrackMitigation {
+			ir.MitigationOutcome = t.Outcome
+			if ir.Mitigation == "" {
+				ir.Mitigation = t.Change
+			}
+		}
+	}
+	if inc.Proposal != nil && inc.Proposal.Track == contract.TrackMitigation {
+		ir.Mitigation = inc.Proposal.Change.Plugin + "/" + inc.Proposal.Change.Op
+		if ir.Fix == ir.Mitigation && (inc.Diagnosis == nil || inc.Diagnosis.Fix == nil) {
+			ir.Fix = "" // the proposal is the mitigation, not a root fix
+		}
+	}
+	if c := inc.Cost; c != nil {
+		ir.CostUSD, ir.TokensIn, ir.TokensOut, ir.AICalls = c.USD, c.TokensIn, c.TokensOut, len(c.Calls)
+	}
+	if s.Control {
+		ir.Correct = ir.By != "" && (ir.Layer == string(contract.L0NoFix) || ir.Category == "") && ir.Fix == "" && ir.PR == ""
+	} else {
+		ir.Correct = s.accepts(ir.Category)
+	}
+	return ir
+}
+
+// scoreControl: a no-fault scenario. Right = no incident, or only incidents that end L0 without a fix or PR.
+func (r *runner) scoreControl(ctx context.Context, s *Scenario, res *Result, incs []port.Incident, seen map[string]map[string]time.Time, t0 time.Time) {
+	res.FixMatches = true
+	for _, inc := range incs {
+		ir := incidentResult(s, inc, seen, t0)
+		if ir.PRs = r.prs[inc.ID]; ir.PR == "" && len(ir.PRs) > 0 {
+			ir.PR = ir.PRs[len(ir.PRs)-1]
+		}
+		res.Incidents = append(res.Incidents, ir)
+		if !ir.Correct {
+			res.FPIncidents++
+		}
+		if ir.PR != "" {
+			res.FPPRs++
+		}
+		if ir.Fix != "" {
+			res.FPFixes++
+			res.FixMatches = false
+		}
+	}
+	res.Incident = len(incs) > 0
+	switch {
+	case len(incs) == 0:
+		res.Outcome = "quiet"
+	case res.FPIncidents == 0:
+		res.Outcome = "l0-only"
+	default:
+		res.Outcome = fmt.Sprintf("false-positive:%d", res.FPIncidents)
+	}
+	res.OutcomeMatches = res.FPIncidents == 0 && res.FPPRs == 0
+	res.DiagnosisCorrect = res.FPIncidents == 0
+	if len(incs) > 0 {
+		res.IncidentSec = sec(incs[0].CreatedAt, t0)
+		res.Diagnosed = res.Incidents[0].Category
+	}
+	r.label(ctx, s, res, incs, "")
+}

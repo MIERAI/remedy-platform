@@ -1,0 +1,222 @@
+{
+ "incident_id": "INC-1999",
+ "cluster": "k3s-lab",
+ "namespace": "faultlab2",
+ "workload": "leaky-cache",
+ "pod": "leaky-cache-5c66f99d99-abcde",
+ "container": "app",
+ "time": "2026-08-28T08:22:00Z",
+ "window_sec": 1800,
+ "trigger": {
+  "reason": "OOMKilled",
+  "source": "kubernetes.pod_snapshot[].last_terminated",
+  "exit_code": 137,
+  "finished_at": "2026-08-28T08:21:42Z"
+ },
+ "symptoms": [
+  "leaky-cache が繰り返し再起動している"
+ ],
+ "_symptoms_original": [
+  "OOMKilled exit=137"
+ ],
+ "kubernetes": {
+  "pod_snapshot": [
+   {
+    "observed_at": "2026-08-28T08:22:00+00:00",
+    "cluster": "k3s-lab",
+    "namespace": "faultlab2",
+    "pod": "leaky-cache-5c66f99d99-abcde",
+    "phase": "Running",
+    "node": "labnode7",
+    "container": "app",
+    "restart_count": 4,
+    "state": "running",
+    "waiting_reason": null,
+    "current_terminated": null,
+    "last_terminated": {
+     "exit_code": 137,
+     "reason": "OOMKilled",
+     "finished_at": "2026-08-28T08:21:42Z"
+    },
+    "workload": "leaky-cache"
+   }
+  ],
+  "resources": {
+   "available": true,
+   "source": "pod_spec",
+   "pod": "leaky-cache-5c66f99d99-abcde",
+   "containers": {
+    "app": {
+     "limits": {
+      "cpu": "500m",
+      "memory": "512Mi"
+     },
+     "requests": {
+      "cpu": "200m",
+      "memory": "256Mi"
+     },
+     "image": "eclipse-temurin:21-jdk",
+     "command": [
+      "java",
+      "-XX:MaxRAMPercentage=70",
+      "/app/App.java"
+     ],
+     "env": {},
+     "_env_note": "fault-injection parameters removed"
+    }
+   }
+  },
+  "events": {
+   "kubectl": {
+    "available": true,
+    "count": 2,
+    "events": [
+     {
+      "time": "2026-08-28T08:00:00Z",
+      "type": "Normal",
+      "reason": "Started",
+      "message": "Started container app",
+      "count": null
+     },
+     {
+      "time": "2026-08-28T08:00:00Z",
+      "type": "Warning",
+      "reason": "BackOff",
+      "message": "Back-off restarting failed container app in pod leaky-cache-5c66f99d99-abcde_faultlab2",
+      "count": null
+     }
+    ]
+   },
+   "cloud_logging": {
+    "available": false,
+    "count": 0,
+    "events": []
+   }
+  }
+ },
+ "metrics": {
+  "source": "Prometheus",
+  "step_sec": 15,
+  "window": [
+   1787900000,
+   1787901800
+  ],
+  "series": {
+   "jvm_heap_used": [
+    [
+     1787900000,
+     100000000.0
+    ],
+    [
+     1787900015,
+     200000000.0
+    ],
+    [
+     1787900030,
+     300000000.0
+    ],
+    [
+     1787900045,
+     400000000.0
+    ],
+    [
+     1787900060,
+     520000000.0
+    ]
+   ],
+   "process_cpu": [
+    [
+     1787900000,
+     0.1
+    ],
+    [
+     1787900015,
+     0.2
+    ],
+    [
+     1787900030,
+     0.15
+    ],
+    [
+     1787900045,
+     null
+    ],
+    [
+     1787900060,
+     0.1
+    ]
+   ],
+   "error_ratio": [
+    [
+     1787900000,
+     0
+    ],
+    [
+     1787900015,
+     0
+    ],
+    [
+     1787900030,
+     0
+    ],
+    [
+     1787900045,
+     0
+    ],
+    [
+     1787900060,
+     0
+    ]
+   ]
+  }
+ },
+ "logs": {
+  "cloud_logging": {
+   "available": false,
+   "count": 0,
+   "tail": [],
+   "exception_hits": [],
+   "errors_warnings": []
+  },
+  "kubectl": {
+   "previous_instance": {
+    "available": true,
+    "count": 5,
+    "tail": [
+     {
+      "time": "2026-08-28T08:21:00Z",
+      "severity": "INFO",
+      "message": ">> beforeInvoke: getProduct storeCode=1 from leaky-cache"
+     }
+    ],
+    "errors_warnings": [],
+    "exception_hits": [
+     {
+      "time": null,
+      "severity": "RAW",
+      "message": "Terminating due to java.lang.OutOfMemoryError: Java heap space"
+     }
+    ]
+   },
+   "current_instance": {
+    "available": true,
+    "count": 1,
+    "lines": [
+     "{\"severity\": \"INFO\", \"time\": \"2026-08-28T08:22:00Z\", \"message\": \"started leaky-cache\"}"
+    ]
+   }
+  }
+ },
+ "ground_truth": {
+  "root_cause_category": "memory_leak",
+  "root_cause": "heap grows until OOM",
+  "remediation": "fix the leak",
+  "confidence": "medium",
+  "annotated_by": "injected fault"
+ },
+ "observability": {
+  "jvm_metrics": true,
+  "logs": true
+ },
+ "scored": true
+}

@@ -1,0 +1,11 @@
+@@ line 57
++      # remedy: hotspot/inventory.adjust-stock/0a1b2c3d — 线上记录的行(其他用例的 之后 可能要一起确认)
++      - { available: 2147480000, reserved: 0, sku: BEAN-009, updated_at: "2026-11-01 09:00", version: 1 }
+@@ line 100
++    # remedy: hotspot/inventory.adjust-stock/0a1b2c3d — 结果由人确认后填写(把 待确认 换成正确的值)
++    # 实际输出(错误): { error: internal }
++    - 说明: 大量入库时的上限
++      现在: "2026-12-15 10:00"
++      输入: { delta: 100000, reason: RECEIVED, sku: BEAN-009 }
++      结果: 待确认
++      之后: 待确认

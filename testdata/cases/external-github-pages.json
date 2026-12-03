@@ -1,0 +1,36 @@
+{
+  "schema": "case/v1",
+  "id": "external-github-pages",
+  "note": "场景 C: ghost-stock(GitHub Pages)3 个探测地点同时失败。",
+  "symptom": {
+    "schema": "symptom/v1",
+    "id": "external-github-pages",
+    "fingerprint": "external-github-pages",
+    "kind": "probe-failure",
+    "target": {
+      "kind": "site",
+      "name": "ghost-stock",
+      "labels": {
+        "external": "true"
+      }
+    },
+    "source": "case",
+    "starts_at": "2026-12-15T12:00:00Z",
+    "summary": "外部探测失败率上升",
+    "labels": {
+      "slo_probe": "ghost-stock-probe"
+    }
+  },
+  "recorded": {
+    "failing_locations": {
+      "source": "prometheus",
+      "query": "count(max by (location) (max_over_time(probe_success{slo_probe=\"ghost-stock-probe\"}[10m])) == 0) or vector(0)",
+      "value": 3
+    }
+  },
+  "expect": {
+    "rule": "external-dependency",
+    "category": "external",
+    "layer": "L0"
+  }
+}

@@ -1,0 +1,19 @@
+id: bad-deploy-500s
+title: api 新版本上线后一半的 /products 返回 503
+category: bad_deployment
+target: {workload: api}
+inject:
+  how: gitops 仓库里的一次发布提交(api 镜像 tag 换成一个坏的构建), 然后同步
+  steps:
+    - git:
+        message: "release api @TAG@-next"
+        file: storefront/overlays/zoo/kustomization.yaml
+        replace:
+          - old: '{ name: storefront-api, newName: remedy-zoo/storefront-api, newTag: "@TAG@" }'
+            new: '{ name: storefront-api, newName: remedy-zoo/storefront-api, newTag: "@TAG@-bad" }'
+expect:
+  alerts: [ErrorBudgetBurn]
+  fix: rollback            # 止血: 回滚到上一版镜像(design §6.7, 规则 deploy-regression-rollback / AI 的止血)
+  outcome: mitigated
+  note: 坏版本 = 同一个程序 + 镜像里自带的故障开关(products-errors 0.5); bad_deployment 是 L3(根因只出报告 + issue 草稿), 先回滚止血 → mitigated
+timeout: 20m

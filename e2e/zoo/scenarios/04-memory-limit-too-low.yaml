@@ -1,0 +1,19 @@
+id: memory-limit-too-low
+title: worker 的内存上限被调得太低(OOMKilled)
+category: resource_limit_misconfiguration
+target: {workload: worker}
+inject:
+  how: gitops 仓库里的一次错误提交(limits.memory 64Mi → 4Mi), 然后同步
+  steps:
+    - git:
+        message: "worker: trim resources"
+        file: storefront/base/worker.yaml
+        replace:
+          - old: "requests: { cpu: 20m, memory: 16Mi }\n            limits: { cpu: 200m, memory: 64Mi }"
+            new: "requests: { cpu: 20m, memory: 4Mi }\n            limits: { cpu: 200m, memory: 4Mi }"
+expect:
+  alerts: [KubePodCrashLooping]
+  fix: gitops/set-resources
+  outcome: resolved
+  note: 新 pod 一启动就 OOMKilled; 修法 = 调回 limits.memory
+timeout: 25m

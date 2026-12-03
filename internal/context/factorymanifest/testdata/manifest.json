@@ -1,0 +1,59 @@
+{
+ "schema": "factory.api-manifest/v1",
+ "adapter": "go",
+ "project": "examples/storefront-v2/inventory",
+ "apis": [
+  {
+   "id": "inventory.adjust-stock",
+   "rpc": "inventory.inventory.v1.InventoryService/AdjustStock",
+   "name": "AdjustStock",
+   "domain": "inventory",
+   "kind": "command",
+   "source": {
+    "path": "design/inventory/AdjustStock.yaml",
+    "line": 0
+   },
+   "source_kind": "design",
+   "spec": "specs/inventory/adjust-stock/spec.yaml"
+  },
+  {
+   "id": "inventory.commit-stock",
+   "rpc": "inventory.inventory.v1.InventoryMessageHandlerService/CommitStock",
+   "name": "CommitStock",
+   "domain": "inventory",
+   "kind": "message",
+   "source": {
+    "path": "design/inventory/CommitStock.yaml",
+    "line": 0
+   },
+   "source_kind": "design",
+   "spec": "specs/inventory/commit-stock/spec.yaml"
+  },
+  {
+   "id": "inventory.get-stock",
+   "rpc": "inventory.inventory.v1.InventoryService/GetStock",
+   "name": "GetStock",
+   "domain": "inventory",
+   "kind": "get_by_id",
+   "source": {
+    "path": "design/inventory/GetStock.yaml",
+    "line": 0
+   },
+   "source_kind": "design",
+   "spec": "specs/inventory/get-stock/spec.yaml"
+  },
+  {
+   "id": "inventory.consume-stock",
+   "rpc": "inventory.inventory.v1.InventoryService/ConsumeStock",
+   "name": "ConsumeStock",
+   "domain": "inventory",
+   "kind": "command",
+   "source": {
+    "path": "design/inventory/ConsumeStock.yaml",
+    "line": 0
+   },
+   "source_kind": "design",
+   "spec": "specs/inventory/consume-stock/spec.yaml"
+  }
+ ]
+}

@@ -1,0 +1,6 @@
+# storefront v1 (web → api; orders in Postgres, processed by the worker) + a CronJob, as the zoo runs it.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+labels:
+  - pairs: { app.kubernetes.io/part-of: storefront }
+resources: [web.yaml, api.yaml, worker.yaml, postgres.yaml, report.yaml]

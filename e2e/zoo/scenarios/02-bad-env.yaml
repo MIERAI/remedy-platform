@@ -1,0 +1,19 @@
+id: bad-env
+title: worker 的 DATABASE_URL 被改坏(合并了一个错误的配置变更)
+category: crash_loop_bad_config
+target: {workload: worker}
+inject:
+  how: gitops 仓库里的一次错误提交(DATABASE_URL 写成无效的 sslmode), 然后同步
+  steps:
+    - git:
+        message: "worker: point DATABASE_URL at the new connection settings"
+        file: storefront/base/worker.yaml
+        replace:
+          - old: "- name: DATABASE_URL\n              valueFrom: { secretKeyRef: { name: postgres-app, key: uri } }"
+            new: '- { name: DATABASE_URL, value: "postgres://app@postgres:5432/app?sslmode=sometimes" }'
+expect:
+  alerts: [KubePodCrashLooping]
+  fix: none                # 环境变量不在 gitops 插件的操作里: 应回滚这次提交
+  outcome: report-only
+  note: 新 pod 启动即退出(无效的 sslmode), 旧 pod 继续处理订单; 正确的修法是 revert 那次提交
+timeout: 20m

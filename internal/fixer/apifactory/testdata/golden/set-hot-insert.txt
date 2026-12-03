@@ -1,0 +1,2 @@
+@@ line 11
++同时抢: 是  # remedy: hotspot/inventory.adjust-stock/0a1b2c3d

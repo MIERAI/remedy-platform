@@ -1,0 +1,365 @@
+{
+  "$defs": {
+    "AICall": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "purpose": {
+          "type": "string"
+        },
+        "seconds": {
+          "type": "number"
+        },
+        "start": {
+          "type": "boolean"
+        },
+        "tokens_in": {
+          "type": "integer"
+        },
+        "tokens_out": {
+          "type": "integer"
+        },
+        "usd": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "at",
+        "model"
+      ],
+      "type": "object"
+    },
+    "Claim": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence": {
+          "$ref": "#/$defs/Evidence"
+        },
+        "expect": {
+          "type": "string"
+        },
+        "holds": {
+          "type": "boolean"
+        },
+        "note": {
+          "type": "string"
+        },
+        "rechecked": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "evidence",
+        "rechecked",
+        "holds"
+      ],
+      "type": "object"
+    },
+    "Conclusion": {
+      "additionalProperties": false,
+      "properties": {
+        "category": {
+          "type": "string"
+        },
+        "cause": {
+          "type": "string"
+        },
+        "confidence": {
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        },
+        "layer": {
+          "$ref": "#/$defs/Layer"
+        }
+      },
+      "required": [
+        "cause",
+        "category",
+        "layer"
+      ],
+      "type": "object"
+    },
+    "Cost": {
+      "additionalProperties": false,
+      "properties": {
+        "calls": {
+          "items": {
+            "$ref": "#/$defs/AICall"
+          },
+          "type": "array"
+        },
+        "tokens_in": {
+          "type": "integer"
+        },
+        "tokens_out": {
+          "type": "integer"
+        },
+        "usd": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "usd"
+      ],
+      "type": "object"
+    },
+    "Evidence": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "value": {
+          "type": "number"
+        },
+        "window": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "source",
+        "query",
+        "at"
+      ],
+      "type": "object"
+    },
+    "FixSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "fields": {
+          "additionalProperties": {},
+          "type": "object"
+        },
+        "file": {
+          "type": "string"
+        },
+        "needs_human": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "op": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "plugin": {
+          "type": "string"
+        },
+        "value": {}
+      },
+      "required": [
+        "plugin",
+        "op"
+      ],
+      "type": "object"
+    },
+    "Hypothesis": {
+      "additionalProperties": false,
+      "properties": {
+        "accepted": {
+          "type": "boolean"
+        },
+        "claims": {
+          "items": {
+            "$ref": "#/$defs/Claim"
+          },
+          "type": "array"
+        },
+        "statement": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "statement",
+        "claims",
+        "accepted"
+      ],
+      "type": "object"
+    },
+    "Layer": {
+      "enum": [
+        "L0",
+        "L1",
+        "L2",
+        "L3",
+        "L4"
+      ],
+      "type": "string"
+    },
+    "Mitigation": {
+      "additionalProperties": false,
+      "properties": {
+        "fix": {
+          "$ref": "#/$defs/FixSpec"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "report_only": {
+          "type": "boolean"
+        },
+        "verify": {
+          "$ref": "#/$defs/VerifySpec"
+        },
+        "why": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "fix"
+      ],
+      "type": "object"
+    },
+    "VerifyCheck": {
+      "additionalProperties": false,
+      "properties": {
+        "expect": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "query",
+        "expect"
+      ],
+      "type": "object"
+    },
+    "VerifySpec": {
+      "additionalProperties": false,
+      "properties": {
+        "cause": {
+          "$ref": "#/$defs/VerifyCheck"
+        },
+        "expect": {
+          "type": "string"
+        },
+        "hold": {
+          "type": "string"
+        },
+        "mitigation": {
+          "type": "boolean"
+        },
+        "query": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "within": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "query",
+        "expect",
+        "within"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://github.com/MIERAI/remedy-platform/contracts/diagnosis.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "by": {
+      "enum": [
+        "rule",
+        "ai",
+        "human"
+      ],
+      "type": "string"
+    },
+    "conclusion": {
+      "$ref": "#/$defs/Conclusion"
+    },
+    "cost": {
+      "$ref": "#/$defs/Cost"
+    },
+    "excludes": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "fix": {
+      "$ref": "#/$defs/FixSpec"
+    },
+    "hypotheses": {
+      "items": {
+        "$ref": "#/$defs/Hypothesis"
+      },
+      "type": "array"
+    },
+    "id": {
+      "type": "string"
+    },
+    "mitigation": {
+      "$ref": "#/$defs/Mitigation"
+    },
+    "model": {
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "report_only": {
+      "type": "boolean"
+    },
+    "rule": {
+      "type": "string"
+    },
+    "schema": {
+      "const": "diagnosis/v1"
+    },
+    "symptom": {
+      "type": "string"
+    },
+    "verify": {
+      "$ref": "#/$defs/VerifySpec"
+    }
+  },
+  "required": [
+    "schema",
+    "id",
+    "symptom",
+    "by",
+    "at"
+  ],
+  "title": "diagnosis/v1: the output of the diagnose step (rule or AI)",
+  "type": "object"
+}

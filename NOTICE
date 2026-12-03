@@ -1,0 +1,13 @@
+remedy-platform
+Copyright 2026 The remedy-platform authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+It depends on gopkg.in/yaml.v3 (MIT and Apache-2.0), github.com/expr-lang/expr (MIT) and modernc.org/sqlite
+(BSD-3-Clause) and their dependencies (go.sum).
+
+internal/fixer/apifactory/testdata/repo/design/ contains test fixtures copied from api-factory
+(https://github.com/MIERAI/api-factory), MIT License, Copyright (c) 2026 Zaiqi Yang (license text: internal/fixer/apifactory/testdata/repo/LICENSE.api-factory).
+
+The fault zoo (e2e/zoo) builds and runs, but does not include, third-party software fetched at run time: the
+storefront demo application (https://github.com/MIERAI/storefront), k3s / k3d, kube-prometheus-stack, Chaos Mesh,
+PostgreSQL and Alpine images, and models served by Ollama; each is subject to its own license.

@@ -1,0 +1,5 @@
+=== storefront/worker/values-prod.yaml
+@@ line 5
++resources:
++  limits:
++    memory: 128Mi  # remedy: resource_limit_misconfiguration/api/0a1b2c3d

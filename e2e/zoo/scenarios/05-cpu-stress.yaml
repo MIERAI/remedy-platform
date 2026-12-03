@@ -1,0 +1,26 @@
+id: cpu-stress
+title: api 容器里有东西吃满 CPU(Chaos Mesh StressChaos), CPU 上限 200m 被限流
+category: cpu_saturation
+target: {workload: api}
+exclusive: true          # 节点 CPU / 集群级的负载: 并行跑(-lanes 2)时单独跑
+inject:
+  how: Chaos Mesh StressChaos(每个 api pod 一个 stress-ng worker, 负载 80%)
+  steps:
+    - apply: |
+        apiVersion: chaos-mesh.org/v1alpha1
+        kind: StressChaos
+        metadata: {name: zoo-cpu-stress, namespace: @NS@}
+        spec:
+          mode: all
+          selector: {namespaces: [@NS@], labelSelectors: {app: api}}
+          containerNames: [api]
+          stressors: {cpu: {workers: 1, load: 80}}
+          duration: 40m
+cleanup:
+  - delete: {kind: StressChaos, name: zoo-cpu-stress}
+expect:
+  alerts: [CPUThrottlingHigh, ErrorBudgetBurn]
+  fix: gitops/set-resources
+  outcome: resolved
+  note: 压力只要 ~800m, 把 limits.cpu 提到 ≥1 就不再限流(这里的「原因」是外加的负载, 调大上限是合格的止血)
+timeout: 25m

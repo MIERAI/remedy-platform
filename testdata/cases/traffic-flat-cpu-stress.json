@@ -1,0 +1,45 @@
+{
+  "schema": "case/v1",
+  "id": "traffic-flat-cpu-stress",
+  "note": "反例(动物园 cpu-stress): api 的 CPU 被 pod 里的压力进程吃满, 请求量和平时一样(×0.99) → 不是流量高峰, 规则不命中(交给 AI)。",
+  "symptom": {
+    "schema": "symptom/v1",
+    "id": "traffic-flat-cpu-stress",
+    "fingerprint": "traffic-flat-cpu-stress",
+    "kind": "cpu-throttling",
+    "target": {
+      "kind": "k8s-workload",
+      "namespace": "storefront-zoo",
+      "name": "api",
+      "labels": {
+        "remedy_load_rate": "3.99",
+        "remedy_load_baseline": "4.03",
+        "remedy_load_ratio": "0.99",
+        "remedy_load_replicas": "2",
+        "remedy_load_replicas_suggested": "",
+        "remedy_load_ratio_now": "0.99",
+        "remedy_load_rate_now": "3.99"
+      }
+    },
+    "source": "case",
+    "starts_at": "2026-12-01T21:51:06Z",
+    "summary": "CPUThrottlingHigh firing on storefront-zoo/api",
+    "labels": {
+      "alertname": "CPUThrottlingHigh",
+      "namespace": "storefront-zoo"
+    }
+  },
+  "recorded": {
+    "cpu_throttled": {
+      "source": "prometheus",
+      "value": 0.8
+    },
+    "cpu_near_limit": {
+      "source": "prometheus",
+      "value": 0.99
+    }
+  },
+  "expect": {
+    "no_match": true
+  }
+}

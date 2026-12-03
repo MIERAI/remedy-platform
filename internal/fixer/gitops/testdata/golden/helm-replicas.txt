@@ -1,0 +1,3 @@
+=== storefront/worker/values-staging.yaml
+@@ line 5
++replicaCount: 3  # remedy: resource_limit_misconfiguration/api/0a1b2c3d

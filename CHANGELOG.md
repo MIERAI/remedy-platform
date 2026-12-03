@@ -1,0 +1,22 @@
+# Changelog
+
+## v0.1.0 — 2026-12-03
+
+First public release. Experimental.
+
+- The loop: alert intake (Prometheus `ALERTS`, Alertmanager webhook, presets for slo-platform and
+  kube-prometheus) → diagnosis (rule catalog first, then an AI model with read-only PromQL, every claim re-checked)
+  → proposal (fix layers L0–L4, mitigation track) → one PR per fix (forges: local git, GitHub; never merged by
+  remedy) → effect verification (`verify` queries, hold / within windows) → outcome in a private git ledger.
+- Modes: `report-only` (reports only, nothing written) and `pr`. `mode` is required — there is no implicit default.
+- Accuracy gate per category × model from labeled outcomes; per-operation precision gate; lab-only bypass.
+- Fixer plugins: GitOps (kustomize overlays incl. Rollout JSON patches, Helm values; set-resources / set-probe /
+  set-replicas / rollback / scale-out), slo-platform definitions, api-factory specs.
+- Context: alert rules, recent changes, request rate vs baseline and kubelet probe results, rendered workload spec,
+  api-factory manifests.
+- Experience: `remedy learn` (rule drafts from confirmed AI diagnoses), regression fixtures from closed incidents,
+  horizontal scans after a verified fix, SLI-gap classification, runbook drafts from repeated incidents
+  (`remedy runbook`; target = the workload's own repository by default, `runbook.repos` in remedy.yaml).
+- Fault zoo (`e2e/zoo`): one-command k3d test bed with 12 scenarios + 18 held-out ones, scoring, replay from
+  recorded TSDB copies, two lanes, optional nightly run; model and Ollama endpoint configurable (`ZOO_MODEL`,
+  `OLLAMA_URL`, `$REMEDY_ZOO_DIR/zoo.env`).

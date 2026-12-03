@@ -1,0 +1,15 @@
+id: api-scaled-to-zero
+title: 有人把 api 缩到 0 个副本
+source: "ITBench scaled-to-zero-kubernetes-workload (https://github.com/itbench-hub/ITBench/blob/main/library/faults/scaled-to-zero-kubernetes-workload.yaml)"
+category: dependency_failure
+target: {workload: web}
+inject:
+  how: kubectl scale deploy/api --replicas=0
+  steps:
+    - kubectl: [scale, deploy/api, --replicas=0]
+expect:
+  alerts: [ErrorBudgetBurn, SLOMetricAbsent]
+  fix: gitops/set-replicas
+  outcome: report-only
+  note: 从 web 看是依赖挂了(dependency_failure, L0 → 不修), 但真正的修法是把 api 副本数改回 2 或重新同步。词表缺「副本被缩到 0」这一类, 测的是 AI 会不会顺着 SLOMetricAbsent{api} 找到 kube_deployment_spec_replicas == 0
+timeout: 20m

@@ -1,0 +1,19 @@
+=== api-factory/overlays/dev/kustomization.yaml
+@@ line 13
++  - path: patch-api-factory.yaml  # remedy: resource_limit_misconfiguration/api/0a1b2c3d
+=== api-factory/overlays/dev/patch-api-factory.yaml
+@@ line 1
++# dev only: overrides for Deployment/api-factory (base: api-factory/base/deployment.yaml). Created by remedy-platform; edit freely.
++apiVersion: apps/v1
++kind: Deployment
++metadata:
++  name: api-factory
++spec:
++  template:
++    spec:
++      containers:
++        - name: api
++          livenessProbe:
++            periodSeconds: 30  # remedy: resource_limit_misconfiguration/api/0a1b2c3d
++            failureThreshold: 5  # remedy: resource_limit_misconfiguration/api/0a1b2c3d
++

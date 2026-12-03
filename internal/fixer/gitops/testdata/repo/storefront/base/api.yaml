@@ -1,0 +1,33 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: api }
+spec:
+  replicas: 2   # a pod lost (node drain, crash) must not be an outage: tested by experiments/pod-kill
+  selector: { matchLabels: { app: api } }
+  template:
+    metadata: { labels: { app: api } }
+    spec:
+      imagePullSecrets: [{ name: ghcr-pull }]
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, seccompProfile: { type: RuntimeDefault } }
+      volumes: [{ name: faults, configMap: { name: storefront-faults, optional: true } }]
+      containers:
+        - name: api
+          image: ghcr.io/example/storefront-api
+          # fault switches for the experiments (storefront internal/fault): an experiment creates the ConfigMap
+          # storefront-faults (e.g. products-errors: "1"), deleting it turns the fault off; absent = no fault
+          env: [{ name: FAULTS_DIR, value: /etc/faults }]
+          volumeMounts: [{ name: faults, mountPath: /etc/faults, readOnly: true }]
+          ports: [{ containerPort: 8080, name: http }, { containerPort: 9090, name: metrics }]
+          readinessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 20 }
+          resources:
+            requests: { cpu: 5m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: api }
+spec:
+  selector: { app: api }
+  ports: [{ name: http, port: 8080, targetPort: http }]

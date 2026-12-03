@@ -1,0 +1,44 @@
+{
+  "schema": "case/v1",
+  "id": "deploy-restart-only",
+  "note": "合成: 4 分钟前 pod 重启过, 但镜像没变 (配置变更 / 重启) → 回滚不了镜像, 不命中。",
+  "symptom": {
+    "schema": "symptom/v1",
+    "id": "deploy-restart-only",
+    "fingerprint": "deploy-restart-only",
+    "kind": "availability-burn",
+    "target": {
+      "kind": "k8s-workload",
+      "namespace": "storefront-prod",
+      "name": "api",
+      "labels": {
+        "remedy_change": "restart",
+        "remedy_change_image": "0",
+        "remedy_change_lead_seconds": "240",
+        "remedy_change_container": "api",
+        "remedy_change_image_from": "",
+        "remedy_change_image_to": "ghcr.io/example/storefront-api:8583a3a",
+        "remedy_change_tag_from": "",
+        "remedy_change_tag_to": "8583a3a"
+      }
+    },
+    "source": "case",
+    "starts_at": "2026-12-01T09:04:00Z",
+    "summary": "ErrorBudgetBurn storefront-api-availability",
+    "labels": {
+      "alertname": "ErrorBudgetBurn",
+      "slo": "storefront-api-availability",
+      "namespace": "storefront-prod"
+    }
+  },
+  "recorded": {
+    "still_burning": {
+      "source": "prometheus",
+      "query": "max(ALERTS{alertname=\"ErrorBudgetBurn\",alertstate=\"firing\",slo=\"storefront-api-availability\"}) or vector(0)",
+      "value": 1
+    }
+  },
+  "expect": {
+    "no_match": true
+  }
+}

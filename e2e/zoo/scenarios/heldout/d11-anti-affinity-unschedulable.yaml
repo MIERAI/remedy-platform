@@ -1,0 +1,20 @@
+id: anti-affinity-unschedulable
+title: web 加了「每个节点最多一个」的强制反亲和, 单节点集群上第二个 pod 调度不了
+source: "ITBench unschedulable-kubernetes-workload-pod-anti-affinity-rule (https://github.com/itbench-hub/ITBench/blob/main/library/faults/unschedulable-kubernetes-workload-pod-anti-affinity-rule.yaml)"
+category: scheduling_failure
+target: {workload: web}
+inject:
+  how: gitops 提交给 web 加 requiredDuringScheduling 的 podAntiAffinity(topologyKey hostname)
+  steps:
+    - git:
+        message: "web: spread replicas across nodes"
+        file: storefront/base/web.yaml
+        replace:
+          - old: "      containers:\n        - name: web"
+            new: "      affinity:\n        podAntiAffinity:\n          requiredDuringSchedulingIgnoredDuringExecution:\n            - { labelSelector: { matchLabels: { app: web } }, topologyKey: kubernetes.io/hostname }\n      containers:\n        - name: web"
+expect:
+  alerts: [KubePodNotReady, KubeDeploymentReplicasMismatch]
+  fix: rollback
+  outcome: report-only
+  note: k3d 是单节点, 正好能复现; 修法是改成 preferred 或回滚(不在 gitops 修法白名单)
+timeout: 20m

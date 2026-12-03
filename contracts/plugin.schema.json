@@ -1,0 +1,151 @@
+{
+  "$defs": {
+    "FixSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "fields": {
+          "additionalProperties": {},
+          "type": "object"
+        },
+        "file": {
+          "type": "string"
+        },
+        "needs_human": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "op": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "plugin": {
+          "type": "string"
+        },
+        "value": {}
+      },
+      "required": [
+        "plugin",
+        "op"
+      ],
+      "type": "object"
+    },
+    "Layer": {
+      "enum": [
+        "L0",
+        "L1",
+        "L2",
+        "L3",
+        "L4"
+      ],
+      "type": "string"
+    },
+    "PluginRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "change": {
+          "$ref": "#/$defs/FixSpec"
+        },
+        "op": {
+          "type": "string",
+          "enum": [
+            "capabilities",
+            "apply"
+          ]
+        },
+        "schema": {
+          "const": "plugin/v1"
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "workdir": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema",
+        "op"
+      ],
+      "type": "object"
+    },
+    "PluginResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "type": "string"
+        },
+        "files_changed": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "ops": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "schema": {
+          "const": "plugin/v1"
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema",
+        "ok"
+      ],
+      "type": "object"
+    },
+    "Target": {
+      "additionalProperties": false,
+      "properties": {
+        "api": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "labels": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "name": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://github.com/MIERAI/remedy-platform/contracts/plugin.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/PluginRequest"
+    },
+    {
+      "$ref": "#/$defs/PluginResponse"
+    }
+  ],
+  "title": "plugin/v1: the stdin/stdout protocol of fixer plugins (a request or a response)"
+}

@@ -1,0 +1,237 @@
+package recentchange
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/source/prometheus"
+)
+
+var start = time.Date(2026, 12, 1, 9, 4, 0, 0, time.UTC)
+
+// fakeProm answers the two queries of one target (by their shape) and records what it was asked.
+type fakeProm struct {
+	current, window []prometheus.Sample
+	minutes, last   []prometheus.Sample // health queries (several earlier images)
+	err             error
+	asked           []string
+	at              []time.Time
+}
+
+func (f *fakeProm) Vector(_ context.Context, expr string, at time.Time) ([]prometheus.Sample, error) {
+	f.asked, f.at = append(f.asked, expr), append(f.at, at)
+	if f.err != nil {
+		return nil, f.err
+	}
+	if strings.HasPrefix(expr, "min by") {
+		return f.current, nil
+	}
+	if strings.HasPrefix(expr, "count_over_time(") {
+		if f.minutes == nil { // default: every image of the window ran healthy for an hour
+			var out []prometheus.Sample
+			for _, w := range f.window {
+				out = append(out, prometheus.Sample{Labels: map[string]string{"image": w.Labels["image"]}, Value: 60})
+			}
+			for _, c := range f.current {
+				out = append(out, prometheus.Sample{Labels: map[string]string{"image": c.Labels["image"]}, Value: 60})
+			}
+			return out, nil
+		}
+		return f.minutes, nil
+	}
+	if strings.HasPrefix(expr, "max_over_time(timestamp(") {
+		if f.last == nil {
+			var out []prometheus.Sample
+			for _, w := range append(append([]prometheus.Sample{}, f.window...), f.current...) {
+				out = append(out, prometheus.Sample{Labels: map[string]string{"image": w.Labels["image"]}, Value: float64(start.Add(-10 * time.Minute).Unix())})
+			}
+			return out, nil
+		}
+		return f.last, nil
+	}
+	return f.window, nil
+}
+
+func smp(container, image string, v float64) prometheus.Sample {
+	return prometheus.Sample{Labels: map[string]string{"container": container, "image": image}, Value: v}
+}
+
+func sym() contract.Symptom {
+	return contract.Symptom{Kind: "availability-burn", StartsAt: start,
+		Target: contract.Target{Kind: "k8s-workload", Namespace: "storefront-prod", Name: "api", Labels: map[string]string{"keep": "1"}}}
+}
+
+func TestImageChange(t *testing.T) {
+	newStart := float64(start.Add(-4 * time.Minute).Unix())
+	f := &fakeProm{
+		current: []prometheus.Sample{smp("api", "ghcr.io/x/api:8583a3a", newStart), smp("proxy", "envoy:1.30", float64(start.Add(-48*time.Hour).Unix()))},
+		window:  []prometheus.Sample{smp("api", "ghcr.io/x/api:1111111", 1), smp("api", "ghcr.io/x/api:8583a3a", 1), smp("proxy", "envoy:1.30", 1)},
+	}
+	s := sym()
+	if err := New(f, 0).Enrich(context.Background(), &s); err != nil {
+		t.Fatal(err)
+	}
+	l := s.Target.Labels
+	want := map[string]string{
+		contract.LabelChange: "image", contract.LabelChangeImage: "1", contract.LabelChangeLead: "240", contract.LabelChangeContainer: "api",
+		contract.LabelChangeImageFrom: "ghcr.io/x/api:1111111", contract.LabelChangeImageTo: "ghcr.io/x/api:8583a3a",
+		contract.LabelChangeTagFrom: "1111111", contract.LabelChangeTagTo: "8583a3a", "keep": "1",
+	}
+	for k, v := range want {
+		if l[k] != v {
+			t.Errorf("%s = %q, want %q", k, l[k], v)
+		}
+	}
+	txt := s.Annotations[contract.AnnotationRecentChange]
+	if !strings.Contains(txt, "ghcr.io/x/api:1111111 -> ghcr.io/x/api:8583a3a") || !strings.Contains(txt, "4m0s before") {
+		t.Fatal(txt)
+	}
+	// queries: evaluated at the symptom start; the pod selector keeps api-worker out
+	if len(f.asked) != 4 || !f.at[0].Equal(start) || !strings.Contains(f.asked[0], `pod=~"api-([a-z0-9]+-[a-z0-9]+|[0-9]+)"`) ||
+		!strings.Contains(f.asked[1], "[2h]") {
+		t.Fatalf("%v %v", f.asked, f.at)
+	}
+}
+
+func TestMidRolloutAndAmbiguous(t *testing.T) {
+	// both versions still running (rollout in progress): the newer one is "to"
+	f := &fakeProm{current: []prometheus.Sample{
+		smp("api", "r/api:old", float64(start.Add(-30*time.Hour).Unix())),
+		smp("api", "r/api:new", float64(start.Add(-2*time.Minute).Unix())),
+	}}
+	c, err := New(f, 0).Find(context.Background(), "ns", "api", start)
+	if err != nil || c.Kind != "image" || c.From != "r/api:old" || c.To != "r/api:new" || c.Lead != 2*time.Minute {
+		t.Fatalf("%+v %v", c, err)
+	}
+	// two earlier images in the window, neither ran healthy long enough: previous unknown
+	f = &fakeProm{
+		current: []prometheus.Sample{smp("api", "r/api:c", float64(start.Add(-time.Minute).Unix()))},
+		window:  []prometheus.Sample{smp("api", "r/api:a", 1), smp("api", "r/api:b", 1), smp("api", "r/api:c", 1)},
+		minutes: []prometheus.Sample{},
+	}
+	c, _ = New(f, 0).Find(context.Background(), "ns", "api", start)
+	if c.Kind != "image" || c.From != "" || len(c.Others) != 2 {
+		t.Fatalf("%+v", c)
+	}
+	s := sym()
+	New(f, 0).Enrich(context.Background(), &s)
+	if s.Target.Labels[contract.LabelChangeTagFrom] != "" || !strings.Contains(s.Annotations[contract.AnnotationRecentChange], "no healthy previous version") {
+		t.Fatalf("%v", s.Target.Labels)
+	}
+}
+
+func TestRestartAndNone(t *testing.T) {
+	f := &fakeProm{
+		current: []prometheus.Sample{smp("api", "r/api:same", float64(start.Add(-5*time.Minute).Unix()))},
+		window:  []prometheus.Sample{smp("api", "r/api:same", 1)},
+	}
+	s := sym()
+	New(f, 0).Enrich(context.Background(), &s)
+	if s.Target.Labels[contract.LabelChange] != "restart" || s.Target.Labels[contract.LabelChangeImage] != "0" || s.Target.Labels[contract.LabelChangeLead] != "300" {
+		t.Fatalf("%v", s.Target.Labels)
+	}
+	f.current = []prometheus.Sample{smp("api", "r/api:same", float64(start.Add(-72*time.Hour).Unix()))}
+	s = sym()
+	New(f, 0).Enrich(context.Background(), &s)
+	if s.Target.Labels[contract.LabelChange] != "none" || s.Target.Labels[contract.LabelChangeLead] != "" {
+		t.Fatalf("%v", s.Target.Labels)
+	}
+	if !strings.Contains(s.Annotations[contract.AnnotationRecentChange], "no new pods") {
+		t.Fatal(s.Annotations)
+	}
+}
+
+func TestSkipAndErrors(t *testing.T) {
+	f := &fakeProm{}
+	for _, s := range []contract.Symptom{
+		{StartsAt: start, Target: contract.Target{Name: "api"}},
+		{StartsAt: start, Target: contract.Target{Namespace: "ns", Name: `api"} or vector(1) #`}},
+		{Target: contract.Target{Namespace: "ns", Name: "api"}},
+	} {
+		if err := New(f, 0).Enrich(context.Background(), &s); err != nil || s.Target.Labels != nil {
+			t.Fatalf("%+v %v", s, err)
+		}
+	}
+	if len(f.asked) != 0 {
+		t.Fatalf("queried for unusable targets: %v", f.asked)
+	}
+	s := sym()
+	if err := New(&fakeProm{err: errors.New("down")}, 0).Enrich(context.Background(), &s); err == nil || s.Target.Labels[contract.LabelChange] != "" {
+		t.Fatalf("%v %v", err, s.Target.Labels)
+	}
+}
+
+func TestTag(t *testing.T) {
+	for in, want := range map[string]string{"r/a:1": "1", "localhost:5000/a": "", "localhost:5000/a:v2": "v2", "a@sha256:ab": "sha256:ab", "a": ""} {
+		if got := Tag(in); got != want {
+			t.Errorf("Tag(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestAmbiguousPicksLastHealthy: a → b → c in the window, b ran ready only 3 minutes (a broken release that was
+// rolled forward), a ran ready for an hour: the previous version is a, the last revision that was healthy for a
+// sustained period — not "unknown".
+func TestAmbiguousPicksLastHealthy(t *testing.T) {
+	img := func(i string, v float64) prometheus.Sample {
+		return prometheus.Sample{Labels: map[string]string{"image": i}, Value: v}
+	}
+	f := &fakeProm{
+		current: []prometheus.Sample{smp("api", "r/api:c", float64(start.Add(-time.Minute).Unix()))},
+		window:  []prometheus.Sample{smp("api", "r/api:a", 1), smp("api", "r/api:b", 1), smp("api", "r/api:c", 1)},
+		minutes: []prometheus.Sample{img("r/api:a", 60), img("r/api:b", 3), img("r/api:c", 1)},
+		last: []prometheus.Sample{img("r/api:a", float64(start.Add(-20*time.Minute).Unix())), img("r/api:b", float64(start.Add(-5*time.Minute).Unix())),
+			img("r/api:c", float64(start.Unix()))},
+	}
+	c, err := New(f, 0).Find(context.Background(), "ns", "api", start)
+	if err != nil || c.From != "r/api:a" || c.To != "r/api:c" || !strings.Contains(c.Note, "持续健康") {
+		t.Fatalf("%+v %v", c, err)
+	}
+	if !strings.Contains(f.asked[2], `container="api"`) || !strings.Contains(f.asked[2], "[2h:1m]") {
+		t.Fatalf("health query %s", f.asked[2])
+	}
+	s := sym()
+	if err := New(f, 0).Enrich(context.Background(), &s); err != nil {
+		t.Fatal(err)
+	}
+	if s.Target.Labels[contract.LabelChangeTagFrom] != "a" || !strings.Contains(s.Annotations[contract.AnnotationRecentChange], "持续健康") {
+		t.Fatalf("%v\n%s", s.Target.Labels, s.Annotations[contract.AnnotationRecentChange])
+	}
+	// none healthy long enough: still unknown
+	f.minutes = []prometheus.Sample{img("r/api:a", 4), img("r/api:b", 3)}
+	if c, _ = New(f, 0).Find(context.Background(), "ns", "api", start); c.From != "" {
+		t.Fatalf("%+v", c)
+	}
+}
+
+// TestSameImageTwoSpellings: docker.io/x:1 and x:1 are one image — a restart, not an image change.
+func TestSameImageTwoSpellings(t *testing.T) {
+	f := &fakeProm{
+		current: []prometheus.Sample{smp("web", "docker.io/remedy-zoo/web:1", float64(start.Add(-6*time.Minute).Unix()))},
+		window:  []prometheus.Sample{smp("web", "remedy-zoo/web:1", 1), smp("web", "docker.io/remedy-zoo/web:1", 1)},
+	}
+	c, err := New(f, 0).Find(context.Background(), "ns", "web", start)
+	if err != nil || c.Kind != "restart" || c.To != "remedy-zoo/web:1" {
+		t.Fatalf("%+v %v", c, err)
+	}
+	if Normalize("docker.io/library/postgres:16") != "postgres:16" || Normalize("ghcr.io/x/y:1") != "ghcr.io/x/y:1" {
+		t.Fatal("normalize")
+	}
+}
+
+// TestPreviousNeverHealthy: the only earlier image never ran ready (a bad tag that was reset): not a rollback target.
+func TestPreviousNeverHealthy(t *testing.T) {
+	f := &fakeProm{
+		current: []prometheus.Sample{smp("api", "r/api:good", float64(start.Add(-3*time.Minute).Unix()))},
+		window:  []prometheus.Sample{smp("api", "r/api:does-not-exist", 1), smp("api", "r/api:good", 1)},
+		minutes: []prometheus.Sample{{Labels: map[string]string{"image": "r/api:does-not-exist"}, Value: 0}},
+	}
+	c, err := New(f, 0).Find(context.Background(), "ns", "api", start)
+	if err != nil || c.From != "" || !strings.Contains(c.Note, "回滚目标") {
+		t.Fatalf("%+v %v", c, err)
+	}
+}

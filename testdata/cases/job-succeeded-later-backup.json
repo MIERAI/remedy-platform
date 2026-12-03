@@ -1,0 +1,36 @@
+{
+  "schema": "case/v1",
+  "id": "job-succeeded-later-backup",
+  "note": "report-only 实例 12-01: offsite-backup 失败后每小时都成功, 告警因为失败的 Job 还留着一直响。",
+  "symptom": {
+    "schema": "symptom/v1",
+    "id": "job-succeeded-later-backup",
+    "fingerprint": "job-succeeded-later-backup",
+    "kind": "job-failed",
+    "target": {
+      "kind": "k8s-workload",
+      "namespace": "backup-offsite",
+      "name": "offsite-backup"
+    },
+    "source": "case",
+    "starts_at": "2026-11-28T03:34:00Z",
+    "summary": "KubeJobFailed",
+    "labels": {
+      "alertname": "KubeJobFailed",
+      "namespace": "backup-offsite",
+      "job_name": "offsite-backup-29930117"
+    }
+  },
+  "recorded": {
+    "success_after_failure_seconds": {
+      "source": "prometheus",
+      "query": "(max(kube_cronjob_status_last_successful_time{namespace=\"backup-offsite\",cronjob=\"offsite-backup\"}) - max(kube_job_status_start_time{namespace=\"backup-offsite\",job_name=\"offsite-backup-29930117\"})) or vector(-1)",
+      "value": 313212
+    }
+  },
+  "expect": {
+    "rule": "job-succeeded-later",
+    "category": "recovered",
+    "layer": "L0"
+  }
+}

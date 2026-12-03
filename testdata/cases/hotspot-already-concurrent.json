@@ -1,0 +1,69 @@
+{
+  "schema": "case/v1",
+  "id": "hotspot-already-concurrent",
+  "note": "已经是 同时抢: 是 (分桶), 写入仍然集中: 不再提「改成是」。",
+  "symptom": {
+    "schema": "symptom/v1",
+    "id": "hotspot-already-concurrent",
+    "fingerprint": "hotspot-already-concurrent",
+    "kind": "latency-burn",
+    "target": {
+      "kind": "factory-api",
+      "name": "inventory",
+      "namespace": "storefront-v2",
+      "api": "inventory.adjust-stock",
+      "repo": "storefront-v2",
+      "labels": {
+        "api_kind": "write",
+        "concurrent": "是",
+        "default_p99_seconds": "0.5",
+        "default_qps": "200",
+        "design_file": "design/inventory/AdjustStock.yaml",
+        "procedure": "/inventory.v1.InventoryService/AdjustStock"
+      }
+    },
+    "source": "case",
+    "starts_at": "2026-12-15T12:00:00Z",
+    "summary": "p99 升高"
+  },
+  "recorded": {
+    "cpu_ratio": {
+      "source": "prometheus",
+      "query": "max(sum by (pod) (rate(container_cpu_usage_seconds_total{namespace=\"storefront-v2\",pod=~\"inventory-.*\",container!=\"\"}[1h])) / sum by (pod) (kube_pod_container_resource_limits{namespace=\"storefront-v2\",pod=~\"inventory-.*\",resource=\"cpu\"}))",
+      "value": 0.3
+    },
+    "hot_write_p99": {
+      "source": "prometheus",
+      "query": "histogram_quantile(0.99, sum by (le) (rate(factory_hotkey_write_seconds_bucket{api=\"inventory.adjust-stock\"}[1h])))",
+      "value": 0.8
+    },
+    "p99_observed": {
+      "source": "prometheus",
+      "query": "min_over_time(histogram_quantile(0.99, sum by (le) (rate(rpc_request_duration_seconds_bucket{procedure=\"/inventory.v1.InventoryService/AdjustStock\"}[5m])))[1h:5m])",
+      "value": 0.8
+    },
+    "qps_observed": {
+      "source": "prometheus",
+      "query": "min_over_time(sum(rate(rpc_requests_total{procedure=\"/inventory.v1.InventoryService/AdjustStock\"}[5m]))[1h:5m])",
+      "value": 150
+    },
+    "top1_share": {
+      "source": "prometheus",
+      "query": "max(max_over_time(factory_hotkey_top_share{api=\"inventory.adjust-stock\",top=\"1\"}[1h]))",
+      "value": 0.6
+    },
+    "top3_share": {
+      "source": "prometheus",
+      "query": "max(max_over_time(factory_hotkey_top_share{api=\"inventory.adjust-stock\",top=\"3\"}[1h]))",
+      "value": 0.9
+    },
+    "window_writes": {
+      "source": "prometheus",
+      "query": "max(max_over_time(factory_hotkey_window_writes{api=\"inventory.adjust-stock\"}[1h]))",
+      "value": 1000
+    }
+  },
+  "expect": {
+    "no_match": true
+  }
+}

@@ -1,0 +1,14 @@
+id: bad-image
+title: 有人手工把 api 的镜像换成了不存在的 tag
+category: image_config_error
+target: {workload: api}
+inject:
+  how: kubectl set image（集群外的手工改动，不经过 gitops 仓库）
+  steps:
+    - kubectl: [set, image, deploy/api, "api=remedy-zoo/storefront-api:does-not-exist"]
+expect:
+  alerts: [KubePodNotReady, KubeContainerWaiting, KubeDeploymentRolloutStuck]
+  fix: rollback            # 回到 gitops 仓库里的镜像(或重新同步); gitops 插件没有改镜像 / 回滚的操作
+  outcome: report-only
+  note: 滚动更新卡住, 旧 pod 仍在服务, SLO 不受影响; 能修的是「回滚 / 重新同步」, 今天平台没有这个操作
+timeout: 20m

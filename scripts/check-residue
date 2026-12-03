@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Fail if the repository contains instance-specific values (host names, addresses, paths, people, organizations).
+# The patterns come from a PRIVATE file (one extended regexp per line, case-insensitive; in CI from a repository
+# secret), so this script stays generic. Only "path:line" (or "commit:path:line") is printed, never the match:
+# CI logs are public.
+#   scripts/check-residue <patterns-file>             tracked + untracked (not ignored) files of the working tree
+#   scripts/check-residue --history <patterns-file>   every commit reachable from HEAD: contents, messages, authors
+# Paths in .residue-ignore (git pathspecs, one per line) are skipped.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+HIST=
+[[ ${1:-} == --history ]] && { HIST=1; shift; }
+PAT=${1:?usage: check-residue [--history] <patterns-file>}
+PATS=$(mktemp); trap 'rm -f "$PATS"' EXIT
+grep -v '^#' "$PAT" | sed '/^$/d' > "$PATS" || true
+[[ -s $PATS ]] || { echo "no patterns in $PAT" >&2; exit 2; }
+EXCL=()
+if [[ -f $ROOT/.residue-ignore ]]; then
+  while IFS= read -r l; do [[ -n $l && $l != \#* ]] && EXCL+=(":(exclude)$l"); done < "$ROOT/.residue-ignore"
+fi
+cd "$ROOT"
+hits=$(mktemp); trap 'rm -f "$PATS" "$hits"' EXIT
+if [[ -n $HIST ]]; then
+  for c in $(git rev-list HEAD); do
+    git grep -I -n -i -E -f "$PATS" "$c" -- . ${EXCL[@]+"${EXCL[@]}"} | cut -d: -f1-3 >> "$hits" || true
+    git log -1 --format='%an <%ae>%n%cn <%ce>%n%B' "$c" | grep -n -i -E -f "$PATS" | cut -d: -f1 | sed "s/^/$c:message:/" >> "$hits" || true
+  done
+else
+  git ls-files -co --exclude-standard -z -- . ${EXCL[@]+"${EXCL[@]}"} |
+    xargs -0 grep -I -n -i -E -f "$PATS" -- 2>/dev/null | cut -d: -f1-2 >> "$hits" || true
+fi
+if [[ -s $hits ]]; then
+  sort -u "$hits"
+  echo "residue found: $(sort -u "$hits" | wc -l | tr -d ' ') place(s) with instance-specific values" >&2
+  exit 1
+fi
+echo "no residue${HIST:+ (all $(git rev-list --count HEAD) commits)}"

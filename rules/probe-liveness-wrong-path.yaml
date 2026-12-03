@@ -1,0 +1,43 @@
+# 存活探针错了: kubelet 的存活探针一直失败, 同一批容器的就绪探针却成功 (进程在回应), 而且存活探针的路径和
+# 同一端口上就绪探针的路径不一样 (design §6.13)。存活探针把健康的容器一次次杀掉 → 重启 / 没就绪。
+# 修法 = 存活探针的路径改成就绪探针的路径 (gitops set-probe, 经修法模板检查); 如果存活探针 15 秒内就杀
+# (period × failureThreshold < 15s), 同时放宽到 10s × 3, 否则时间参数不变。
+# 事实来源: 上下文插件 signals (kubelet /metrics/probes 的 prober_probe_total, 症状开始前 10 分钟) 和 workload_spec
+# (gitops 仓库里渲染后的探针)。任一没有配置 / 没有数据 → 标签是空的 → 不命中, 交给 AI。
+schema: rule/v1
+id: probe-liveness-wrong-path
+category: probe_misconfiguration
+when:
+  symptom: [crash-loop, pod-not-ready]
+  target_kind: [k8s-workload]
+evidence:
+  - name: liveness_failed
+    source: literal
+    query: '$label_remedy_probe_liveness_failed'
+  - name: liveness_ok
+    source: literal
+    query: '$label_remedy_probe_liveness_ok'
+  - name: readiness_failed
+    source: literal
+    query: '$label_remedy_probe_readiness_failed'
+  - name: readiness_ok
+    source: literal
+    query: '$label_remedy_probe_readiness_ok'
+  # 1 = 存活探针路径 ≠ 同一端口的就绪探针路径 (渲染后的清单)
+  - name: path_differs
+    source: literal
+    query: '$label_remedy_probe_path_differs'
+# 存活探针失败占 ≥ 15%(过载时偶尔超时的几次不算), 就绪探针失败 ≤ 20%; 和 signals.LivenessWrong 同一个门槛
+match: path_differs == 1 && liveness_failed > 0 && liveness_failed >= 0.15 * (liveness_failed + liveness_ok) && readiness_ok > 0 && readiness_failed <= 0.2 * (readiness_ok + readiness_failed)
+cause: "存活探针失败而同一容器的就绪探针成功, 且存活探针的路径和就绪探针不同: 存活探针配置错了, 健康的容器被杀掉"
+layer: L1
+priority: 12
+fix:
+  plugin: gitops
+  op: set-probe
+  fields:
+    probe: liveness
+    container: $label_remedy_probe_container
+    path: $label_remedy_probe_readiness_path
+    period_seconds: $label_remedy_probe_fix_period
+    failure_threshold: $label_remedy_probe_fix_failure_threshold

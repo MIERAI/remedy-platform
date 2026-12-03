@@ -1,0 +1,6 @@
+# batch: synthetic fixture: a Deployment with a sidecar
+name: batch
+environments: [{ name: prod }]
+components: [{ name: batch, kustomize: overlays }]
+services:
+  - { name: batch, image: ghcr.io/example/batch, component: batch }

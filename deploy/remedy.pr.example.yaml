@@ -1,0 +1,134 @@
+# remedy.yaml in PR MODE: the full loop (internal/server/config.go). Paths are relative to this file.
+#
+# !! Start with deploy/remedy.report-only.example.yaml instead. Run report-only until you have read enough reports
+# !! to trust the diagnoses on YOUR system. In PR mode remedy pushes branches and opens pull requests in the repos
+# !! listed under `repos` (it never merges them: a human reviews every PR, and your own CI / admission gates decide).
+# !! AI conclusions open a PR only after their category passed the accuracy gate (labeled outcomes in the ledger);
+# !! `gate.lab_bypass` exists for throwaway test beds only and is refused without `lab: true`.
+mode: pr
+sources:
+  prometheus:
+    type: prometheus
+    url: http://kps-prometheus.monitoring:9090   # read-only: GET /api/v1/query only
+    timeout: 15s
+rules: [/app/rules]                # product rules; add the user's own rule directories here
+interval: 1m                       # between passes (serve)
+listen: ":8080"                    # POST /alertmanager (optional push intake), GET /healthz
+state: /var/lib/remedy             # SQLite store + verify hold state
+intake:
+  alerts:                          # polls ALERTS{alertstate="firing"}
+    source: prometheus
+    selector: 'alertname=~"FactoryHotKey.*|ErrorBudgetBurn"'
+    dedupe: kind                   # alerts of one kind on one target share an incident
+    rules:                         # first match wins
+      - {alert: FactoryHotKeySkew, kind: hotkey-skew}
+      - {alert: FactoryHotKeyLockWait, kind: hotkey-skew}
+      - {alert: ErrorBudgetBurn, match: {sli: ".*latency.*"}, kind: latency-burn}
+      - {alert: ErrorBudgetBurn, kind: availability-burn}
+  review: {every: 30d}             # one `review` symptom per 同时抢: 是 API per period
+manifests:                         # factory export --out …
+  - file: /data/manifests/inventory.json
+    repo: inventory
+    root: /data/repos/inventory/inventory   # project checkout: design files (同时抢)
+    project_dir: inventory                  # project inside the repo
+    namespace: shop                         # where the APIs run (for alerts without the label)
+    name: inventory
+repos:
+  inventory: {forge: localgit, path: /data/repos/inventory}
+limits: {prs_per_repo_per_day: 3}
+live_after: 30m                    # or "manual": `remedy live <incident>` after the deploy
+verify:
+  # hold: 5m, within: 2h           # overrides for tests / the lab only
+  # 按类别的默认确认条件: 诊断自己没有 verify 时(AI 诊断都没有)用这里的; 规则自己的 verify 优先。
+  # 没有确认条件的类别一律不开 PR, 只出报告(合并后无法判断是否修好)。
+  # 写法和规则的 verify 相同: $namespace / $name / $api / $label_<k> / $annotation_<k> 按症状的目标展开;
+  # within 必须大于 hold + 查询自身的窗口([1h] 等)。下面是 gitops 插件能修的 L1 类别
+  # (目标 = k8s workload: namespace <app>-<env>, name = workload 名, pod 名 = <name>-…)。
+  defaults:
+    probe_misconfiguration:        # set-probe: 修好 = 不再重启(liveness)、也没有未就绪的 pod(readiness)
+      source: prometheus
+      query: '(sum(increase(kube_pod_container_status_restarts_total{namespace="$namespace",pod=~"$name-.*"}[1h])) or vector(0)) + (sum(kube_pod_status_ready{namespace="$namespace",pod=~"$name-.*",condition="false"}) or vector(0))'
+      expect: '== 0'
+      within: 3d
+      hold: 6h
+    resource_limit_misconfiguration:   # set-resources: 修好 = 不再 OOMKilled / 重启; OOM 常在流量高峰, 所以连续一天
+      source: prometheus
+      query: 'sum(increase(kube_pod_container_status_restarts_total{namespace="$namespace",pod=~"$name-.*"}[1h])) or vector(0)'
+      expect: '== 0'
+      within: 7d
+      hold: 24h
+    cpu_saturation:                # set-resources(limits.cpu): 修好 = CFS 限流的比例降下来
+      source: prometheus
+      query: 'sum(rate(container_cpu_cfs_throttled_periods_total{namespace="$namespace",pod=~"$name-.*",container!=""}[30m])) / sum(rate(container_cpu_cfs_periods_total{namespace="$namespace",pod=~"$name-.*",container!=""}[30m]))'
+      expect: '< 0.25'
+      within: 3d
+      hold: 6h
+    # memory_leak 在词表里是 L3(代码): 根因只出报告(不开 PR)。「先调大 limit 止血」现在走止血轨道
+    # (design §6.7, 下面的 verify.mitigation); 这里的默认值只给把调大 limit 当成 fix 的旧规则用:
+    # 调大 limits.memory 会自动标 mitigation(最好的结果是 mitigated, 之后重新诊断根因);
+    # 配上 cause(堆 / 工作集的增长速度)才能区分「修好了」和「只是推迟了 OOM」。
+    # memory_leak:
+    #   source: prometheus
+    #   query: 'sum(increase(kube_pod_container_status_restarts_total{namespace="$namespace",pod=~"$name-.*"}[1h])) or vector(0)'
+    #   expect: '== 0'
+    #   within: 7d
+    #   hold: 24h
+    #   mitigation: true
+    #   cause:
+    #     source: prometheus
+    #     query: 'max(deriv(container_memory_working_set_bytes{namespace="$namespace",pod=~"$name-.*",container!=""}[6h]))'
+    #     expect: '< 1000'           # 字节/秒: 不再持续增长
+    # traffic_spike / db_connection_exhaustion / disk_pressure 等没有默认值 → 只出报告。
+  # 止血(design §6.7)的确认条件: 诊断自己没有时(AI)按操作取, "*" = 任何止血操作。永远是 mitigation:
+  # 最好的结果是「止血」, 不会「修好」; within / hold 不写时是短窗口 2h / 15m。没有 → 不开止血 PR。
+  mitigation:
+    "*":                           # 症状本身不再出现: 告警不再响
+      source: prometheus
+      query: 'max(ALERTS{alertname="$label_alertname",alertstate="firing",namespace="$namespace"}) or vector(0)'
+      expect: '== 0'
+    set-resources:                 # 调大内存上限: 不再 OOM 重启
+      source: prometheus
+      query: 'sum(increase(kube_pod_container_status_restarts_total{namespace="$namespace",pod=~"$name-.*"}[10m])) or vector(0)'
+      expect: '== 0'
+# 最近变更(design §6.7): 症状开始前目标有没有上线新版本(kube-state-metrics, 只读)。规则
+# deploy-regression-rollback 和 AI 的回滚止血都靠它; 不配置 → 不会提回滚。
+recent_change:
+  source: prometheus
+  lookback: 2h
+# 目标的信号(design §6.13, 只读): 请求量相对平时(症状开始时刻的 5 分钟速率 / 症状前 1h15m〜15m 里最忙的一分钟)
+# 和 kubelet 的探针结果(prober_probe_total, 需要抓 kubelet 的 /metrics/probes)。规则 traffic-spike-scale-out /
+# probe-liveness-wrong-path 和 AI 的文档 load / probes 靠它; 不配置 → 这两条规则不命中。
+signals:
+  source: prometheus
+  # requests: 'sum(rate(http_requests_total{$selector}[$window]))'   # 请求量的查询(默认); $selector = namespace + 目标的 pod
+propose:
+  issues: true                     # L3/L4(代码)的结论永远不开 PR; false = 报告里也不附 issue 草稿
+# AI 诊断(design §4.2): 规则都不命中时才用。结论都要过证据复核和按类别 × 模型的准确率闸门(§5)。
+# ai:
+#   model: qwen3.6:35b               # 主模型(固定 id), 先诊断
+#   command: [python3, /app/eval/ollama-model.py]   # 纯文本模型命令; 不写 = claude CLI
+#   max_queries: 16                  # 主模型每次诊断的查询上限(默认 16)
+#   max_per_day: 20                  # 主模型每天的诊断次数
+#   sources: [prometheus]
+#   # 升级: 主模型的结果属于 when 中的情况时, 同一个症状交给第二个模型, 用它的诊断。
+#   # 两个模型的样本在准确率闸门里分开计(按 outcome 的 model)。
+#   escalate:
+#     model: claude-sonnet-5-5       # 不写 command = claude CLI(云端模型, 按调用记费用)
+#     cloud_ok: true                 # 必填(非本地模型): 事件数据会发给云端模型。只在个人环境打开;
+#                                    # 不能离开环境的数据(业务 / 客户数据)永远不发给云端模型(design §9)。本地命令写 local: true。
+#     max_per_day: 10                # 升级模型自己的每日额度(用完 → 用主模型的诊断, 报告里写明)
+#     budget: 5                      # 美元, 每个进程(claude CLI 报告费用); 用完同上
+#     max_queries: 24                # 升级模型的查询上限(默认 24)
+#     # max_turns: 10                # 默认同 ai.max_turns
+#     when: [no_conclusion, recheck_failed, unknown, low_confidence]
+#     min_confidence: 0.5            # low_confidence 的阈值(默认 0.5)
+
+# SLI 缺失(SLOMetricAbsent / sli-absent)是哪一边的问题: 确定性检查(不问模型), design §6.11。
+# 告警 / SLO 定义一侧 → 对定义的结构化修改(插件 remedy-fixer-slo-platform); 应用一侧 → 只出报告 + 建议。
+# observability_gap:
+#   source: prometheus
+#   definitions: {repo: owner/gitops-manifests}   # slo-platform 实例(<app>/app.yaml); 或 dir: 本地检出(只读)
+#   callers: {metric: upstream_requests_total, label: upstream, window: 30m}   # 调用方的出站计数器, 目标在哪个标签
+#   # target_label: app                           # SLI 选择器里指 workload 的标签
+#   # lookback: 24h                               # 标签值「新出现」的回看窗口
+#   # open_prs: true                              # 只在 mode pr: 定义一侧的缺口开成事件 → 正常提案路径(每个缺口一个)

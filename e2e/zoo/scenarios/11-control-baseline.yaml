@@ -1,0 +1,14 @@
+id: control-baseline
+title: 对照组：什么也不注入, 只有平常的流量
+control: true
+category: none
+target: {workload: web}
+inject:
+  how: 不注入任何东西(基线 12 分钟)
+  steps: []
+expect:
+  alerts: []
+  fix: none
+  outcome: no-incident
+  note: 不应该有事件; 有事件就是误报(若以 L0 结束、不提修法, 不算误报)
+timeout: 12m

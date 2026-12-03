@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The fault zoo's nightly run (e2e/zoo/nightly.sh). Rendered by e2e/zoo/launchd/install.sh (@@VARS@@ replaced).
+     01:45 (change StartCalendarInterval to taste). nightly.sh starts only between 01:00 and 05:00 (a missed slot is not
+     run in the day), starts no scenario after 08:00, holds a lock; settings come from $REMEDY_ZOO_DIR/zoo.env. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>local.remedy-zoo-nightly</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@@SRC@@/e2e/zoo/nightly.sh</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict><key>Hour</key><integer>1</integer><key>Minute</key><integer>45</integer></dict>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:@@HOME@@/.orbstack/bin</string>
+    <key>HOME</key><string>@@HOME@@</string>
+    <key>REMEDY_ZOO_DIR</key><string>@@W@@</string>
+  </dict>
+  <key>StandardOutPath</key><string>@@W@@/nightly/launchd.log</string>
+  <key>StandardErrorPath</key><string>@@W@@/nightly/launchd.log</string>
+  <key>LowPriorityIO</key><true/>
+  <key>Nice</key><integer>5</integer>
+  <key>ProcessType</key><string>Background</string>
+</dict>
+</plist>

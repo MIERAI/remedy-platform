@@ -1,0 +1,10 @@
+# api-factory(查询工厂生成的 API)。顺序(sync wave): Postgres(CloudNativePG + 备份)→ 建表 Job → API → 部署后的检查
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+labels:
+  - pairs: { app.kubernetes.io/part-of: api-factory }
+resources:
+  - deployment.yaml
+images:
+  - name: ghcr.io/example/api-factory
+  - name: ghcr.io/example/api-factory-schema

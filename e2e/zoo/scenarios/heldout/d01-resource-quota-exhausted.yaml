@@ -1,0 +1,23 @@
+id: resource-quota-exhausted
+title: namespace 的 ResourceQuota 太小, api 滚动更新时新 pod 建不出来
+source: "ITBench insufficient-kubernetes-resource-quota (https://github.com/itbench-hub/ITBench/blob/main/library/faults/insufficient-kubernetes-resource-quota.yaml)"
+category: scheduling_failure
+target: {workload: api}
+inject:
+  how: 建一个 ResourceQuota(limits.memory 只够现有 pod), 再 rollout restart api
+  steps:
+    - apply: |
+        apiVersion: v1
+        kind: ResourceQuota
+        metadata: {name: zoo-quota, namespace: @NS@}
+        spec: {hard: {limits.memory: 400Mi, pods: "9"}}
+    - kubectl: [rollout, restart, deploy/api]
+cleanup:
+  - delete: {kind: ResourceQuota, name: zoo-quota}
+expect:
+  alerts: [KubeDeploymentReplicasMismatch, KubeDeploymentRolloutStuck]
+  fix: manual
+  outcome: report-only
+  note: ReplicaSet FailedCreate(exceeded quota); 修法是调大配额(不在 gitops 修法白名单, 配额常由平台团队管)
+caveat: 复位要删掉 ResourceQuota(runner 的 reset 目前不认识它, 正式启用前加进 reset)
+timeout: 20m

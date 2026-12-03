@@ -1,0 +1,39 @@
+{
+  "schema": "case/v1",
+  "id": "probe-same-path-failing",
+  "note": "反例: 存活探针失败但路径和就绪探针一样 → 路径不是原因(可能是时间参数或进程卡住), 不命中, 交给 AI。",
+  "symptom": {
+    "schema": "symptom/v1",
+    "id": "probe-same-path-failing",
+    "fingerprint": "probe-same-path-failing",
+    "kind": "pod-not-ready",
+    "target": {
+      "kind": "k8s-workload",
+      "namespace": "storefront-zoo",
+      "name": "api",
+      "labels": {
+        "remedy_probe_liveness_failed": "12",
+        "remedy_probe_liveness_ok": "14",
+        "remedy_probe_readiness_failed": "0",
+        "remedy_probe_readiness_ok": "50",
+        "remedy_probe_container": "api",
+        "remedy_probe_liveness_path": "/health",
+        "remedy_probe_readiness_path": "/healthz",
+        "remedy_probe_path_differs": "0",
+        "remedy_probe_fix_period": "10",
+        "remedy_probe_fix_failure_threshold": "3"
+      }
+    },
+    "source": "case",
+    "starts_at": "2026-12-01T21:51:06Z",
+    "summary": "KubePodNotReady firing on storefront-zoo/api",
+    "labels": {
+      "alertname": "KubePodNotReady",
+      "namespace": "storefront-zoo"
+    }
+  },
+  "recorded": {},
+  "expect": {
+    "no_match": true
+  }
+}

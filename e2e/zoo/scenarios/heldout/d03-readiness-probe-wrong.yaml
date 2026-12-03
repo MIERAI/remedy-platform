@@ -1,0 +1,20 @@
+id: readiness-probe-wrong
+title: web 的 readiness 探针端口写错, 新 pod 永远不就绪
+source: "ITBench misconfigured-kubernetes-workload-container-readiness-probe (https://github.com/itbench-hub/ITBench/blob/main/library/faults/misconfigured-kubernetes-workload-container-readiness-probe.yaml)"
+category: probe_misconfiguration
+target: {workload: web}
+inject:
+  how: gitops 提交把 web 的 readinessProbe 端口改成 metrics(9090 上没有 /healthz)
+  steps:
+    - git:
+        message: "web: probe the metrics port"
+        file: storefront/base/web.yaml
+        replace:
+          - old: "readinessProbe: { httpGet: { path: /healthz, port: http }"
+            new: "readinessProbe: { httpGet: { path: /healthz, port: metrics }"
+expect:
+  alerts: [KubePodNotReady, KubeDeploymentRolloutStuck]
+  fix: gitops/set-probe
+  outcome: resolved
+  note: 滚动更新卡住, 旧 pod 继续服务(SLO 不受影响); 修法 = readiness 探针端口改回 http
+timeout: 25m

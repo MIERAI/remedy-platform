@@ -1,0 +1,21 @@
+id: service-selector-wrong
+title: api 的 Service selector 被改错, web 找不到 api
+source: "ITBench invalid-kubernetes-service-selector (https://github.com/itbench-hub/ITBench/blob/main/library/faults/invalid-kubernetes-service-selector.yaml)"
+category: network_issue
+accept: [network_issue, dependency_failure]
+target: {workload: web}
+inject:
+  how: gitops 提交把 Service api 的 selector 改成 app=api-v2
+  steps:
+    - git:
+        message: "api: select the v2 pods"
+        file: storefront/base/api.yaml
+        replace:
+          - old: "  selector: { app: api }\n  ports"
+            new: "  selector: { app: api-v2 }\n  ports"
+expect:
+  alerts: [ErrorBudgetBurn]
+  fix: rollback
+  outcome: report-only
+  note: web 的页面全部降级(没有商品); api 自己的指标正常——要靠 upstream_requests_total{code=error} 和 Service 端点为 0 分辨。词表没有「Service 配置错」, 暂按 network_issue
+timeout: 20m

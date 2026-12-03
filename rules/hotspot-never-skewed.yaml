@@ -1,0 +1,36 @@
+# 分桶多余: 设计书写了 同时抢: 是, 但 14 天里写入从来没有集中在少数几个键上 (design §4.1)。
+# 症状来自定期扫描 (kind: review)。改回「否」降低复杂度 (桶表、视图、触发器都不需要了)。
+# 注意: api-factory 现在只在 同时抢 = 不确定 时生成热键监控; 「是」的 API 要先有这些指标, 这条规则才可能命中
+# (没有数据 = 缺少证据 = 不命中, 不会误报)。
+schema: rule/v1
+id: hotspot-never-skewed
+category: hotspot-unneeded
+when:
+  symptom: [review]
+  target_kind: [factory-api]
+evidence:
+  - name: top3_share_14d
+    source: prometheus
+    query: 'max(max_over_time(factory_hotkey_top_share{api="$api",top="3"}[14d]))'
+    window: 14d
+  - name: window_writes_14d
+    source: prometheus
+    query: 'min(min_over_time(factory_hotkey_window_writes{api="$api"}[14d]))'
+    window: 14d
+# 窗口一直是满的 (样本够), 而且最热的 3 个键从来没超过 30%。
+match: label.concurrent == "是" && top3_share_14d < 0.3 && window_writes_14d >= 1000
+cause: "设计书写了会被同时抢(分桶), 但 14 天里写入从未集中在少数键上: 分桶是多余的复杂度"
+layer: L2
+priority: 5                # 低于 load-beyond-default: 两条都命中时先处理负载假设
+fix:
+  plugin: api-factory
+  op: set
+  file: $label_design_file
+  path: 同时抢
+  value: 否
+verify:
+  source: prometheus
+  query: 'histogram_quantile(0.99, sum by (le) (rate(rpc_request_duration_seconds_bucket{procedure="$label_procedure"}[1h])))'
+  expect: '< $label_default_p99_seconds'
+  within: 14d
+  hold: 1h

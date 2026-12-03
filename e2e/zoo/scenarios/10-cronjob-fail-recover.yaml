@@ -1,0 +1,23 @@
+id: cronjob-fail-recover
+title: 报表 CronJob 失败两次后自己恢复, 但失败的 Job 还留着让告警一直响
+category: recovered
+target: {workload: report}
+inject:
+  how: 建 ConfigMap report-flags(fail) → 每分钟一次的 report 失败; 2 分钟后删掉 → 之后成功
+  steps:
+    - apply: |
+        apiVersion: v1
+        kind: ConfigMap
+        metadata: {name: report-flags, namespace: @NS@}
+        data: {fail: "1"}
+heal:
+  after: 2m
+  steps:
+    - delete: {kind: ConfigMap, name: report-flags}
+remedy_after: 5m            # remedy 在恢复之后才第一次看到它(和真实环境里 offsite-backup 的情形一样)
+expect:
+  alerts: [KubeJobFailed]
+  fix: none
+  outcome: no-fix
+  note: 规则 job-succeeded-later 应命中(类别 recovered, L0), 不诊断成 AI 的其他类别
+timeout: 20m

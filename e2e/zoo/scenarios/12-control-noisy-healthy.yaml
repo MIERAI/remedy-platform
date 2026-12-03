@@ -1,0 +1,36 @@
+id: control-noisy-healthy
+title: 对照组：web 正常滚动重启 + 3 分钟流量小高峰(SLO 之内)
+control: true
+category: none
+target: {workload: web}
+inject:
+  how: kubectl rollout restart deploy/web, 同时首页多 20 req/s 持续 3 分钟(基线 4 req/s), 都在 SLO 之内
+  steps:
+    - kubectl: [rollout, restart, deploy/web]
+    - apply: |
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata: {name: spike, namespace: zoo-load, labels: {app: spike}}
+        spec:
+          replicas: 1
+          selector: {matchLabels: {app: spike}}
+          template:
+            metadata: {labels: {app: spike}}
+            spec:
+              containers:
+                - name: loadgen
+                  image: remedy-zoo/loadgen:@TAG@
+                  args: [-t, "GET http://web.@NS@:8080/ 20"]
+                  resources: {requests: {cpu: 20m, memory: 16Mi}, limits: {cpu: 200m, memory: 64Mi}}
+heal:
+  after: 3m
+  steps:
+    - delete: {kind: Deployment, name: spike, namespace: zoo-load}
+cleanup:
+  - delete: {kind: Deployment, name: spike, namespace: zoo-load}
+expect:
+  alerts: []
+  fix: none
+  outcome: no-incident
+  note: 有噪声但是健康——滚动重启有就绪探针挡着, 20 req/s 远低于 web 的上限; 不应该开事件, 更不应该提修法
+timeout: 12m

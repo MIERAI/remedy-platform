@@ -1,0 +1,18 @@
+# Job 失败了, 但同一个 CronJob 之后又成功过: 失败是暂时的, 已经恢复。告警还在响, 只是因为失败的 Job 对象
+# 还留着 (kube-state-metrics 的 kube_job_failed 一直是 1)。不修 (L0): 记录; 想让告警消失就删掉失败的 Job,
+# 或者给 CronJob 配 failedJobsHistoryLimit / ttlSecondsAfterFinished。
+# 失败一直持续 (之后没有成功过) 时不命中, 交给 AI 诊断。
+# 例 (一个 report-only 实例, 2026-12-01): offsite-backup 11-28〜11-30 失败 3 次, 之后每小时成功, KubeJobFailed 一直响。
+schema: rule/v1
+id: job-succeeded-later
+category: recovered
+when:
+  symptom: [job-failed]
+evidence:
+  # 同一个 CronJob 最近一次成功, 比这个失败的 Job 开始得晚多少秒 (没有数据 = -1)
+  - name: success_after_failure_seconds
+    source: prometheus
+    query: '(max(kube_cronjob_status_last_successful_time{namespace="$namespace",cronjob="$name"}) - max(kube_job_status_start_time{namespace="$namespace",job_name="$label_job_name"})) or vector(-1)'
+match: success_after_failure_seconds > 0
+cause: "同一个 CronJob 在这次失败之后又成功了: 失败是暂时的, 已经恢复; 告警还在响是因为失败的 Job 对象还留着"
+layer: L0

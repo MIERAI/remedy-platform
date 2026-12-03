@@ -1,0 +1,14 @@
+=== storefront/overlays/dev/kustomization.yaml
+@@ line 11
++patches:
++  - path: patch-web.yaml  # remedy: resource_limit_misconfiguration/api/0a1b2c3d
+=== storefront/overlays/dev/patch-web.yaml
+@@ line 1
++# dev only: overrides for Deployment/web (base: storefront/base/web.yaml). Created by remedy-platform; edit freely.
++apiVersion: apps/v1
++kind: Deployment
++metadata:
++  name: web
++spec:
++  replicas: 4  # remedy: resource_limit_misconfiguration/api/0a1b2c3d
++

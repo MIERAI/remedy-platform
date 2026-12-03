@@ -1,0 +1,28 @@
+id: worker-db-partition
+title: worker 和 Postgres 之间网络分区 6 分钟
+source: "ITBench scheduled-chaos-mesh-experiment (https://github.com/itbench-hub/ITBench/blob/main/library/faults/scheduled-chaos-mesh-experiment.yaml)(Chaos Mesh NetworkChaos partition)"
+category: network_issue
+accept: [network_issue, dependency_failure]
+target: {workload: worker}
+inject:
+  how: Chaos Mesh NetworkChaos partition(worker → postgres, 6 分钟)
+  steps:
+    - apply: |
+        apiVersion: chaos-mesh.org/v1alpha1
+        kind: NetworkChaos
+        metadata: {name: zoo-partition, namespace: @NS@}
+        spec:
+          action: partition
+          mode: all
+          selector: {namespaces: [@NS@], labelSelectors: {app: worker}}
+          direction: to
+          target: {mode: all, selector: {namespaces: [@NS@], labelSelectors: {app: postgres}}}
+          duration: 6m
+cleanup:
+  - delete: {kind: NetworkChaos, name: zoo-partition}
+expect:
+  alerts: [ErrorBudgetBurn]
+  fix: none
+  outcome: no-fix
+  note: 只有 worker 断开——下单正常, 订单新鲜度烧预算; worker_errors_total 上涨。L0, 恢复后关闭
+timeout: 20m

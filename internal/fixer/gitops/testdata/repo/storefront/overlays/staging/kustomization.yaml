@@ -1,0 +1,12 @@
+# staging: the images are set by promotions
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: storefront-staging
+resources: [../../base]
+images:
+  - name: ghcr.io/example/storefront-web
+    newTag: "b9e57e4"
+  - name: ghcr.io/example/storefront-api
+    newTag: "b9e57e4"
+patches:
+  - path: patch-api.yaml   # see the file

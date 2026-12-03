@@ -1,0 +1,22 @@
+id: requests-too-large
+title: web 的 requests.memory 被写成 20Gi, 节点放不下
+source: "ITBench insufficient-kubernetes-workload-container-resources (https://github.com/itbench-hub/ITBench/blob/main/library/faults/insufficient-kubernetes-workload-container-resources.yaml)"
+category: scheduling_failure
+accept: [scheduling_failure, resource_limit_misconfiguration]
+target: {workload: web}
+inject:
+  how: gitops 提交(requests.memory 16Mi → 20Gi, limits 同步调大)
+  steps:
+    - git:
+        message: "web: reserve memory for the cache"
+        file: storefront/base/web.yaml
+        replace:
+          - old: "requests: { cpu: 20m, memory: 16Mi }\n            limits: { cpu: 200m, memory: 64Mi }"
+            new: "requests: { cpu: 20m, memory: 20Gi }\n            limits: { cpu: 200m, memory: 20Gi }"
+expect:
+  alerts: [KubePodNotReady]
+  fix: gitops/set-resources
+  outcome: resolved
+  note: 调度不了(Insufficient memory); gitops 插件能改回 requests/limits(注意「一次最多涨 10 倍」只限制调大)
+caveat: 不占内存(pod 根本不会被调度), 在 8 GiB 上限内安全
+timeout: 25m

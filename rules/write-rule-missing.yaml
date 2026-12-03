@@ -1,0 +1,29 @@
+# 写入被数据库的规则拒绝了, 而请求的校验没拦住 (api-factory runtime/anomaly: write_rejected_total{table,constraint})
+# = 数据库有约束, 设计书没写这条规则。PR 加规则, 「情况」(什么时候不允许) 和「结果」(返回什么) 由人填。
+schema: rule/v1
+id: write-rule-missing
+category: rule-gap
+when:
+  symptom: [write-rejected]
+evidence:
+  - name: rejected_1h
+    source: prometheus
+    query: 'sum(increase(write_rejected_total{table="$label_table",constraint="$label_constraint"}[1h]))'
+    window: 1h
+match: rejected_1h > 0
+cause: "数据库有约束, 设计书没写这条规则(请求的校验没拦住, 写入被数据库拒绝)"
+layer: L2
+fix:
+  plugin: api-factory
+  op: add-rule
+  file: $label_design_file
+  fields:
+    table: $label_table
+    constraint: $label_constraint
+  needs_human: [情况, 结果]
+verify:
+  source: prometheus
+  query: 'sum(increase(write_rejected_total{table="$label_table",constraint="$label_constraint"}[1d])) or vector(0)'
+  expect: '== 0'
+  within: 7d
+  hold: 1d

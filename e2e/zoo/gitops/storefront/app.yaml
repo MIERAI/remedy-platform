@@ -1,0 +1,12 @@
+# storefront in the fault zoo: the gitops repo remedy opens PRs against (layout = gitops-manifests, the shape
+# remedy-fixer-gitops reads). One environment, zoo → namespace storefront-zoo. The zoo harness copies this
+# directory into a local git repo (forge localgit) and plays Argo CD: `kubectl apply -k overlays/zoo` from main.
+name: storefront
+environments:
+  - { name: zoo }
+components:
+  - { name: storefront, kustomize: overlays }   # overlays/<env>: web + api + worker + Postgres + the report CronJob
+services:
+  - { name: web, image: storefront-web, component: storefront, workload: { kind: Deployment, name: web, container: web } }
+  - { name: api, image: storefront-api, component: storefront, workload: { kind: Deployment, name: api, container: api } }
+  - { name: worker, image: storefront-worker, component: storefront, workload: { kind: Deployment, name: worker, container: worker } }

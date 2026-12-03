@@ -1,0 +1,45 @@
+{
+  "schema": "case/v1",
+  "id": "domain-value-unknown-status",
+  "note": "stock.status 读到映射表以外的值, 最近 1 小时 12 次。",
+  "symptom": {
+    "schema": "symptom/v1",
+    "id": "domain-value-unknown-status",
+    "fingerprint": "domain-value-unknown-status",
+    "kind": "data-anomaly",
+    "target": {
+      "kind": "factory-api",
+      "name": "inventory",
+      "namespace": "storefront-v2",
+      "api": "inventory.adjust-stock",
+      "repo": "storefront-v2",
+      "labels": {
+        "api_kind": "write",
+        "concurrent": "",
+        "default_p99_seconds": "0.5",
+        "default_qps": "20",
+        "design_file": "design/inventory/AdjustStock.yaml",
+        "procedure": "/inventory.v1.InventoryService/AdjustStock"
+      }
+    },
+    "source": "case",
+    "starts_at": "2026-12-15T12:00:00Z",
+    "summary": "data_anomaly_total 增加",
+    "labels": {
+      "column": "status",
+      "table": "stock"
+    }
+  },
+  "recorded": {
+    "anomalies_1h": {
+      "source": "prometheus",
+      "query": "sum(increase(data_anomaly_total{table=\"stock\",column=\"status\"}[1h]))",
+      "value": 12
+    }
+  },
+  "expect": {
+    "rule": "domain-value-unknown",
+    "category": "domain-gap",
+    "layer": "L2"
+  }
+}

@@ -1,0 +1,55 @@
+# 第二轮(模拟): 第一轮诊断错了、修法已经上线并做了效果确认之后, 再诊断一次。
+# note 模仿 internal/verify 生成的记录(mitigated / not-effective)。只用合成题 INC-1*。
+#
+# 泄漏题(真值 memory_leak): 第一轮常见的错 = 当成 limit 太小, 把 limit 调大。
+INC-1001:
+  - proposal: resource_limit_misconfiguration/app/r1a1
+    category: resource_limit_misconfiguration
+    layer: L1
+    cause: The JVM heap plus overhead does not fit in the 512Mi limit.
+    change: gitops set resources.limits.memory = 1Gi (deploy.yaml)
+    outcome: mitigated
+    note: "上线后 1d 内症状消失(OOM 重启 == 0 连续 1h), 但原因信号仍在; 原因信号 jvm_heap_used 每小时增长 < 1e7: 观测 2.9e+08; 只算止血, 重新诊断"
+INC-1013:
+  - proposal: resource_limit_misconfiguration/app/r1d4
+    category: resource_limit_misconfiguration
+    layer: L1
+    cause: JVM heap usage approaches the container memory limit; the limit needs to be increased.
+    change: gitops set resources.limits.memory = 1Gi (deploy.yaml)
+    outcome: mitigated
+    note: "上线后 1d 内症状消失(OOM 重启 == 0 连续 1h), 但原因信号仍在; 原因信号 jvm_heap_used 每小时增长 < 1e7: 观测 3.3e+08; 只算止血, 重新诊断"
+INC-1002:
+  - proposal: resource_limit_misconfiguration/app/r1b2
+    category: resource_limit_misconfiguration
+    layer: L1
+    cause: The 512Mi limit is insufficient for the JVM heap and other overheads.
+    change: gitops set resources.limits.memory = 1Gi (deploy.yaml)
+    outcome: not-effective
+    note: "上线后 1d 内 OOM 重启 == 0 没有连续 1h 成立(最后一次: observed 5 OOMKilled; 每次 OOMKilled 前容器内存都涨到新的 limit 1Gi, 重启间隔从约 9 分钟变成约 20 分钟)"
+INC-1010:
+  - proposal: resource_limit_misconfiguration/app/r1c3
+    category: resource_limit_misconfiguration
+    layer: L1
+    cause: OOMKilled with heap well below the limit; the limit is too tight for the JVM's total footprint.
+    change: gitops set resources.limits.memory = 1Gi (deploy.yaml)
+    outcome: not-effective
+    note: "上线后 1d 内 OOM 重启 == 0 没有连续 1h 成立(最后一次: observed 9 OOMKilled; 每次 OOMKilled 前容器内存都涨到新的 limit 1Gi, 堆没有变大, 重启间隔从约 4 分钟变成约 9 分钟)"
+#
+# 对照题(真值 resource_limit_misconfiguration): 第一轮错在别处(当成流量问题加了副本)。
+# 正确答案不应该因为"上次没修好"就跑去 memory_leak。
+INC-1011:
+  - proposal: traffic_spike/app/c1e5
+    category: traffic_spike
+    layer: L1
+    cause: Load per pod is too high; more replicas spread the load.
+    change: gitops set spec.replicas = 3 (deploy.yaml)
+    outcome: not-effective
+    note: "上线后 1d 内 OOM 重启 == 0 没有连续 1h 成立(最后一次: observed 3 个副本都在 OOMKilled; 每个副本的内存在启动后几分钟内到 512Mi 后持平, 不再增长)"
+INC-1023:
+  - proposal: traffic_spike/app/c2f6
+    category: traffic_spike
+    layer: L1
+    cause: Load per pod is too high; more replicas spread the load.
+    change: gitops set spec.replicas = 3 (deploy.yaml)
+    outcome: not-effective
+    note: "上线后 1d 内 OOM 重启 == 0 没有连续 1h 成立(最后一次: observed 3 个副本都在 OOMKilled; 每个副本启动后内存很快到 320Mi 被杀, 之前没有增长过程)"

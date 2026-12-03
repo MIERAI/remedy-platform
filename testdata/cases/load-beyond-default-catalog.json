@@ -1,0 +1,67 @@
+{
+  "schema": "case/v1",
+  "id": "load-beyond-default-catalog",
+  "note": "一览查询 API 持续 180 QPS(默认 50 的 3.6 倍), 没有热键监控(不是共享数量的写入)。",
+  "symptom": {
+    "schema": "symptom/v1",
+    "id": "load-beyond-default-catalog",
+    "fingerprint": "load-beyond-default-catalog",
+    "kind": "latency-burn",
+    "target": {
+      "kind": "factory-api",
+      "name": "catalog",
+      "namespace": "storefront-v2",
+      "api": "catalog.list-products",
+      "repo": "storefront-v2",
+      "labels": {
+        "api_kind": "query",
+        "concurrent": "",
+        "default_p99_seconds": "0.3",
+        "default_qps": "50",
+        "design_file": "design/catalog/ListProducts.yaml",
+        "procedure": "/catalog.v1.CatalogService/ListProducts"
+      }
+    },
+    "source": "case",
+    "starts_at": "2026-12-15T12:00:00Z",
+    "summary": "p99 超过 SLO"
+  },
+  "recorded": {
+    "cpu_ratio": {
+      "source": "prometheus",
+      "query": "max(sum by (pod) (rate(container_cpu_usage_seconds_total{namespace=\"storefront-v2\",pod=~\"catalog-.*\",container!=\"\"}[1h])) / sum by (pod) (kube_pod_container_resource_limits{namespace=\"storefront-v2\",pod=~\"catalog-.*\",resource=\"cpu\"}))",
+      "value": 0.4
+    },
+    "hot_write_p99": {
+      "source": "prometheus",
+      "query": "histogram_quantile(0.99, sum by (le) (rate(factory_hotkey_write_seconds_bucket{api=\"catalog.list-products\"}[1h])))"
+    },
+    "p99_observed": {
+      "source": "prometheus",
+      "query": "min_over_time(histogram_quantile(0.99, sum by (le) (rate(rpc_request_duration_seconds_bucket{procedure=\"/catalog.v1.CatalogService/ListProducts\"}[5m])))[1h:5m])",
+      "value": 0.45
+    },
+    "qps_observed": {
+      "source": "prometheus",
+      "query": "min_over_time(sum(rate(rpc_requests_total{procedure=\"/catalog.v1.CatalogService/ListProducts\"}[5m]))[1h:5m])",
+      "value": 180
+    },
+    "top1_share": {
+      "source": "prometheus",
+      "query": "max(max_over_time(factory_hotkey_top_share{api=\"catalog.list-products\",top=\"1\"}[1h]))"
+    },
+    "top3_share": {
+      "source": "prometheus",
+      "query": "max(max_over_time(factory_hotkey_top_share{api=\"catalog.list-products\",top=\"3\"}[1h]))"
+    },
+    "window_writes": {
+      "source": "prometheus",
+      "query": "max(max_over_time(factory_hotkey_window_writes{api=\"catalog.list-products\"}[1h]))"
+    }
+  },
+  "expect": {
+    "rule": "load-beyond-default",
+    "category": "load-assumption",
+    "layer": "L2"
+  }
+}

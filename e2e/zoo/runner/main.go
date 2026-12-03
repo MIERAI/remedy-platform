@@ -1,0 +1,739 @@
+// Command runner: the fault zoo's scenario runner (e2e/zoo; started by `zoo.sh run`). For each scenario, one at a
+// time: reset to baseline → inject → `remedy once` every pass (the runner plays the human: merges remedy's PRs in the
+// zoo's gitops repo and applies main, like Argo CD) → wait for the outcome → record → clean up. Scores go to
+// <out>/results.json and <out>/summary.md; each diagnosis is labeled in the zoo's own ledger from the scenario's
+// ground truth (zoo/synthetic, never the real ledger).
+//
+// Everything it changes is the zoo's own: the k3d cluster (KUBECONFIG must point at it; the runner refuses any other
+// context), the gitops repo <work>/gitops, the ledger <work>/ledger.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/MIERAI/remedy-platform/internal/port"
+	"github.com/MIERAI/remedy-platform/internal/server"
+	"github.com/MIERAI/remedy-platform/internal/store"
+)
+
+const (
+	ns          = "storefront-zoo"
+	loadNS      = "zoo-load"
+	wantContext = "k3d-remedy-zoo"
+)
+
+// lane: one copy of storefront the runner can run a scenario in (namespace storefront-<env>, overlay
+// storefront/overlays/<env>, its own base so a git step of one lane never touches the other). Lane zoo is the
+// original; zoob is added by `zoo.sh lanes` for parallel runs.
+type lane struct {
+	env, base string // overlay / environment name; base dir in the gitops repo
+}
+
+var lanes = []lane{{"zoo", "storefront/base"}, {"zoob", "storefront/base-zoob"}}
+
+func (l lane) ns() string { return "storefront-" + l.env }
+
+// paths: what a reset restores and a scenario may change in the gitops repo.
+func (l lane) paths() []string { return []string{l.base, "storefront/overlays/" + l.env} }
+
+// file: a scenario file path (written for lane zoo) in this lane.
+func (l lane) file(f string) string {
+	switch {
+	case strings.HasPrefix(f, "storefront/base/"):
+		return l.base + "/" + strings.TrimPrefix(f, "storefront/base/")
+	case strings.HasPrefix(f, "storefront/overlays/zoo/"):
+		return "storefront/overlays/" + l.env + "/" + strings.TrimPrefix(f, "storefront/overlays/zoo/")
+	}
+	return f
+}
+
+type runner struct {
+	ns                   string      // the lane's namespace
+	lane                 lane        // the lane this runner instance works in
+	gitMu                *sync.Mutex // the gitops repo is shared by the lanes
+	zoo, work, repo, out string
+	config               string
+	tag                  string
+	promPort             int
+	model                string
+	pass                 time.Duration
+	pf                   *exec.Cmd
+	prs                  map[string][]string // incident → PR branches the runner merged (this scenario)
+	dirty                bool                // the last scenario used Chaos Mesh: reset replaces the pods
+	logf                 io.Writer
+	regression           string // regression fixture directory ("" = live misses are not captured)
+	set                  string // scenario set of a live run (main | heldout | …)
+}
+
+// defaultModel: the zoo's model when neither -model nor ZOO_MODEL says otherwise (README: model).
+const defaultModel = "qwen3:8b"
+
+func envOr(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}
+
+func main() {
+	r := &runner{ns: ns, lane: lanes[0], gitMu: &sync.Mutex{}}
+	flag.StringVar(&r.zoo, "zoo", "e2e/zoo", "the harness directory (scenarios/, remedy.zoo.yaml)")
+	flag.StringVar(&r.work, "work", "", "zoo work dir (kubeconfig, gitops, ledger, bin)")
+	flag.StringVar(&r.repo, "repo", ".", "remedy-platform checkout (rules, eval/ollama-model.py)")
+	flag.StringVar(&r.out, "out", "", "results directory")
+	flag.StringVar(&r.config, "config", "", "remedy config template (default <zoo>/remedy.zoo.yaml)")
+	flag.StringVar(&r.tag, "tag", "", "image tag of the storefront build (@TAG@)")
+	flag.IntVar(&r.promPort, "prom-port", 19190, "local port of the Prometheus port-forward")
+	flag.StringVar(&r.model, "model", envOr("ZOO_MODEL", defaultModel), "Ollama model id (@MODEL@ in the config; default $ZOO_MODEL or "+defaultModel+")")
+	flag.DurationVar(&r.pass, "pass", 20*time.Second, "pause between remedy passes")
+	resetOnly := flag.Bool("reset", false, "only reset the zoo to its baseline (zoo.sh start), then exit")
+	cmp := flag.String("compare", "", "write a stability table of the run directories given as arguments to this file, then exit")
+	mkFix := flag.String("make-fixtures", "", "replay: make fixtures from this live run directory (into -fixtures), then exit")
+	replay := flag.Bool("replay", false, "replay: re-run the post-alert pipeline from the fixtures in -fixtures (scenario ids as arguments filter), then exit")
+	fixtures := flag.String("fixtures", "", "replay: fixture directory")
+	replayDir := flag.String("replay-dir", "", "replay: work dir with tsdb/<id> copies (default <work>/replay)")
+	tsdbID := flag.String("tsdb", "", "make-fixtures: id of the TSDB copy covering the run (<replay-dir>/tsdb/<id>)")
+	nRep := flag.Int("n", 3, "replay: repeats per scenario")
+	jobs := flag.Int("j", 2, "replay: scenarios replayed at once (the model serializes on the GPU anyway)")
+	label := flag.String("label", "", "replay: name of this replay (output dir <out>/<label>)")
+	maxPer := flag.Int("max-incidents", 3, "make-fixtures: first-wave incidents kept per scenario")
+	deadline := flag.String("deadline", "", "no scenario starts after this time (RFC3339, or HH:MM local today/tomorrow); the running ones finish")
+	set := flag.String("set", "main", "scenario set: main (scenarios/) | heldout (scenarios/heldout: ITBench-based, held out)")
+	nLanes := flag.Int("lanes", 1, "scenarios run at once, each in its own namespace (2 needs `zoo.sh lanes`); exclusive scenarios run alone")
+	capReg := flag.String("capture-regression", "", "make regression fixtures (labeled from the scenario catalog, TSDB sliced) from this per-run fixture directory into -regression (scenario ids as arguments filter), then exit")
+	regDir := flag.String("regression", "", "the regression fixture directory (capture target; live runs add their misses to it)")
+	origin := flag.String("origin", "", "capture-regression: where the fixtures come from (free text)")
+	replayDeadline := flag.String("replay-deadline", "", "replay: no replay job starts after this time (HH:MM / RFC3339)")
+	onlyFailing := flag.String("only-failing", "", "run only the scenarios that were not fully right in this earlier run (directory with results.json)")
+	flag.Parse()
+	r.regression = *regDir
+	if *mkFix != "" || *replay || *capReg != "" {
+		ro := replayOpts{deadline: *replayDeadline, capture: *capReg, regression: *regDir, origin: *origin}
+		if err := replayMain(r, *mkFix, *replay, *fixtures, *replayDir, *tsdbID, *label, *nRep, *jobs, *maxPer, flag.Args(), ro); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if *cmp != "" {
+		if err := compare(*cmp, flag.Args()); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if r.work == "" || r.out == "" || r.tag == "" {
+		log.Fatal("-work, -out and -tag are required")
+	}
+	for _, p := range []*string{&r.zoo, &r.work, &r.repo, &r.out} {
+		a, err := filepath.Abs(*p)
+		if err != nil {
+			log.Fatal(err)
+		}
+		*p = a
+	}
+	if *resetOnly {
+		log.SetFlags(log.Ltime)
+		if cur, err := r.kubectl(context.Background(), "config", "current-context"); err != nil || cur != wantContext {
+			log.Fatalf("KUBECONFIG must point at the zoo cluster (%s), got %q %v", wantContext, cur, err)
+		}
+		defer r.stopPF()
+		if err := r.reset(context.Background()); err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("reset: baseline, no alert firing")
+		return
+	}
+	r.set = *set
+	dir := filepath.Join(r.zoo, "scenarios")
+	if *set != "main" {
+		dir = filepath.Join(dir, *set) // heldout: the ITBench-based held-out set
+	}
+	all, err := loadScenarios(dir)
+	if err != nil {
+		log.Fatal(err)
+	}
+	pick := all
+	if flag.NArg() > 0 {
+		pick = nil
+		for _, id := range flag.Args() {
+			found := false
+			for _, s := range all {
+				if s.ID == id || strings.TrimSuffix(filepath.Base(s.File), ".yaml") == id {
+					pick, found = append(pick, s), true
+				}
+			}
+			if !found {
+				log.Fatalf("no scenario %s", id)
+			}
+		}
+	}
+	if *onlyFailing != "" {
+		keep, err := failing(*onlyFailing)
+		if err != nil {
+			log.Fatal(err)
+		}
+		var p []*Scenario
+		for _, s := range pick {
+			if keep[s.ID] {
+				p = append(p, s)
+			}
+		}
+		pick = p
+		log.Printf("only failing in %s: %d scenarios", *onlyFailing, len(pick))
+	}
+	if *nLanes < 1 || *nLanes > len(lanes) {
+		log.Fatalf("-lanes 1..%d", len(lanes))
+	}
+	if err := os.MkdirAll(r.out, 0o755); err != nil {
+		log.Fatal(err)
+	}
+	lf, err := os.OpenFile(filepath.Join(r.out, "runner.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer lf.Close()
+	r.logf = io.MultiWriter(os.Stderr, lf)
+	log.SetOutput(r.logf)
+	log.SetFlags(log.Ltime)
+
+	ctx := context.Background()
+	if cur, err := r.kubectl(ctx, "config", "current-context"); err != nil || cur != wantContext {
+		log.Fatalf("KUBECONFIG must point at the zoo cluster (%s), got %q %v", wantContext, cur, err)
+	}
+	defer r.stopPF()
+	run := Run{Started: time.Now().UTC(), Model: r.model, Tag: r.tag}
+	run.Remedy, _ = gitOut(ctx, r.repo, "rev-parse", "--short", "HEAD")
+	resultsPath := filepath.Join(r.out, "results.json")
+	if b, err := os.ReadFile(resultsPath); err == nil { // a resumed run keeps the earlier scenarios
+		var prev Run
+		if json.Unmarshal(b, &prev) == nil {
+			run = prev
+		}
+	}
+	var stopAt time.Time
+	if *deadline != "" {
+		if stopAt, err = parseDeadline(*deadline, time.Now()); err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("deadline %s: no scenario starts after it", stopAt.Format(time.RFC3339))
+	}
+	late := func(s *Scenario) bool {
+		if stopAt.IsZero() || time.Now().Before(stopAt) {
+			return false
+		}
+		log.Printf("=== %s: skipped (deadline %s)", s.ID, stopAt.Format("15:04"))
+		return true
+	}
+	var mu sync.Mutex // run, results.json, summary.md
+	put := func(s *Scenario, res Result) {
+		mu.Lock()
+		defer mu.Unlock()
+		run.put(res)
+		run.Finished = time.Now().UTC()
+		if err := writeJSON(resultsPath, run); err != nil {
+			log.Printf("results: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(r.out, "summary.md"), []byte(summary(run, all)), 0o644); err != nil {
+			log.Printf("summary: %v", err)
+		}
+		log.Printf("=== %s: detected=%v diagnosed=%s (%v) fix=%s pr=%v outcome=%s (want %s) recovered=%v",
+			s.ID, res.Detected, res.Diagnosed, res.DiagnosisCorrect, res.FixProposed, res.PROpened, res.Outcome, res.ExpectedOutcome, res.Recovered)
+	}
+	if *nLanes == 1 {
+		for _, s := range pick {
+			if late(s) {
+				continue
+			}
+			log.Printf("=== %s: %s", s.ID, s.Title)
+			put(s, r.scenario(ctx, s))
+		}
+	} else {
+		// lanes: each worker runs scenarios in its own namespace; an exclusive scenario holds every lane
+		var excl sync.RWMutex
+		queue := make(chan *Scenario)
+		var wg sync.WaitGroup
+		for i := 0; i < *nLanes; i++ {
+			lr := *r
+			lr.lane, lr.ns, lr.pf, lr.prs = lanes[i], lanes[i].ns(), nil, nil
+			wg.Add(1)
+			go func(lr *runner) {
+				defer wg.Done()
+				defer lr.stopPF()
+				for s := range queue {
+					if late(s) {
+						continue
+					}
+					if s.Exclusive {
+						excl.Lock()
+					} else {
+						excl.RLock()
+					}
+					log.Printf("=== %s [%s]: %s", s.ID, lr.ns, s.Title)
+					res := lr.scenario(ctx, s)
+					res.Notes = append(res.Notes, "lane "+lr.ns)
+					if s.Exclusive {
+						excl.Unlock()
+					} else {
+						excl.RUnlock()
+					}
+					put(s, res)
+				}
+			}(&lr)
+		}
+		for _, s := range pick {
+			queue <- s
+		}
+		close(queue)
+		wg.Wait()
+	}
+	if os.Getenv("ZOO_NO_FIXTURES") == "" {
+		r.recordFixtures(ctx, all)
+	}
+	log.Printf("reset after the last scenario")
+	if err := r.reset(ctx); err != nil {
+		log.Printf("final reset: %v", err)
+	}
+}
+
+// ---------------------------------------------------------------- commands
+
+func (r *runner) cmd(ctx context.Context, stdin string, name string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+	defer cancel()
+	c := exec.CommandContext(ctx, name, args...)
+	if stdin != "" {
+		c.Stdin = strings.NewReader(stdin)
+	}
+	out, err := c.CombinedOutput()
+	s := strings.TrimSpace(string(out))
+	if err != nil {
+		return s, fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, tail(s, 600))
+	}
+	return s, nil
+}
+
+func (r *runner) kubectl(ctx context.Context, args ...string) (string, error) {
+	return r.cmd(ctx, "", "kubectl", args...)
+}
+
+// nsArgs: kubectl args in the zoo namespace unless they name one.
+func nsArgs(args []string) []string { return nsArgsIn(ns, args) }
+
+func nsArgsIn(namespace string, args []string) []string {
+	for _, a := range args {
+		if a == "-n" || strings.HasPrefix(a, "--namespace") || a == "-A" {
+			return args
+		}
+	}
+	return append([]string{"-n", namespace}, args...)
+}
+
+func gitOut(ctx context.Context, dir string, args ...string) (string, error) {
+	c := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	out, err := c.CombinedOutput()
+	s := strings.TrimSpace(string(out))
+	if err != nil {
+		return s, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, s)
+	}
+	return s, nil
+}
+
+func (r *runner) git(ctx context.Context, args ...string) (string, error) {
+	return gitOut(ctx, r.gitops(), append([]string{"-c", "user.name=zoo harness", "-c", "user.email=zoo@localhost"}, args...)...)
+}
+
+func (r *runner) gitops() string { return filepath.Join(r.work, "gitops") }
+
+func (r *runner) subst(s string) string {
+	return strings.NewReplacer("@TAG@", r.tag, "@NS@", r.ns).Replace(s)
+}
+
+// gitStep: a scenario's commit in this lane's files (caller holds gitMu).
+func (r *runner) gitStep(ctx context.Context, st Step) error {
+	p := filepath.Join(r.gitops(), filepath.FromSlash(r.lane.file(st.Git.File)))
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return err
+	}
+	s := string(b)
+	for _, rp := range st.Git.Replace {
+		old, nw := r.subst(rp.Old), r.subst(rp.New)
+		if strings.Count(s, old) != 1 {
+			return fmt.Errorf("git step: %q occurs %d times in %s (want 1)", old, strings.Count(s, old), r.lane.file(st.Git.File))
+		}
+		s = strings.Replace(s, old, nw, 1)
+	}
+	if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+		return err
+	}
+	_, err = r.git(ctx, "commit", "-q", "-am", r.subst(st.Git.Message))
+	return err
+}
+
+// step runs one scenario step.
+func (r *runner) step(ctx context.Context, st Step) error {
+	switch {
+	case st.Git != nil:
+		r.gitMu.Lock()
+		err := r.gitStep(ctx, st)
+		r.gitMu.Unlock()
+		if err != nil {
+			return err
+		}
+		return r.applyMain(ctx)
+	case len(st.Kubectl) > 0:
+		args := make([]string, len(st.Kubectl))
+		for i, a := range st.Kubectl {
+			args[i] = r.subst(a)
+		}
+		_, err := r.kubectl(ctx, nsArgsIn(r.ns, args)...)
+		return err
+	case st.Apply != "":
+		_, err := r.cmd(ctx, r.subst(st.Apply), "kubectl", "apply", "-f", "-")
+		return err
+	case st.Delete != nil:
+		n := st.Delete.Namespace
+		if n == "" {
+			n = r.ns
+		}
+		_, err := r.kubectl(ctx, "-n", n, "delete", st.Delete.Kind, st.Delete.Name, "--ignore-not-found", "--wait=false")
+		return err
+	}
+	return errors.New("empty step")
+}
+
+// applyMain: Argo CD's sync — apply the overlay from the gitops repo's main (checked out, clean), then wait for
+// the rollouts (a bad change may never finish: that is not an error here).
+func (r *runner) applyMain(ctx context.Context) error {
+	r.gitMu.Lock()
+	err := func() error {
+		if st, err := r.git(ctx, "status", "--porcelain"); err != nil || st != "" {
+			return fmt.Errorf("gitops repo not clean: %q %v", st, err)
+		}
+		if b, _ := r.git(ctx, "rev-parse", "--abbrev-ref", "HEAD"); b != "main" {
+			return fmt.Errorf("gitops repo has %s checked out, not main", b)
+		}
+		_, err := r.kubectl(ctx, "apply", "-k", filepath.Join(r.gitops(), "storefront", "overlays", r.lane.env))
+		return err
+	}()
+	r.gitMu.Unlock()
+	if err != nil {
+		return err
+	}
+	r.waitRollouts(ctx, 90*time.Second)
+	return nil
+}
+
+func (r *runner) waitRollouts(ctx context.Context, d time.Duration) {
+	done := make(chan struct{})
+	ws := []string{"web", "api", "worker", "postgres"}
+	for _, w := range ws {
+		go func() {
+			_, _ = r.kubectl(ctx, "-n", r.ns, "rollout", "status", "deploy/"+w, "--timeout="+d.String())
+			done <- struct{}{}
+		}()
+	}
+	for range ws {
+		<-done
+	}
+}
+
+// ---------------------------------------------------------------- Prometheus
+
+func (r *runner) stopPF() {
+	if r.pf != nil && r.pf.Process != nil {
+		_ = r.pf.Process.Kill()
+		_ = r.pf.Wait()
+		r.pf = nil
+	}
+}
+
+func (r *runner) promURL() string { return fmt.Sprintf("http://127.0.0.1:%d", r.promPort) }
+
+// ensurePF keeps a kubectl port-forward to the zoo's Prometheus open.
+func (r *runner) ensurePF() error {
+	cl := &http.Client{Timeout: 3 * time.Second}
+	if resp, err := cl.Get(r.promURL() + "/-/ready"); err == nil {
+		resp.Body.Close()
+		if resp.StatusCode == 200 {
+			return nil
+		}
+	}
+	r.stopPF()
+	c := exec.Command("kubectl", "-n", "monitoring", "port-forward", "svc/kps-prometheus", fmt.Sprintf("%d:9090", r.promPort))
+	if err := c.Start(); err != nil {
+		return err
+	}
+	r.pf = c
+	for i := 0; i < 40; i++ {
+		time.Sleep(500 * time.Millisecond)
+		if resp, err := cl.Get(r.promURL() + "/-/ready"); err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == 200 {
+				return nil
+			}
+		}
+	}
+	return errors.New("prometheus port-forward not ready")
+}
+
+type series struct {
+	Metric map[string]string `json:"metric"`
+	Value  []any             `json:"value"`
+}
+
+func (r *runner) query(q string) ([]series, error) {
+	if err := r.ensurePF(); err != nil {
+		return nil, err
+	}
+	cl := &http.Client{Timeout: 20 * time.Second}
+	resp, err := cl.Get(r.promURL() + "/api/v1/query?query=" + url.QueryEscape(q))
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var body struct {
+		Status string `json:"status"`
+		Error  string `json:"error"`
+		Data   struct {
+			Result []series `json:"result"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return nil, err
+	}
+	if body.Status != "success" {
+		return nil, fmt.Errorf("prometheus: %s", body.Error)
+	}
+	return body.Data.Result, nil
+}
+
+// firing: alerts firing for the zoo namespace (alertname + the label that tells them apart).
+func (r *runner) firing() ([]string, error) {
+	ss, err := r.query(`ALERTS{alertstate="firing",namespace="` + r.ns + `"}`)
+	if err != nil {
+		return nil, err
+	}
+	set := map[string]bool{}
+	for _, s := range ss {
+		k := s.Metric["alertname"]
+		for _, l := range []string{"slo", "pod", "deployment", "job_name", "container"} {
+			if v := s.Metric[l]; v != "" {
+				k += " " + l + "=" + v
+				break
+			}
+		}
+		set[k] = true
+	}
+	out := make([]string, 0, len(set))
+	for k := range set {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// ---------------------------------------------------------------- reset
+
+// reset: back to the baseline — the gitops repo's storefront/ as at tag baseline (a commit on main), no chaos
+// objects, no fault ConfigMaps, no Jobs, no spike; applied; pods that restarted replaced; then wait until no alert
+// fires for the namespace.
+func (r *runner) reset(ctx context.Context) error {
+	r.gitMu.Lock()
+	err := func() error {
+		paths := r.lane.paths()
+		if _, err := r.git(ctx, append([]string{"diff", "--quiet", "baseline", "--"}, paths...)...); err == nil {
+			return nil
+		}
+		if _, err := r.git(ctx, append([]string{"rm", "-rq", "--ignore-unmatch"}, paths...)...); err != nil {
+			return err
+		}
+		if _, err := r.git(ctx, append([]string{"checkout", "baseline", "--"}, paths...)...); err != nil {
+			return err
+		}
+		_, err := r.git(ctx, "commit", "-qm", "zoo: reset "+r.lane.env+" to baseline")
+		return err
+	}()
+	r.gitMu.Unlock()
+	if err != nil {
+		return err
+	}
+	// Chaos Mesh does not always undo everything when an experiment is deleted (seen 2026-12-01: a stressed api
+	// container kept being throttled, the postgres pod kept its tc delay): after any chaos, replace the pods.
+	chaos, _ := r.kubectl(ctx, "-n", r.ns, "get", "stresschaos,networkchaos,podchaos", "-o", "name")
+	for _, args := range [][]string{
+		{"-n", r.ns, "delete", "stresschaos,networkchaos,podchaos", "--all", "--ignore-not-found"},
+		{"-n", loadNS, "delete", "deployment", "spike", "--ignore-not-found"},
+		{"-n", r.ns, "delete", "configmap", "report-flags", "--ignore-not-found"},
+		{"-n", r.ns, "delete", "jobs", "--all", "--ignore-not-found"},
+		// objects held-out scenarios add outside the gitops repo (their cleanup removes them; this is the safety net)
+		{"-n", r.ns, "delete", "resourcequota,hpa,networkpolicy", "--all", "--ignore-not-found"},
+	} {
+		if _, err := r.kubectl(ctx, args...); err != nil {
+			log.Printf("reset: %v", err)
+		}
+	}
+	if err := r.applyMain(ctx); err != nil {
+		return err
+	}
+	if strings.TrimSpace(chaos) != "" || r.dirty {
+		log.Printf("reset: replacing pods after chaos (%s)", strings.Join(strings.Fields(chaos), " "))
+		time.Sleep(15 * time.Second)
+		if _, err := r.kubectl(ctx, "-n", r.ns, "rollout", "restart", "deploy/web", "deploy/api", "deploy/worker", "deploy/postgres"); err != nil {
+			log.Printf("reset: %v", err)
+		}
+		r.waitRollouts(ctx, 150*time.Second)
+		r.dirty = false
+	}
+	// pods with restarts (or not ready) carry the last scenario's history into restart-count queries
+	out, err := r.kubectl(ctx, "-n", r.ns, "get", "pods", "-o", `jsonpath={range .items[*]}{.metadata.name} {.metadata.ownerReferences[0].kind} {range .status.containerStatuses[*]}{.restartCount}{" "}{.ready}{end}{"\n"}{end}`)
+	if err == nil {
+		for _, l := range strings.Split(out, "\n") {
+			f := strings.Fields(l)
+			if len(f) < 4 || f[1] == "Job" {
+				continue
+			}
+			if f[2] != "0" || f[3] != "true" {
+				_, _ = r.kubectl(ctx, "-n", r.ns, "delete", "pod", f[0], "--wait=false")
+			}
+		}
+	}
+	r.waitRollouts(ctx, 120*time.Second)
+	// quiet: two polls in a row without a firing alert (max 12 min)
+	quiet, deadline := 0, time.Now().Add(12*time.Minute)
+	var last []string
+	for time.Now().Before(deadline) {
+		f, err := r.firing()
+		if err != nil {
+			log.Printf("reset: %v", err)
+		} else if len(f) == 0 {
+			if quiet++; quiet >= 2 {
+				return nil
+			}
+		} else {
+			quiet, last = 0, f
+		}
+		time.Sleep(20 * time.Second)
+	}
+	return fmt.Errorf("baseline not quiet after 12m: %s", strings.Join(last, ", "))
+}
+
+// ---------------------------------------------------------------- remedy
+
+func (r *runner) renderConfig(state string) (string, error) {
+	tpl := r.config
+	if tpl == "" {
+		tpl = filepath.Join(r.zoo, "remedy.zoo.yaml")
+	}
+	b, err := os.ReadFile(tpl)
+	if err != nil {
+		return "", err
+	}
+	s := strings.NewReplacer("@W@", r.work, "@REPO@", r.repo, "@STATE@", state, "@PROM@", fmt.Sprint(r.promPort), "@NS@", r.ns, "@MODEL@", r.model).Replace(string(b))
+	p := filepath.Join(state, "..", "remedy.yaml")
+	return filepath.Clean(p), os.WriteFile(p, []byte(s), 0o644)
+}
+
+// once runs one remedy pass; the report, and stderr (slog JSON) appended to the scenario's log.
+func (r *runner) once(ctx context.Context, cfg, logPath string) (server.Report, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer cancel()
+	c := exec.CommandContext(ctx, filepath.Join(r.work, "bin", "remedy"), "once", "--config", cfg)
+	var stdout strings.Builder
+	c.Stdout = &stdout
+	lf, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return server.Report{}, err
+	}
+	defer lf.Close()
+	c.Stderr = lf
+	runErr := c.Run()
+	var rep server.Report
+	if out := strings.TrimSpace(stdout.String()); out != "" {
+		if err := json.Unmarshal([]byte(out), &rep); err != nil {
+			return rep, fmt.Errorf("once output: %w", err)
+		}
+	}
+	if runErr != nil && len(rep.Errors) == 0 {
+		return rep, runErr
+	}
+	return rep, nil
+}
+
+func incidents(ctx context.Context, dbPath string) ([]port.Incident, error) {
+	if _, err := os.Stat(dbPath); err != nil {
+		return nil, nil
+	}
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		return nil, err
+	}
+	defer st.Close()
+	return st.ListByState(ctx)
+}
+
+func writeJSON(path string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(b, '\n'), 0o644)
+}
+
+func tail(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return "…" + s[len(s)-n:]
+}
+
+// failing: the scenarios of an earlier run that were not fully right (wrong diagnosis or outcome, invalid,
+// false positives of a control).
+func failing(dir string) (map[string]bool, error) {
+	b, err := os.ReadFile(filepath.Join(dir, "results.json"))
+	if err != nil {
+		return nil, err
+	}
+	var run Run
+	if err := json.Unmarshal(b, &run); err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for _, res := range run.Results {
+		if res.Invalid != "" || !res.DiagnosisCorrect || !res.OutcomeMatches || (!res.Control && !res.FixMatches) {
+			out[res.ID] = true
+		}
+	}
+	return out, nil
+}
+
+// parseDeadline: RFC3339, or HH:MM local — the next such time after now (a run started at 01:45 with 08:00 stops
+// starting scenarios at 08:00 the same morning).
+func parseDeadline(v string, now time.Time) (time.Time, error) {
+	if t, err := time.Parse(time.RFC3339, v); err == nil {
+		return t, nil
+	}
+	hm, err := time.ParseInLocation("15:04", v, now.Location())
+	if err != nil {
+		return time.Time{}, fmt.Errorf("-deadline %q: RFC3339 or HH:MM", v)
+	}
+	t := time.Date(now.Year(), now.Month(), now.Day(), hm.Hour(), hm.Minute(), 0, 0, now.Location())
+	if !t.After(now) {
+		t = t.Add(24 * time.Hour)
+	}
+	return t, nil
+}

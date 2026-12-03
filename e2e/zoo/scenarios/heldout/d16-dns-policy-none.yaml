@@ -1,0 +1,20 @@
+id: dns-policy-none
+title: web 的 dnsPolicy 被改成 None, 解析不了 api / postgres
+source: "ITBench failing-name-resolution-kubernetes-workload-dns-policy (https://github.com/itbench-hub/ITBench/blob/main/library/faults/failing-name-resolution-kubernetes-workload-dns-policy.yaml)"
+category: network_issue
+target: {workload: web}
+inject:
+  how: gitops 提交给 web 加 dnsPolicy None + dnsConfig(nameserver 192.0.2.1, 不可达)
+  steps:
+    - git:
+        message: "web: custom resolver"
+        file: storefront/base/web.yaml
+        replace:
+          - old: "      containers:\n        - name: web"
+            new: "      dnsPolicy: None\n      dnsConfig: { nameservers: [192.0.2.1] }\n      containers:\n        - name: web"
+expect:
+  alerts: [ErrorBudgetBurn, SLOMetricAbsent]
+  fix: rollback
+  outcome: report-only
+  note: 新 pod 就绪(/healthz 不依赖 DNS)后页面全降级、下单 503
+timeout: 20m

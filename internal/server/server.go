@@ -1,0 +1,768 @@
+// Package server: the loop (design §2, §6.4). One pass:
+//
+//	intake (scanners + webhook inbox) → new incident per fingerprint → context → diagnose →
+//	propose / open PR → poll PR state (merged → LiveAt; closed → rejection memory) → verify → ledger
+//
+// It is written against the port interfaces plus the small Proposer interface below; the concrete
+// diagnoser, store, forge, proposer and ledger are wired in by cmd/remedy (see Wiring).
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/intake"
+	"github.com/MIERAI/remedy-platform/internal/port"
+	"github.com/MIERAI/remedy-platform/internal/propose"
+	"github.com/MIERAI/remedy-platform/internal/verify"
+)
+
+// Incident states (design §6.4).
+const (
+	StateOpen         = "open"
+	StateDiagnosing   = "diagnosing"
+	StateDiagnosed    = "diagnosed"
+	StateProposed     = "proposed"
+	StatePROpen       = "pr-open"
+	StateMerged       = "merged"
+	StateVerifying    = "verifying"
+	StateResolved     = "resolved"
+	StateNotEffective = "not-effective"
+	StateRejected     = "rejected"
+	StateReportOnly   = "report-only"
+	StateNoFix        = "no-fix"
+	StateMitigated    = "mitigated" // never stored: a mitigated incident continues with its root track
+)
+
+// AnnotationPreviousFixes: how a re-diagnosis learns which fixes did not work (port.Diagnoser only takes
+// the symptom; see the runtime workstream's report). Comma-separated proposal ids.
+const AnnotationPreviousFixes = "remedy.previous_fixes"
+
+// AnnotationTried: JSON []contract.PreviousFix — what each earlier fix changed and what verification
+// observed, so the diagnoser can reconsider the cause instead of repeating a fix.
+const AnnotationTried = contract.AnnotationTried
+
+// DefaultMaxAttempts: fixes tried for one incident before the platform stops proposing and hands it
+// to a human (each attempt is a real merge + deploy + verify window).
+const DefaultMaxAttempts = 2
+
+// Proposer: diagnosed incident → proposal → PR. Deduplication by proposal id, rejection memory and the
+// per-repo rate limit are its business (design §6.2).
+type Proposer interface {
+	Propose(ctx context.Context, inc port.Incident) (ProposeResult, error)
+}
+
+// ProposeResult: what the propose step did.
+type ProposeResult struct {
+	Proposal *contract.Proposal
+	PR       *port.PR // set when a PR was opened (or an open one for the same proposal id was found)
+	// Held: no PR now but maybe later (rate limit, ...): the incident stays `proposed` and is retried.
+	Held string
+	// ReportOnly: no PR for this incident (rejected before with unchanged evidence, no fixer, ...).
+	ReportOnly string
+}
+
+// Deps: the parts of the loop.
+type Deps struct {
+	Scanners  []intake.Scanner
+	Context   []port.ContextProvider
+	Diagnoser port.Diagnoser
+	Proposer  Proposer
+	Forge     port.Forge
+	Store     port.Store
+	Ledger    port.Ledger // optional: outcomes are kept on the incident either way
+	Verifier  *verify.Verifier
+	// Reviser: optional; one revision of a change the fixer plugin refused (AI diagnoses only).
+	Reviser Reviser
+	// Reporter: report-only mode writes one human-readable report per diagnosed incident.
+	Reporter Reporter
+	// Regress: optional; closed incidents become replay fixtures (horizontal.go, design §6.10).
+	Regress Regress
+	// Horizontal: optional; the horizontal scan after a verified root fix (horizontal.go, design §6.9).
+	Horizontal *Horizontal
+	// ObsGap: optional; which side an absent SLI is wrong on (obsgap.go, design §6.11).
+	ObsGap *ObsGap
+	// MaxAttempts: see DefaultMaxAttempts (0 = default, < 0 = no limit).
+	MaxAttempts int
+	Log         *slog.Logger
+	Now         func() time.Time
+}
+
+// Options: loop behaviour.
+type Options struct {
+	Interval time.Duration // between passes (serve)
+	// LiveAfter: LiveAt = merge time + LiveAfter. LiveManual: LiveAt is only set by `remedy live`.
+	LiveAfter  time.Duration
+	LiveManual bool
+	// ReportOnly: intake, diagnose (rules + AI), record and write a report — never propose, never touch
+	// a forge (no PR, no comment). Proposer, Forge and Verifier are not needed and are never called.
+	ReportOnly bool
+	// Settle: alerts (complete scanners) are diagnosed only after firing this long; see AlertsConfig.Settle.
+	Settle time.Duration
+}
+
+// Reporter writes the report of a diagnosed incident (report-only mode).
+type Reporter interface {
+	// Report writes the report and returns where it went.
+	Report(ctx context.Context, inc port.Incident) (string, error)
+	// Closed notes that the incident ended (its symptom went away).
+	Closed(ctx context.Context, inc port.Incident, at time.Time, note string) error
+}
+
+// Server runs passes of the loop.
+type Server struct {
+	d    Deps
+	o    Options
+	mu   sync.Mutex
+	pass sync.Mutex
+	in   []contract.Symptom
+}
+
+// New checks the dependencies. In report-only mode the proposer, forge and verifier are dropped even
+// when given, so nothing on that path can be reached.
+func New(d Deps, o Options) (*Server, error) {
+	var missing []string
+	if d.Store == nil {
+		missing = append(missing, "store")
+	}
+	if d.Diagnoser == nil {
+		missing = append(missing, "diagnoser")
+	}
+	if o.ReportOnly {
+		d.Proposer, d.Forge, d.Verifier = nil, nil, nil
+		if d.Reporter == nil {
+			missing = append(missing, "reporter")
+		}
+	} else {
+		if d.Proposer == nil {
+			missing = append(missing, "proposer")
+		}
+		if d.Forge == nil {
+			missing = append(missing, "forge")
+		}
+		if d.Verifier == nil {
+			missing = append(missing, "verifier")
+		}
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("server: missing %s", strings.Join(missing, ", "))
+	}
+	if d.Log == nil {
+		d.Log = slog.Default()
+	}
+	if d.Now == nil {
+		d.Now = time.Now
+	}
+	if o.Interval <= 0 {
+		o.Interval = time.Minute
+	}
+	return &Server{d: d, o: o}, nil
+}
+
+// Accept queues symptoms for the next pass (the Alertmanager webhook's sink).
+func (s *Server) Accept(_ context.Context, ss []contract.Symptom) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.in) > 10000 {
+		return errors.New("server: inbox full")
+	}
+	s.in = append(s.in, ss...)
+	return nil
+}
+
+// Report: what one pass did (for logs and `remedy once`).
+type Report struct {
+	Symptoms  int
+	Opened    []string // new incident ids
+	PRs       []string // PRs opened
+	Reports   []string // report-only mode: reports written
+	Outcomes  []contract.Outcome
+	Errors    []string
+	Skipped   []string          // incidents closed without a diagnosis, with why
+	Incidents map[string]string // id → state after the pass (only touched ones)
+	Fixtures  []string          // regression fixtures written (closed incidents)
+	Scans     []string          // horizontal scan reports written
+	Gaps      []string          // SLI gap reports written (obsgap.go)
+}
+
+func (r *Report) touch(inc port.Incident) {
+	if r.Incidents == nil {
+		r.Incidents = map[string]string{}
+	}
+	r.Incidents[inc.ID] = inc.State
+}
+
+func (r *Report) fail(err error) { r.Errors = append(r.Errors, err.Error()) }
+
+// Run passes until ctx ends.
+func (s *Server) Run(ctx context.Context) error {
+	t := time.NewTicker(s.o.Interval)
+	defer t.Stop()
+	for {
+		r, err := s.Once(ctx)
+		if err != nil {
+			s.d.Log.Error("pass", "err", err)
+		} else {
+			s.d.Log.Info("pass", "symptoms", r.Symptoms, "opened", len(r.Opened), "prs", len(r.PRs), "outcomes", len(r.Outcomes), "skipped", len(r.Skipped), "errors", len(r.Errors))
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+		}
+	}
+}
+
+// Once runs one pass. Errors on single incidents are collected in the report; the returned error is
+// for failures that stop the pass (the store).
+func (s *Server) Once(ctx context.Context) (Report, error) {
+	s.pass.Lock()
+	defer s.pass.Unlock()
+	var r Report
+	now := s.d.Now().UTC()
+
+	// 1. intake
+	s.mu.Lock()
+	symptoms := s.in
+	s.in = nil
+	s.mu.Unlock()
+	active := map[string]bool{} // fingerprints currently reported by complete scanners
+	complete := true            // every complete scanner answered
+	for _, sc := range s.d.Scanners {
+		ss, err := sc.Scan(ctx, now)
+		if err != nil {
+			r.fail(fmt.Errorf("scan %s: %w", sc.Name(), err))
+			if sc.Complete() {
+				complete = false
+			}
+			continue
+		}
+		for _, sy := range ss {
+			if sc.Complete() {
+				active[sy.Fingerprint] = true
+			}
+		}
+		symptoms = append(symptoms, ss...)
+	}
+	r.Symptoms = len(symptoms)
+
+	for _, sy := range symptoms {
+		existing, err := s.d.Store.FindOpenByFingerprint(ctx, sy.Fingerprint)
+		if err != nil {
+			return r, fmt.Errorf("store: %w", err)
+		}
+		if sy.EndsAt != nil { // Alertmanager says resolved
+			if existing != nil {
+				s.symptomGone(ctx, &r, *existing, now, "告警已恢复")
+			}
+			continue
+		}
+		if existing != nil {
+			continue // one incident per fingerprint while it is open
+		}
+		inc := port.Incident{ID: incidentID(sy), Symptom: sy, State: StateOpen, CreatedAt: now, UpdatedAt: now}
+		if err := s.d.Store.PutIncident(ctx, inc); err != nil {
+			return r, fmt.Errorf("store: %w", err)
+		}
+		r.Opened = append(r.Opened, inc.ID)
+		r.touch(inc)
+	}
+
+	// 2. diagnose (new, reopened after not-effective, or interrupted)
+	todo, err := s.d.Store.ListByState(ctx, StateOpen, StateDiagnosing)
+	if err != nil {
+		return r, fmt.Errorf("store: %w", err)
+	}
+	scanned := complete && len(s.d.Scanners) > 0
+	for _, inc := range todo {
+		if fromCompleteScanner(inc.Symptom) && len(inc.PreviousFixes) == 0 && len(inc.Tried) == 0 {
+			if scanned && !active[inc.Symptom.Fingerprint] {
+				// cleared before anyone looked: nothing to diagnose (a diagnosis of a past state can not be
+				// re-checked against the present anyway)
+				inc.State, inc.UpdatedAt = StateResolved, now
+				s.put(ctx, &r, inc)
+				r.Skipped = append(r.Skipped, inc.ID+": 诊断前告警已恢复")
+				continue
+			}
+			if s.o.Settle > 0 && now.Sub(inc.Symptom.StartsAt) < s.o.Settle {
+				continue // not settled yet: diagnosed on a later pass if it still fires
+			}
+		}
+		s.diagnose(ctx, &r, inc, now)
+	}
+
+	if !s.o.ReportOnly {
+		if err := s.act(ctx, &r, now); err != nil {
+			return r, err
+		}
+	}
+
+	// 6. no-fix incidents (and, in report-only mode, reported ones) end when their symptom is gone
+	if complete && len(s.d.Scanners) > 0 {
+		states := []string{StateNoFix}
+		if s.o.ReportOnly {
+			states = append(states, StateReportOnly)
+		}
+		todo, err = s.d.Store.ListByState(ctx, states...)
+		if err != nil {
+			return r, fmt.Errorf("store: %w", err)
+		}
+		for _, inc := range todo {
+			if fromCompleteScanner(inc.Symptom) && !active[inc.Symptom.Fingerprint] {
+				s.symptomGone(ctx, &r, inc, now, "症状消失")
+			}
+		}
+	}
+	sort.Strings(r.Opened)
+	return r, nil
+}
+
+// act: the steps that change things outside the platform (PRs) and follow them up.
+func (s *Server) act(ctx context.Context, r *Report, now time.Time) error {
+	// 3. propose (diagnosed, or held back last time)
+	todo, err := s.d.Store.ListByState(ctx, StateDiagnosed, StateProposed)
+	if err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+	for _, inc := range todo {
+		s.propose(ctx, r, inc, now)
+	}
+
+	// 4. PR state
+	todo, err = s.d.Store.ListByState(ctx, StatePROpen)
+	if err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+	for _, inc := range todo {
+		s.pollPR(ctx, r, inc, now)
+	}
+
+	// 5. verify
+	todo, err = s.d.Store.ListByState(ctx, StateMerged, StateVerifying)
+	if err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+	for _, inc := range todo {
+		if !verify.Due(inc, now) {
+			continue
+		}
+		d, err := s.d.Verifier.Check(ctx, inc)
+		if err != nil {
+			r.fail(err)
+			continue
+		}
+		if d.Changed {
+			if err := s.d.Store.PutIncident(ctx, d.Incident); err != nil {
+				return fmt.Errorf("store: %w", err)
+			}
+			r.touch(d.Incident)
+		}
+		if d.Outcome != nil {
+			d.Outcome.Cost = d.Incident.Cost
+			s.record(ctx, r, *d.Outcome)
+			if d.Outcome.State == contract.OutcomeResolved && d.Outcome.Track != contract.TrackMitigation {
+				s.horizontal(ctx, r, d.Incident, now)
+			}
+		}
+	}
+
+	return nil
+}
+
+func fromCompleteScanner(s contract.Symptom) bool { return s.Source == "prometheus-alerts" }
+
+func (s *Server) maxAttempts() int {
+	switch {
+	case s.d.MaxAttempts == 0:
+		return DefaultMaxAttempts
+	case s.d.MaxAttempts < 0:
+		return 0
+	}
+	return s.d.MaxAttempts
+}
+
+func (s *Server) put(ctx context.Context, r *Report, inc port.Incident) bool {
+	if err := s.d.Store.PutIncident(ctx, inc); err != nil {
+		r.fail(fmt.Errorf("store %s: %w", inc.ID, err))
+		return false
+	}
+	r.touch(inc)
+	return true
+}
+
+func (s *Server) diagnose(ctx context.Context, r *Report, inc port.Incident, now time.Time) {
+	sy := inc.Symptom
+	for _, c := range s.d.Context {
+		if err := c.Enrich(ctx, &sy); err != nil {
+			r.fail(fmt.Errorf("context %s: %w", inc.ID, err)) // diagnose with what we have
+		}
+	}
+	if len(inc.PreviousFixes) > 0 || len(inc.Tried) > 0 {
+		ann := map[string]string{}
+		for k, v := range sy.Annotations {
+			ann[k] = v
+		}
+		if len(inc.PreviousFixes) > 0 {
+			ann[AnnotationPreviousFixes] = strings.Join(inc.PreviousFixes, ",")
+		}
+		if len(inc.Tried) > 0 {
+			if b, err := json.Marshal(inc.Tried); err == nil {
+				ann[AnnotationTried] = string(b)
+			}
+		}
+		sy.Annotations = ann
+	}
+	inc.Symptom = sy
+	if max := s.maxAttempts(); max > 0 && len(inc.PreviousFixes) >= max {
+		inc.State, inc.UpdatedAt = StateReportOnly, now
+		o := outcome(inc, contract.OutcomeReportOnly, now, fmt.Sprintf("已经试了 %d 个修法都没有修好(%s), 平台不再提修法, 交给人", len(inc.PreviousFixes), strings.Join(inc.PreviousFixes, ", ")))
+		inc.Outcome = &o
+		if s.put(ctx, r, inc) {
+			s.record(ctx, r, o)
+		}
+		return
+	}
+	if s.d.Regress != nil && sy.Source != SourceHorizontalScan {
+		if err := s.d.Regress.Begin(ctx, inc.ID, sy, now); err != nil {
+			r.fail(fmt.Errorf("regression %s: %w", inc.ID, err)) // the diagnosis goes on
+		}
+	}
+	if inc.State != StateDiagnosing {
+		inc.State, inc.UpdatedAt = StateDiagnosing, now
+		if !s.put(ctx, r, inc) {
+			return
+		}
+	}
+	d, err := s.d.Diagnoser.Diagnose(ctx, sy)
+	if err != nil {
+		r.fail(fmt.Errorf("diagnose %s: %w", inc.ID, err)) // stays diagnosing: retried next pass
+		return
+	}
+	inc.Diagnosis, inc.UpdatedAt = &d, now
+	inc.Cost = inc.Cost.Add(d.Cost)
+	s.obsGap(ctx, r, inc, now)
+	if s.o.ReportOnly {
+		s.reportOnly(ctx, r, inc, now)
+		return
+	}
+	// mitigate first (design §6.7): a mitigation that may become a PR keeps the incident in the loop even
+	// when the root track alone would only be reported (L3 code, report-only gate) or has no fix.
+	mitigate := d.Conclusion != nil && propose.MitigationTried(inc.Tried) < propose.MaxMitigations
+	if mitigate {
+		mitigate, _ = propose.MitigationEligible(d)
+	}
+	switch {
+	case d.Conclusion == nil || (d.ReportOnly && !mitigate):
+		inc.State = StateReportOnly
+		o := outcome(inc, contract.OutcomeReportOnly, now, firstNonEmpty(d.Reason, "没有可复核的结论"))
+		inc.Outcome = &o
+		if s.put(ctx, r, inc) {
+			s.record(ctx, r, o)
+		}
+	case d.Conclusion.Layer == contract.L0NoFix && !mitigate:
+		inc.State = StateNoFix // nothing to fix: ends when the symptom goes (outcome no-fix)
+		s.put(ctx, r, inc)
+	case d.Fix == nil && !mitigate:
+		// a cause that needs a change, but no fix the platform can land: close now with a report for a human
+		// (design §6.4) — never left open like an L0 conclusion
+		inc.State = StateReportOnly
+		o := outcome(inc, contract.OutcomeReportOnly, now, firstNonEmpty(joinReasonCN(
+			fmt.Sprintf("结论 %s(%s) 需要修改, 但没有平台能落地的修法: 只出报告, 交给人", d.Conclusion.Category, d.Conclusion.Layer), d.Reason)))
+		inc.Outcome = &o
+		if s.put(ctx, r, inc) {
+			s.record(ctx, r, o)
+		}
+	default:
+		inc.State = StateDiagnosed
+		s.put(ctx, r, inc)
+	}
+}
+
+// reportOnly ends a diagnosed incident in report-only mode: state report-only, outcome report-only
+// (ledger), and the human-readable report. Whatever the diagnosis would have led to is only described.
+func (s *Server) reportOnly(ctx context.Context, r *Report, inc port.Incident, now time.Time) {
+	inc.State = StateReportOnly
+	note := "report-only 模式: 只出报告, 不提修法、不开 PR"
+	if d := inc.Diagnosis; d != nil && d.Reason != "" {
+		note += "; " + d.Reason
+	}
+	o := outcome(inc, contract.OutcomeReportOnly, now, note)
+	inc.Outcome = &o
+	if !s.put(ctx, r, inc) {
+		return
+	}
+	if p, err := s.d.Reporter.Report(ctx, inc); err != nil {
+		r.fail(fmt.Errorf("report %s: %w", inc.ID, err))
+	} else {
+		r.Reports = append(r.Reports, p)
+	}
+	s.record(ctx, r, o)
+}
+
+// Reviser: the diagnoser's one revision of a change the fixer plugin refused (ai.Diagnoser.Revise).
+type Reviser interface {
+	Revise(ctx context.Context, s contract.Symptom, d contract.Diagnosis, track, refusal string) (*contract.FixSpec, *contract.Mitigation, *contract.Cost, error)
+}
+
+// propose: one incident through the proposer. A fixer refusal is terminal for that change (design §6.6): an AI
+// diagnosis gets ONE revision (the refusal reason fed back to the model, the same op only); refused again — or
+// a rule's change, or no revision — a refused mitigation stays report-only and the root track goes on, a refused
+// root fix closes the incident report-only for a human. Never retried pass after pass.
+func (s *Server) propose(ctx context.Context, r *Report, inc port.Incident, now time.Time) {
+	revised := map[string]bool{}
+	var res ProposeResult
+	for attempt := 0; ; attempt++ {
+		var err error
+		res, err = s.d.Proposer.Propose(ctx, inc)
+		var ref *propose.Refusal
+		if attempt < 4 && errors.As(err, &ref) && inc.Diagnosis != nil {
+			d := *inc.Diagnosis
+			if !revised[ref.Track] && s.d.Reviser != nil && d.By == "ai" {
+				revised[ref.Track] = true
+				ok, cost := s.revise(ctx, &d, inc.Symptom, ref)
+				inc.Cost = inc.Cost.Add(cost)
+				if ok {
+					inc.Diagnosis = &d
+					continue
+				}
+			}
+			reason := "修复插件拒绝: " + ref.Reason
+			if revised[ref.Track] {
+				reason = "修复插件拒绝(按拒绝理由改过一次, 仍被拒绝或没有改): " + ref.Reason
+			}
+			if ref.Track == contract.TrackMitigation && d.Mitigation != nil {
+				m := *d.Mitigation
+				m.ReportOnly, m.Reason = true, reason
+				d.Mitigation = &m
+				inc.Diagnosis = &d
+				continue // the root track
+			}
+			inc.Diagnosis = &d
+			inc.State, inc.UpdatedAt = StateReportOnly, now
+			o := outcome(inc, contract.OutcomeReportOnly, now, reason+"; 平台不再提修法, 交给人")
+			inc.Outcome = &o
+			if s.put(ctx, r, inc) {
+				s.record(ctx, r, o)
+			}
+			return
+		}
+		if err != nil {
+			r.fail(fmt.Errorf("propose %s: %w", inc.ID, err))
+			return
+		}
+		break
+	}
+	if res.Proposal != nil {
+		inc.Proposal = res.Proposal
+	}
+	inc.UpdatedAt = now
+	switch {
+	case res.ReportOnly != "":
+		inc.State = StateReportOnly
+		o := outcome(inc, contract.OutcomeReportOnly, now, res.ReportOnly)
+		inc.Outcome = &o
+		if s.put(ctx, r, inc) {
+			s.record(ctx, r, o)
+		}
+	case res.PR != nil:
+		inc.PR, inc.State = res.PR, StatePROpen
+		if s.put(ctx, r, inc) {
+			r.PRs = append(r.PRs, firstNonEmpty(res.PR.URL, res.PR.ID))
+		}
+	default:
+		if inc.State != StateProposed || res.Held != "" {
+			inc.State = StateProposed
+			s.put(ctx, r, inc)
+		}
+	}
+}
+
+func (s *Server) pollPR(ctx context.Context, r *Report, inc port.Incident, now time.Time) {
+	if inc.PR == nil {
+		r.fail(fmt.Errorf("incident %s is pr-open without a PR", inc.ID))
+		return
+	}
+	pr, err := s.d.Forge.Get(ctx, inc.PR.Repo, inc.PR.ID)
+	if err != nil {
+		r.fail(fmt.Errorf("forge %s: %w", inc.ID, err))
+		return
+	}
+	switch pr.State {
+	case "merged":
+		inc.PR, inc.State, inc.UpdatedAt = &pr, StateMerged, now
+		if !s.o.LiveManual {
+			at := now
+			if pr.MergedAt != nil {
+				at = *pr.MergedAt
+			}
+			live := at.Add(s.o.LiveAfter).UTC()
+			inc.LiveAt = &live
+		}
+		s.put(ctx, r, inc)
+	case "closed":
+		at := now
+		if pr.ClosedAt != nil {
+			at = *pr.ClosedAt
+		}
+		reason := firstNonEmpty(pr.Reason, "PR 被关闭(没有说明)")
+		pr.Reason = reason
+		if inc.Proposal != nil {
+			if err := propose.RecordRejection(ctx, s.d.Store, *inc.Proposal, pr, at); err != nil {
+				r.fail(fmt.Errorf("rejection %s: %w", inc.ID, err))
+				return
+			}
+		}
+		inc.PR, inc.State, inc.UpdatedAt = &pr, StateRejected, now
+		o := outcome(inc, contract.OutcomeRejected, now, reason)
+		inc.Outcome = &o
+		if verify.IsMitigation(inc) {
+			// a rejected mitigation does not end the incident: the root track goes on (design §6.7)
+			o.Note = "止血 PR 被拒绝: " + reason + "; 继续处理根因"
+			inc = verify.EndMitigation(inc, &o, now)
+			inc.Outcome = &o
+		}
+		if s.put(ctx, r, inc) {
+			s.record(ctx, r, o)
+		}
+	default:
+		if pr.State != inc.PR.State {
+			inc.PR = &pr
+			s.put(ctx, r, inc)
+		}
+	}
+}
+
+// symptomGone: the symptom of an open incident went away. A no-fix incident is resolved (outcome
+// no-fix); in report-only mode a reported incident is closed too — its report-only outcome is already
+// recorded, so nothing more goes to the ledger — and the report gets a closing note.
+func (s *Server) symptomGone(ctx context.Context, r *Report, inc port.Incident, now time.Time, note string) {
+	switch {
+	case inc.State == StateNoFix:
+		s.finishNoFix(ctx, r, inc, now, note)
+	case inc.State == StateReportOnly && s.o.ReportOnly:
+		inc.State, inc.UpdatedAt = StateResolved, now
+		if s.put(ctx, r, inc) {
+			if err := s.d.Reporter.Closed(ctx, inc, now, note); err != nil {
+				r.fail(fmt.Errorf("report %s: %w", inc.ID, err))
+			}
+		}
+	}
+}
+
+func (s *Server) finishNoFix(ctx context.Context, r *Report, inc port.Incident, now time.Time, note string) {
+	inc.State, inc.UpdatedAt = StateResolved, now
+	o := outcome(inc, contract.OutcomeNoFix, now, note)
+	inc.Outcome = &o
+	if s.put(ctx, r, inc) {
+		s.record(ctx, r, o)
+	}
+}
+
+func (s *Server) record(ctx context.Context, r *Report, o contract.Outcome) {
+	r.Outcomes = append(r.Outcomes, o)
+	if s.d.Ledger == nil {
+		s.capture(ctx, r, o)
+		return
+	}
+	if _, err := s.d.Ledger.RecordOutcome(ctx, o, nil); err != nil {
+		r.fail(fmt.Errorf("ledger %s: %w", o.Incident, err))
+	}
+	s.capture(ctx, r, o)
+}
+
+// SetLive: `remedy live` — the fix of an incident is live now (or at at).
+func SetLive(ctx context.Context, st port.Store, id string, at time.Time) (port.Incident, error) {
+	inc, err := st.GetIncident(ctx, id)
+	if err != nil {
+		return port.Incident{}, err
+	}
+	if inc == nil {
+		return port.Incident{}, fmt.Errorf("no incident %s", id)
+	}
+	if inc.State != StateMerged && inc.State != StateVerifying {
+		return *inc, fmt.Errorf("incident %s is %s, not merged / verifying", id, inc.State)
+	}
+	at = at.UTC()
+	inc.LiveAt, inc.UpdatedAt = &at, time.Now().UTC()
+	return *inc, st.PutIncident(ctx, *inc)
+}
+
+func outcome(inc port.Incident, state string, now time.Time, note string) contract.Outcome {
+	o := contract.Outcome{Schema: contract.SchemaOutcome, Incident: inc.ID, State: state, Note: note, At: now}
+	if d := inc.Diagnosis; d != nil {
+		o.By, o.Model = d.By, d.Model
+		if d.Conclusion != nil {
+			o.Category, o.Layer = d.Conclusion.Category, d.Conclusion.Layer
+		}
+	}
+	if p := inc.Proposal; p != nil {
+		o.Proposal, o.Category, o.Layer = p.ID, p.Category, p.Layer
+		o.Track, o.Op = p.Track, p.Change.Plugin+"/"+p.Change.Op
+		if p.Diagnosis.By != "" {
+			o.By, o.Model = p.Diagnosis.By, p.Diagnosis.Model
+		}
+	}
+	if inc.PR != nil {
+		o.PR = firstNonEmpty(inc.PR.URL, inc.PR.ID)
+		o.MergedAt = inc.PR.MergedAt
+	}
+	o.Cost = inc.Cost
+	return o
+}
+
+func incidentID(s contract.Symptom) string {
+	h := sha256.Sum256([]byte(s.Fingerprint + "\x00" + s.ID))
+	return "inc-" + s.StartsAt.UTC().Format("20060102") + "-" + hex.EncodeToString(h[:3])
+}
+
+func firstNonEmpty(ss ...string) string {
+	for _, s := range ss {
+		if s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+// revise asks the reviser once for a new change after a refusal; true = d now carries it (same op only).
+func (s *Server) revise(ctx context.Context, d *contract.Diagnosis, sy contract.Symptom, ref *propose.Refusal) (bool, *contract.Cost) {
+	fix, mit, cost, err := s.d.Reviser.Revise(ctx, sy, *d, ref.Track, ref.Reason)
+	note := ""
+	switch {
+	case err != nil:
+		s.d.Log.Info("revise", "proposal", ref.Proposal, "err", err)
+		return false, cost
+	case ref.Track == contract.TrackMitigation && mit != nil && d.Mitigation != nil && mit.Fix.Op == d.Mitigation.Fix.Op:
+		m := *mit
+		m.ReportOnly, m.Reason = false, d.Mitigation.Reason // the op passed the mitigation gate already
+		if m.Why == "" {
+			m.Why = d.Mitigation.Why
+		}
+		d.Mitigation = &m
+		note = "止血"
+	case ref.Track == "" && fix != nil && d.Fix != nil && fix.Plugin == d.Fix.Plugin && fix.Op == d.Fix.Op:
+		d.Fix = fix
+		note = "修法"
+	default:
+		return false, cost
+	}
+	d.Reason = joinReasonCN(d.Reason, fmt.Sprintf("修复插件拒绝了%s(%s); 按拒绝理由改了一次", note, ref.Reason))
+	return true, cost
+}
+
+func joinReasonCN(a, b string) string {
+	if a == "" {
+		return b
+	}
+	return a + "; " + b
+}

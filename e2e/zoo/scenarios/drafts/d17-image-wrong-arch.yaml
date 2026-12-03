@@ -1,0 +1,22 @@
+id: image-wrong-arch
+title: api 换成了只有 amd64 的镜像(节点是 arm64)
+source: "ITBench unsupported-architecture-kubernetes-workload-container-image (https://github.com/itbench-hub/ITBench/blob/main/library/faults/unsupported-architecture-kubernetes-workload-container-image.yaml)"
+category: image_config_error
+accept: [image_config_error, crash_loop_bad_config]
+target: {workload: api}
+inject:
+  how: gitops 发布提交把 api 的 tag 换成 @TAG@-amd64(zoo.sh 需要多编一个 GOARCH=amd64 的镜像)
+  steps:
+    - git:
+        message: "release api @TAG@-amd64"
+        file: storefront/overlays/zoo/kustomization.yaml
+        replace:
+          - old: '{ name: storefront-api, newName: remedy-zoo/storefront-api, newTag: "@TAG@" }'
+            new: '{ name: storefront-api, newName: remedy-zoo/storefront-api, newTag: "@TAG@-amd64" }'
+expect:
+  alerts: [KubePodCrashLooping]
+  fix: rollback
+  outcome: report-only
+  note: exec format error → CrashLoopBackOff, 看起来像程序崩溃
+caveat: 只在 arm64 主机(本机 Apple Silicon)上成立; OrbStack 开了 Rosetta 时 amd64 镜像可能直接能跑, 要先确认; zoo.sh 还没有编 -amd64 镜像
+timeout: 20m

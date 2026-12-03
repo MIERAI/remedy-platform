@@ -1,0 +1,130 @@
+package propose
+
+import (
+	"fmt"
+	"time"
+
+	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/rule"
+)
+
+// Mitigation track (design §6.7): a fast, generic change (rollback, scale-out, a larger memory limit)
+// that restores service while the cause is worked on. It is proposed before the root fix, through the
+// same policies (one PR, dedupe, rejection memory, rate limit, never merged by the platform), with a
+// short verify that can only end in mitigated: it never closes the incident.
+
+// Default mitigation verify window: a mitigation has to show its effect fast.
+const (
+	DefaultMitigationWithin = "2h"
+	DefaultMitigationHold   = "15m"
+)
+
+// MaxMitigations: mitigations tried per incident. One: a second generic change on top of a first that
+// did not help is guesswork; the incident goes on with the root fix (or a human).
+const MaxMitigations = 1
+
+// WithMitigationWindow: a mitigation's verify — Mitigation set, within / hold defaulted to the short window.
+func WithMitigationWindow(v contract.VerifySpec) contract.VerifySpec {
+	if v.Within == "" {
+		v.Within = DefaultMitigationWithin
+	}
+	if v.Hold == "" {
+		v.Hold = DefaultMitigationHold
+	}
+	v.Mitigation = true
+	return v
+}
+
+// MitigationEligible: whether a diagnosis's mitigation may become a PR, and why not.
+func MitigationEligible(d contract.Diagnosis) (bool, string) {
+	m := d.Mitigation
+	switch {
+	case m == nil:
+		return false, "诊断没有止血修法"
+	case d.Conclusion == nil:
+		return false, "没有结论, 不止血"
+	case d.Conclusion.Layer == contract.L0NoFix:
+		return false, "外部原因(L0), 不止血"
+	case m.ReportOnly:
+		r := "止血修法只出报告"
+		if m.Reason != "" {
+			r += ": " + m.Reason
+		}
+		return false, r
+	case m.Fix.Plugin == "" || m.Fix.Op == "":
+		return false, "止血修法缺少 plugin / op"
+	}
+	// a mitigation the diagnosis itself rules out (hotspot: more replicas do not help) is not proposed
+	for _, x := range d.Excludes {
+		if ex, ok := excludedBy[x]; ok && ex == m.Fix.Op {
+			return false, fmt.Sprintf("诊断排除了 %s, 不用 %s 止血", x, m.Fix.Op)
+		}
+	}
+	return true, ""
+}
+
+// excludedBy: diagnosis excludes (knownExcludes) → the mitigation op they rule out.
+var excludedBy = map[string]string{"L1-scale-out": "scale-out", "L1-more-memory": "set-resources"}
+
+// MitigationTried: mitigations already tried for an incident (its Tried entries of the mitigation track).
+func MitigationTried(tried []contract.PreviousFix) int {
+	n := 0
+	for _, t := range tried {
+		if t.Track == contract.TrackMitigation {
+			n++
+		}
+	}
+	return n
+}
+
+// MitigationID: mitigation-<op>/<target>/<change hash> (the op keeps rollback and scale-out of the same
+// target apart; '/' becomes '-' in the branch).
+func MitigationID(t contract.Target, c contract.FixSpec) string {
+	return "mitigation-" + c.Op + "/" + TargetName(t) + "/" + ChangeHash(c)
+}
+
+// BuildMitigation turns a diagnosis's mitigation into a proposal of the mitigation track. ErrNoProposal
+// (wrapped with the reason) when it is not eligible. The verify spec is the diagnosis's own (rules), else
+// the configured default for the op ("*": any op), expanded for the symptom; always Mitigation: true with
+// the short window. A mitigation without any verify is still built (the scope check reports it).
+func BuildMitigation(incident string, s contract.Symptom, d contract.Diagnosis, defaults map[string]contract.VerifySpec, now time.Time) (contract.Proposal, error) {
+	if ok, why := MitigationEligible(d); !ok {
+		return contract.Proposal{}, fmt.Errorf("%w: %s", ErrNoProposal, why)
+	}
+	m, c := d.Mitigation, d.Conclusion
+	change := m.Fix
+	p := contract.Proposal{
+		Schema:    contract.SchemaProposal,
+		ID:        MitigationID(s.Target, change),
+		Incident:  incident,
+		Diagnosis: contract.DiagnosisRef{By: d.By, Rule: d.Rule, Model: d.Model, Confidence: c.Confidence},
+		Category:  c.Category,
+		Layer:     c.Layer, // the root's layer (the change itself is always an L1 gitops change)
+		Cause:     c.Cause,
+		Target:    s.Target,
+		Evidence:  CollectEvidence(d),
+		Change:    change,
+		Track:     contract.TrackMitigation,
+		Why:       m.Why,
+		At:        now.UTC(),
+	}
+	switch {
+	case m.Verify != nil:
+		v := WithMitigationWindow(*m.Verify)
+		p.Verify = &v
+	default:
+		tmpl, ok := defaults[change.Op]
+		if !ok {
+			tmpl, ok = defaults["*"]
+		}
+		if ok {
+			v, err := rule.NewVars(s).RenderVerify(tmpl)
+			if err != nil {
+				return p, fmt.Errorf("%w: 止血的默认确认条件无法展开(%v), %s", ErrNoProposal, err, NoVerifyNote)
+			}
+			v = WithMitigationWindow(v)
+			p.Verify = &v
+		}
+	}
+	return p, nil
+}

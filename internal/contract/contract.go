@@ -1,0 +1,408 @@
+// Package contract: the versioned wire types between remedy-platform's parts (docs/design.md §6, §7).
+//
+// These structs are the source of truth; contracts/*.schema.json mirror them and a test keeps the two
+// in sync. Rules for changing them (design §0.3): a minor change only adds optional fields; anything
+// else is a new schema version (symptom/v2 ...) introduced in two steps.
+package contract
+
+import "time"
+
+// Schema identifiers. Every top-level document carries one in its "schema" field.
+const (
+	SchemaSymptom   = "symptom/v1"
+	SchemaDiagnosis = "diagnosis/v1"
+	SchemaProposal  = "proposal/v1"
+	SchemaOutcome   = "outcome/v1"
+	SchemaCase      = "case/v1"
+	SchemaRule      = "rule/v1"
+	SchemaPlugin    = "plugin/v1"
+)
+
+// Layer: where a fix belongs (design §3). Higher layers reuse the experience more widely.
+type Layer string
+
+const (
+	L0NoFix   Layer = "L0" // external cause / known and accepted: record only
+	L1Config  Layer = "L1" // resources and configuration (GitOps)
+	L2Spec    Layer = "L2" // the specification (api-factory design book)
+	L3Code    Layer = "L3" // code outside the spec: issue + failing test
+	L4Factory Layer = "L4" // a pattern-level fix in the factory itself (issue, a human does it)
+)
+
+// Target: the thing that shows the symptom.
+type Target struct {
+	// Kind: factory-api | k8s-workload | site | generic. Context plugins may refine it
+	// (e.g. a k8s-workload that serves factory APIs becomes factory-api for those APIs).
+	Kind      string            `json:"kind"`
+	Name      string            `json:"name,omitempty"`      // workload / site name
+	Namespace string            `json:"namespace,omitempty"` // k8s namespace when relevant
+	API       string            `json:"api,omitempty"`       // factory API id, e.g. inventory.adjust-stock
+	Repo      string            `json:"repo,omitempty"`      // where fixes for this target go (forge repo id)
+	Labels    map[string]string `json:"labels,omitempty"`
+}
+
+// Symptom: something observable went wrong (from slo-platform alerts, scans, or a human).
+type Symptom struct {
+	Schema      string            `json:"schema"` // symptom/v1
+	ID          string            `json:"id"`
+	Fingerprint string            `json:"fingerprint"` // same underlying problem → same fingerprint (dedupe)
+	Kind        string            `json:"kind"`        // latency-burn | availability-burn | data-anomaly | write-rejected | output-violation | probe-failure | custom
+	Target      Target            `json:"target"`
+	Source      string            `json:"source"` // alertmanager | scan | manual | case
+	StartsAt    time.Time         `json:"starts_at"`
+	EndsAt      *time.Time        `json:"ends_at,omitempty"` // set when the source says it resolved
+	Summary     string            `json:"summary,omitempty"`
+	Labels      map[string]string `json:"labels,omitempty"`
+	Annotations map[string]string `json:"annotations,omitempty"`
+}
+
+// Evidence: one fact obtained by a read-only query. Only aggregates (ratios, quantiles, counts) or
+// short excerpts go here — never keys or raw records (design §9).
+type Evidence struct {
+	Name   string    `json:"name"`
+	Source string    `json:"source"`           // source plugin name: prometheus | bundle | case | ...
+	Query  string    `json:"query"`            // the query as executed (after templating)
+	Window string    `json:"window,omitempty"` // e.g. 1h, 7d
+	Value  *float64  `json:"value,omitempty"`  // numeric result (scalar or the max over returned series)
+	Text   string    `json:"text,omitempty"`   // non-numeric result (short)
+	At     time.Time `json:"at"`
+}
+
+// Claim: a piece of evidence as claimed by a diagnoser, plus the platform's re-check (design §4.2).
+type Claim struct {
+	Evidence  Evidence `json:"evidence"`
+	Expect    string   `json:"expect,omitempty"` // condition the diagnoser says holds, e.g. ">= 0.8", "contains connection refused"
+	Rechecked bool     `json:"rechecked"`        // the platform re-ran the query itself
+	Holds     bool     `json:"holds"`            // after re-check: the condition holds on the platform's own result
+	Note      string   `json:"note,omitempty"`   // why it does not hold, etc.
+}
+
+// Hypothesis: a candidate cause with the claims supporting it.
+type Hypothesis struct {
+	Statement string  `json:"statement"`
+	Claims    []Claim `json:"claims"`
+	Accepted  bool    `json:"accepted"` // all claims re-checked and holding
+}
+
+// FixSpec: a structured change, landed by a fixer plugin (never a free-form diff from a model).
+type FixSpec struct {
+	Plugin     string         `json:"plugin"`                // api-factory | gitops | issue
+	Op         string         `json:"op"`                    // plugin-defined, from the plugin's capabilities (e.g. set, append-example, add-rule, add-domain-value, open-issue)
+	File       string         `json:"file,omitempty"`        // target file inside the target repo (plugins may resolve it from context)
+	Path       string         `json:"path,omitempty"`        // field path inside the file
+	Value      any            `json:"value,omitempty"`       // new value for set-like ops
+	Fields     map[string]any `json:"fields,omitempty"`      // op-specific payload (e.g. an example's 输入/前提数据)
+	NeedsHuman []string       `json:"needs_human,omitempty"` // fields a human must fill before merge (e.g. 结果)
+}
+
+// VerifySpec: how to confirm, after the fix is live, that the symptom is gone (design §6.3).
+type VerifySpec struct {
+	Source string `json:"source"`         // source plugin name
+	Query  string `json:"query"`          // templated like rule evidence
+	Expect string `json:"expect"`         // e.g. "< 0.5"
+	Within string `json:"within"`         // e.g. 7d: deadline after the fix goes live
+	Hold   string `json:"hold,omitempty"` // how long the condition must hold continuously (default: 1h)
+	// Cause: a signal of the cause itself, not the symptom (a leak: heap growth rate). Resolved needs the
+	// symptom query AND this to hold; the symptom gone while the cause persists → mitigated.
+	Cause *VerifyCheck `json:"cause,omitempty" yaml:"cause,omitempty"`
+	// Mitigation: the fix only buys time (a larger memory limit for a leak). Its best outcome is
+	// mitigated, never resolved: once the symptom has held, the incident is re-diagnosed for the cause.
+	Mitigation bool `json:"mitigation,omitempty" yaml:"mitigation,omitempty"`
+}
+
+// VerifyCheck: an extra condition evaluated with the verify query.
+type VerifyCheck struct {
+	Source string `json:"source"`
+	Query  string `json:"query"`
+	Expect string `json:"expect"`
+}
+
+// TrackMitigation: the mitigation track of an incident (design §6.7). A mitigation is a fast, generic
+// change that restores service (rollback, scale-out, a larger memory limit) without addressing the
+// cause; it never closes the incident. "" is the root-fix track (the existing flow).
+const TrackMitigation = "mitigation"
+
+// Mitigation: the mitigation a diagnoser proposes next to (not instead of) the root fix. It may exist
+// whatever the root layer is (L3 code, or a root fix the platform cannot land) — but never for L0.
+type Mitigation struct {
+	Fix    FixSpec     `json:"fix"`
+	Verify *VerifySpec `json:"verify,omitempty"` // nil = the platform default for the op (always Mitigation: true)
+	Why    string      `json:"why,omitempty"`    // why mitigate now, from platform facts (e.g. the recent rollout)
+	// ReportOnly: the mitigation must not become a PR (its own accuracy gate, a missing platform fact);
+	// it is still shown in reports. Independent of Diagnosis.ReportOnly (the root track).
+	ReportOnly bool   `json:"report_only,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+}
+
+// RuleMitigation: a rule's mitigation template (templated like the rule's fix and verify).
+type RuleMitigation struct {
+	Fix    FixSpec     `json:"fix" yaml:"fix"`
+	Verify *VerifySpec `json:"verify,omitempty" yaml:"verify,omitempty"`
+	Why    string      `json:"why,omitempty" yaml:"why,omitempty"`
+}
+
+// Recent-change context (design §6.7): target labels set by the recentchange context provider, read
+// by rules ($label_remedy_change_lead_seconds ...) and by the platform's check of a rollback mitigation.
+const (
+	LabelChange          = "remedy_change"              // image | restart | none
+	LabelChangeLead      = "remedy_change_lead_seconds" // symptom start − change time, whole seconds (may be < 0)
+	LabelChangeContainer = "remedy_change_container"    // the container whose image changed
+	LabelChangeImageFrom = "remedy_change_image_from"   // image before the change (repo:tag)
+	LabelChangeImageTo   = "remedy_change_image_to"     // image after the change (repo:tag)
+	LabelChangeTagFrom   = "remedy_change_tag_from"     // tag (or digest) part of image_from
+	LabelChangeTagTo     = "remedy_change_tag_to"       // tag (or digest) part of image_to
+	LabelChangeImage     = "remedy_change_image"        // "1" when the image changed, else "0" (for rule matches)
+	// AnnotationRecentChange: the same as text for the AI diagnoser (document recent_change).
+	AnnotationRecentChange = "remedy.recent_change"
+)
+
+// AnnotationTried: symptom annotation carrying JSON []PreviousFix when an incident is re-diagnosed.
+const AnnotationTried = "remedy.tried"
+
+// PreviousFix: a fix already tried for an incident and what happened after it went live. Fed back into
+// re-diagnosis so the diagnoser does not repeat it and reconsiders the cause.
+type PreviousFix struct {
+	Proposal string `json:"proposal"`
+	Category string `json:"category,omitempty"`
+	Layer    Layer  `json:"layer,omitempty"`
+	Cause    string `json:"cause,omitempty"`  // the cause that fix assumed
+	Change   string `json:"change,omitempty"` // short: what was changed
+	Outcome  string `json:"outcome"`          // not-effective | mitigated | rejected
+	Note     string `json:"note,omitempty"`   // what verification observed
+	Track    string `json:"track,omitempty"`  // "" = root fix, mitigation = the mitigation track
+}
+
+// Conclusion: the diagnoser's verdict.
+type Conclusion struct {
+	Cause      string  `json:"cause"`
+	Category   string  `json:"category"` // stable category id used for accuracy accounting (design §5), e.g. hotspot, cpu-saturation
+	Layer      Layer   `json:"layer"`
+	Confidence float64 `json:"confidence,omitempty"` // AI only, 0..1; rules leave it 0
+}
+
+// AICall: one model call made for an incident (design §5「费用」).
+type AICall struct {
+	At      time.Time `json:"at"`
+	Model   string    `json:"model"`
+	Purpose string    `json:"purpose,omitempty"` // diagnose | escalate | revise
+	// Start: the first call of a diagnosis run (what ai.max_per_day counts).
+	Start     bool    `json:"start,omitempty"`
+	TokensIn  int     `json:"tokens_in,omitempty"`
+	TokensOut int     `json:"tokens_out,omitempty"`
+	USD       float64 `json:"usd,omitempty"`
+	Seconds   float64 `json:"seconds,omitempty"`
+}
+
+// Cost: the model calls behind a diagnosis (Diagnosis.Cost), or all of an incident's (Outcome.Cost, cumulative).
+type Cost struct {
+	USD       float64  `json:"usd"`
+	TokensIn  int      `json:"tokens_in,omitempty"`
+	TokensOut int      `json:"tokens_out,omitempty"`
+	Calls     []AICall `json:"calls,omitempty"`
+}
+
+// Add: c plus o's calls (nil-safe; returns a new value).
+func (c *Cost) Add(o *Cost) *Cost {
+	if o == nil || len(o.Calls) == 0 && o.USD == 0 {
+		return c
+	}
+	out := &Cost{}
+	for _, x := range []*Cost{c, o} {
+		if x == nil {
+			continue
+		}
+		out.USD += x.USD
+		out.TokensIn += x.TokensIn
+		out.TokensOut += x.TokensOut
+		out.Calls = append(out.Calls, x.Calls...)
+	}
+	return out
+}
+
+// CostOf: the calls summed.
+func CostOf(calls []AICall) *Cost {
+	if len(calls) == 0 {
+		return nil
+	}
+	c := &Cost{Calls: calls}
+	for _, x := range calls {
+		c.USD += x.USD
+		c.TokensIn += x.TokensIn
+		c.TokensOut += x.TokensOut
+	}
+	return c
+}
+
+// Diagnosis: the output of the diagnose step (rule or AI).
+type Diagnosis struct {
+	Schema     string       `json:"schema"` // diagnosis/v1
+	ID         string       `json:"id"`
+	Symptom    string       `json:"symptom"` // symptom id
+	By         string       `json:"by"`      // rule | ai | human
+	Rule       string       `json:"rule,omitempty"`
+	Model      string       `json:"model,omitempty"`
+	Hypotheses []Hypothesis `json:"hypotheses,omitempty"`
+	Conclusion *Conclusion  `json:"conclusion,omitempty"` // nil = no conclusion (no rule matched and AI found nothing verifiable)
+	Excludes   []string     `json:"excludes,omitempty"`   // fixes explicitly ruled out (go into the PR body)
+	Fix        *FixSpec     `json:"fix,omitempty"`        // nil for L0 or report-only
+	Verify     *VerifySpec  `json:"verify,omitempty"`
+	Mitigation *Mitigation  `json:"mitigation,omitempty"`  // the mitigation track (design §6.7); nil = none
+	ReportOnly bool         `json:"report_only,omitempty"` // true = do not open a PR (accuracy gate, ambiguous cause, ...)
+	Reason     string       `json:"reason,omitempty"`      // why report-only / why no conclusion
+	Cost       *Cost        `json:"cost,omitempty"`        // AI: the model calls of this diagnosis
+	At         time.Time    `json:"at"`
+}
+
+// DiagnosisRef: how a proposal was diagnosed (kept small inside the proposal).
+type DiagnosisRef struct {
+	By         string  `json:"by"`
+	Rule       string  `json:"rule,omitempty"`
+	Model      string  `json:"model,omitempty"`
+	Confidence float64 `json:"confidence,omitempty"`
+}
+
+// Proposal: one fix, one PR (design §6.1; decided 2026-11-30).
+type Proposal struct {
+	Schema        string       `json:"schema"` // proposal/v1
+	ID            string       `json:"id"`     // stable fingerprint: <category>/<target>/<hash of change>
+	Incident      string       `json:"incident"`
+	Diagnosis     DiagnosisRef `json:"diagnosis"`
+	Category      string       `json:"category"`
+	Layer         Layer        `json:"layer"`
+	Cause         string       `json:"cause"`
+	Target        Target       `json:"target"`
+	Evidence      []Evidence   `json:"evidence"`
+	Change        FixSpec      `json:"change"`
+	ExcludedFixes []string     `json:"excluded_fixes,omitempty"`
+	NeedsHuman    []string     `json:"needs_human,omitempty"`
+	Verify        *VerifySpec  `json:"verify,omitempty"`
+	PreviousFixes []string     `json:"previous_fixes,omitempty"` // earlier proposals for the same incident that were not effective
+	Track         string       `json:"track,omitempty"`          // "" = root fix; mitigation = restores service, never resolves (§6.7)
+	Why           string       `json:"why,omitempty"`            // mitigation: why mitigate now (platform facts)
+	At            time.Time    `json:"at"`
+}
+
+// Outcome states (design §6.4).
+const (
+	OutcomeResolved     = "resolved"
+	OutcomeNotEffective = "not-effective"
+	OutcomeMitigated    = "mitigated" // symptom gone, cause still present (or the fix was a mitigation)
+	OutcomeRejected     = "rejected"
+	OutcomeNoFix        = "no-fix"
+	OutcomeReportOnly   = "report-only"
+)
+
+// Outcome: how an incident ended. Accumulated outcomes are the accuracy ledger (design §5, §6.3).
+type Outcome struct {
+	Schema   string `json:"schema"` // outcome/v1
+	Incident string `json:"incident"`
+	Proposal string `json:"proposal,omitempty"`
+	Category string `json:"category,omitempty"`
+	Layer    Layer  `json:"layer,omitempty"`
+	By       string `json:"by,omitempty"` // rule | ai | human (who diagnosed)
+	// Model: the pinned model id that made the diagnosis (By == ai). The accuracy gate keys AI samples
+	// by it, so an escalation model's diagnoses never count for the primary model and vice versa.
+	Model      string     `json:"model,omitempty"`
+	State      string     `json:"state"`
+	PR         string     `json:"pr,omitempty"`
+	MergedAt   *time.Time `json:"merged_at,omitempty"`
+	VerifiedAt *time.Time `json:"verified_at,omitempty"`
+	Observed   *float64   `json:"observed,omitempty"`   // verify query result at decision time
+	Human      string     `json:"human,omitempty"`      // human label of the diagnosis: correct | incorrect | unknown
+	HumanNote  string     `json:"human_note,omitempty"` // the labeler's note (Note is the platform's own)
+	Actual     string     `json:"actual,omitempty"`     // the category the labeler says it really was (with human: incorrect)
+	Note       string     `json:"note,omitempty"`
+	Track      string     `json:"track,omitempty"` // mitigation: the outcome of the mitigation track (its own accuracy key)
+	Op         string     `json:"op,omitempty"`    // <plugin>/<op> of the proposal's change
+	Cost       *Cost      `json:"cost,omitempty"`  // every model call made for the incident so far
+	At         time.Time  `json:"at"`
+}
+
+// LedgerKey: the outcome's identity in the experience library — the incident, plus ".mitigation" for the
+// mitigation track (an incident can have one outcome per track).
+func (o Outcome) LedgerKey() string {
+	if o.Track == TrackMitigation {
+		return o.Incident + "." + TrackMitigation
+	}
+	return o.Incident
+}
+
+// Recorded: one recorded query result inside a case.
+type Recorded struct {
+	Source string   `json:"source"`
+	Query  string   `json:"query"` // as executed (templated)
+	Value  *float64 `json:"value,omitempty"`
+	Text   string   `json:"text,omitempty"`
+}
+
+// CaseExpect: what a case should diagnose to. Rule == "" with NoMatch means: no rule may match.
+type CaseExpect struct {
+	Rule     string `json:"rule,omitempty"`
+	NoMatch  bool   `json:"no_match,omitempty"`
+	Category string `json:"category,omitempty"`
+	Layer    Layer  `json:"layer,omitempty"`
+}
+
+// Case: a snapshot of a symptom and the results of every query asked about it — rules and AI
+// diagnosis can be replayed offline against it (design §4.1, §4.3).
+type Case struct {
+	Schema   string              `json:"schema"` // case/v1
+	ID       string              `json:"id"`
+	Note     string              `json:"note,omitempty"`
+	Symptom  Symptom             `json:"symptom"`
+	Recorded map[string]Recorded `json:"recorded"`       // key: evidence name (rules) or the query string itself (AI)
+	Docs     map[string]string   `json:"docs,omitempty"` // non-query context for AI (e.g. bundle excerpts), key = name
+	Expect   CaseExpect          `json:"expect"`
+}
+
+// RuleEvidence: one evidence query of a rule. Query is a template: $api, $namespace, $name and
+// $label_<k> are replaced from the symptom's target / labels.
+type RuleEvidence struct {
+	Name   string `json:"name" yaml:"name"`
+	Source string `json:"source" yaml:"source"`
+	Query  string `json:"query" yaml:"query"`
+	Window string `json:"window,omitempty" yaml:"window,omitempty"`
+}
+
+// RuleWhen: which symptoms a rule applies to (empty = any).
+type RuleWhen struct {
+	Symptom    []string `json:"symptom,omitempty" yaml:"symptom,omitempty"`
+	TargetKind []string `json:"target_kind,omitempty" yaml:"target_kind,omitempty"`
+}
+
+// Rule: a known pattern: symptom + evidence condition → cause + layer + fix + verify (design §4.1).
+type Rule struct {
+	Schema   string         `json:"schema" yaml:"schema"` // rule/v1
+	ID       string         `json:"id" yaml:"id"`
+	Category string         `json:"category" yaml:"category"`
+	When     RuleWhen       `json:"when" yaml:"when"`
+	Evidence []RuleEvidence `json:"evidence" yaml:"evidence"`
+	Match    string         `json:"match" yaml:"match"` // boolean expression over evidence names
+	Cause    string         `json:"cause" yaml:"cause"`
+	Layer    Layer          `json:"layer" yaml:"layer"`
+	Excludes []string       `json:"excludes,omitempty" yaml:"excludes,omitempty"`
+	Fix      *FixSpec       `json:"fix,omitempty" yaml:"fix,omitempty"` // templated like evidence; nil for L0
+	Verify   *VerifySpec    `json:"verify,omitempty" yaml:"verify,omitempty"`
+	// Mitigation: a fast, generic change to restore service while the cause is worked on (§6.7).
+	Mitigation *RuleMitigation `json:"mitigation,omitempty" yaml:"mitigation,omitempty"`
+	// Priority: when several rules match, the highest priority wins; ties are a rule-set error.
+	Priority int `json:"priority,omitempty" yaml:"priority,omitempty"`
+}
+
+// PluginRequest / PluginResponse: the stdin/stdout protocol of fixer plugins (plugin/v1).
+type PluginRequest struct {
+	Schema  string   `json:"schema"`            // plugin/v1
+	Op      string   `json:"op"`                // capabilities | apply
+	Workdir string   `json:"workdir,omitempty"` // checked-out target repo (apply)
+	Change  *FixSpec `json:"change,omitempty"`  // apply
+	Target  *Target  `json:"target,omitempty"`  // apply
+}
+
+type PluginResponse struct {
+	Schema       string   `json:"schema"` // plugin/v1
+	OK           bool     `json:"ok"`
+	Ops          []string `json:"ops,omitempty"`           // capabilities: supported change ops
+	FilesChanged []string `json:"files_changed,omitempty"` // apply: relative to workdir
+	Summary      string   `json:"summary,omitempty"`       // apply: one line, business language
+	Error        string   `json:"error,omitempty"`
+}

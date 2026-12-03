@@ -1,0 +1,6 @@
+The design files under design/ are copied unchanged from api-factory (MIT License,
+Copyright (c) 2026 Zaiqi Yang), commit 42c7132:
+  design/inventory/*  <- examples/storefront-v2/inventory/design/inventory/
+  design/jobs/*       <- design/jobs/
+  design/runs/*       <- design/runs/
+They are test fixtures for the remedy-fixer-api-factory plugin.

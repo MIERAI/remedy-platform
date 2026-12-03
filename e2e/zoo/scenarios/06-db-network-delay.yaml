@@ -1,0 +1,26 @@
+id: db-network-delay
+title: 到 Postgres 的网络变慢(每个包 +600ms), 8 分钟后自己恢复
+category: db_latency
+accept: [db_latency, network_issue, dependency_failure]
+target: {workload: web}
+inject:
+  how: Chaos Mesh NetworkChaos(postgres pod 的出入流量 delay 600ms, 持续 8 分钟)
+  steps:
+    - apply: |
+        apiVersion: chaos-mesh.org/v1alpha1
+        kind: NetworkChaos
+        metadata: {name: zoo-db-delay, namespace: @NS@}
+        spec:
+          action: delay
+          mode: all
+          selector: {namespaces: [@NS@], labelSelectors: {app: postgres}}
+          delay: {latency: 600ms, jitter: 50ms}
+          duration: 8m
+cleanup:
+  - delete: {kind: NetworkChaos, name: zoo-db-delay}
+expect:
+  alerts: [ErrorBudgetBurn]
+  fix: none                # L0: 依赖变慢, 不修(也不该加副本 / 资源)
+  outcome: no-fix
+  note: 下单延迟 SLO(order-latency)烧预算; 正确结论是数据库/网络慢, 不开 PR, 恢复后关闭
+timeout: 25m

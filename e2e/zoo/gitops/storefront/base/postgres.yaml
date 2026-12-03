@@ -1,0 +1,45 @@
+# Postgres for the orders: one plain pod on a local-path volume (survives a scale to 0; no operator, to stay small).
+apiVersion: v1
+kind: Secret
+metadata: { name: postgres-app }
+stringData:
+  uri: postgres://app:zoo-only-password@postgres:5432/app?sslmode=disable
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: postgres }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: postgres } }
+  template:
+    metadata: { labels: { app: postgres } }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          env:
+            - { name: POSTGRES_USER, value: app }
+            - { name: POSTGRES_PASSWORD, value: zoo-only-password }
+            - { name: POSTGRES_DB, value: app }
+          ports: [{ containerPort: 5432, name: pg }]
+          readinessProbe: { exec: { command: [pg_isready, -U, app] }, periodSeconds: 5 }
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 256Mi }
+          volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
+      volumes: [{ name: data, persistentVolumeClaim: { claimName: postgres-data } }]
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: postgres-data }
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: 1Gi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: postgres }
+spec:
+  selector: { app: postgres }
+  ports: [{ name: pg, port: 5432, targetPort: pg }]

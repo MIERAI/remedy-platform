@@ -1,0 +1,56 @@
+{
+  "schema": "case/v1",
+  "id": "hotspot-never-skewed-review",
+  "note": "定期扫描: 同时抢: 是, 14 天里最热的 3 个键最多只占 12%。",
+  "symptom": {
+    "schema": "symptom/v1",
+    "id": "hotspot-never-skewed-review",
+    "fingerprint": "hotspot-never-skewed-review",
+    "kind": "review",
+    "target": {
+      "kind": "factory-api",
+      "name": "inventory",
+      "namespace": "storefront-v2",
+      "api": "inventory.adjust-stock",
+      "repo": "storefront-v2",
+      "labels": {
+        "api_kind": "write",
+        "concurrent": "是",
+        "default_p99_seconds": "0.5",
+        "default_qps": "200",
+        "design_file": "design/inventory/AdjustStock.yaml",
+        "procedure": "/inventory.v1.InventoryService/AdjustStock"
+      }
+    },
+    "source": "case",
+    "starts_at": "2026-12-15T12:00:00Z",
+    "summary": "定期扫描"
+  },
+  "recorded": {
+    "p99_observed": {
+      "source": "prometheus",
+      "query": "min_over_time(histogram_quantile(0.99, sum by (le) (rate(rpc_request_duration_seconds_bucket{procedure=\"/inventory.v1.InventoryService/AdjustStock\"}[5m])))[1h:5m])",
+      "value": 0.08
+    },
+    "qps_observed": {
+      "source": "prometheus",
+      "query": "min_over_time(sum(rate(rpc_requests_total{procedure=\"/inventory.v1.InventoryService/AdjustStock\"}[5m]))[1h:5m])",
+      "value": 40
+    },
+    "top3_share_14d": {
+      "source": "prometheus",
+      "query": "max(max_over_time(factory_hotkey_top_share{api=\"inventory.adjust-stock\",top=\"3\"}[14d]))",
+      "value": 0.12
+    },
+    "window_writes_14d": {
+      "source": "prometheus",
+      "query": "min(min_over_time(factory_hotkey_window_writes{api=\"inventory.adjust-stock\"}[14d]))",
+      "value": 1000
+    }
+  },
+  "expect": {
+    "rule": "hotspot-never-skewed",
+    "category": "hotspot-unneeded",
+    "layer": "L2"
+  }
+}

@@ -1,0 +1,4 @@
+@@ line 50
++  # remedy: hotspot/inventory.adjust-stock/0a1b2c3d — 数据库约束 stock_available_check (available >= 0)(表 stock) 拒绝了写入,设计书里没有这条规则;情况和结果由人填写
++  - 情况: 待确认
++    结果: 待确认

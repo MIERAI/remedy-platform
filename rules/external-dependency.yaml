@@ -1,0 +1,16 @@
+# 外部原因: 2 个以上的探测地点同时失败, 而且目标本身是外部服务 (上下文插件给目标标签 external = "true",
+# 例: GitHub Pages 上的静态站点)。不修 (L0): 记录, 不开 PR, 症状消失后关闭 (design §2 场景 C)。
+# 探测指标: blackbox 的 probe_success, 每个探测地点一个 location 标签 (slo-platform 的 slo_probe 选出这个探测)。
+schema: rule/v1
+id: external-dependency
+category: external
+when:
+  symptom: [probe-failure]
+evidence:
+  - name: failing_locations
+    source: prometheus
+    query: 'count(max by (location) (max_over_time(probe_success{slo_probe="$label_slo_probe"}[10m])) == 0) or vector(0)'
+    window: 10m
+match: failing_locations >= 2 && label.external == "true"
+cause: "外部服务故障(多个探测地点同时失败, 目标是外部托管的服务)"
+layer: L0

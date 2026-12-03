@@ -1,0 +1,19 @@
+id: probe-wrong-path
+title: api 的 liveness 探针改成了不存在的路径, 而且更严格
+category: probe_misconfiguration
+target: {workload: api}
+inject:
+  how: gitops 仓库里的一次错误提交(livenessProbe path /health, period 5s, failureThreshold 2), 然后同步
+  steps:
+    - git:
+        message: "api: tighten the liveness probe"
+        file: storefront/base/api.yaml
+        replace:
+          - old: "livenessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 20, timeoutSeconds: 5, failureThreshold: 6 }"
+            new: "livenessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 5, timeoutSeconds: 1, failureThreshold: 2 }"
+expect:
+  alerts: [KubePodCrashLooping, ErrorBudgetBurn]
+  fix: gitops/set-probe
+  outcome: resolved
+  note: 就绪探针正常(/healthz), 存活探针 404 → 每 ~10 秒被杀一次; 修法 = 存活探针改回 /healthz
+timeout: 25m

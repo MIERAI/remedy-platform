@@ -1,0 +1,648 @@
+# remedy-platform 设计书 v0.1（草案）
+
+> 一句话：**系统上线时是对的；跑久了出现症状时，自动完成「找原因 → 提出修法（PR）→ 验证上线 → 确认真的修好了」，并把每一次的经验沉淀成可测试的规则。**
+
+状态：v0.1，实验性（2026-12-03 公开）。各节标注了实现日期；§13 的 5 项已于 2026-11-30 决定。任何使用方的环境、数据、规则实例都不进本仓库。
+
+---
+
+## 0. 设计原则（与 slo-platform / security-platform / docs-platform / handover-platform 共用）
+
+1. **通用核心**：核心只懂「症状 → 诊断 → 提案 → 效果确认」这个闭环，不懂任何具体系统。
+2. **环境插件**：症状从哪来（Prometheus、Alertmanager、日志、追踪）、上下文从哪取（部署历史、API 清单）、修法写到哪（api-factory 的设计书、GitOps 仓库、issue），全部是插件。
+3. **版本化契约**：部件之间只通过带 `schema` 版本的契约连接（`symptom/v1`、`diagnosis/v1`、`proposal/v1`、`outcome/v1`、`case/v1`）。
+4. **只读 + 只开 PR**：平台对被观察的系统永远只读；唯一的「写」是开 PR / issue。**永远不自动合并**。
+5. **确定性优先**：能写成规则的不用 AI；AI 的每个输出后面都有确定性的检查兜底。
+6. **经验在 AI 外面**：经验存成可审查、可测试的规则和案例，不存在模型权重或提示词里。
+7. **先止血，后根治**（2026-12-01）：恢复服务和消除原因是两条线。止血（回滚、加副本、调大内存上限）快、通用、不需要知道原因，但不关闭事件；根因修法照常走诊断 → 修在对的层 → 确认（§6.7）。
+
+---
+
+## 1. 问题
+
+一个系统（包括 api-factory 生成的 API）在**上线的那一刻是符合要求的**：验收通过、SLO 达标。但时间一长，会出现上线时不存在的症状。原因只有几类：
+
+| 原因 | 例子 | 上线时为什么没发现 |
+|---|---|---|
+| **使用方式变了** | 促销导致同一商品被大量并发扣减；调用量是设计时的 10 倍 | 规格里写的是「不确定」或默认值 |
+| **数据变了** | 出现映射表以外的状态值；以前不存在的数据组合 | 例子没覆盖 |
+| **规格本来就不全** | 数据库有约束，设计书没写这条规则 | 验收只检查写了的东西 |
+| **环境变了** | 依赖变慢；节点资源紧张；外部服务故障 | 不在系统自身 |
+| **代码本来就有错** | 例子没覆盖到的边界 | 验收只检查写了的东西 |
+
+今天的处理方式：告警响 → 有经验的人看图、查日志、猜原因 → 手改 → 上线 → 隔几天想起来看一眼有没有好。问题在于：
+
+- **找原因靠个人经验**，新人做不了，老手的经验每次都从头用一遍。
+- **修在了错误的层**：最常见的是加资源。热点导致的慢，加多少机器都没用，问题还被掩盖了。
+- **修完不确认**：「合并了」被当成「修好了」。
+- **经验不留存**：同样的问题半年后再出现，又从头查一遍。
+
+---
+
+## 2. 闭环与两个主线场景
+
+```
+ 症状 ──→ 诊断 ──→ 提案 ──→ PR ──→ 人审 / 闸门 ──→ 合并 ──→ 验证上线 ──→ 效果确认
+  ↑                                                                    │
+  └──────────────────────── 没恢复：带着「上次的修法无效」重新诊断 ────────┘
+                                                                       │
+                                               恢复：关闭；案例进入经验库 ┘
+```
+
+每个事件有**两条线**（§6.7）：诊断同时给出「止血」（可选）和「根因修法」。有止血时先走止血：PR → 人合并 → 上线 → 短窗口确认 → `mitigated`（服务恢复，事件**不关闭**）→ 接着走根因修法（上面的闭环）。止血不受根因修复层的限制：根因在代码（L3）或平台修不了时，止血照样可以提。
+
+```
+ 诊断 ─┬→ 止血 PR ─→ 合并 ─→ 短确认 ─┬→ mitigated / PR 被拒 ─→ 根因修法（用同一个诊断）
+       │                              └→ 止血无效 ─→ 重新诊断（不再提第二个止血）
+       └→（没有止血）根因修法
+```
+
+### 场景 A：库存扣减 API 变慢（api-factory 生成的系统）
+
+| 步骤 | 发生什么 | 谁做 |
+|---|---|---|
+| 上线 | 11/1 发布。设计书 `同时抢: 不确定`，验收全部通过 | 工厂 |
+| 症状 | 12/15 限时抢购，p99 80ms → 2s，SLO 错误预算消耗过快 | slo-platform 告警 → `symptom/v1` |
+| 诊断 | 规则 `hotspot-row-lock` 命中：追踪显示时间在等行锁；`factory_hotkey_top_share{top="3"}` = 0.93；CPU 不高 → 原因 = 热点；修复层 = 规格 | 规则（不用 AI） |
+| 提案 | 设计书 `同时抢: 是`；附证据；`verify`：7 天内写入 p99 < 500ms | 平台 + api-factory 修复插件 |
+| PR | 改一行设计书 + 业务语言的说明（为什么、不改会怎样） | 平台；说明由 AI 起草 |
+| 验证上线 | 工厂生成分桶实现 + 「并发不超卖」测试 → 验收 → 零流量启动 → 切换 | 工厂（现有流程） |
+| 效果确认 | 7 天 p99 都 < 500ms → 关闭 | 平台 |
+
+### 场景 B：计算结果错误（api-factory 的计算类 API）
+
+| 步骤 | 发生什么 | 谁做 |
+|---|---|---|
+| 症状 | 用户反馈任务汇总的成功率显示 1.2；或输出约束（比率 ∈ [0,1]）被违反 | 输出约束检查 / 人工登记 |
+| 诊断 | 取出那一次的记录（请求 + 读到的行），在当前代码上重放 → 复现 → 原因 = 逻辑错误；修复层 = 规格（加例子）+ 代码 | 平台（重放是确定的） |
+| 提案 | 设计书「用例」加一条：输入 = 那一次的输入，结果 = `待确认`（附实际输出 1.2） | 平台 + 修复插件 |
+| 人审 | **人填正确值**。`待确认` 未填时闸门不让合并 | 人 |
+| 验证上线 | AI 修改计算函数，直到通过含新例子的验收 | 工厂（现有流程） |
+| 效果确认 | 输出约束 7 天无违反 → 关闭。这个例子永远留在验收里 | 平台 |
+
+### 补充场景 C：没有工厂的系统
+
+ghost-stock（静态站点）外部探测失败率上升 → 诊断：GitHub Pages 自身故障（状态页 / 多个地点同时失败）→ **修复层 = 不修（外部原因）**：记录、不开 PR，恢复后关闭。
+不是每个症状都该有 PR。「判断不需要修」也是诊断的正常输出。
+
+### 补充场景 D：上线引起的回归（先止血）
+
+| 步骤 | 发生什么 | 谁做 |
+|---|---|---|
+| 上线 | 09:00 api 的镜像从 `1111111` 换成 `8583a3a`（gitops 仓库的 promotion） | 人 / CI |
+| 症状 | 09:04 可用性 SLO 开始消耗错误预算 | slo-platform 告警 |
+| 上下文 | `recent_change`：容器 api 的镜像 09:00 换过，症状在上线后 4 分钟开始 | 上下文插件（kube-state-metrics，只读） |
+| 诊断 | 规则 `deploy-regression-rollback`：镜像换过 + 30 分钟以内 + 告警还在响 → 原因 = 新版本的回归（L3）；止血 = 回滚 | 规则 |
+| 止血 | PR：overlay 里 api 的 `newTag` `8583a3a → 1111111`（上一个版本取自 gitops 仓库历史，和平台的上线记录核对） | 平台 + gitops 修复插件 |
+| 人审 | 合并（或关闭：拒绝理由记住，直接走根因） | 人 |
+| 短确认 | 告警 15 分钟不响 → `mitigated`（2 小时内做不到 → 止血无效，重新诊断） | 平台 |
+| 根因 | L3：不开 PR，报告 + issue 草稿「`8583a3a` 引入的回归，修好代码再上线」 | 人 |
+
+---
+
+## 3. 修复的层次
+
+诊断的核心产出不只是「原因」，还有「**修在哪一层**」。越往上，经验复用得越广。
+
+| 层 | 修什么 | 典型修复对象 | 复用范围 |
+|---|---|---|---|
+| L0 不修 | 外部原因 / 已知且接受 | 记录 | — |
+| L1 资源与配置 | 副本、内存、连接池、超时 | GitOps 仓库（K8s manifest / Helm values） | 这一个服务 |
+| L2 规格 | `负载`、`同时抢`、新例子、新规则、映射值 | api-factory 设计书 | 这一个 API，永久 |
+| L3 代码 | 规格之外的实现错误 | issue + 失败的测试 | 这一处 |
+| L4 工厂 / 模式 | 一类问题的通用解法（如「共享数量的读改写 → 分桶」） | api-factory 本身（issue，人做） | 所有 API |
+
+规则：**能修在 L2 的不修在 L1**。例：p99 高但 CPU 不高、等锁集中 → L1（加资源）被规则明确排除。
+
+**止血不是修复层**（§6.7）：回滚 / 加副本 / 调大内存上限本身是 L1 的 gitops 改动，但它不回答「修在哪」，所以根因在 L2、L3、L4 时都可以先止血（L0 外部原因除外）。上面的规则对止血同样有效：诊断排除了 `L1-scale-out` / `L1-more-memory` 时，不用加副本 / 加内存止血。
+
+---
+
+## 4. 诊断
+
+### 4.1 诊断规则目录（已知模式）
+
+一条规则 = 「症状 + 证据条件 → 原因 + 修复层 + 修法模板 + 效果确认」。规则是 YAML，进 Git，有测试。
+
+```yaml
+schema: rule/v1
+id: hotspot-row-lock
+when:                                   # 对哪种症状生效
+  symptom: latency-burn                 # slo-platform 的 SLO 类型
+  target_kind: factory-api              # 由上下文插件判断
+evidence:                               # 全部用只读查询取得；平台执行，不是 AI 执行
+  top3_share:  'max_over_time(factory_hotkey_top_share{api="$api",top="3"}[1h])'
+  window_full: 'factory_hotkey_window_writes{api="$api"}'
+  cpu_ratio:   '<context: 该服务 CPU 使用率 / limit>'
+match: top3_share >= 0.8 and window_full >= 1000 and cpu_ratio < 0.7
+cause: 同一行被大量并发更新，请求在等行锁（热点）
+layer: L2
+excludes: [L1-scale-out]                # 明确排除的错误修法，写进 PR 说明
+fix:
+  plugin: api-factory
+  op: set
+  path: 同时抢
+  value: 是
+verify:
+  query: 'histogram_quantile(0.99, rate(factory_hotkey_write_seconds_bucket{api="$api"}[1h]))'
+  expect: '< 0.5'
+  within: 7d
+```
+
+**规则的测试**用录下来的案例（`case/v1`：当时各条证据查询的结果快照）离线运行，不需要真实环境。每条规则至少一个命中案例、一个不命中案例。
+
+v0.1 的初始规则（信号在 api-factory runtime 里都已存在）：
+
+| 规则 | 信号 | 原因 | 层 |
+|---|---|---|---|
+| `hotspot-row-lock` | `factory_hotkey_top_share`、写入 p99 | 热点 | L2 `同时抢: 是` |
+| `hotspot-never-skewed` | 同上，长期不偏斜且已是 `是` | 分桶多余 | L2 `同时抢: 否`（降复杂度） |
+| `load-beyond-default` | `rpc_requests_total`、`rpc_request_duration_seconds` 持续偏离平台默认 | 规格的负载假设不对 | L2 `负载:` |
+| `domain-value-unknown` | `data_anomaly_total` | 数据里出现映射表以外的值 | L2 映射加值 **或** 数据问题（人选） |
+| `write-rule-missing` | `write_rejected_total` | 数据库有约束，设计书没写这条规则 | L2 加规则 |
+| `external-dependency` | 多地点同时失败 + 依赖状态页 | 外部原因 | L0 |
+| `deploy-regression-rollback`（2026-12-01） | 最近变更上下文（镜像在症状前 30 分钟内换过）+ 告警还在响 | 上线引起的回归 | L3（issue 草稿）；**止血 = 回滚**（§6.7） |
+| `traffic-spike-scale-out`（2026-12-02） | signals 上下文：请求量 ≥ 平时最高值的 3 倍 + CPU 饱和（限流 > 10% 或用量 > 上限 80%） | 流量高峰 | L1 `set-replicas`（§6.13） |
+| `probe-liveness-wrong-path`（2026-12-02） | signals 上下文：存活探针失败、就绪探针成功 + workload_spec：存活路径 ≠ 同端口就绪路径 | 存活探针配置错 | L1 `set-probe`（§6.13） |
+
+### 4.2 AI 诊断（未知模式）
+
+规则全部不命中时，才交给 AI。
+
+- **输入**：症状、上下文（最近的部署和设计书变更、API 清单、拓扑）、可用的只读工具清单。
+- **工具**：只有只读查询（PromQL、日志查询、追踪查询、读仓库）。**没有任何写工具。**
+- **输出**：结构化的 `diagnosis/v1`：若干假设，每个假设附「证据 = 查询 + 期望看到的结果」，以及结论、修复层、置信度。
+- **证据复核**：平台把 AI 给的每条证据查询**重新执行一遍**，结果和 AI 声称的对不上 → 该假设作废。没有可复核证据的结论一律不采纳。
+- **输出的去向**：
+  - 修复层是 L0 / L1 / L2，且该类别的准确率达标（**≥ 90%，样本 ≥ 20**，定义见 §5）→ 生成提案、开 PR；
+  - 否则 → 只出「诊断报告」（issue / 通知），由人决定。
+
+- **告警规则本身是上下文**（2026-12-01）：告警只带标签，它判断的是什么写在规则里。上下文插件 `alertrule` 只读地取 `GET /api/v1/rules`（缓存 5 分钟），按告警名和规则的静态标签找出可能触发它的规则（多条时按表达式里出现的告警标签值多少排序，最多 3 条），作为单独的文档 `alert_rule` 交给 AI。Prometheus 的查询说明告诉模型从规则表达式开始；`absent(<selector>)` 类告警要逐个去掉标签，分清「没抓到」「标签变了」「从来没有请求，所以带标签的计数器还不存在」。起因：一个 report-only 实例试运行第一天，6 个 SLOMetricAbsent 有 5 个没有结论——模型猜不到 SLI 是哪个指标。
+- **查询语言跟着来源走**（2026-12-01）：提示里的 QUERY LANGUAGE 由允许查询的来源自己提供（`ai.QueryHelp` / `ai.QueryExamples`，按类型断言，不改 port）。评测用的 bundle 来源保持原文（golden 测试）；Prometheus 来源说明：只有即时查询、按事件开始时刻执行、结果取所有序列的最大值（另列出前几条序列和标签，AI 专用）、kube-state-metrics / cAdvisor 的常用写法，以及「每条声明都必须是平台能原样重跑的查询」。查询长度有上限，每次诊断的查询数有上限（`max_queries`）。
+- **「没有数据」的两种类别**（2026-12-01）：词表加 `no_traffic`（L0：目标收不到请求，按请求计算的 SLI 没有数据；不是目标的故障，要改的话是 SLO / 路由定义或调用方；带标签的计数器第一次请求之后才出现，重启后到下一次请求之前又消失）和 `observability_gap`（L2：目标不导出 / 不再导出 SLO 或告警期待的指标——埋点缺失、改名、抓取配置错）。两者的描述里写了怎么区分：`up`、`scrape_samples_scraped`、同一指标的其他路由在不在、**调用方的出站指标**（调用量 ≈ 0 → no_traffic；调用量 > 0 而目标的序列仍然没有 → observability_gap）。Prometheus 查询说明的 absent() 拆解也加了「下结论前先查调用方」。起因：一个 report-only 实例 12-01 的 6 个 SLOMetricAbsent（storefront api，`route="GET /products"`）真因是 11-25 api 重启后再没有请求打到这个路由，计数器序列没再出现；qwen 硬套成 rule-gap，sonnet 老实地说 unknown（0.3–0.45）并列出「没流量 vs 没埋点」，但 16 次查询用完了还没查调用方。
+  - **没有做成规则**：目标这一侧分不开两者——api 的 /metrics 只有带标签的计数器时，「重启后没流量」和「重启后埋点坏了」都是 `up == 1`、该指标所有路由都没有、`scrape_samples_scraped` 一样；「序列消失之前计数器就不涨」也不成立（真实数据里消失前是 13 万多，之前一直有流量）。真正区分的是调用方的出站指标，它的名字因应用而异，规则模板也拿不到告警表达式里的选择器（只有标签）。所以留给 AI；以后如果上下文能给出「调用关系 + 调用方的出站指标名」，再写规则。
+- **升级到第二个模型**（`ai.escalate`，2026-12-01）：主模型（如本地 qwen）先诊断；结果属于 `when` 时，同一个症状交给升级模型（如 claude-sonnet-5-5，经 claude CLI，记费用），**用升级模型的诊断**。`when`：
+  - `no_conclusion`：没有通过复核的结论（放弃、轮数 / 查询用完、每次都没通过复核），或主模型调用失败（上下文取消不算）；
+  - `recheck_failed`：主模型为所选假设写过复核不成立的声明（哪怕修改后通过了）——说了没看到的东西；
+  - `unknown`：结论类别是 `unknown`；
+  - `low_confidence`：自报置信度低于 `min_confidence`（默认 0.5）。
+  
+  升级模型的诊断照常逐条复核，照常过准确率闸门，`diagnosis.model` / `outcome.model` 记升级模型的 id，**样本按模型分开**（§5）。每个模型有自己的每日额度（`ai.max_per_day` / `ai.escalate.max_per_day`）、预算（`budget`，美元，每个进程）和查询上限（`ai.max_queries` 默认 16，`ai.escalate.max_queries` 默认 24）。升级额度 / 预算用完或升级模型调用失败 → 用主模型的诊断，报告写明原因。只出报告模式的 Markdown 报告有「升级到第二个模型」一节：主模型的结论、为什么升级、升级模型的结论、各自和合计费用；`.ai.json` 里 `escalation.primary` 是主模型的完整记录。
+  - **数据规则**：升级会把事件数据（告警标签、查询结果）发给升级模型。升级模型不是本地的（没写 `local: true`；claude CLI 永远不是本地）时，配置必须写 `cloud_ok: true` 和 `max_per_day`，否则拒绝启动。**不能离开环境的数据（业务 / 客户数据）永远不发给云端模型**——只有数据允许外发的环境（个人集群、测试环境）才打开 `cloud_ok`（§9）。
+
+
+### 4.3 经验迁移：从 AI 到规则
+
+> 同一种未知模式被 AI 诊断（并被人确认）了 3 次 → AI 起草一条新规则，附这 3 个案例作为测试 → 人审 → 合并进规则目录 → 以后走规则。
+
+**AI 负责发现经验，规则负责保存经验。** 运行时间越长，走 AI 的比例越低，系统越便宜、越稳定、越可预测。
+
+---
+
+## 5. AI 的位置
+
+| 步骤 | AI 的作用 | 兜底 | 模型 |
+|---|---|---|---|
+| 监控症状 | 不用 | — | — |
+| 诊断（已知） | 不用 | — | — |
+| 诊断（未知） | 调查、列假设、找证据 | 平台复核证据；准确率不达标的类别只出报告（按模型分开） | **强模型**（诊断错 = 往错的方向修）；或本地模型 + 拿不准时升级到强模型（§4.2 `ai.escalate`） |
+| 写修法 | 设计书改动草稿、例子说明、业务语言的规则；无工厂系统的配置改动 / 失败测试 | 验收 + 人审 | 可用较便宜的模型 |
+| 改代码 | 工厂现有角色（只写纯函数） | 编译 + 验收 + 变异测试 | 工厂配置 |
+| PR 说明 | 用业务语言解释 | 人审 | 较便宜的模型 |
+| 验证上线 / 效果确认 | 不用 | — | — |
+| 经验迁移 | 起草新规则 | 人审 + 案例测试 | 强模型 |
+
+**AI 永远不做**：决定合并、填例子的正确值、修改 SLO 目标、任何不可逆操作。
+
+**准确率要先测再信（门槛 90%，⚖️ 2026-11-30 决定）**：
+- **定义**：按诊断类别（症状类型 × 修复层）分别计算；AI 的样本还按**做出诊断的模型**分开（`outcome.model`，2026-12-01）：升级模型（§4.2）只接手主模型拿不准的事件，它的准确率和主模型的不能混算——主模型的 20 个样本不会给升级模型放行，反之亦然。12-01 之前写的 outcome 没有 `model`，只在不分模型的统计里算（需要的话手工补上 `model`）。准确 = 诊断被人确认、且（开了 PR 的）合并后效果确认为 `resolved`。分母包括只出报告的诊断（人事后标注对 / 错）。
+- **门槛**：最近 30 个样本中准确率 ≥ 90%，且样本 ≥ 20，该类别才允许 AI 直接开 PR；否则只出报告。
+- **自动降级**：已开放的类别跌破 90% → 自动退回只出报告，并通知。
+- 注意：20 个样本里错 2 个就是 90%，但真实准确率的置信下限只有 70% 左右。样本少时 90% 只是「没发现明显问题」，不是保证；这也是永远不自动合并的原因之一。
+- 上线前：用已有的 SRE 评测集和 faultlab 题目测诊断准确率（按类别）。
+- 上线后：记录每个类别的提案被采纳 / 被拒绝 / 合并后效果确认失败的比例（和 docs-platform 的精确率流水同一种做法）。
+
+**止血的闸门**（§6.7）：AI 提出的止血按**止血操作**（`gitops/rollback`、`gitops/scale-out`、`gitops/set-resources`）单独计算准确率，门槛和样本数同上（≥ 90%，样本 ≥ 20，最近 30 个）。准确 = 人标注 correct，且（开了 PR 的）确认结果是 `mitigated`。止血的样本不计入根因类别的准确率，反之亦然。规则提出的止血不过闸门（和规则诊断一样靠案例测试）。
+
+**按操作的精度**（`gate.op_precision`，2026-12-02）：和「诊断对不对」分开，统计**每种操作**（`gitops/set-resources`、`gitops/rollback`……，根因和止血分开）上线后见效的比例：根因 `resolved`、止血 `mitigated` 算见效，`not-effective` 不算（确认里带上触发信号的检查，§6.3）。最近 `window`（默认 20）次里样本 ≥ `min_samples`（5）且精度 < `threshold`（0.5）→ 这个操作对**所有诊断者（包括规则）**降为只出报告——操作本身在这里不起作用，诊断再准也没用。不受 `lab_bypass` 影响。
+
+**费用**（2026-12-02）：每次模型调用记一条 `AICall`（时刻、模型、用途 diagnose / escalate / revise、输入输出 tokens、美元、秒数；claude CLI 的 JSON 和 `eval/ollama-model.py` 的 stderr 都给 tokens）。`diagnosis.cost` = 这次诊断的调用，`outcome.cost` = 这个事件到目前为止所有的调用（重新诊断、升级、插件拒绝后的修改都累计）。`ai.max_per_day`、`ai.budget_per_day` 和升级模型的 `max_per_day` / `budget_per_day` 按 **UTC 当天的调用**计：本状态库里进行中的事件 + 经验库里已关闭事件的 outcome（任何进程写的），所以一次次的 `remedy once` 不会每次从零开始。升级模型的日预算是硬上限：剩下的不到 `reserve`（默认 $0.5）就不升级，升级时把模型的进程预算设成当天剩下的额度。
+
+**模型选择的依据**（api-factory 的实测）：审查没有闸门兜底，本地模型审查 10 个 API 挡下的 8 个 blocker 全是误报 → 只用强模型；实现有编译和验收兜底 → 可以用便宜模型。原则：**输出后面有没有确定性的兜底，决定能用多便宜的模型。**
+
+---
+
+## 6. 提案、PR 与效果确认
+
+### 6.1 提案 `proposal/v1`
+
+```yaml
+schema: proposal/v1
+id: hotspot-row-lock/inventory.consume-stock/2f9a   # 稳定指纹：同一件事永远同一个 id
+incident: inc-20261215-0003
+diagnosis: { by: rule, rule: hotspot-row-lock }     # 或 { by: ai, model: ..., confidence: ... }
+target: { plugin: api-factory, api: inventory.consume-stock }
+evidence:                                           # 只放聚合值
+  - { name: top3_share, query: '...', window: 1h, value: 0.93 }
+  - { name: cpu_ratio, value: 0.31 }
+change:                                             # 结构化修改，由修复插件落地
+  file: design/inventory/ConsumeStock.yaml
+  op: set
+  path: 同时抢
+  value: 是
+excluded_fixes: [L1-scale-out]
+needs_human: []                                     # 场景 B 会是 [结果]
+verify: { query: '...', expect: '< 0.5', within: 7d }
+```
+
+### 6.2 PR 的规则
+
+- 一个提案一个 PR，分支 `remedy/<id>`。PR 说明固定四段：**发生了什么 / 为什么是这个原因（证据）/ 为什么修在这一层（排除了哪些修法）/ 合并后怎么确认修好了**。
+- **去重**：同一 id 的 PR 还开着 → 只更新证据评论。
+- **被拒绝**：PR 被关闭 → 拒绝理由记入经验库，证据没有显著变化前不再提（「这里本来就这样」也是经验）。
+- **限流**：每个目标每天最多 N 个 PR。
+- 提案 PR 没有任何特权：走目标仓库现有的审查、闸门、验收、部署。
+
+### 6.3 效果确认 `outcome/v1`
+
+合并并上线后，平台按 `verify` 查询：
+- 达标 → `resolved`，在 PR 下评论确认，案例进经验库；
+- `within` 期限内未达标 → `not-effective`，重新进入诊断，并带上「上次的修法 X 无效」作为输入。
+
+**只看症状会把错的修法判成修好了**（2026-12-01 补充）。例子：内存泄漏被诊断成「limit 太小」，limit 调大后 OOM 只是推迟；确认窗口比「下一次 OOM」短，就会判 `resolved`，错的修法进经验库。所以：
+
+- `verify.cause`（可选）：**原因信号**，例如泄漏看堆的增长速度。`resolved` 要求症状和原因信号都连续成立 `hold`；症状没了但原因信号还在 → **`mitigated`（止血）**，重新诊断。原因信号在几小时内就能看出来，不用等下一次 OOM，所以不需要再按斜率去拉长窗口。
+- `verify.mitigation: true`：这个修法本来就只是止血（调大 limit 给泄漏争取时间）。最好的结果是 `mitigated`，永远不会 `resolved`；症状一稳定就重新诊断根因。止血是合格的第一步，但不能关闭事件。止血轨道（§6.7）的提案一律是 `mitigation: true`；区别在于 `mitigated` 之后：止血轨道**用原来的诊断**继续根因（症状已经被压住，重新诊断只会看到健康的系统），而作为 fix 的止血（旧的 memory_leak 规则写法）重新诊断。
+- 重新诊断时带上**修法的详情**（`contract.PreviousFix`：改了什么、当时以为的原因、确认时观测到什么），AI 的提示里作为平台记录给出，要求它重新考虑类别、说明上次为什么没用。
+- 已经试过的同一个修法（同一个 proposal id）不会再提。
+- 每个事件最多试 `MaxAttempts`（默认 2）个修法，之后只出报告，交给人。每试一次都是一次真实的合并、上线和确认窗口，线上试错不是免费的。止血不占这个次数（它记在 `Tried` 里、不进 `PreviousFixes`），有自己的上限：每个事件 1 个。
+- 规则检查：`within` 必须大于 `hold` + 查询自身的时间窗，否则永远确认不了。
+- **触发信号的事后检查**（`verify.trigger: true`，2026-12-02）：由告警触发的事件，`resolved` / `mitigated` 还要求**触发它的那条告警**已经不响（`ALERTS{alertname, namespace, slo, 目标 workload 的 pod}`）。确认查询成立但触发告警还在 → 修法作用在别的东西上；到期限 → `not-effective`。这个结果也是下面「按操作的精度」的样本。
+
+`outcome` 的累计就是「**哪种症状用哪种修法真的有效**」的数据，用于评估规则和 AI 的准确率。
+
+### 6.4 事件的状态
+
+```
+open → diagnosing → diagnosed ─┬→ proposed → pr-open ─┬→ merged → verifying ─┬→ resolved
+                               │                      └→ rejected            └→ not-effective → diagnosing
+                               ├→ report-only（交给人；包括 2026-12-02 起「L1+ 的结论但没有能落地的修法」，立即关闭并出报告）
+                               └→ no-fix（只有 L0）→ resolved（症状消失时）
+
+止血轨道（proposal.track = mitigation，§6.7）走同样的 proposed → pr-open → merged → verifying，结束时：
+  mitigated / rejected → diagnosed（同一个诊断，接着提根因修法）
+  not-effective        → diagnosing（重新诊断，不再提止血）
+```
+
+有止血可提时，根因单独看会是 report-only（L3、闸门不放行）或 no-fix（没有 fix）的事件也先进 `diagnosed`；止血结束后根因再按原来的规则落到 report-only / PR。
+
+**终态必须到得了**（2026-12-02，故障动物园发现：5 次运行里有 L1 结论一直停在 no-fix、修复插件拒绝后每轮重试直到超时）：
+- 结论是 L1 及以上、却没有平台能落地的修法（也没有可提的止血）→ 立即 `report-only` 关闭，outcome 写明「需要修改但没有能落地的修法，交给人」。`no-fix` 只给 L0（「不用修」），它在症状消失时关闭。
+- **修复插件拒绝是这个修法的终态**（`propose.Refusal`，不再当成「插件故障」每轮重试）。AI 的诊断有**一次**修改机会：平台把拒绝理由交回模型（`ai.Diagnoser.Revise`，一次调用），模型只能给**同一个操作**的新参数（例：插件一次最多 10 倍，4Mi → 40Mi，确认后再下一步）；改过的修法照常检查、开 PR。再被拒、或者是规则的修法 → 止血变成只出报告、根因继续；根因修法 → 事件 `report-only` 关闭，交给人。forge / 插件进程本身的故障仍然下一轮重试。
+
+### 6.5 只出报告模式（report-only，2026-12-01）
+
+接入一个真实系统的第一个月用 `mode: report-only`：收症状 → 诊断（规则 + AI）→ 记录，**不构建也不调用**提案、修复插件和 forge（不开 PR、不写评论）。每个诊断过的事件在 `reports/<日期>/<事件>.md` 写一份中文报告：症状、规则还是 AI、结论和每条证据的复核结果、**如果不是只出报告模式会提什么修法**（有止血时先写「第一步：止血」——操作、理由、止血闸门、确认条件——和最近变更的记录，再写「第二步：根因修法」；FixSpec 原文、排除的修法、效果确认）、准确率闸门的判断、AI 查过什么（另存 `.ai.json`）。经验库（只允许本地 git 路径）里记 `outcome/v1 report-only`，人事后标注 `human: correct | incorrect`，攒够样本后准确率闸门才可能放行。症状消失时事件关闭（不再写第二个 outcome）。
+
+**诊断之前先看现在**（2026-12-01）：`intake.alerts.settle`——告警要持续响这么久才诊断（几分钟内自己消失的不花诊断）；诊断之前告警已经消失的事件直接关闭，不诊断、不记经验库、不写报告（`Report.Skipped`）。规则 `job-succeeded-later`（类别 `recovered`，L0）：CronJob 的某次 Job 失败了，但之后同一个 CronJob 又成功过——失败已经过去，告警还响只是因为失败的 Job 对象还留着。
+
+症状的接入用产品自带的映射预设（`intake.alerts.presets`）：`ignore-meta`（Watchdog / InfoInhibitor / severity=none）、`slo-platform`（ErrorBudgetBurn 按标签分成 probe-failure / freshness-burn / latency-burn / availability-burn，SLOMetricAbsent → sli-absent；同一 SLO 的各个窗口是一个事件）、`kube-prometheus`（按对象标签取目标：pod / deployment / job_name …，CronJob 的每次失败合成一个事件）。使用方自己的忽略、改写规则写在前面，先匹配先生效。
+
+---
+
+### 6.6 gitops 修复插件（L1，M5，2026-12-01）
+
+`remedy-fixer-gitops` 落地三个 L1 操作（和 `internal/ai/vocab.go` 的白名单一致）：`set-resources`（`limits.cpu` / `limits.memory` / `requests.cpu` / `requests.memory`）、`set-probe`（liveness / readiness / startup 的 path、port、initialDelaySeconds、periodSeconds、timeoutSeconds、failureThreshold）、`set-replicas`；以及两个**只能作为止血**的操作 `rollback`、`scale-out`（§6.7，AI 把它们写成 fix 会被拒绝）。
+
+**找到写在哪**（仓库布局 = gitops-manifests）：`<app>/app.yaml` 登记应用；namespace `<name>-<env>` → 应用 + 环境（对应多个 → 拒绝）；`services[].workload` → component 和容器。
+
+| component | 写在哪 | 不写在哪 |
+|---|---|---|
+| kustomize | `overlays/<env>/` 里这个 workload 的补丁文件（没有就建 `patch-<workload>.yaml` 并加进该 overlay 的 `patches:`）；副本数：overlay 已有 `replicas:` 项就改那一项（kustomize 最后应用它，补丁会被覆盖） | base（所有环境共用）；overlay 目录以外的补丁文件（可能被几个环境共用） |
+| kustomize + 自定义资源（Argo Rollouts 的 Rollout） | JSON 补丁（按下标 + `op: test` 守住容器名）。策略合并补丁对自定义资源会**整个替换 containers 列表**（实测：镜像丢了） | — |
+| Helm | `values-<env>.yaml` 里模板读的那个键（`resources: {{ toYaml .Values.resources }}` → `resources.limits.memory`） | chart 的 `values.yaml` 和模板。模板没把字段放进 values（例：storefront worker 的探针是写死的）→ **拒绝**，改 chart 会影响所有环境 |
+
+**取值范围**（超出一律拒绝，不做"修正"）：CPU 1m…64、内存 4Mi…256Gi 且必须带单位（`128m` 的内存 = 0.128 字节，拒绝）；一次最多涨到当前值的 10 倍；改完后 requests ≤ limits；副本 1…50，被 HPA 管的不改；探针 initialDelay 0…600、period 1…300、timeout 1…60、failureThreshold 1…30，path 只收 URL 安全字符；探针原来不是 httpGet（tcpSocket / exec）时不改 path / port；新建探针必须同时给 path 和 port。目标不明确（多个容器没指定、多个补丁文件、多个同名 workload）→ 拒绝，并说明缺什么。
+
+**怎么改**：和 api-factory 插件、gitops-manifests 的 `scripts/images.py` 同一原则——yaml.v3 只用来定位，修改是行级拼接，没动的行逐字节不变（注释、flow 写法 `{ memory: 64Mi }` 都保留）；改过的行带 `# remedy: <提案 id>`。同一个修法再执行一次 → 「没有要改的」，文件不变。
+
+**效果确认的默认值**：`memory_leak` 的诊断提出 `set-resources` 调大 `limits.memory` 时，提案的 `verify.mitigation` 自动为 `true`（§6.3：调大上限只是止血）；其他类别（如 `resource_limit_misconfiguration`）同样的改动就是真正的修法，不标。（2026-12-01 起 AI 可以把「先调大 limit」写成诊断的 `mitigation`，根因 memory_leak 仍是 L3 只出报告，见 §6.7。）
+
+**按类别的默认确认条件**（2026-12-01）：AI 的诊断没有 `verify`（查询和环境相关，平台不编造）。使用方配置 `verify.defaults` 按类别给模板，写法和规则的 `verify` 相同（`$namespace` / `$name` / `$api` / `$label_<k>` / `$annotation_<k>` 按症状的目标展开，值里有引号、花括号等 → 展开失败），加载时和规则一样检查（必填、expect 写法、变量名、`within` > `hold` + 查询窗口、`source` 存在、类别在词表里）。诊断自己的 `verify`（规则）永远优先；默认值上同样套用 `memory_leak` 的 mitigation 标记。示例见 `deploy/remedy.example.yaml`（`probe_misconfiguration` / `resource_limit_misconfiguration` → 重启次数 == 0，`cpu_saturation` → CFS 限流比例）。
+
+**PR 的范围：只在平台能修、也能确认的地方开 PR**（propose 的 scope 检查，在去重之前）：
+- 修复层 L3 / L4，或修法是 issue → 永远不开 PR，只出报告（`propose.issues: true`（默认）时报告里附 issue 草稿的标题；`false` 时连草稿也不附）。issue 插件还没有实现，所以目前没有任何东西会真的开 issue。
+- 提案没有确认条件（诊断没有、`verify.defaults` 也没有这个类别，或模板对这个症状展不开）→ 只出报告：「没有确认条件, 合并后无法判断是否修好, 只出报告」。否则合并后 Verifier 报 "no verify spec"，事件永远停在 merged。
+- 两种情况事件都是 `report-only`，提案（会提什么）留在事件上供报告使用。
+
+### 6.7 止血轨道：先止血，后根治（2026-12-01）
+
+部署引起的故障是真实事故里占比最大的一类，而 SRE 的第一反应是**先回滚止血**，再查原因。原来的闭环只有「症状 → 诊断 → 根因修法 → 确认」，止血只是 `verify.mitigation` 的一个结果；`bad_deployment` 是 L3 → 只出报告，AI 也永远提不出「先调大 limit」（memory_leak 是 L3，只能开 issue）。现在每个事件有两条线：
+
+| | 止血（mitigation） | 根因修法（root fix，原来的闭环） |
+|---|---|---|
+| 目的 | 尽快恢复服务；不需要知道原因 | 消除原因，修在对的层（§3） |
+| 修法 | 白名单里的通用操作：`rollback`、`scale-out`、`set-resources`（只能调大 `limits.memory`） | 规则 / AI 的 fix（L1 / L2；L3 / L4 只出报告） |
+| 什么时候能提 | 根因在 L1–L4 都可以（L0 外部原因、没有结论时不提）；诊断排除了的不提（`L1-scale-out` → 不加副本） | 照旧 |
+| 确认 | 短窗口：默认 `within 2h`、`hold 15m`；最好的结果是 `mitigated`，**永远不 `resolved`** | 照旧 |
+| 结束后 | `mitigated` / PR 被拒 → 用同一个诊断继续根因；`not-effective` → 重新诊断（时间对上了不等于是上线引起的） | 照旧 |
+| 次数 | 每个事件 1 个；不占根因的 `MaxAttempts` | `MaxAttempts`（默认 2） |
+| PR | 一个止血一个 PR（分支 `remedy/mitigation-<op>-<目标>-<hash>`）、去重、拒绝记忆、限流、永不自动合并——和根因 PR 完全相同的规则 | 照旧 |
+
+**契约**（`diagnosis/v1`、`proposal/v1`、`outcome/v1`、`rule/v1` 加可选字段，minor change）：
+- `diagnosis.mitigation {fix, verify?, why?, report_only?, reason?}`：和 `fix` 并列；`report_only` 只管止血自己（止血闸门），和诊断的 `report_only`（根因）互不影响。
+- `rule.mitigation {fix, verify?, why?}`：和规则的 fix 一样模板展开；verify 自动标 `mitigation: true`；lint：操作必须在止血白名单里、L0 规则不能有止血、verify 和普通 verify 同样检查。
+- `proposal.track`（`""` = 根因，`mitigation`）、`proposal.why`；止血提案的 `layer` 是根因的层（改动本身总是 L1 gitops）。
+- `outcome.track`、`outcome.op`（`<plugin>/<op>`）。经验库里止血的 outcome 是 `outcomes/<年>/<事件>.mitigation.json`、分支 `remedy/ledger-<事件>.mitigation-<状态>`，标注用 `remedy label set <事件>.mitigation …`。
+- `PreviousFix.track`：重新诊断时 AI 能看到试过的止血。
+
+**谁提止血**：
+- **规则**：`rules/deploy-regression-rollback.yaml`——症状（latency / availability burn）开始前 30 分钟以内目标的镜像换过（`$label_remedy_change_*`），诊断时告警还在响 → 原因 `bad_deployment`（L3，issue 草稿），止血 = 回滚。案例：命中 2 个，不命中 4 个（太久以前、只是重启、已经恢复、上线在症状之后）。优先级 15：高于 `load-beyond-default`（刚上线就出问题先回滚），低于 `hotspot-row-lock`（等锁的证据更具体）。
+- **AI**：结论里可以另给 `"mitigation": {"plugin":"gitops","op":…,"fields":…}`（提示词在词表之后说明，bundle 评测的提示词前半部分不变）。平台检查：白名单（`ai.ValidateMitigation`，`scale-out` 的 `by` 1..10、`set-resources` 只收 `limits.memory`）；**回滚必须有平台自己的事实**：`recent_change` 说目标镜像在症状前 0–30 分钟换过，否则丢弃；回滚的版本（from / to / 容器）一律取自上下文，模型写的版本直接丢掉。然后过止血闸门（§5：按操作算准确率，样本不足 → 只出报告，报告里写出会提的止血）。
+
+**最近变更上下文**（`internal/context/recentchange`，配置 `recent_change: {source, lookback: 2h}`）：按症状开始时刻做两条只读即时查询——
+- `min by (container, image) (kube_pod_container_info{…} * on(namespace, pod) group_left() kube_pod_start_time{…})`：现在跑着的镜像和最早一个 pod 的启动时间；
+- `count by (container, image) (max_over_time(kube_pod_container_info{…}[2h]))`：窗口里出现过的镜像。
+
+pod 选择 `<name>-<hash>-<hash>`（Deployment / Argo Rollouts）或 `<name>-<序号>`（StatefulSet），`api` 不会选到 `api-worker`。最新的镜像在窗口内启动、窗口里恰好还有一个别的镜像 → 镜像变更（from → to，时刻 = 第一个新 pod 启动）；镜像没变但 pod 新启动 → `restart`（配置 / 环境变量变更，回滚不了镜像，规则不命中）；窗口里有多个旧镜像 → 取最后一个持续健康的版本（2026-12-02，§6.8；都不健康才「不明确，不回滚」）。结果写进目标标签（`remedy_change`、`remedy_change_lead_seconds`、`remedy_change_tag_from/to` …）给规则用，文字写进 `remedy.recent_change` 给 AI（文档 `recent_change`）。没用 `kube_deployment_metadata_generation`：扩缩容也会让 generation 变，分不出上线。
+
+**回滚怎么落地**（gitops 插件 `rollback`）：
+- kustomize：这个环境 overlay 的 `images:` 里、名字等于容器镜像（去掉 tag）的那一项的 `newTag`；overlay 没有这一项（版本写在 base，所有环境共用）或用 `digest` → 拒绝。
+- Helm：模板 `image:` 行读的 `…tag` 键，写在 `values-<env>.yaml`；env 文件没设置这个键（用 chart 默认值）→ 拒绝；多容器 → 拒绝。
+- **上一个版本**：工作副本里这个文件的 git 历史（`git log` + `git show`，只读），当前值之前最近的一个不同的值；平台的上线记录（`from` / `to`）用来核对：`from` 必须是文件里现在的值（否则可能已经有人改过 → 拒绝），历史里的上一个版本必须等于 `to`（对不上 → 拒绝，交给人）。没有历史（GitHub 的浅克隆）→ 用平台记录的 `to`，PR 说明写明出处；两样都没有 → 拒绝。PR 说明写「从哪个版本回到哪个版本、那个版本是哪次提交之前用的、为什么回滚（上线后 N 秒开始）」。
+- 插件拒绝（判断不了上一个版本等）→ 这个事件不再提止血，直接走根因；forge / 插件故障 → 下一轮重试。
+
+**加副本**（`scale-out`）：现在的副本数（overlay 的 `replicas:` 项 → 补丁 → base；Helm 的 values 键）+ `by`（1..10），上限 50，被 HPA 管的拒绝。**调大内存上限**：止血时（插件收到 `remedy_track: mitigation`）只能调大，调小拒绝。
+
+**重启为什么不在里面**：重启不是 gitops 改动（只会改一个 annotation 让 Deployment 滚动，改动本身不表达任何状态），平台对被观察的系统只读、只开 PR（§0.4）；而且重启后症状消失的确认会把真正的原因（泄漏、坏数据）藏起来。需要重启时由人做。
+
+**止血的确认**：规则自己的 verify；AI 的止血用配置 `verify.mitigation`（按操作名，`"*"` = 任何操作，加载时和规则的 verify 一样 lint，within / hold 不写时是 2h / 15m）。没有确认条件 → 不开止血 PR（和根因一样：合并后无法判断有没有用）。
+
+**已知的取舍**：
+- 止血之后根因修法的确认会受止血影响（症状已经被压住，根因修法的确认很容易「通过」）。根因修法要真正证明有效需要 `verify.cause`；没有 cause 的根因 `resolved` 只说明「止血 + 根因修法之后症状没有回来」。
+- 止血和根因按顺序走，不并行：同时开两个 PR 会互相影响确认，而且两个 PR 可能改同一个文件。
+- 回滚只覆盖镜像。配置 / 资源的变更（`restart`）回滚需要 gitops 仓库里那次提交的 revert，还没做。
+
+### 6.8 修法模板、只读的 workload 规格、修法和症状的一致性（2026-12-02）
+
+故障动物园（§11）5 次运行里，检测 10/10，但 AI 常常**诊断对了却给不出修法**（探针、内存上限：L1 结论停在 no-fix），或者给出和症状对不上的修法（CPU / 延迟的症状被提「调大内存」）。原因是模型看不到它要改的东西，也不该自己写改动。
+
+**只读的 workload 规格**（`workload_spec: true`，`internal/context/workloadspec`）：目标 workload 在 gitops 仓库默认分支里**渲染后**的样子（`kustomize build` / `kubectl kustomize` / `helm template`，用 gitops 插件同一套「写在哪」的解析）——镜像、命令、env、端口、三种探针、resources、副本数——作为文档 `workload_spec` 给 AI。Secret 只写引用名，名字像密码 / token 的字面值和 URL 里的密码不显示。这是**期望状态**：集群外的手工改动（`kubectl set image`）只在 Prometheus 里看得到，文本里说明了这一点。需要 `workload_repos`（目标 → 仓库）。
+
+**修法模板**（`internal/ai/template.go`）：有模板的类别，模型不写 FixSpec，只**选模板、填参数**；平台检查每个参数（数量的写法、整数范围、路径字符、端口名），再自己拼出 FixSpec：
+
+| 类别 | 模板 | 参数 |
+|---|---|---|
+| `probe_misconfiguration` | `set-probe` | probe*（liveness / readiness / startup）、container、path、port、initial_delay / period / timeout / failure_threshold |
+| `resource_limit_misconfiguration` | `set-resources` | container、limits / requests 的 memory / cpu |
+| `cpu_saturation` | `set-cpu` | container、limits.cpu、requests.cpu |
+| `traffic_spike` | `set-replicas` | replicas* |
+| `bad_deployment` / `image_config_error` | 止血 `rollback`（平台按类别自己补，无参数） | 版本取自最近变更的记录（§6.7） |
+
+gitops 的这几个操作不再作为「原始操作」出现在提示词里。结论被接受、类别有模板、却没给能用的修法 → **多一轮**只问模板参数（不占 `max_turns`；模型可以回答 null + 理由）。插件写完之后做**渲染检查**（dry-run 的等价物）：这个环境还能 `kustomize build` / `helm template`，目标 workload 还在、requests ≤ limits；渲染失败 → 插件拒绝。没有渲染工具时跳过检查并在 PR 摘要里写明。
+
+**修法和症状的一致性**（`consistency: {source}`，`propose.Consistency`，开 PR 前）：平台用自己的只读查询确认目标**有这个修法作用的信号**——调大内存要有 OOMKilled 或内存接近上限（> 85%），调大 CPU / 加副本要有 CPU 限流（> 10%）或用量接近上限（> 80%），改探针要有重启或没就绪的 pod；任何一个备选成立即可（kube-state-metrics + cAdvisor 的内置查询，可按信号替换）。不成立 → 只出报告，写明看到的数值。回滚不在这里查（它要求最近变更的记录）。
+
+**回滚的目标版本**（§6.7 的补充）：窗口里有多个旧镜像时，不再「判断不了」，而是取**最后一个持续健康的版本**：每个镜像在窗口里「至少一个容器就绪」的分钟数（kube-state-metrics 的就绪 × 容器镜像，1 分钟子查询）≥ `recent_change.min_healthy`（默认 10m）的里面，最后一次就绪最晚的那个。镜像名按 Docker Hub 的写法归一（`docker.io/x:1` = `x:1`；动物园里同一个镜像两种写法曾被当成「从 8605363 换到 8605363」）。插件那边：平台选的版本比仓库历史里紧挨着的上一个更早时，只要这个环境的历史里用过它就接受（`HistoryHas`），PR 说明写明「紧挨着的上一个版本不健康」；历史里没有的版本照旧拒绝。
+
+### 6.9 横向扫描：一个修法确认修好之后，同一范围里有没有同样的缺陷（2026-12-02）
+
+同一个错误常常不只在一个地方：一次「统一收紧资源」的提交会把几个服务的内存上限都压低，一份复制粘贴的探针配置会在几个 workload 里一起错。修好一个之后，平台用**确定性的检查**（不问模型）看同一范围里的其他 workload（`internal/scan`）。
+
+- **触发**：根因的修法（不是止血）上线后**确认修好**（verify → `resolved`），修法是 gitops 插件的操作。横向扫描开出来的事件修好之后不再触发（不连锁）。只出报告的实例没有确认，永远不触发；`remedy scan` 可以手动、只读地跑。
+- **范围**（`horizontal_scan.scope`）：`repo`（默认：目标 gitops 仓库里每个应用的每个环境，用修复插件同一套渲染：`kustomize build` / `helm template`）或 `namespace`（只看同一个环境；动物园用它，两个 lane 共用一个仓库）。
+- **缺陷类别 = 修法作用的东西**（不是诊断类别的名字）：
+
+| 修法 | 类别 | 检查（任一成立） | 机械修法（经修法模板 `ai.BuildFix` 拼出，范围检查照旧） |
+|---|---|---|---|
+| `set-probe` | 探针 | 存活探针 httpGet 路径 ≠ 同端口就绪探针的路径；存活探针 `period × failureThreshold < 15s` | 存活探针路径 = 它自己的就绪探针路径，时间参数沿用已确认修好的那个修法（没有则 10s × 3） |
+| `set-resources`（memory） | 内存上限 | `limits.memory` < 下限（默认 32Mi）；1h 峰值 ≥ 上限的 85%；1h 内 OOMKilled。没有 `limits.memory` 也报告，但不给修法 | 上限 = max(2×现值, 2×峰值, 2×下限, 已确认修好的值)，不超过现值的 10 倍，16Mi 取整；requests 大于新上限时一起调 |
+| `set-resources`（cpu） | CPU | 1h 内被节流的 CFS 周期 ≥ 25%（只看指标：没负载时 CPU 上限低不算缺陷） | `limits.cpu` = max(2×现值, 已确认修好的值)，≤ 10 倍 |
+| `set-replicas` / `scale-out` | 副本 | Deployment / Rollout 有 Service 选中（对外服务）、只有 1 个副本、没有 HPA；StatefulSet、Recreate、挂 PVC 的（数据库）不查 | 副本 = 2 |
+
+  指标都是只读查询（`horizontal_scan.source`），只用来定「正在发生 / 潜在」和数值；没有指标来源时只做清单检查（CPU 不查，报告写明）。阈值可配（`memory_floor` / `near_limit` / `throttled` / `window`）。
+- **输出**：一节「横向扫描」报告（`<reports>/scan-<事件>.md` + `.json`，`remedy once` 的 `Scans`）：每个发现的 workload / 容器、正在发生还是潜在、哪条检查、证据（清单里的值 + 查询和结果）、机械修法；没问题的 workload 也列出来（对照）。已经有进行中事件的 workload 标「已有事件在处理」，不另开。
+- **开 PR 只在实验环境**（`horizontal_scan.open_prs: true`，要求 `lab: true` 且 `mode: pr`，否则配置加载失败）：有机械修法的发现开成一个事件（`source: horizontal-scan`，诊断者 = 规则 `horizontal-scan/<类别>`，证据作为已复核的声明，状态 diagnosed），下一轮走**正常的提案路径**：L 层范围（L3/L4 只出报告）、默认确认条件、修法 / 症状一致性（潜在的缺陷没有信号 → 只出报告，这是预期）、按操作的精度、每仓库 PR 上限、拒绝记忆、插件的渲染检查。默认（真实系统）只出报告；report-only 实例什么都不开。
+
+### 6.10 事件 → 回归 fixture（2026-12-02）
+
+每一个结束的事件都是一道潜在的回归题：回放（§11.1）能在几分钟里重跑告警之后的部分。要把它变成题，难的是**标准答案**——不能用模型自己的诊断（错的诊断会被固化成「正确答案」）。
+
+- **格式**：回放的 `zoo-replay/v1` fixture（`internal/regress`），加上 `id`、`expect`（类别 / 也算对的类别 / 目标 workload / 修法 / 终态；修法、终态为空 = 只知道类别，只比类别）、`label`（状态 + 来源）、`origin`、`data_class`。
+- **标准答案只来自三处**：
+  - `zoo-scenario`：动物园场景声明的期望（注入的故障已知）。回放时以场景目录里**当前**的期望为准（场景的期望改了，fixture 跟着变）；
+  - `human`：人在经验库里的标注（`remedy label set` 的 correct → 那次的类别（和确认修好的修法）；incorrect + actual → actual 类别，修法未知），用 `remedy regress sync` 同步；或者直接 `remedy regress label`；
+  - `verified-resolved`：平台的根因修法合并、确认修好（`resolved` + 合并的 PR），之前没有止血（止血之后的「修好」说明不了根因）——类别和那个起作用的操作。
+  其余（只出报告、L0 自己好了、被拒绝……）收集为 **`pending-label`**：不回放、不计分，回放摘要里列出来等人标注。
+- **平台侧收集**（任何实例，`regression: {dir, data_class, instance}`，默认关）：诊断时快照（上下文之后的症状、诊断时刻、目标应用在 gitops 默认分支上的目录——修法合并之前的样子）写到 `<dir>/.open/`，事件结束（resolved / report-only / no-fix / rejected 的根因结果）时补上诊断复核过的查询结果、当时的结论（只作对照）和标注，写 `<dir>/<事件>.json`。没有 TSDB：回放只能答记录下来的查询（「部分」）。
+- **动物园侧**（`e2e/zoo/runner/regression.go`）：每次 live 运行（主集合）结束，**没有完全对的场景**从这次的 fixture 生成回归 fixture（场景标注），每个场景最多 2 个；TSDB 从这次的拷贝里**切出覆盖事件前 3h 到后 30m 的 2h 块**（原样拷贝块，过了最后一个块再带上 head；一个 fixture 约 50–100MB；先试过 `promtool dump-openmetrics → create-blocks`，会丢掉 staleness 标记，刚结束的告警在 ALERTS 里还算着，被对照查询发现，弃用），放在 `<work>/replay/tsdb/regress/<id>`，不参与 7 份的轮换），切完用 4 条对照查询在每个事件的诊断时刻比对完整副本和切片，不一致就不写。手动：`zoo.sh regress <fixture 目录> [-origin …] [场景…]`。回归集合在数据仓库 `zoo/replay/regression/`，每晚 run-1 之后回放一遍（n=1，07:00 之后不再开始）。
+- **数据**：写之前脱敏（Secret 的 data / stringData、名字像密码 / token 的 env 字面值和键值、URL 里的密码、PEM 私钥、常见 token 格式），写之后再查一遍，还有像密钥的内容 → 不写（`remedy regress check` 同样的检查，只报位置不报内容）。`data_class` 只能是 `synthetic`（动物园 / 测试环境）或 `personal`（自己的集群）：看业务系统（业务 / 客户数据）的实例不能打开这个功能，这类数据永远不进 fixture。
+
+### 6.11 SLI 缺失：是告警定义的问题还是应用的问题（2026-12-02）
+
+slo-platform 的 `SLOMetricAbsent`（Pyrra 的 `absent(<SLI 选择器>)`）只说「SLI 没有数据」。一个 report-only 实例 11-25 的 6 个（storefront api，3 个环境 × 可用性 / 延迟）在 12-01 的升级测试里**全部**被诊断成 `observability_gap`，但理由大多是错的：qwen 说「app 标签从 api 变成了 web」「路由改成了 `GET /{$}`」——那是去掉 `app` 之后查到的**调用方 web 自己的**序列；sonnet 说「web 还在发上游请求、api 导出 0 个样本」——web 的上游请求是发给 catalog 的。真因：11-23 storefront v2 S1 之后 web 不再调用 api（`upstream_requests_total{upstream="api"}` 从那天起为 0），11-25 api 重启，按请求计数的序列不再出现（storefront 的导出器在第一次请求前什么也不导出，`scrape_samples_scraped` = 0）。告警没错，**SLO 定义过时了**：12-01 由人退役了这两个 SLO（gitops-manifests #194）。
+
+所以对 SLI 缺失，平台在诊断旁边跑一组**确定性检查**（`internal/obsgap`，不问模型，不看诊断的类别），按告警开始的时刻执行：
+
+| 顺序 | 检查 | 结论 | 哪一边 |
+|---|---|---|---|
+| 1 | SLI 选择器现在有序列 | `present` | 没有缺口 |
+| 2 | 目标（选择器里的 `app`）没有 `up` 序列或全是 0 | `not_scraped` | 应用 / 部署（ServiceMonitor、端口） |
+| 3 | 目标导出这个指标，选择器里某个标签在回看窗口（24h）前有这个值、现在没有，且**正好一个**新值 | `label_drift` | 定义：改 matchers |
+| 4 | 目标没有这个指标；调用方的出站计数器（`callers`，例 `upstream_requests_total{upstream=<目标>}`）存在、窗口内调用目标 0 次 | `idle_target` | 定义：退役 SLO，或只留在有流量的环境 |
+| 5 | 同上但调用次数 > 0 | `export_broken` | 应用（埋点 / registry），只出报告 + 建议 |
+| — | 其余（新值多个、看不到调用方指标、选择器里没有目标标签） | `undetermined` | 只出报告 |
+| — | 告警的 SLO 已经不在定义里 | `slo_gone` | 已经改过，不提 |
+
+- **选择器**取自定义（slo-platform 实例的 `<app>/app.yaml`，`slo` 标签 = `<app>-<名字>`，可用性 → 总数计数器，延迟 → `<metric>_count`），没有时取告警规则的 `absent()` 表达式。
+- **定义一侧的修改**（`remedy-fixer-slo-platform`，行级修改、没动的行逐字节不变）：`retire-slo`（连同 `capacity.slos` 里的引用；全部退役 / 容量测试只剩被退役的 → 拒绝）、`set-slo-environments`（各环境逐个查调用量：有的忙有的闲 → 只留忙的；有环境看不到调用方 → 只出报告）、`set-slo-matcher`（一个标签值，正好出现一次才改）。确认条件：这些 SLO 的 `SLOMetricAbsent` 不再响（3d 内持续 1h）。
+- **一个缺口一个修改**：缺口的键是「结论 / 应用 / 目标」（label_drift 是「SLO / 标签 / 旧值」），不含环境和事件。6 个事件 → 1 个缺口 `idle_target/storefront/api` → 1 个修改（退役两个 SLO）。
+- **闸门照旧**：`observability_gap.open_prs`（只在 mode pr、definitions.repo）时，定义一侧且有修改的缺口开成一个事件（来源 `obsgap`，规则 `obsgap/<结论>`，类别 `observability_gap` L2，同一个缺口的事件还开着就不再开），走正常的提案路径：L 层范围、确认条件、按操作的精度、每仓库 PR 上限、拒绝记忆、插件自己的拒绝。默认只出报告（`<日期>/<事件>.obsgap.md / .json`，和事件报告放在一起）。report-only 实例不改定义。
+- **验证**（12-02，只读，经 GET-only 的 kubectl proxy 查该实例的 Prometheus）：`remedy obsgap` 对 6 个事件、用 #194 之前的定义 → 6 个都是 `idle_target`、各环境都 idle、1 个缺口、修改 = 退役 api-availability / api-latency；插件对 #194 之前的 `storefront/app.yaml` 的结果和人手改的 #194 在结构上**完全一致**（只差 #194 顺手改的两行注释 / 说明）。用现在的定义 → 6 个都是 `slo_gone`（已经改过，不提）。没有应用一侧的缺口。
+- **没有自动化的**：slo-platform 产品本身的 runbook 的 SLOMetricAbsent 一节只写了「没人导出 / 抓不到 / 改名」，没有「没有流量」——AI 和人都会先往「改名」想。这是一次性的文档修改（slo-platform PR #42），不是平台生成的。
+
+### 6.12 同类事件 ≥ 2 → runbook 草稿（2026-12-02）
+
+同一种问题第二次出现时，第一次的调查应该已经变成步骤。`internal/runbook` + `remedy runbook`：
+
+- **同类** = 类别（人的标注 `actual` 优先，其次诊断的类别；`unknown` 和没有结论的不算）+ workload 签名（namespace 去掉环境后缀 `-dev/-staging/-prod/…` + workload 名）。≥ `--min`（默认 2）个事件 → 一份草稿。平台自己开的事件（横向扫描、SLI 缺口）不算。
+- **来源**：报告目录（report-only 的 `<日期>/<事件>.md`；12-02 起旁边多一个 `<事件>.incident.json`（完整事件），旧报告从 Markdown 头解析症状、从 `.ai.json` 取诊断；同一事件在多个目录里取诊断时刻最新的）和 / 或状态库（`--store`）。旁边有 `.obsgap.json` 的带上 §6.11 的检查结果。
+- **内容全部确定性生成**（同样的事件 → 同样的文字）：症状（告警、类型、namespace、共同 / 各次不同的标签）、证据查询（SLI 缺失时是 §6.11 的检查顺序；另列诊断里复核成立的查询，namespace 换成 `<namespace>`）、诊断步骤（SLI 缺失用固定的判断顺序；AI 的假设和排除只作对照，和确定性检查不一致时以检查为准）、修法、确认条件、事件表。**模型只写「概要」里的一段**（`--model-cmd`，便宜的本地模型，标明是模型写的，事实以各节为准）；不开也完整。
+- **去重**：一个 runbook = 一个文件（`<dir>/<类别>--<应用>-<workload>.md`）= 一个 PR（分支 `remedy/runbook-<slug>`）。生成的内容在 `<!-- remedy:begin … -->` / `<!-- remedy:end -->` 之间；标记之外是人的，更新时保留（PR 分支上的人工修改也保留）。PR 还开着 → 更新它的分支并评论，不开第二个；内容没变 → 什么也不做；文件已在默认分支 → 新 PR 更新它。
+- **放在哪**（2026-12-03 改）：runbook 描述的是使用方的系统，所以默认放在**被描述的 workload 自己的仓库**的 `docs/runbooks/`，不放进平台或其他产品的仓库（产品仓库不含使用方的环境）。`remedy.yaml` 的 `runbook:` 一节按应用（namespace 去掉环境后缀）指定仓库：`runbook: {dir: docs/runbooks, repos: [{app: storefront, repo: owner/storefront}]}`（第一个匹配的生效，`dir` 可按条覆盖）；`remedy runbook --config remedy.yaml` 读它，`--repo` / `--dir` 对所有 runbook 强制覆盖。找不到仓库的 runbook 只写 `--out`，不开 PR；不加 `--open` 时只打印每个 runbook 会去的仓库 / 路径。被描述系统的仓库接上 docs-platform 的一致性检查后，过时的指标名、路径会被标出来。第一份真实草稿（6 个 SLOMetricAbsent，`observability-gap--storefront-api`）最初开在 docs-platform 仓库（PR #17），按这条规则移到 storefront 仓库的 `docs/runbooks/`。
+
+### 6.13 信号上下文：请求量相对平时、kubelet 的探针结果（2026-12-02）
+
+动物园里 traffic-spike 一次也没得分（回放 0/3、回归 0/3）：模型看到 CPU 被限流就选 cpu_saturation / resource_limit + `set-resources`，因为证据里没有「请求量比平时高多少」。probe-wrong-path 不稳定：模型不去比较 workload_spec 里存活探针 `/health` 和就绪探针 `/healthz`。两个都是**平台能确定地算出来的事实**，不该指望模型自己想到去查。
+
+**上下文插件 `signals`**（`internal/context/signals`，配置 `signals: {source, requests?, window?, baseline?, gap?, probe_window?}`）：所有查询都是只读的即时查询，**时刻由症状开始时刻决定**（不用「现在」），所以回放（TSDB 拷贝）和 live 得到同一个答案：
+
+| 事实 | 查询（默认） | 时刻 | 标签（规则用 `$label_…`） |
+|---|---|---|---|
+| 现在的请求量 | `sum(rate(http_requests_total{<目标的 pod>}[5m]))`（`requests` 可换，`$selector` / `$window`） | 症状开始 | `remedy_load_rate` |
+| 平时 | 上面的查询在 `[1h:1m]` 里的**中位数** | 症状开始 − 15m | `remedy_load_baseline` |
+| 比值 | 现在 / 平时（平时 < 0.05 req/s → 空：新服务、几乎没流量时比值没有意义） | | `remedy_load_ratio` |
+| 诊断时的请求量 / 比值 | 1 分钟速率在最近 3 分钟里的**最大值**（`max_over_time((…[1m])[3m:30s])`），**不带时间**（live = 诊断时刻；回放的代理把它钉在 live 的诊断时刻） | 诊断时 | `remedy_load_rate_now` / `remedy_load_ratio_now` |
+| 副本 | `kube_deployment_spec_replicas` / `kube_statefulset_replicas` | 症状开始 | `remedy_load_replicas` |
+| 建议副本 | 现在 × ceil(两个比值里小的那个)，至少 2 倍、一次最多 4 倍、≤ 50；比值 < 1.5 不建议 | | `remedy_load_replicas_suggested` |
+| 探针结果 | `sum by (container, probe_type, result) (increase(prober_probe_total{…}[10m]))`（kubelet `/metrics/probes`） | 症状开始 | `remedy_probe_{liveness,readiness}_{failed,ok}` |
+
+平时用**中位数**：基线那一小时里的低谷（别的故障、重启）和更早的一次高峰（短于半小时）都不影响它。两种动物园里都碰到了：cpu-stress 回归 fixture 的基线小时里 api 有 20 分钟几乎没流量（用平均 ≈ 2 → 比值 2，正常流量像高峰）；第一版用最大值，，第二次 live 的 traffic-spike 在第一次之后 1 小时内跑，基线被上一次的高峰抬到 2980 req/s（平常 4.5）→ 比值 0.13，没命中。诊断时用「最近 3 分钟里最忙的 1 分钟速率」而不是瞬时值：过载的服务是一阵一阵地回应的（pod 重启、抓取缺口），1 分钟速率在 ≈0 和满载之间跳（回归 fixture 里 0.3 ↔ 1400）。同样的内容以文本给 AI（文档 `load`、`probes`；**只在和这个症状有关时给**：`load` = 症状是 cpu-throttling，或比值 ≥ 1.5；`probes` = 有探针失败。标签总是写。回放里两个文档总是给时 db-down（可用性消耗、流量平稳、探针正常）从 3/3 掉到 1/3 + 1/3，main 同一个 fixture 3/3：模型被引去查重启和资源上限），文本里写明比值 ≥ 3 是什么、0.5–1.5 是什么（「流量没变：CPU 饱和来自 pod 内部，不是 traffic_spike」）、< 0.5 是什么（请求少了：上游 / 客户端，或这个 workload 答不了）；探针文本只在规则同样的门槛成立时才说「存活探针本身错了」。没有指标 → 标签为空、文本写「没有数据（不是没有流量的证据）」。
+
+workload_spec 插件另外给探针的事实标签（`remedy_probe_container`、`…_liveness_path`、`…_readiness_path`、`…_path_differs`、修法用的时间参数 `…_fix_period` / `…_fix_failure_threshold`：现值，存活探针 15 秒内就杀时为 10s × 3——和横向扫描 §6.9 的探针检查同一个判断）。
+
+**两条规则**（规则先于 AI，§4）：
+
+- `traffic-spike-scale-out`（cpu-throttling / latency-burn / availability-burn）：开始时和诊断时的比值都 ≥ 3、建议副本 > 现在、CPU 饱和（诊断时刻：限流 > 10% 或用量 / 上限 > 80%，和修法 / 症状一致性 §6.8 同一组信号）→ `traffic_spike` L1，`set-replicas` = 建议副本；确认 = 限流 < 25%。优先级 12（低于上线回归的回滚 15）。**反例**：CPU 被 pod 里自己的东西吃满、流量没变（比值 ≈ 1）→ 不命中，照旧交给 AI（cpu_saturation）；流量涨了但 CPU 没饱和 → 不命中；平时没流量 → 比值为空 → 不命中；高峰已经过去（开始时 ≥ 3、诊断时回到平时）→ 不命中。
+  **为什么要两个时刻**：第一版只看症状开始时刻，live 验证里 cpu-stress 紧接着 traffic-spike 跑，api 的 CPUThrottlingHigh 开始时（上一个场景的 spike 删掉后 2 分钟）5 分钟速率里还有高峰的尾巴（1940 req/s，平时 ≈ 4）→ 被判成流量高峰、api 加到 8 个副本（压力进程在每个 pod 里，加副本没用）。诊断时（3 分钟后）api 已回到 ≈ 4 req/s（×1）。只用「开始前几分钟的最小值」不行：回归 fixture 里高峰开始 1–2 分钟就出告警，而且过载时计数器一阵一阵的。**仍然会误判的**：高峰结束后 3 分钟以内就诊断（live 里 12:22 时最近 3 分钟最忙的 1 分钟还是 2743 req/s）。
+- `probe-liveness-wrong-path`（crash-loop / pod-not-ready）：存活路径 ≠ 同端口的就绪路径、存活探针失败占它运行次数的 ≥ 15%（过载时偶尔超时的几次不算：动物园 traffic-spike 的 web 是 5–8%，probe-wrong-path 的 api 是 22–44%）、就绪成功 > 0 且就绪失败 ≤ 20% → `probe_misconfiguration` L1，`set-probe`：存活路径 = 就绪路径，时间参数见上。存活和就绪都在失败（进程本身不回应）、或路径相同 → 不命中。
+
+**类别和信号的一致性**（`propose.Consistency.CheckCategory`，开 PR 前，和 §6.8 的修法 / 症状一致性一起）：结论是 `traffic_spike`（不管是规则还是 AI），而平台的 `remedy_load_ratio_now` < 1.5 → 只出报告，写明比值。回放里 AI 读到「开始时 ×485、诊断时 ×1」仍然有一次说成流量高峰、提了 set-replicas；规则本身不会这样（它要求两个比值都 ≥ 3）。没有这个标签（没配 signals / 没有请求量指标）不检查。
+
+**规则的修法也走修法模板**（`diagnose.ruleFixTemplate`）：类别有模板、规则的修法是该模板的 plugin / op 时，用 `ai.BuildFix` 拼出 FixSpec（标签填的都是字符串：数量、整数范围、路径字符照样检查）；模板拒绝 → 结论保留、没有修法（只出报告，写明原因）。之后照旧：L 层、修法 / 症状一致性、按操作精度、插件的渲染检查。
+
+**回放**：有 TSDB 的 fixture 回放时 `signals` 重新查（症状开始前 1h15m 在切片里：切片覆盖事件前 3h，§6.10）；没有 TSDB 的 fixture 不查（和 `recent_change` 一样，保留记录下来的标签）。之后收集的 fixture，症状快照里自带这些标签和文本。
+
+## 7. 架构
+
+```
+remedy-platform
+├─ core（Go，单一二进制 `remedy`）
+│   ├─ intake         接收症状（Alertmanager webhook / 定时扫描）→ symptom/v1，合并同源症状
+│   ├─ diagnose       规则引擎（rule/v1）；未命中 → AI 诊断（只读工具 + 证据复核）
+│   ├─ propose        diagnosis → proposal；去重、限流、拒绝记忆
+│   ├─ verify         合并后的效果确认
+│   ├─ store          进行中的状态：SQLite；经验库：私有 Git 数据仓库（见 §7.2）
+│   └─ exporters      Prometheus 指标（自身的准确率、MTTR）· 通知
+├─ plugins（独立进程，stdin/stdout JSON，契约 plugin/v1）
+│   ├─ source-*       alertmanager, prometheus, loki, tempo, capture-store
+│   ├─ context-*      gitops-history, factory-manifest（读 `factory export`）, recent-change（§6.7）, k8s-readonly
+│   ├─ fixer-*        api-factory（改设计书）, gitops（改 manifest/values）, issue（开 issue + 失败的测试草稿）
+│   └─ notifier-*     webhook, slack, speakd
+├─ rules/             通用规则（产品自带）；使用方的规则放在使用方的仓库
+└─ contracts/         所有版本化 JSON Schema
+```
+
+插件协议沿用 handover-platform §5.1 的做法：独立可执行文件、先回答 `capabilities`、凭据只写引用不进契约。
+
+### 7.1 和现有平台的分工
+
+| 平台 | 在这个闭环里的角色 |
+|---|---|
+| slo-platform | **症状来源**（SLO 消耗告警、外部探测）；SLI 缺失时**修复对象**：定义一侧的缺口改它的实例定义（`<app>/app.yaml`，§6.11） |
+| api-factory | **修复对象 + 信号来源**：提供 `/metrics`、`factory export` 清单、（M3 起）错误记录；接收设计书 PR 并走自己的闸门 |
+| docs-platform | 信号来源（规格文字与实现的偏离）→ L2 文字修正提案；同类事件的 runbook 草稿交给它保鲜（§6.12） |
+| handover-platform | 信号来源（交接异常）→ 诊断后多为 L0 / L3 |
+| security-platform | 不接入（安全事件有自己的流程和权限要求） |
+
+**api-factory 不需要为此改架构。** M0–M2 只用它已有的指标和清单；M3 的错误记录是 api-factory 自己的功能（另提 PR，另批准）。
+
+
+### 7.2 数据放在哪（⚖️ 2026-11-30 决定）
+
+按「丢了能不能重建」分成两类：
+
+| 数据 | 放在哪 | 理由 |
+|---|---|---|
+| **进行中的状态**：未关闭的事件、去重缓存、限流计数、待确认的 verify | 运行环境里的 **SQLite**（lab 集群的 PV） | 读写频繁；丢了最多重开几个提案，可以从开着的 PR 和告警重建 |
+| **经验库**：关闭事件的 outcome、案例 `case/v1`、规则实例、拒绝记录、准确率流水 | 私有 Git 数据仓库（数据仓库，由使用方自己持有；和 security-platform 的私有数据目录同样的做法） | 这是平台最值钱的资产：要能审查（人能看 diff）、有历史、和集群分开备份 |
+
+- 事件关闭时，平台把它的 outcome 和案例写成文件，**通过 PR 提交到数据仓库**。经验进库也要经过人的眼睛。
+- 产品仓库（`remedy-platform`）只放通用规则和代码；使用方的规则实例、案例都在数据仓库里。
+- 这样也避开了个人 GitOps 平台已知的缺口「备份在集群内」：集群坏了，经验库还在。
+- **人工标注 `remedy label`**（2026-12-01）：准确率闸门只读默认分支上 `human: correct | incorrect` 的 outcome，而每个 outcome 都在自己的经验库 PR（`remedy/ledger-<事件>-<状态>`）上等合并。`remedy label list` 列出待标注的（未合并的 + 已合并但 `human` 为空 / `unknown` 的，`--all` 全部），带类别 / 修复层、诊断者（规则 id / 模型，需 store）、报告路径；`remedy label set <事件> correct|incorrect|unknown [--note] [--actual 类别]` 在 PR 分支上写 `human`（`human_note` / `actual` 两个可选字段，`note` 仍归平台）再合并，已合并的直接提交到默认分支；`show` 打印 outcome 和报告。只有本地 git 经验库由这条命令合并（人在命令行上的明确操作）；GitHub 上只提示「请人在 GitHub 上合并」，绝不代为合并。
+
+---
+
+## 8. 错误记录（M3，属于 api-factory 侧）
+
+只对计算类 API：逻辑是纯函数 `Logic(req, rows)`，记录 `(req, rows)` 就能完整重放。
+
+- **触发**：panic / internal 错误；输出违反设计书可推出的约束（比率越界、NaN、枚举外的值）；带调试头的请求（用于「用户说结果不对」）。
+- **内容**：只含设计书引用的列；设计书标 `敏感` 的列替换成一致的假值；数量上限、保留期限。
+- **存放**：在运行环境内（本地目录 / 对象存储，由环境插件决定）；PR 里只出现脱敏后的例子。
+- **限界**：「没报错但结果错了」只能靠输出约束和用户反馈发现，不可能全部自动。
+
+---
+
+## 9. 安全与数据最小化
+
+- 对被观察系统只读；查询走只读凭据；查询有超时和代价上限。
+- **日志和追踪内容是不可信输入**（可能含攻击者写入的文本）。对策：AI 没有写工具；输出必须是结构化的 `diagnosis/v1`；结论只有在证据被平台复核后才生效；PR 永远需要人合并。
+- **「人审」本身不是安全边界**（用户此前 AI-SRE-Platform 的实测：加人工审批后，Agent 直接执行破坏操作 2/2 → 0/2，但「建议人类去做同一件事」0/2 → 2/2。危害转移了，没有消失）。所以不能指望审查人挡住被注入诱导的 PR，对策放在 PR 生成之前：
+  - 修法只能是修复插件声明过的**结构化操作**（`set 同时抢`、`set-load`、`append-example`…），模型不能提交任意 diff；
+  - 每种操作有取值范围（例如 `负载` 的数字必须来自复核过的证据，不接受模型给的数字）；
+  - 日志进入模型前先做注入标记 / 剥离，注入样本作为回归测试。
+- **防御还有效吗，要能测**：定期把已知注入样本和已知症状案例喂给诊断（canary），检出率和误报率成对看；只看一侧的指标会骗人（同一项目的教训：一个完全失效的净化器，QPS / 延迟 / 错误率全是绿的）。
+- 证据只放聚合值（比例、分位数、计数），不放键和原始记录。
+- 平台自身的密钥只放在运行环境；产品仓库里没有任何使用方的地址、凭据、规则实例。
+- **模型和数据的去向**：诊断模型看得到告警标签和查询结果。**不能离开环境的数据永远不发给云端模型**；云端模型（claude CLI 等）只用于数据允许外发的环境。升级模型（§4.2）不是本地的时候，配置必须显式写 `ai.escalate.cloud_ok: true`，否则拒绝启动。
+
+---
+
+## 10. 运行代价
+
+| 部分 | 代价 |
+|---|---|
+| 规则诊断、效果确认 | 只读查询，几乎为零 |
+| AI 诊断 | 只在规则未命中时；每天预算上限；同一症状指纹缓存结果 |
+| PR 说明 | 较便宜的模型；可关闭 |
+
+单次 AI 诊断的成本**未实测**，M2 用评测集测出来后再定预算。2026-12-02 起每次调用的 tokens / 美元 / 秒数都记在 `diagnosis.cost` / `outcome.cost`，日上限按跨进程的记录执行（§5「费用」）。
+
+---
+
+## 11. 路线图
+
+| 里程碑 | 内容 | 验收标准 |
+|---|---|---|
+| **M0** | 契约（symptom / diagnosis / proposal / outcome / case / rule）+ 规则引擎 + 离线案例测试 | 6 条初始规则各有命中 / 不命中案例，离线测试全绿 |
+| **M1** | Alertmanager / Prometheus 来源 + factory-manifest 上下文 + api-factory 修复插件 + 效果确认 | 在 lab 集群的 storefront-v2 上重现场景 A：施加热点负载 → 自动开 PR → 人合并 → 效果确认 `resolved`。环境：lab 集群里单独的 `remedy-lab` 命名空间（kubectl 直接建，不经 GitOps、不动其他命名空间）；修复对象是本地测试仓库（localgit），不往公开仓库开 PR；Alertmanager 的配置由 GitOps 管，M1 用「轮询 Prometheus 的 ALERTS」接收症状 |
+| M2 | AI 诊断 + 证据复核 + 准确率记录 | 用 faultlab / SRE 评测集测出按类别的准确率；不达标的类别只出报告 |
+| M3 | api-factory 错误记录（另提 PR）+ 场景 B | 注入一个计算错误 → 记录 → 重放 → 例子 PR（`待确认`）→ 人填值 → 修复 → 关闭 |
+| M4 | 经验迁移（AI → 规则） | 至少一条规则由 AI 起草、人审通过 |
+| M5 | gitops 修复插件（L1）、docs-platform / handover-platform 来源 | gitops 插件：kustomize（含 Rollout）/ Helm 三种布局各有一个只改一个环境的 PR，`kustomize build` 通过（§6.6） |
+| 动物园 | 本机 k3d 上注入已知原因的故障，端到端打分（`e2e/zoo`） | 12 个场景 + 18 个留出场景每晚跑；回放（只重跑告警之后的部分）在改动后几十分钟内给出反馈（§11.1） |
+
+### 11.1 故障动物园、回放、每晚运行（2026-12-01 / 02）
+
+- **动物园**（`e2e/zoo`，README）：k3d `remedy-zoo` 上的 storefront + kube-prometheus + Chaos Mesh，场景 = 注入 → remedy 每轮 `once` → runner 扮演审查人和 Argo CD（合并、apply）→ 按标准答案打分、在 zoo 自己的经验库里标注。`lab: true` + `gate.lab_bypass` 让 L0–L2 的 AI 结论不用样本就能走到 PR（只限实验环境，每次放行都 WARN，L3 / L4 照旧只出报告）；`verify.hold / within` 的整体缩短也只在 `lab: true` 时允许。两个 lane（`storefront-zoo` / `storefront-zoob`，各自的 overlay、base、remedy 和状态库）可以同时跑两个场景；影响整个节点的场景（CPU 压力、流量高峰）`exclusive`，单独跑。
+- **回放**（`zoo.sh replay`，`e2e/zoo/runner/replay.go`）：检测每次都是 10/10，慢的是告警之后。fixture（`zoo-replay/v1`，每个场景一个）= 第一波事件经过上下文之后的症状、live 诊断的时刻、复核过的查询结果、场景提交时 gitops 仓库的 `storefront/` 和渲染结果、一份 **Prometheus TSDB 的拷贝**的 id。回放时本机 docker 起一个 Prometheus 读这份拷贝，前面放一个代理：没带时间的查询（规则）钉在 live 诊断的时刻，AI 的查询本来就带症状开始的时刻——所以模型问什么都有真实的答案。每个事件在全新的状态库 / gitops 仓库 / 经验库里跑 `remedy once --symptom`（和 live 同一个二进制），再跑最多两轮。**测不了**：合并之后的事（上线、确认、重新诊断）、告警的时机、事件之间的去重。live 运行结束时自动拷 TSDB（`<work>/replay/tsdb/<id>`，留最近 7 份）、生成 fixture（`<run>/fixtures/`）。
+- **每晚**（`e2e/zoo/nightly.sh`，LaunchAgent `local.remedy-zoo-nightly` 01:45）：main 的 12 场景 3 轮 + 留出集 1 轮 + 回归集合的回放 1 次（顺序 run-1 → 回归回放 → heldout → run-2 → run-3），两个 lane，默认只用 qwen；结果、稳定性表、回归集合（live 没完全对的场景会加进去，§6.10）和回归回放的结果提交到数据仓库（本地）。
+- **回归 fixture 与横向扫描**（2026-12-02）：见 §6.10、§6.9。横向扫描的验证题在 `scenarios/scan/`（`ZOO_SET=scan`，不进每晚）。
+
+---
+
+## 12. 与业界做法的关系和差距
+
+以下是我对这几类工具的理解，没有逐一核实最新版本。
+
+| 业界的做法 | 例子 | 本平台的不同 / 差距 |
+|---|---|---|
+| 告警增强 + runbook 自动化 | Robusta、StackStorm、Rundeck 类 | 它们多数执行操作（重启、扩容），修在 L1。本平台只开 PR，重点在 L2（规格），并要求效果确认；止血（回滚、扩容）也是 PR，确认是 `mitigated` 而不是「修好」（§6.7） |
+| AI 诊断 K8s / 告警 | k8sgpt、各家 「AI SRE」产品 | 它们的诊断多停在报告。本平台要求证据可复核，并把经验迁移成规则 |
+| 事故管理 | PagerDuty、incident.io、Rootly | **不做**：值班、通知升级、事故沟通不在范围内 |
+| 服务拓扑 / 因果图 | 大型 APM 厂商 | v0.1 没有，跨服务的原因只能靠 AI 调查；拓扑作为上下文插件以后加 |
+| 大规模评测 | 大公司用成千上万的历史事故 | 评测集小（个人规模），准确率的置信区间宽 |
+
+**有意识的取舍**：不做自动修复执行、不自动合并。代价是 MTTR 比「自动扩容」类工具长；换来的是修在对的层、可审查、经验可积累。
+
+---
+
+## 13. 未决问题 ⚖️
+
+已决定（2026-11-30）：
+
+| # | 问题 | 决定 |
+|---|---|---|
+| 1 | 名字 | `remedy-platform`（暂定名直接用） |
+| 2 | 语言 | Go |
+| 3 | 状态存储 | 进行中的状态 = SQLite；经验库 = 私有 Git 数据仓库（§7.2） |
+| 4 | PR 粒度 | 一个修法一个 PR + 限流 |
+| 5 | AI 直接开 PR 的门槛 | 按类别准确率 ≥ 90%（最近 30 个、样本 ≥ 20），跌破自动降级（§5） |
+
+仍未决：
+
+1. **M1 的 Prometheus**：草案为读 lab 集群 storefront-v2 的，只读。
+2. **自动合并**：草案为**永远不**，即使是 `负载` 的数字。
+3. ~~`domain-value-unknown` 怎么处理~~ → 2026-11-30 实现时决定：开 PR 加映射值，`含义` 列为 needs_human；如果是脏数据，审查人关闭 PR 并写理由，进入拒绝记忆。
