@@ -47,7 +47,7 @@ const MaxScaleOut = 10
 
 // Ops: the supported change ops (capabilities).
 func Ops() []string {
-	return []string{OpSetResources, OpSetProbe, OpSetReplicas, OpRollback, OpScaleOut, OpRevert, OpResync}
+	return []string{OpSetResources, OpSetProbe, OpSetReplicas, OpRollback, OpScaleOut, OpRevert, OpResync, OpRestoreProbe}
 }
 
 // PlatformOps: ops only the platform itself proposes from its own facts (never a model's choice): revert (regression
@@ -361,6 +361,9 @@ func Apply(workdir string, target contract.Target, change contract.FixSpec) ([]s
 	}
 	if change.Op == OpResync {
 		return resync(workdir, target, change)
+	}
+	if change.Op == OpRestoreProbe {
+		return restoreProbe(workdir, target, change)
 	}
 	p, err := parse(change)
 	if err != nil {

@@ -80,7 +80,7 @@ func Signals(c contract.FixSpec) []string {
 		}
 	case "set-replicas", "scale-out":
 		set["cpu"] = true
-	case "set-probe":
+	case "set-probe", "restore-probe":
 		set["probe"] = true
 	}
 	out := make([]string, 0, len(set))
