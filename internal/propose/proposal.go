@@ -124,6 +124,22 @@ func CollectEvidence(d contract.Diagnosis) []contract.Evidence {
 	return out
 }
 
+// ChangedTarget: the object a change edits — proposal.target. Usually the symptom's target (the workload the fixer
+// resolves); a change that names another object (resync: fields kind / name, e.g. the Service that drifted while the
+// symptom is on its caller) targets that object, in the symptom's namespace and repository.
+func ChangedTarget(s contract.Symptom, c contract.FixSpec) contract.Target {
+	kind, _ := c.Fields["kind"].(string)
+	name, _ := c.Fields["name"].(string)
+	if c.Op != "resync" || name == "" || name == s.Target.Name {
+		return s.Target
+	}
+	switch kind {
+	case "Deployment", "StatefulSet", "DaemonSet":
+		kind = "k8s-workload"
+	}
+	return contract.Target{Kind: kind, Name: name, Namespace: s.Target.Namespace, Repo: s.Target.Repo}
+}
+
 // Build turns a diagnosis into a proposal. ErrNoProposal (wrapped with the reason) when ineligible.
 func Build(incident string, s contract.Symptom, d contract.Diagnosis, previous []string, now time.Time) (contract.Proposal, error) {
 	if ok, why := Eligible(d); !ok {
@@ -133,13 +149,13 @@ func Build(incident string, s contract.Symptom, d contract.Diagnosis, previous [
 	change := *d.Fix
 	return contract.Proposal{
 		Schema:        contract.SchemaProposal,
-		ID:            ProposalID(c.Category, s.Target, change),
+		ID:            ProposalID(c.Category, ChangedTarget(s, change), change),
 		Incident:      incident,
 		Diagnosis:     contract.DiagnosisRef{By: d.By, Rule: d.Rule, Model: d.Model, Confidence: c.Confidence},
 		Category:      c.Category,
 		Layer:         c.Layer,
 		Cause:         c.Cause,
-		Target:        s.Target,
+		Target:        ChangedTarget(s, change),
 		Evidence:      CollectEvidence(d),
 		Change:        change,
 		ExcludedFixes: d.Excludes,

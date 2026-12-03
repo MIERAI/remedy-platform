@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `proposal.target` is the object the change edits (`propose.ChangedTarget`): a resync of another object (fields
+  kind / name — e.g. a drifted Service while the symptom is on its caller) targets that object in the symptom's
+  namespace and repository; the proposal id, the PR text and the fixer's target follow it. Every other change keeps the
+  symptom's target. AIOpsLab feedback (a resync PR changing a Service carried the caller as its target).
 - **Contract version 1.1** (`contract.ContractVersion`; every `contracts/*.schema.json` states it in `$comment`).
   Additive only — the wire schema ids stay `symptom/v1`, `diagnosis/v1`, `outcome/v1`, `rule/v1`:
   - `outcome.verified` (optional): the checks the verifier actually ran (symptom, workload health, cause, regression

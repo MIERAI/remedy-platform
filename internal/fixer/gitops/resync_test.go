@@ -41,6 +41,12 @@ func TestResync(t *testing.T) {
 	if strings.Count(string(b), "remedy.io/resync") != 1 || !strings.Contains(string(b), `"config_drift/api/2"`) {
 		t.Fatalf("second resync:\n%s", b)
 	}
+	// the proposal's target is the object it changes (propose.ChangedTarget): a Service of the environment
+	svc := target("storefront-prod", "api")
+	svc.Kind = "Service"
+	if _, sum, err := Apply(wd, svc, contract.FixSpec{Plugin: "gitops", Op: OpResync, Fields: fields("kind", "Service", "name", "api")}); err != nil || !strings.Contains(sum, "Service/api") {
+		t.Fatalf("resync with the changed object as target: %v %s", err, sum)
+	}
 	// an object the environment does not declare, bad names, Helm: refused
 	for _, f := range []map[string]any{fields("kind", "Deployment", "name", "nope"), fields("kind", "deployment", "name", "api"), fields("kind", "Service", "name", "a b")} {
 		if _, _, err := Apply(wd, tg, contract.FixSpec{Plugin: "gitops", Op: OpResync, Fields: f}); err == nil {

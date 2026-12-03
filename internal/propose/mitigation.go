@@ -96,13 +96,13 @@ func BuildMitigation(incident string, s contract.Symptom, d contract.Diagnosis, 
 	change := m.Fix
 	p := contract.Proposal{
 		Schema:    contract.SchemaProposal,
-		ID:        MitigationID(s.Target, change),
+		ID:        MitigationID(ChangedTarget(s, change), change),
 		Incident:  incident,
 		Diagnosis: contract.DiagnosisRef{By: d.By, Rule: d.Rule, Model: d.Model, Confidence: c.Confidence},
 		Category:  c.Category,
 		Layer:     c.Layer, // the root's layer (the change itself is always an L1 gitops change)
 		Cause:     c.Cause,
-		Target:    s.Target,
+		Target:    ChangedTarget(s, change),
 		Evidence:  CollectEvidence(d),
 		Change:    change,
 		Track:     contract.TrackMitigation,
