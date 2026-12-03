@@ -45,7 +45,8 @@ type Source struct {
 	R *Reader
 }
 
-var exprRe = regexp.MustCompile(`^logs:([a-z0-9][-a-z0-9.]*)/([a-z0-9][-a-z0-9]*)(?:/([a-z0-9][-a-z0-9]*))?:grep:(.+)$`)
+// exprRe: "/grep:" is accepted for ":grep:" (a notation slip a model makes; the query is the same).
+var exprRe = regexp.MustCompile(`^logs:([a-z0-9][-a-z0-9.]*)/([a-z0-9][-a-z0-9]*)(?:/([a-z0-9][-a-z0-9]*))?[:/]grep:(.+)$`)
 
 // Name implements port.Source.
 func (s *Source) Name() string { return SourceName }
@@ -54,7 +55,7 @@ func (s *Source) Name() string { return SourceName }
 func (s *Source) Query(ctx context.Context, q port.Query) (port.Result, error) {
 	m := exprRe.FindStringSubmatch(strings.TrimSpace(q.Expr))
 	if m == nil {
-		return port.Result{}, fmt.Errorf("logs: want logs:<namespace>/<workload>[/<container>]:grep:<regex>")
+		return port.Result{}, fmt.Errorf("logs: want logs:<namespace>/<workload>[/<container>]:grep:<regex>, e.g. logs:shop/api:grep:(?i)error")
 	}
 	if len(m[4]) > 200 {
 		return port.Result{}, fmt.Errorf("logs: regex longer than 200 chars")

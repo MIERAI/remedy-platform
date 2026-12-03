@@ -64,6 +64,9 @@ func TestSourceAndProvider(t *testing.T) {
 	if *res.Value != 0 {
 		t.Fatalf("secret readable through a grep: %+v", res)
 	}
+	if res, err := src.Query(context.Background(), port.Query{Expr: `logs:shop/web/grep:(?i)authentication failed`}); err != nil || *res.Value != 1 {
+		t.Fatalf("slash notation: %+v %v", res, err)
+	}
 	calls := f.calls
 	if _, err := src.Query(context.Background(), port.Query{Expr: `logs:shop/web/web:grep:GET`}); err != nil || f.calls != calls {
 		t.Fatalf("not cached: %v %d", err, f.calls)
