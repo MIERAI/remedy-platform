@@ -547,7 +547,7 @@ replicasets / deployments / statefulsets / services / endpointslices / hpa / net
 | init container 崩溃 / 卡住（运行 > 2 分钟没完成） | initContainerStatuses + 命令（去掉像密码的值） | `remedy_k8s_init_blocked` |
 | 容器因配置起不来 | CreateContainerConfigError 等 | （只在文本里） |
 | HPA 到顶 | 目标的 HPA：current ≥ max，且 desired > max 或 ScalingLimited=TooManyReplicas（min = max 而不需要更多不算） | `remedy_k8s_hpa` `…_hpa_max` `…_hpa_at_max` |
-| Service 指错 | namespace 里每个有 selector 的 Service：selector 选不到 pod 而同名 workload 有 Ready pod（`selector_mismatch`）；targetPort 是 pod 没声明的端口，或端口名 http 指到了 pod 的另一个名字的端口、而 pod 自己有 http（`port_mismatch`）；同名 workload 缩到 0 / 没就绪（`backend_*`，不算指错）；**不久前改过**（managedFields 时刻在症状开始前 `lookback`（默认 2h）之内） | `remedy_k8s_svc_misrouted`（不久前改过、指错的个数）`…_names` |
+| Service 指错 | namespace 里每个有 selector 的 Service：selector 选不到 pod 而同名 workload 有 Ready pod（`selector_mismatch`）；targetPort 是 pod 没有的端口名（解析不了，`port_mismatch`）；targetPort 只是和 pod **声明**的端口对不上（没声明的数字端口、端口名 http 指到了另一个名字的端口）而 endpoints Ready → `port_suspect`，**只是信息**（2026-12-03：外部基准 AIOpsLab 的一个 chart 里 targetPort 8080 / 声明 8081，流量正常，原来把它算成指错、每个症状都指向它；声明的容器端口只是文档），要有「流量到不了」的证据才算原因（规则 `service-port-suspect`：同名 workload 收到的请求从 ≥ 0.05/s 塌到 < 10%）；同名 workload 缩到 0 / 没就绪（`backend_*`，不算指错）；**不久前改过**（managedFields 时刻在症状开始前 `lookback`（默认 2h）之内） | `remedy_k8s_svc_misrouted`（不久前改过、指错的个数）`…_names` |
 | NetworkPolicy | 不久前改过的：选中哪些 workload、ingress 还允许谁、本 namespace 里哪些 workload 进不去 | （只在文本里） |
 | DNS | 目标 / 其他 workload 的 dnsPolicy None + dnsConfig 的 nameserver | （只在文本里） |
 
