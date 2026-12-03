@@ -47,8 +47,11 @@ const MaxScaleOut = 10
 
 // Ops: the supported change ops (capabilities).
 func Ops() []string {
-	return []string{OpSetResources, OpSetProbe, OpSetReplicas, OpRollback, OpScaleOut}
+	return []string{OpSetResources, OpSetProbe, OpSetReplicas, OpRollback, OpScaleOut, OpRevert}
 }
+
+// PlatformOps: ops only the platform itself proposes (never in the AI's vocabulary): revert (regression watch).
+func PlatformOps() []string { return []string{OpRevert} }
 
 // Handle answers one plugin/v1 request.
 func Handle(req contract.PluginRequest) contract.PluginResponse {
@@ -351,6 +354,9 @@ func isDigits(s string) bool {
 func Apply(workdir string, target contract.Target, change contract.FixSpec) ([]string, string, error) {
 	if change.Plugin != "" && change.Plugin != "gitops" {
 		return nil, "", refuse("change is for plugin %s", change.Plugin)
+	}
+	if change.Op == OpRevert {
+		return revert(workdir, target, change)
 	}
 	p, err := parse(change)
 	if err != nil {

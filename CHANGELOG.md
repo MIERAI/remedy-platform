@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Verification checks the workload's health (design §6.3, `verify.workload_health`, on with `verify.trigger`): a root
+  fix of a Kubernetes workload is resolved only when, besides its verify query and the triggering alert, the workload
+  has no container restarts since the fix went live, no container waiting in a failure state and no other alert
+  firing for its pods or itself. Symptom gone but the workload still unhealthy for the hold window → `mitigated`
+  (partly fixed), re-diagnosed with the observed symptoms (a CPU fix that cleared CPUThrottlingHigh while the same
+  container crash-looped on a too-low memory limit was recorded resolved).
+- `outcome.verified` records which checks held at `resolved` (symptom, trigger, cause, workload_health). Regression
+  fixtures take `verified-resolved` as an answer only when the check went beyond the symptom (cause signal or
+  workload health); older verified-resolved labels show as `needs-recheck` and are not scored.
+- Post-merge regression watch (`verify.regression_watch`, on with `verify.trigger`): alerts in the namespace that were
+  not firing before the fix went live and hold for the hold window → outcome `regressed`; the incident is
+  re-diagnosed and the platform proposes a revert of the fix (gitops `revert`: `git revert` of the commit carrying
+  the fix's `# remedy:` marker) as a mitigation, through every mitigation gate.
 - Evidence at diagnosis time (design §4.2): the server stamps each diagnosis with an evaluation time
   (`remedy.eval_at`); AI queries and claims are evaluated then instead of at the alert start (a pod-not-ready alert
   starts seconds after the pod, before the fault shows). `"at":"start"` evaluates one query / claim at the alert start

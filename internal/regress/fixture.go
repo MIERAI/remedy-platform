@@ -108,6 +108,16 @@ type Label struct {
 	By       string    `json:"by,omitempty"`
 	At       time.Time `json:"at"`
 	Note     string    `json:"note,omitempty"`
+	// Checks: verified-resolved — the checks that held (contract.Outcome.Verified). Labels written before the checks
+	// were recorded have none: they may rest on the symptom alone and need a re-check (NeedsRecheck).
+	Checks []string `json:"checks,omitempty"`
+}
+
+// NeedsRecheck: a verified-resolved label that rests on symptom clearance alone (or predates recording the checks):
+// not scored until a person labels it (remedy regress label) — a wrong fix that cleared a secondary alert would
+// otherwise be baked in as the answer.
+func (f Fixture) NeedsRecheck() bool {
+	return f.Label != nil && f.Label.Status == StatusLabeled && f.Label.Source == SourceVerified && !BeyondSymptom(f.Label.Checks)
 }
 
 // Key: the fixture's id in results (ID, else the scenario).
@@ -126,7 +136,7 @@ func (f Fixture) Scored() bool {
 	if !f.Regression() {
 		return true
 	}
-	return f.Label != nil && f.Label.Status == StatusLabeled && f.Expect != nil && f.Expect.Category != ""
+	return f.Label != nil && f.Label.Status == StatusLabeled && f.Expect != nil && f.Expect.Category != "" && !f.NeedsRecheck()
 }
 
 var idRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,120}$`)

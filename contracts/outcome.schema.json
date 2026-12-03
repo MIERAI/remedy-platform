@@ -144,7 +144,8 @@
         "mitigated",
         "rejected",
         "no-fix",
-        "report-only"
+        "report-only",
+        "regressed"
       ],
       "type": "string"
     },
@@ -154,6 +155,12 @@
         "mitigation"
       ],
       "type": "string"
+    },
+    "verified": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "verified_at": {
       "format": "date-time",

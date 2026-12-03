@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/port"
+	"github.com/MIERAI/remedy-platform/internal/verify"
 )
 
 // design §4.2「证据的时刻」: a diagnosis evaluates at the time it starts, a handed-in time is kept for the first
@@ -53,5 +55,61 @@ func TestHandedInEvaluationTimeIsPinned(t *testing.T) {
 	got := h.prop.calls[0].Symptom
 	if !contract.EvalAt(got).Equal(pin) || got.Annotations[contract.AnnotationEvalPinned] != "1" {
 		t.Fatalf("pinned time not kept: %v", got.Annotations)
+	}
+}
+
+func TestWorkloadHealthDefaultsWithTrigger(t *testing.T) {
+	off, on := false, true
+	for _, c := range []struct {
+		v    VerifyConfig
+		want bool
+	}{{VerifyConfig{}, false}, {VerifyConfig{Trigger: true}, true}, {VerifyConfig{Trigger: true, WorkloadHealth: &off}, false},
+		{VerifyConfig{WorkloadHealth: &on}, true}} {
+		if c.v.HealthOn() != c.want {
+			t.Errorf("%+v: %v", c.v, !c.want)
+		}
+	}
+}
+
+// The regression watch's revert: its own incident, diagnosed by the platform, the revert as a mitigation (every
+// mitigation gate applies), opened once per reverted proposal.
+func TestRegressedOpensRevertIncident(t *testing.T) {
+	h := newHarness(t, Options{})
+	at := h.clock.t
+	from := port.Incident{ID: "inc-a", Symptom: contract.Symptom{Target: contract.Target{Kind: "k8s-workload", Namespace: "shop", Name: "worker", Repo: "gitops"}},
+		Proposal: &contract.Proposal{ID: "cpu_saturation/worker/09", Change: contract.FixSpec{Plugin: "gitops", Op: "set-resources"},
+			Verify: &contract.VerifySpec{Source: "prometheus"}}}
+	d := verify.Decision{Outcome: &contract.Outcome{State: contract.OutcomeRegressed, At: at},
+		Regression: &verify.RegressionResult{Checked: true, Before: 1, New: []string{"KubePodCrashLooping/api"}}}
+	var r Report
+	h.s.openRevert(context.Background(), &r, from, d)
+	h.s.openRevert(context.Background(), &r, from, d) // dedupe
+	if len(r.Opened) != 1 {
+		t.Fatalf("opened %v", r.Opened)
+	}
+	inc := h.only(t)
+	m := inc.Diagnosis.Mitigation
+	if inc.State != StateDiagnosed || inc.Symptom.Source != SourceRegressionWatch || m == nil || m.Fix.Op != "revert" ||
+		m.Fix.Fields["revert"] != "cpu_saturation/worker/09" || m.Verify == nil || m.Verify.Expect != "<= 1" || !m.Verify.Mitigation {
+		t.Fatalf("%+v %+v", inc, m)
+	}
+}
+
+func TestConcurrentChanges(t *testing.T) {
+	h := newHarness(t, Options{})
+	at := h.clock.t
+	live, other, old := at, at.Add(2*time.Minute), at.Add(-time.Hour)
+	for _, inc := range []port.Incident{
+		{ID: "a", State: StateVerifying, LiveAt: &live, Symptom: contract.Symptom{Target: contract.Target{Namespace: "shop"}}},
+		{ID: "b", State: StateVerifying, LiveAt: &other, Symptom: contract.Symptom{Target: contract.Target{Namespace: "shop"}}},
+		{ID: "c", State: StateResolved, LiveAt: &old, Symptom: contract.Symptom{Target: contract.Target{Namespace: "shop"}}},
+		{ID: "d", State: StateVerifying, LiveAt: &other, Symptom: contract.Symptom{Target: contract.Target{Namespace: "elsewhere"}}},
+	} {
+		_ = h.store.PutIncident(context.Background(), inc)
+	}
+	got, err := h.s.concurrentChanges(context.Background(), port.Incident{ID: "a", Symptom: contract.Symptom{Target: contract.Target{Namespace: "shop"}}},
+		at.Add(-time.Minute), at.Add(5*time.Minute))
+	if err != nil || len(got) != 1 || got[0] != "b" {
+		t.Fatalf("%v %v", got, err)
 	}
 }

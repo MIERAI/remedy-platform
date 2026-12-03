@@ -63,6 +63,10 @@ verify:
   hold: 2m
   within: 10m
   trigger: true   # 上线后的确认还要求触发事件的告警停了(design §6.3)
+  # 同一 workload 的其他症状(重启、CrashLoopBackOff 等、它的其他告警)还在 → 不算修好, 记为部分修好并重新诊断(design §6.3; trigger 开时默认开)
+  workload_health: true
+  # 修法上线后 namespace 里新响的告警持续 hold → 回退(regressed), 平台提出撤销修法的 PR(design §6.3; trigger 开时默认开)
+  regression_watch: true
   # zoo-scaled defaults (deploy/remedy.pr.example.yaml has the production-sized ones): hold 2m, within 12m, [3m] windows
   defaults:
     probe_misconfiguration:

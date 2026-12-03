@@ -286,6 +286,23 @@ verify: { query: '...', expect: '< 0.5', within: 7d }
 - 规则检查：`within` 必须大于 `hold` + 查询自身的时间窗，否则永远确认不了。
 - **触发信号的事后检查**（`verify.trigger: true`，2026-12-02）：由告警触发的事件，`resolved` / `mitigated` 还要求**触发它的那条告警**已经不响（`ALERTS{alertname, namespace, slo, 目标 workload 的 pod}`）。确认查询成立但触发告警还在 → 修法作用在别的东西上；到期限 → `not-effective`。这个结果也是下面「按操作的精度」的样本。
 
+- **同一 workload 的其他症状**（`verify.workload_health`，2026-12-03）：只看触发告警也会把错的修法判成修好。动物园 12-03 run-1（memory-limit-too-low，limits.memory 4Mi）：先响的是 worker 的 CPUThrottlingHigh，AI 提了 CPU 的修法，合并后这条告警停了 → `resolved`；同一个容器的内存崩溃循环一直在（KubePodCrashLooping 要持续 15 分钟才响，在确认窗口里根本没响）。所以 Kubernetes workload 的根因修法要 `resolved`，除了确认查询和触发告警，还要求这个 workload **健康**（`internal/verify/health.go`，kube-state-metrics + ALERTS，只按 Kubernetes 语义）：
+  - 修法上线以来没有容器重启（回看窗口 `health_window` 默认 5m，不早于上线时刻——上线之前的重启正是修法要修的）；上次退出是 OOMKilled 时写进说明；
+  - 没有容器停在失败的等待状态（CrashLoopBackOff、CreateContainerConfigError、ImagePullBackOff 等）；
+  - 这个 workload 的 pod（按 Deployment / StatefulSet / DaemonSet 的 pod 命名规则匹配，`api` 不会匹配 `api-gateway-…`）或它本身（`deployment=` 等标签）没有其他告警在响（触发告警自己、Watchdog、severity none 除外）。
+  - 没有数据 = 健康（没装导出器不是症状）。查询出错 → 这一轮既不算成立也不算不成立。
+  - **结果**：任何一项不健康 → 不 `resolved`（只是推迟：上线时的一次重启过了窗口就不算了）。触发症状已经连续 `hold` 消失、而不健康也持续了 `hold` → **`mitigated`（部分修好）**，说明里列出看到的症状；事件重新诊断（和其他不是止血轨道的 mitigated 一样：修法记进 `PreviousFixes` 占一次尝试，`Tried` 的 observed 带着这些症状给 AI）。期限到时触发症状消失但 workload 不健康 → 同样是部分修好，不是 not-effective。止血轨道不查（它最好的结果本来就是 mitigated，之后接着根因）。
+  - **为什么不是「按 workload 把告警合成一个事件」**：同一 workload 的另一个症状常常在确认窗口里根本不告警（上面的 CrashLooping 要 15 分钟），合并告警救不了这一类；合并还会改变事件的身份、去重和按症状的准确率统计。确认时直接看 workload 的健康集合覆盖「已经告警」和「还没告警」两种情况，改动只在确认这一步。以后如果需要在诊断时就把同一 workload 的多个告警一起看，再在 intake 做分组。
+  - `trigger: true` 时默认打开（`workload_health: false` 关闭）。
+  - **告警本身是次生症状时**（run-1 的 CPUThrottlingHigh 是 4Mi 内存导致的崩溃循环的副作用，它没有配原因信号）：确认不依赖「触发告警有没有原因信号」——健康集合看的是 workload 本身，所以次生告警被一个错的修法消掉时，原发的症状（重启、等待状态）照样挡住 `resolved`。
+- **结果里记下确认看了什么**（`outcome.verified`，2026-12-03）：`resolved` 时写成立的检查：`symptom`（确认查询）、`trigger`（触发告警停了）、`cause`（原因信号）、`workload_health`。回归 fixture 的 `verified-resolved` 标注（§6.10）只认**超出症状本身**的确认（`cause` 或 `workload_health`）；只看症状的确认不能当标准答案（一个错的修法消掉了次生告警也会「确认修好」）。
+- **合并后的回退检测**（`verify.regression_watch`，2026-12-03，借鉴 STRATUS 的 Transactional No-Regression：μ 不升才提交，否则 undo）：确认期间，目标 namespace 里**从症状开始前 5 分钟到合并为止一直没有 pending / firing 过、现在在响**的告警（只看合并前一刻不够：原来故障的后果，例如调用方的 SLO 消耗，合并前已经 pending、合并后才到 `for:` 而 firing——那不是修法造成的）（按「告警名 + 关于谁」：SLO、workload（从 pod 名推，Kubernetes 生成名的字母表：没有元音、没有 0/1/3）、Job；所以 SLO 消耗告警也算）持续 `hold` → **`regressed`**：事件重新诊断（修法记进 `PreviousFixes`），平台另开一个事件提出**撤销这个修法**（`internal/server/regression.go`）。
+  - **只有一个写者时才判**：确认窗口里同一 namespace 还有别的修法上线（另一个事件合并）时，新告警归属不明，不判回退（说明里写出来）。这和 TNR 的前提（写者互斥）是同一个理由。live 实测（qwen，12-03 夜）：traffic-spike 场景里 web 的内存修法和三个扩容修法几分钟内先后上线，高峰造成的 SLO 消耗告警被算成了内存修法的「回退」，提出了撤销——之后加了这条和「合并前 pending 过的不算」。
+  - 排除：触发告警自己、Watchdog / InfoInhibitor / severity none；**事件自己的 workload 在上线前已经不健康**（上线前有它的告警，或上线前 10 分钟里有重启）时它的告警——那是修法没修到的原发症状（部分修好），不是修法造成的回退。
+  - 撤销事件：来源 `regression-watch`，诊断者 = 平台（规则 `regression-watch`，证据是确认时自己的查询），类别 `bad_deployment`（L3：根因不由平台改），**撤销作为止血**（gitops 插件的 `revert`）——所以止血的所有闸门都照旧：一个 PR、按提案 id 去重、拒绝记忆、PR 上限、按操作的精度，永不自动合并；止血确认 = namespace 里在响的告警数回到上线前（`<= 上线前的个数`）。同一个被撤销的提案只开一次。
+  - `revert`（`internal/fixer/gitops/revert.go`）：插件写的每一行都带 `# remedy: <提案 id>`，在检出的仓库历史里用这个标记找到那次提交（`git log -S`），`git revert --no-commit`——忠实地撤销那次改动的全部内容，再做渲染检查。没有历史（浅克隆）、多个候选提交、冲突、标记已经不在 → 拒绝（PR 说明 / 报告写明请人撤销哪个 PR）。只由平台提出，不在 AI 的白名单里。
+  - `trigger: true` 时默认打开（`regression_watch: false` 关闭）。
+
 `outcome` 的累计就是「**哪种症状用哪种修法真的有效**」的数据，用于评估规则和 AI 的准确率。
 
 ### 6.4 事件的状态
@@ -439,7 +456,7 @@ gitops 的这几个操作不再作为「原始操作」出现在提示词里。�
 - **标准答案只来自三处**：
   - `zoo-scenario`：动物园场景声明的期望（注入的故障已知）。回放时以场景目录里**当前**的期望为准（场景的期望改了，fixture 跟着变）；
   - `human`：人在经验库里的标注（`remedy label set` 的 correct → 那次的类别（和确认修好的修法）；incorrect + actual → actual 类别，修法未知），用 `remedy regress sync` 同步；或者直接 `remedy regress label`；
-  - `verified-resolved`：平台的根因修法合并、确认修好（`resolved` + 合并的 PR），之前没有止血（止血之后的「修好」说明不了根因）——类别和那个起作用的操作。
+  - `verified-resolved`：平台的根因修法合并、确认修好（`resolved` + 合并的 PR），之前没有止血（止血之后的「修好」说明不了根因），**而且确认超出了症状本身**（`outcome.verified` 含 `cause` 或 `workload_health`，§6.3；2026-12-03 起）——类别和那个起作用的操作。这之前写的 verified-resolved 标注没有记下确认看了什么：`remedy regress list` 显示 `needs-recheck`，不计分，等人用 `remedy regress label` 确认。
   其余（只出报告、L0 自己好了、被拒绝……）收集为 **`pending-label`**：不回放、不计分，回放摘要里列出来等人标注。
 - **平台侧收集**（任何实例，`regression: {dir, data_class, instance}`，默认关）：诊断时快照（上下文之后的症状、诊断时刻、目标应用在 gitops 默认分支上的目录——修法合并之前的样子）写到 `<dir>/.open/`，事件结束（resolved / report-only / no-fix / rejected 的根因结果）时补上诊断复核过的查询结果、当时的结论（只作对照）和标注，写 `<dir>/<事件>.json`。没有 TSDB：回放只能答记录下来的查询（「部分」）。
 - **动物园侧**（`e2e/zoo/runner/regression.go`）：每次 live 运行（主集合）结束，**没有完全对的场景**从这次的 fixture 生成回归 fixture（场景标注），每个场景最多 2 个；TSDB 从这次的拷贝里**切出覆盖事件前 3h 到后 30m 的 2h 块**（原样拷贝块，过了最后一个块再带上 head；一个 fixture 约 50–100MB；先试过 `promtool dump-openmetrics → create-blocks`，会丢掉 staleness 标记，刚结束的告警在 ALERTS 里还算着，被对照查询发现，弃用），放在 `<work>/replay/tsdb/regress/<id>`，不参与 7 份的轮换），切完用 4 条对照查询在每个事件的诊断时刻比对完整副本和切片，不一致就不写。手动：`zoo.sh regress <fixture 目录> [-origin …] [场景…]`。回归集合在数据仓库 `zoo/replay/regression/`，每晚 run-1 之后回放一遍（n=1，07:00 之后不再开始）。
@@ -661,6 +678,7 @@ remedy-platform
 ### 11.1 故障动物园、回放、每晚运行（2026-12-01 / 02）
 
 - **动物园**（`e2e/zoo`，README）：k3d `remedy-zoo` 上的 storefront + kube-prometheus + Chaos Mesh，场景 = 注入 → remedy 每轮 `once` → runner 扮演审查人和 Argo CD（合并、apply）→ 按标准答案打分、在 zoo 自己的经验库里标注。`lab: true` + `gate.lab_bypass` 让 L0–L2 的 AI 结论不用样本就能走到 PR（只限实验环境，每次放行都 WARN，L3 / L4 照旧只出报告）；`verify.hold / within` 的整体缩短也只在 `lab: true` 时允许。两个 lane（`storefront-zoo` / `storefront-zoob`，各自的 overlay、base、remedy 和状态库）可以同时跑两个场景；影响整个节点的场景（CPU 压力、流量高峰）`exclusive`，单独跑。
+- **确认器的自检**（`zoo-runner -verify-sanity <运行目录> -tsdb <id>`，2026-12-03）：确认器自己也会错（只看症状时，一个 CPU 修法在内存崩溃循环继续的时候被判成修好）。对一次 live 运行的每个上线了的根因修法，在这次运行的 TSDB 拷贝上算「resolved 需要的条件」（确认查询、触发告警已停、workload 健康）：**修法上线前一刻**（no-op：故障原样、什么都没改；不早于事件建立——再早告警可能还是 pending，那时「成立」什么也说明不了）必须**不成立**，**确认器判 resolved 的时刻**必须成立；写 `<运行目录>/verify-sanity.md`。12-03 白天已知场景（qwen）5/5、12-03 夜 live（qwen 7 个场景 5 个上线修法、gemma4:12b 4 个上线修法）都是 no-op 不成立、修好时成立，合计 14/14；其中 memory-limit-too-low 的 CPU 修法那一条，no-op 时确认查询（CFS 限流 < 25%）**已经成立**，只靠 workload 健康（重启、KubePodCrashLooping）才不成立——只看症状的确认器分不出「修了」和「没修」。
 - **回放**（`zoo.sh replay`，`e2e/zoo/runner/replay.go`）：检测每次都是 10/10，慢的是告警之后。fixture（`zoo-replay/v1`，每个场景一个）= 第一波事件经过上下文之后的症状、live 诊断的时刻、复核过的查询结果、场景提交时 gitops 仓库的 `storefront/` 和渲染结果、一份 **Prometheus TSDB 的拷贝**的 id。回放时本机 docker 起一个 Prometheus 读这份拷贝，前面放一个代理：没带时间的查询（规则）钉在 live 的评估时刻，AI 的查询带评估时刻（§4.2「证据的时刻」；2026-12-03 之前是症状开始的时刻）——所以模型问什么都有真实的答案。每个事件在全新的状态库 / gitops 仓库 / 经验库里跑 `remedy once --symptom`（和 live 同一个二进制），再跑最多两轮。**测不了**：合并之后的事（上线、确认、重新诊断）、告警的时机、事件之间的去重。live 运行结束时自动拷 TSDB（`<work>/replay/tsdb/<id>`，留最近 7 份）、生成 fixture（`<run>/fixtures/`）。
 - **每晚**（`e2e/zoo/nightly.sh`，LaunchAgent `local.remedy-zoo-nightly` 01:45）：main 的 12 场景 3 轮 + 留出集 1 轮 + 回归集合的回放 1 次（顺序 run-1 → 回归回放 → heldout → run-2 → run-3），两个 lane，默认只用 qwen；结果、稳定性表、回归集合（live 没完全对的场景会加进去，§6.10）和回归回放的结果提交到数据仓库（本地）。
 - **回归 fixture 与横向扫描**（2026-12-02）：见 §6.10、§6.9。横向扫描的验证题在 `scenarios/scan/`（`ZOO_SET=scan`，不进每晚）。

@@ -315,6 +315,9 @@ const (
 	OutcomeRejected     = "rejected"
 	OutcomeNoFix        = "no-fix"
 	OutcomeReportOnly   = "report-only"
+	// OutcomeRegressed: after the fix went live the namespace got worse (new alerts held for the hold window): the
+	// incident is re-diagnosed and a revert of the fix is proposed (design §6.3「合并后的回退检测」).
+	OutcomeRegressed = "regressed"
 )
 
 // Outcome: how an incident ended. Accumulated outcomes are the accuracy ledger (design §5, §6.3).
@@ -339,9 +342,21 @@ type Outcome struct {
 	Note       string     `json:"note,omitempty"`
 	Track      string     `json:"track,omitempty"` // mitigation: the outcome of the mitigation track (its own accuracy key)
 	Op         string     `json:"op,omitempty"`    // <plugin>/<op> of the proposal's change
-	Cost       *Cost      `json:"cost,omitempty"`  // every model call made for the incident so far
-	At         time.Time  `json:"at"`
+	// Verified: the checks that held when the platform decided resolved (VerifiedSymptom … VerifiedHealth). A
+	// resolution on the symptom alone can be a wrong fix that cleared a secondary alert (design §6.3), so only
+	// one that also held a cause signal or the workload health check is trusted as a regression answer (§6.10).
+	Verified []string  `json:"verified,omitempty"`
+	Cost     *Cost     `json:"cost,omitempty"` // every model call made for the incident so far
+	At       time.Time `json:"at"`
 }
+
+// Outcome.Verified checks.
+const (
+	VerifiedSymptom = "symptom"         // the verify query
+	VerifiedTrigger = "trigger"         // the triggering alert stopped
+	VerifiedCause   = "cause"           // the cause signal (VerifySpec.Cause)
+	VerifiedHealth  = "workload_health" // the workload had no other symptom (verify.workload_health)
+)
 
 // LedgerKey: the outcome's identity in the experience library — the incident, plus ".mitigation" for the
 // mitigation track (an incident can have one outcome per track).

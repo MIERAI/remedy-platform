@@ -98,6 +98,9 @@ func regressList(out io.Writer, dir string) error {
 		st, src, want := "pending-label", "-", "-"
 		if f.Label != nil {
 			st, src = f.Label.Status, orDash(f.Label.Source)
+			if f.NeedsRecheck() {
+				st = "needs-recheck" // verified-resolved on the symptom alone: not scored until a person labels it
+			}
 		}
 		if f.Expect != nil {
 			want = fmt.Sprintf("%s / %s / %s", f.Expect.Category, orDash(f.Expect.Fix), orDash(f.Expect.Outcome))

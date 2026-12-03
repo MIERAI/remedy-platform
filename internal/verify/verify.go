@@ -49,6 +49,17 @@ type Verifier struct {
 	// when that alert has stopped firing too — the verify query alone can hold while the triggering signal
 	// persists (the fix acted on something else). At the deadline that is not-effective.
 	Trigger bool
+	// Health: the workload health check (health.go): a root fix of a Kubernetes workload is resolved only while no
+	// other symptom of the same workload persists or appears; the symptom gone but the workload still unhealthy →
+	// mitigated (partial), re-diagnosed with what was seen. nil = off.
+	Health *Health
+	// Regression: the post-merge regression watch (regression.go): new alerts in the namespace since the fix went
+	// live, held for the hold window → regressed (re-diagnosed; the server proposes a revert).
+	Regression bool
+	// Concurrent: other changes that went live in the same namespace between from and to (the server answers from its
+	// store). The regression watch attributes new alerts to this fix only when it was the only change: with several
+	// writers the attribution is a guess (STRATUS' TNR assumes mutual exclusion of writers for the same reason).
+	Concurrent func(ctx context.Context, inc port.Incident, from, to time.Time) ([]string, error)
 }
 
 // TriggerQuery: the triggering alert of an alert-born symptom, as "is it still firing" (> 0 = firing). Identity:
@@ -80,7 +91,12 @@ type Decision struct {
 	// Cause signal (only when the spec has one and the symptom holds).
 	CauseObserved *float64
 	CauseHolds    bool
-	Note          string
+	// Health: the workload health check (only when Verifier.Health is set, the change is a root fix and the
+	// symptom holds).
+	Health *HealthResult
+	// Regression: the regression watch (Verifier.Regression).
+	Regression *RegressionResult
+	Note       string
 }
 
 func (v *Verifier) now() time.Time {
@@ -140,8 +156,9 @@ func (v *Verifier) Check(ctx context.Context, inc port.Incident) (Decision, erro
 			return d, causeErr
 		}
 	}
-	triggerOK, triggerNote := true, ""
+	triggerOK, triggerNote, triggerChecked := true, "", false
 	if tq := TriggerQuery(inc.Symptom); v.Trigger && tq != "" && qerr == nil && d.Holds {
+		triggerChecked = true
 		res, err := src.Query(ctx, port.Query{Source: spec.Source, Expr: tq, At: now, Name: "verify-trigger"})
 		switch {
 		case err != nil:
@@ -151,8 +168,55 @@ func (v *Verifier) Check(ctx context.Context, inc port.Incident) (Decision, erro
 		}
 		d.Note = joinNote(d.Note, triggerNote)
 	}
+	healthOK, healthValid := true, true
+	if v.Health != nil && healthApplies(inc) && qerr == nil && d.Holds && triggerOK {
+		hr, err := v.Health.Check(ctx, src, inc, now)
+		switch {
+		case err != nil:
+			healthOK, healthValid = false, false
+			d.Note = joinNote(d.Note, i18n.T("vf.health.error")+err.Error())
+		case hr.Checked:
+			d.Health = &hr
+			healthOK = hr.OK
+			if !hr.OK {
+				d.Note = joinNote(d.Note, i18n.T("vf.health.bad", strings.Join(hr.Findings, i18n.T("sep.enum"))))
+			}
+		}
+	}
+	regressOK, regressValid := true, true
+	if v.Regression {
+		rr, err := checkRegression(ctx, src, inc, now)
+		switch {
+		case err != nil:
+			regressValid = false
+			d.Note = joinNote(d.Note, i18n.T("vf.regress.error")+err.Error())
+		case rr.Checked:
+			d.Regression = &rr
+			if len(rr.New) > 0 {
+				others, err := v.concurrent(ctx, inc, now)
+				switch {
+				case err != nil:
+					regressValid = false
+				case len(others) > 0: // several changes went live: whose alerts these are is not known
+					rr.Concurrent = others
+					d.Note = joinNote(d.Note, i18n.T("vf.regress.concurrent", strings.Join(rr.New, ", "), strings.Join(others, ", ")))
+				default:
+					regressOK = false
+					d.Note = joinNote(d.Note, i18n.T("vf.regress.new", strings.Join(rr.New, ", ")))
+				}
+			}
+		}
+	}
+	rSince, rHeld, err := v.track(inc.ID+"#regressed", regressValid, !regressOK, now)
+	if err != nil {
+		return d, err
+	}
+	if rHeld && now.Sub(rSince) >= hold && !regressOK {
+		return v.decide(d, inc, contract.OutcomeRegressed, StateNotEffective, now,
+			i18n.T("vf.regressed", hold, strings.Join(d.Regression.New, ", "), d.Regression.Before)), nil
+	}
 	// pass: everything resolved needs. symptomOK: the symptom alone (for mitigated).
-	pass := qerr == nil && d.Holds && triggerOK && (spec.Cause == nil || d.CauseHolds) && !spec.Mitigation
+	pass := qerr == nil && d.Holds && triggerOK && healthOK && regressOK && (spec.Cause == nil || d.CauseHolds) && !spec.Mitigation
 	symptomOK := qerr == nil && d.Holds && triggerOK
 
 	since, held, err := v.track(inc.ID, qerr == nil, pass, now)
@@ -164,16 +228,42 @@ func (v *Verifier) Check(ctx context.Context, inc port.Incident) (Decision, erro
 		return d, err
 	}
 	symptomHeldLong := sHeld && now.Sub(sSince) >= hold
+	// a co-located symptom that has persisted as long as the hold window while the triggering symptom stayed gone
+	uSince, uHeld, err := v.track(inc.ID+"#unhealthy", qerr == nil && healthValid, symptomOK && !healthOK, now)
+	if err != nil {
+		return d, err
+	}
+	partial := symptomHeldLong && uHeld && now.Sub(uSince) >= hold && d.Health != nil && !d.Health.OK
 
 	if pass && held && now.Sub(since) >= hold && !since.Add(hold).After(deadline) {
-		return v.decide(d, inc, contract.OutcomeResolved, StateResolved, now,
-			i18n.T("vf.resolved", query, spec.Expect, hold, since.Format(time.RFC3339), causeNote(spec, d))), nil
+		d = v.decide(d, inc, contract.OutcomeResolved, StateResolved, now,
+			i18n.T("vf.resolved", query, spec.Expect, hold, since.Format(time.RFC3339), causeNote(spec, d)))
+		d.Outcome.Verified = []string{contract.VerifiedSymptom}
+		if triggerChecked {
+			d.Outcome.Verified = append(d.Outcome.Verified, contract.VerifiedTrigger)
+		}
+		if spec.Cause != nil {
+			d.Outcome.Verified = append(d.Outcome.Verified, contract.VerifiedCause)
+		}
+		if d.Health != nil && d.Health.Checked {
+			d.Outcome.Verified = append(d.Outcome.Verified, contract.VerifiedHealth)
+		}
+		d.Incident.Outcome = d.Outcome
+		return d, nil
+	}
+	if partial {
+		return v.decide(d, inc, contract.OutcomeMitigated, StateMitigated, now,
+			i18n.T("vf.partial", query, spec.Expect, hold, strings.Join(d.Health.Findings, i18n.T("sep.enum")))), nil
 	}
 	if spec.Mitigation && symptomHeldLong {
 		return v.decide(d, inc, contract.OutcomeMitigated, StateMitigated, now,
 			mitigatedNote(inc, query, spec.Expect, hold)), nil
 	}
 	if now.After(deadline) {
+		if symptomHeldLong && d.Health != nil && !d.Health.OK {
+			return v.decide(d, inc, contract.OutcomeMitigated, StateMitigated, now,
+				i18n.T("vf.partial", query, spec.Expect, hold, strings.Join(d.Health.Findings, i18n.T("sep.enum")))), nil
+		}
 		if symptomHeldLong && spec.Cause != nil {
 			return v.decide(d, inc, contract.OutcomeMitigated, StateMitigated, now,
 				i18n.T("vf.mitigated-cause", within, query, spec.Expect, causeNote(spec, d))), nil
@@ -261,6 +351,8 @@ func (v *Verifier) decide(d Decision, inc port.Incident, outcome, state string, 
 	d.Changed = true
 	_ = v.Hold.Clear(inc.ID)
 	_ = v.Hold.Clear(inc.ID + "#symptom")
+	_ = v.Hold.Clear(inc.ID + "#unhealthy")
+	_ = v.Hold.Clear(inc.ID + "#regressed")
 	return d
 }
 
@@ -466,4 +558,12 @@ func mitigatedNote(inc port.Incident, query, expect string, hold time.Duration) 
 		return i18n.T("vf.mitigated", query, expect, hold)
 	}
 	return i18n.T("vf.mitigated-fix", query, expect, hold)
+}
+
+// concurrent: other changes live in the namespace since just before this fix went live.
+func (v *Verifier) concurrent(ctx context.Context, inc port.Incident, now time.Time) ([]string, error) {
+	if v.Concurrent == nil || inc.LiveAt == nil {
+		return nil, nil
+	}
+	return v.Concurrent(ctx, inc, inc.LiveAt.Add(-time.Minute), now)
 }

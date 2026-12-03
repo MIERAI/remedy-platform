@@ -24,6 +24,10 @@ func Verified(inc port.Incident, now time.Time) (*Expect, *Label, string) {
 		return nil, nil, "止血不是根因的确认"
 	case o.Category == "" || o.Op == "":
 		return nil, nil, "结果缺少类别或修法"
+	case !BeyondSymptom(o.Verified):
+		// design §6.10: a wrong fix that cleared a secondary alert passes a symptom-only check (zoo 12-03: a CPU fix
+		// cleared CPUThrottlingHigh while the memory crash loop went on) — never an answer
+		return nil, nil, "确认只看了症状(没有原因信号, 也没有 workload 健康检查), 不能当标准答案"
 	}
 	for _, t := range inc.Tried {
 		if t.Track == contract.TrackMitigation {
@@ -32,7 +36,17 @@ func Verified(inc port.Incident, now time.Time) (*Expect, *Label, string) {
 	}
 	e := &Expect{Category: o.Category, Workload: inc.Symptom.Target.Name, Fix: o.Op, Outcome: "resolved",
 		Note: fmt.Sprintf("平台的修法 %s 合并后确认修好(%s)", o.Op, o.PR)}
-	return e, &Label{Status: StatusLabeled, Source: SourceVerified, By: "remedy verify", At: now.UTC()}, ""
+	return e, &Label{Status: StatusLabeled, Source: SourceVerified, By: "remedy verify", At: now.UTC(), Checks: o.Verified}, ""
+}
+
+// BeyondSymptom: the verification held more than the symptom (a cause signal or the workload health check).
+func BeyondSymptom(checks []string) bool {
+	for _, c := range checks {
+		if c == contract.VerifiedCause || c == contract.VerifiedHealth {
+			return true
+		}
+	}
+	return false
 }
 
 // FromHuman: the expectation a human label in the ledger gives (ok = false: no usable label). correct → the
