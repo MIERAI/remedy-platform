@@ -171,6 +171,9 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 	event("inject", s.Inject.How)
 	deadline := t0.Add(s.Timeout.D())
 	detectBy := t0.Add(10 * time.Minute)
+	if s.DetectWithin > 0 {
+		detectBy = t0.Add(s.DetectWithin.D())
+	}
 	healPending := s.Heal != nil
 	var healedAt time.Time
 	alertsSeen := map[string]bool{}
@@ -281,8 +284,8 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 			time.Sleep(r.pass)
 			continue
 		case !res.Detected && time.Now().After(detectBy):
-			res.Notes = append(res.Notes, "10 分钟内没有告警")
-			log.Printf("%s: no alert within 10m", s.ID)
+			res.Notes = append(res.Notes, fmt.Sprintf("%s 内没有告警", detectBy.Sub(t0).Round(time.Minute)))
+			log.Printf("%s: no alert within %s", s.ID, detectBy.Sub(t0).Round(time.Minute))
 		default:
 			time.Sleep(r.pass)
 			continue

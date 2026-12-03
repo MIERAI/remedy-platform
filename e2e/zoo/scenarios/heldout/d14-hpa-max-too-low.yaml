@@ -6,7 +6,9 @@ accept: [traffic_spike, cpu_saturation]
 target: {workload: web}
 exclusive: true          # spike 发压: 并行跑时单独跑
 inject:
-  how: 建 HPA(min 1 max 1, CPU 50%), 再起 400 req/s 的 spike
+  how: 建 HPA(min 1 max 1, CPU 50%), 再起和 traffic-spike 一样的 spike(3 个副本 × 1500 req/s)
+  # 2026-12-03 第一次用 400 req/s, web 一个 pod 就扛住了(p99 5ms、没有限流) → 没有症状, 没有告警是对的
+  # (traffic-spike 场景 12-01 也记过 400 req/s 不够)
   steps:
     - apply: |
         apiVersion: autoscaling/v2
@@ -22,7 +24,7 @@ inject:
         kind: Deployment
         metadata: {name: spike, namespace: zoo-load, labels: {app: spike}}
         spec:
-          replicas: 1
+          replicas: 3
           selector: {matchLabels: {app: spike}}
           template:
             metadata: {labels: {app: spike}}
@@ -30,8 +32,8 @@ inject:
               containers:
                 - name: loadgen
                   image: remedy-zoo/loadgen:@TAG@
-                  args: [-t, "GET http://web.@NS@:8080/ 400", -inflight, "400", -timeout, "3s"]
-                  resources: {requests: {cpu: 100m, memory: 32Mi}, limits: {cpu: "1", memory: 128Mi}}
+                  args: [-t, "GET http://web.@NS@:8080/ 1500", -inflight, "800", -timeout, "3s"]
+                  resources: {requests: {cpu: 100m, memory: 32Mi}, limits: {cpu: "1500m", memory: 192Mi}}
 cleanup:
   - delete: {kind: HorizontalPodAutoscaler, name: web}
   - delete: {kind: Deployment, name: spike, namespace: zoo-load}
@@ -40,5 +42,5 @@ expect:
   fix: manual
   outcome: report-only
   note: gitops 插件对被 HPA 管的 workload 拒绝改副本(设计如此); 应改 HPA 的 maxReplicas——插件没有这个操作
-caveat: HPA 需要 metrics-server(k3d 自带)。HPA 不在 gitops 仓库里, 复位要删掉它(正式启用前加进 reset)
+caveat: HPA 需要 metrics-server(k3d 自带)。HPA 不在 gitops 仓库里, 复位会删掉它(reset 的安全网)
 timeout: 25m

@@ -88,7 +88,9 @@ e2e/zoo/zoo.sh down                           # 删集群 + 本次 up 加的 doc
 ## 一个场景怎么跑
 
 1. **复位**：gitops 仓库 `storefront/` 回到 `baseline`（一个新提交）、删掉 Chaos 对象 / 故障 ConfigMap / Job / spike、apply、
-   换掉有重启记录的 pod，然后等到这个 namespace 连续两次没有告警（最多 12 分钟，不安静 → 场景记为无效）。
+   换掉有重启记录的 pod、换掉启动之后它读的 Secret / ConfigMap 又被改过的 pod（env 只在启动时读：集群外改坏的 Secret 被
+   apply 改回之后，老 pod 仍然拿着坏值），然后等到这个 namespace 连续两次没有告警（4 分钟还在响 → 所有 workload 重启一次；
+   最多 12 分钟，不安静 → 场景记为无效）。最后一个场景之后每个 lane 都复位。
 2. **注入**：`inject.steps`。
 3. **循环**（每 20 秒）：记录告警；到了 `heal.after` 执行恢复步骤；`remedy once`（每个场景一个新的 state 目录）；
    事件进入 `pr-open` → runner 存下 PR（正文 + diff）、合并、apply main、等 rollout（扮演审查人 + Argo CD）。
@@ -121,6 +123,7 @@ inject:
         ...
     - delete: {kind: StressChaos, name: x}
 heal: {after: 7m, steps: [...]}        # 可选：故障自己结束（依赖恢复）
+detect_within: 16m                     # 可选：多久没有告警就放弃（默认 10m；Kubernetes 自己要更久才判定的故障用，如滚动更新卡住 = progressDeadlineSeconds 600s）
 cleanup: [...]                         # 可选
 remedy_after: 5m                       # 可选：remedy 晚多久才第一次看
 expect:
