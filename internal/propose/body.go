@@ -116,6 +116,8 @@ func ChangeText(c contract.FixSpec) string {
 		return i18n.T("change.rollback.previous", who)
 	case "scale-out":
 		return i18n.T("change.scale-out", f("by"))
+	case "restore-probe":
+		return i18n.T("change.restore-probe", f("probe"))
 	case "revert":
 		return i18n.T("change.revert", f("revert"))
 	case "resync":

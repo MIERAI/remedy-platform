@@ -495,7 +495,7 @@ func TestSequentialOps(t *testing.T) {
 
 func TestHandle(t *testing.T) {
 	r := Handle(contract.PluginRequest{Schema: contract.SchemaPlugin, Op: "capabilities"})
-	if !r.OK || strings.Join(r.Ops, ",") != "set-resources,set-probe,set-replicas,rollback,scale-out,revert,resync" {
+	if !r.OK || strings.Join(r.Ops, ",") != "set-resources,set-probe,set-replicas,rollback,scale-out,revert,resync,restore-probe" {
 		t.Fatalf("%+v", r)
 	}
 	if r := Handle(contract.PluginRequest{Schema: "plugin/v0", Op: "capabilities"}); r.OK {

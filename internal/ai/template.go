@@ -83,6 +83,10 @@ var Templates = map[string]Template{
 		"limits.cpu":   {kind: "quantity-cpu", desc: "e.g. 500m or 1"},
 		"requests.cpu": {kind: "quantity-cpu"},
 	}, Desc: "raise the CPU limit / request of a throttled container"},
+	"restore-probe": {Name: "restore-probe", Plugin: "gitops", Op: "restore-probe", Params: map[string]param{
+		"probe":     {kind: "enum", enum: []string{"liveness", "readiness", "startup"}, required: true, desc: "which probe"},
+		"container": {kind: "string", desc: "container name (default: the only one)"},
+	}, Desc: "put the probe back to how this environment had it before its last change (the platform finds it in the repository's history; use when a recent change rewrote the probe and the old one worked)"},
 	"set-replicas": {Name: "set-replicas", Plugin: "gitops", Op: "set-replicas", Value: "replicas", Params: map[string]param{
 		"replicas": {kind: "int", min: 1, max: 50, required: true, desc: "new replica count (more than now)"},
 	}, Desc: "run more replicas of the workload"},
@@ -90,7 +94,7 @@ var Templates = map[string]Template{
 
 // FixTemplates: the templates a category's fix may use (in preference order).
 var FixTemplates = map[string][]string{
-	"probe_misconfiguration":          {"set-probe"},
+	"probe_misconfiguration":          {"set-probe", "restore-probe"},
 	"resource_limit_misconfiguration": {"set-resources"},
 	"cpu_saturation":                  {"set-cpu"},
 	"traffic_spike":                   {"set-replicas"},
@@ -205,7 +209,7 @@ func BuildFix(category, name string, params map[string]any) (*contract.FixSpec, 
 			changes++
 		}
 	}
-	if f.Value == nil && changes == 0 {
+	if f.Value == nil && changes == 0 && t.Op != "restore-probe" { // restore-probe takes its values from the history
 		return nil, fmt.Errorf("template %s: name at least one value to change (not only container / probe)", name)
 	}
 	if len(f.Fields) == 0 {

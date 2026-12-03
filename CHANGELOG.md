@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- gitops `restore-probe` / template `restore-probe` (probe_misconfiguration): put one probe back to the environment's
+  last different revision, found by rendering the repository's history, written as a set-probe of this environment
+  only (timings the old probe did not set get Kubernetes defaults). A probe the old revision lacked, a non-httpGet one
+  or a shallow clone is refused. ITBench feedback; not yet evaluated in the zoo.
 - `deploy/alerts/kube-scaled-to-zero.yaml`: alert KubeDeploymentScaledToZero — a Deployment at 0 replicas that was
   above 0 within the last hour and has a same-named Service (KubeDeploymentReplicasMismatch is quiet at desired =
   available = 0). Intentionally idle (0 for over an hour) or Service-less Deployments do not alert. Applied by the zoo

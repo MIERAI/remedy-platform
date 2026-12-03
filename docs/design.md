@@ -426,6 +426,8 @@ pod 选择 `<name>-<hash>-<hash>`（Deployment / Argo Rollouts）或 `<name>-<�
 
 gitops 的这几个操作不再作为「原始操作」出现在提示词里。结论被接受、类别有模板、却没给能用的修法 → **多一轮**只问模板参数（不占 `max_turns`；模型可以回答 null + 理由）。插件写完之后做**渲染检查**（dry-run 的等价物）：这个环境还能 `kustomize build` / `helm template`，目标 workload 还在、requests ≤ limits；渲染失败 → 插件拒绝。没有渲染工具时跳过检查并在 PR 摘要里写明。
 
+**恢复探针**（模板 `restore-probe` / gitops `restore-probe`，2026-12-03，外部基准 ITBench 的反馈）：`set-probe` 只能改模型说出的路径、端口、时间参数；一次上线把探针整个改坏时，更可靠的修法是**恢复到这个环境上一次不同的样子**。插件在检出的仓库历史里逐个渲染应用目录较早的提交（最多 30 个，和渲染检查同一套 kustomize / helm），找到容器的这个探针和现在不同的最近一个版本，再按 set-probe 写进**这个环境**（路径、端口、时间参数；现在有、以前没有的时间参数写 Kubernetes 默认值，overlay 补丁删不掉 base 的字段），范围检查照旧。以前没有这个探针（是那次改动加的）、以前不是 httpGet、浅克隆 → 拒绝（删除 / 改形状是人的改动）。`probe_misconfiguration` 的模板现在有两个：`set-probe`（优先）和 `restore-probe`；没有在动物园 / 回放里评测过。
+
 **修法和症状的一致性**（`consistency: {source}`，`propose.Consistency`，开 PR 前）：平台用自己的只读查询确认目标**有这个修法作用的信号**——调大内存要有 OOMKilled 或内存接近上限（> 85%），调大 CPU / 加副本要有 CPU 限流（> 10%）或用量接近上限（> 80%），改探针要有重启或没就绪的 pod；任何一个备选成立即可（kube-state-metrics + cAdvisor 的内置查询，可按信号替换）。不成立 → 只出报告，写明看到的数值。回滚不在这里查（它要求最近变更的记录）。
 
 **回滚恢复整个镜像引用**（2026-12-03，外部基准 ITBench 发现）：一次坏的上线同时换了镜像的仓库和 tag 时，只把 tag 改回去会留着错的仓库，回滚没用。kustomize 的 `images:` 项现在按整个引用（`newName` + `newTag` + `digest`）比较历史、整体恢复；坏版本新加的 `newName` 恢复成 base 的仓库；之前没有 digest 而现在用 digest 固定的 → 拒绝（需要人改）。平台的上线记录只知道 tag：只按 tag 核对，仓库照历史。Helm 的 values 仍只恢复 tag 键（repository 键没做）。

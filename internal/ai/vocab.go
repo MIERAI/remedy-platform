@@ -97,6 +97,8 @@ var FixOps = map[string]map[string]opSpec{
 		"set-probe": {layer: contract.L1Config, fields: set("container", "probe", "path", "port", "initial_delay_seconds",
 			"period_seconds", "timeout_seconds", "failure_threshold")},
 		"set-replicas": {layer: contract.L1Config, needsVal: true},
+		// restore one probe to its last different revision (the plugin renders the history; design §6.8)
+		"restore-probe": {layer: contract.L1Config, fields: set("container", "probe")},
 		// mitigations only (design §6.7). rollback: the platform fills from / to from the recent-change
 		// context, a model never names versions. scale-out: replicas + by (1..10, bounded by the plugin).
 		"rollback":  {layer: contract.L1Config, mitigationOnly: true, mitigation: true, fields: set("container")},

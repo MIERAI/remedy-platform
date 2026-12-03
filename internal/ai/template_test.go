@@ -96,3 +96,14 @@ func TestFixTurn(t *testing.T) {
 		t.Fatalf("null fix turn: %+v %s", r.Diagnosis.Fix, r.Diagnosis.Reason)
 	}
 }
+
+func TestRestoreProbeTemplate(t *testing.T) {
+	c := &contract.Conclusion{Category: "probe_misconfiguration", Layer: contract.L1Config}
+	f, err := FixFromReply([]byte(`{"template":"restore-probe","params":{"probe":"readiness"}}`), c)
+	if err != nil || f == nil || f.Op != "restore-probe" || f.Fields["probe"] != "readiness" {
+		t.Fatalf("%+v %v", f, err)
+	}
+	if _, err := FixFromReply([]byte(`{"template":"restore-probe","params":{"probe":"readiness","path":"/x"}}`), c); err == nil {
+		t.Fatal("restore-probe took a path")
+	}
+}
