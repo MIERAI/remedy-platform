@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# install.sh [--remove]: the zoo's nightly LaunchAgent (local.remedy-zoo-nightly) for this user. The agent runs
+# install.sh [--remove]: the zoo's scheduled-eval LaunchAgent (local.remedy-zoo-nightly, a check every 30 minutes) for this user. The agent runs
 # $W/src/e2e/zoo/nightly.sh — a worktree of main that nightly.sh itself keeps at main — so the script it starts is
 # always main's. Verify: launchctl print gui/$(id -u)/local.remedy-zoo-nightly; dry run: touch $W/nightly/DRY_RUN &&
 # launchctl kickstart gui/$(id -u)/local.remedy-zoo-nightly.
@@ -18,4 +18,4 @@ git -C "$SRC" checkout -q --detach main
 sed -e "s|@@SRC@@|$SRC|g" -e "s|@@HOME@@|$HOME|g" -e "s|@@W@@|$W|g" "$here/$LABEL.plist" > "$DST"
 plutil -lint "$DST" >/dev/null
 launchctl bootstrap "gui/$(id -u)" "$DST"
-echo "installed $LABEL → $DST (runs $SRC/e2e/zoo/nightly.sh at 01:45)"
+echo "installed $LABEL → $DST (checks every 30 minutes: $SRC/e2e/zoo/nightly.sh starts a full eval when the zoo is idle and main is unevaluated or the last eval is >24h old)"
