@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -478,6 +479,24 @@ func (st *runState) atTime(at string) (time.Time, error) {
 	return time.Time{}, fmt.Errorf(`"at" must be "now" (default) or "start", not %q`, at)
 }
 
+// atSuffix: "at" written into the expression instead of next to it — `… at start`, `… @start`, `… at:"start"` (a
+// small model's notation slip, seen in replay: the query failed as PromQL). PromQL's own `@ start()` keeps its parens
+// and is not matched.
+var atSuffix = regexp.MustCompile(`(?i)\s+(?:@\s*|at\s*[:=]?\s*)"?(start|now)"?\s*$`)
+
+// splitAt: the expression without such a suffix, and the time it named (an explicit "at" wins).
+func splitAt(expr, at string) (string, string) {
+	m := atSuffix.FindStringSubmatchIndex(expr)
+	if m == nil {
+		return expr, at
+	}
+	word := strings.ToLower(expr[m[2]:m[3]])
+	if at == "" {
+		at = word
+	}
+	return strings.TrimSpace(expr[:m[0]]), at
+}
+
 // atNote: how a query's time is shown in the investigation log.
 func atNote(at string) string {
 	if a := strings.ToLower(strings.TrimSpace(at)); a == "start" || a == "starts_at" {
@@ -490,6 +509,7 @@ func atNote(at string) string {
 // time it was evaluated at.
 func (st *runState) query(ctx context.Context, source, expr, at string) (port.Result, time.Time, error) {
 	source, expr = st.normalize(source, expr)
+	expr, at = splitAt(expr, at)
 	when, err := st.atTime(at)
 	if err != nil {
 		return port.Result{}, when, err

@@ -79,3 +79,19 @@ func TestClaimsEvaluatedAtEvaluationTime(t *testing.T) {
 		t.Fatalf("legacy time %v", src.ats)
 	}
 }
+
+func TestAtWrittenIntoTheExpression(t *testing.T) {
+	for _, c := range []struct{ expr, at, wantExpr, wantAt string }{
+		{`max_over_time(x[1h]) at start`, "", `max_over_time(x[1h])`, "start"},
+		{`x @start`, "", `x`, "start"},
+		{`x at: "start"`, "", `x`, "start"},
+		{`x at start`, "now", `x`, "now"},
+		{`x @ start()`, "", `x @ start()`, ""},
+		{`rate(x[5m])`, "", `rate(x[5m])`, ""},
+	} {
+		e, a := splitAt(c.expr, c.at)
+		if e != c.wantExpr || a != c.wantAt {
+			t.Errorf("%q %q → %q %q", c.expr, c.at, e, a)
+		}
+	}
+}
