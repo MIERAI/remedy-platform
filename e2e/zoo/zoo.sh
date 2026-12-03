@@ -176,7 +176,7 @@ cmd_up() {
   log "Chaos Mesh $CHAOS_VERSION"
   helm upgrade --install chaos-mesh "$CHAOS_CHART" ${CHAOS_REPO:+--repo "$CHAOS_REPO"} --version "$CHAOS_VERSION" -n chaos-mesh --create-namespace \
     -f "$ZOO/cluster/chaos-values.yaml" --wait --timeout 10m >&2
-  kubectl apply -f "$ZOO/cluster/podmonitor.yaml" -f "$ZOO/cluster/slo-rules.yaml" >/dev/null
+  kubectl apply -f "$ZOO/cluster/podmonitor.yaml" -f "$ZOO/cluster/slo-rules.yaml" -f "$REPO/deploy/alerts/kube-scaled-to-zero.yaml" >/dev/null
   gitops_repo
   kubectl create ns "$NS" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   if [ "$(git -C "$W/gitops" rev-parse --abbrev-ref HEAD)" = main ] && [ -z "$(git -C "$W/gitops" status --porcelain)" ]; then
@@ -241,6 +241,8 @@ cmd_start() {
   for d in kps-operator kps-kube-state-metrics; do kubectl -n monitoring rollout status "deploy/$d" --timeout=180s >&2 || true; done
   kubectl -n monitoring rollout status statefulset/prometheus-kps-prometheus --timeout=180s >&2 || true
   kubectl -n chaos-mesh rollout status deploy/chaos-controller-manager --timeout=180s >&2 || true
+  # alert rules that came after `up` (kept in the repo): applied on every start, idempotent
+  kubectl apply -f "$REPO/deploy/alerts/kube-scaled-to-zero.yaml" >/dev/null || log "could not apply deploy/alerts"
   build_bin
   "$W/bin/zoo-runner" -reset -zoo "$ZOO" -work "$W" -repo "$REPO" -out "$W/start" -tag "$(tag)" -prom-port "$PROM_PORT" >&2
   log "started and reset to baseline"

@@ -1,0 +1,31 @@
+# An alert kube-prometheus does not have (design §6.16): a Deployment scaled to 0 that was serving.
+# KubeDeploymentReplicasMismatch stays quiet when desired = 0 = available, so a `kubectl scale --replicas=0` of a
+# dependency is seen only through its callers' SLOs (if any). Generic Kubernetes semantics (kube-state-metrics):
+#   - spec.replicas is 0 now,
+#   - it was > 0 within the last hour (a Deployment that has been at 0 for longer is intentionally idle: no alert),
+#   - a Service of the same name exists (something is meant to call it; a worker without a Service: no alert).
+# remedy's kube-prometheus intake preset maps KubeDeployment* to the Deployment (kind rollout-stuck); with kube_state
+# and workload_spec the drift check then tells an out-of-band scale-down (resync) from a declared one.
+# Apply it next to kube-prometheus-stack's rules (PrometheusRule; adjust the namespace / labels to your operator's
+# ruleSelector).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: kube-scaled-to-zero
+  namespace: monitoring
+spec:
+  groups:
+    - name: kube-scaled-to-zero
+      rules:
+        - alert: KubeDeploymentScaledToZero
+          expr: |-
+            (max by (namespace, deployment) (kube_deployment_spec_replicas) == 0)
+            and on (namespace, deployment)
+            (max by (namespace, deployment) (max_over_time(kube_deployment_spec_replicas[1h])) > 0)
+            and on (namespace, deployment)
+            (max by (namespace, deployment) (label_replace(kube_service_info, "deployment", "$1", "service", "(.*)")))
+          for: 2m
+          labels: {severity: warning}
+          annotations:
+            description: 'Deployment {{ $labels.namespace }}/{{ $labels.deployment }} was scaled to 0 replicas within the last hour, and a Service of the same name still exists: its callers get no backend.'
+            summary: Deployment scaled to zero while it has a Service.
