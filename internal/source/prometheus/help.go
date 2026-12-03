@@ -13,9 +13,10 @@ func (s *Source) QueryLanguage() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, `QUERY LANGUAGE (source %q; every query and claim uses "source":%q and one PromQL expression as "expr"):
   PromQL INSTANT queries only. TIME: a query or claim is evaluated at the diagnosis time (eval_at in the alert
-  document: now, when the fault has had time to show); add "at":"start" to a query or claim to evaluate it at the
-  alert's start (starts_at) instead. A claim about a CHANGE ("restarts rose since the alert started") is two claims:
-  the same expression with "at":"start" and without. There is no range API: to look back, put the
+  document: now, when the fault has had time to show). To evaluate one at the alert's start (starts_at) instead, add
+  the JSON field "at":"start" NEXT TO "expr" — {"source":"…","expr":"…","at":"start"} — never inside the expression.
+  A claim about a CHANGE ("restarts rose since the alert started") is two claims: the same expression with
+  "at":"start" and without. There is no range API: to look back, put the
   window inside the query: max_over_time(x[1h]), increase(x[30m]), rate(x[5m]), changes(x[1h]), deriv(x[1h]), x offset 1h.
   Result: value = the MAXIMUM over all returned series, n = number of series.`, n, n)
 	if s.series > 0 {
