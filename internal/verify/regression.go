@@ -94,6 +94,8 @@ type RegressionResult struct {
 	Checked bool
 	Before  int      // alerts firing before the merge
 	New     []string // alert identities firing now that did not before (after the exclusions)
+	// Concurrent: other changes that went live in the namespace meanwhile: New is then not attributed to this fix.
+	Concurrent []string
 }
 
 // checkRegression compares the namespace's alerts now with just before the fix went live.

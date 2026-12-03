@@ -94,3 +94,22 @@ func TestRegressedOpensRevertIncident(t *testing.T) {
 		t.Fatalf("%+v %+v", inc, m)
 	}
 }
+
+func TestConcurrentChanges(t *testing.T) {
+	h := newHarness(t, Options{})
+	at := h.clock.t
+	live, other, old := at, at.Add(2*time.Minute), at.Add(-time.Hour)
+	for _, inc := range []port.Incident{
+		{ID: "a", State: StateVerifying, LiveAt: &live, Symptom: contract.Symptom{Target: contract.Target{Namespace: "shop"}}},
+		{ID: "b", State: StateVerifying, LiveAt: &other, Symptom: contract.Symptom{Target: contract.Target{Namespace: "shop"}}},
+		{ID: "c", State: StateResolved, LiveAt: &old, Symptom: contract.Symptom{Target: contract.Target{Namespace: "shop"}}},
+		{ID: "d", State: StateVerifying, LiveAt: &other, Symptom: contract.Symptom{Target: contract.Target{Namespace: "elsewhere"}}},
+	} {
+		_ = h.store.PutIncident(context.Background(), inc)
+	}
+	got, err := h.s.concurrentChanges(context.Background(), port.Incident{ID: "a", Symptom: contract.Symptom{Target: contract.Target{Namespace: "shop"}}},
+		at.Add(-time.Minute), at.Add(5*time.Minute))
+	if err != nil || len(got) != 1 || got[0] != "b" {
+		t.Fatalf("%v %v", got, err)
+	}
+}

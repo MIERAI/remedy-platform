@@ -56,6 +56,10 @@ type Verifier struct {
 	// Regression: the post-merge regression watch (regression.go): new alerts in the namespace since the fix went
 	// live, held for the hold window → regressed (re-diagnosed; the server proposes a revert).
 	Regression bool
+	// Concurrent: other changes that went live in the same namespace between from and to (the server answers from its
+	// store). The regression watch attributes new alerts to this fix only when it was the only change: with several
+	// writers the attribution is a guess (STRATUS' TNR assumes mutual exclusion of writers for the same reason).
+	Concurrent func(ctx context.Context, inc port.Incident, from, to time.Time) ([]string, error)
 }
 
 // TriggerQuery: the triggering alert of an alert-born symptom, as "is it still firing" (> 0 = firing). Identity:
@@ -189,8 +193,17 @@ func (v *Verifier) Check(ctx context.Context, inc port.Incident) (Decision, erro
 		case rr.Checked:
 			d.Regression = &rr
 			if len(rr.New) > 0 {
-				regressOK = false
-				d.Note = joinNote(d.Note, i18n.T("vf.regress.new", strings.Join(rr.New, ", ")))
+				others, err := v.concurrent(ctx, inc, now)
+				switch {
+				case err != nil:
+					regressValid = false
+				case len(others) > 0: // several changes went live: whose alerts these are is not known
+					rr.Concurrent = others
+					d.Note = joinNote(d.Note, i18n.T("vf.regress.concurrent", strings.Join(rr.New, ", "), strings.Join(others, ", ")))
+				default:
+					regressOK = false
+					d.Note = joinNote(d.Note, i18n.T("vf.regress.new", strings.Join(rr.New, ", ")))
+				}
 			}
 		}
 	}
@@ -545,4 +558,12 @@ func mitigatedNote(inc port.Incident, query, expect string, hold time.Duration) 
 		return i18n.T("vf.mitigated", query, expect, hold)
 	}
 	return i18n.T("vf.mitigated-fix", query, expect, hold)
+}
+
+// concurrent: other changes live in the namespace since just before this fix went live.
+func (v *Verifier) concurrent(ctx context.Context, inc port.Incident, now time.Time) ([]string, error) {
+	if v.Concurrent == nil || inc.LiveAt == nil {
+		return nil, nil
+	}
+	return v.Concurrent(ctx, inc, inc.LiveAt.Add(-time.Minute), now)
 }

@@ -167,7 +167,11 @@ func New(d Deps, o Options) (*Server, error) {
 	if o.Interval <= 0 {
 		o.Interval = time.Minute
 	}
-	return &Server{d: d, o: o}, nil
+	srv := &Server{d: d, o: o}
+	if d.Verifier != nil && d.Verifier.Concurrent == nil {
+		d.Verifier.Concurrent = srv.concurrentChanges
+	}
+	return srv, nil
 }
 
 // Accept queues symptoms for the next pass (the Alertmanager webhook's sink).

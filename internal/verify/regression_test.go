@@ -111,6 +111,21 @@ func TestRegressionWatchCountsPendingBeforeMerge(t *testing.T) {
 	}
 }
 
+// Several fixes went live in the namespace (zoo 12-03 traffic-spike: a memory fix on web and three scale-outs within
+// minutes, the spike's SLO burns firing): the new alerts are not attributed to one fix — no regression, no revert.
+func TestRegressionWatchNeedsASingleWriter(t *testing.T) {
+	src := &nsSrc{after: []prometheus.Sample{alert("ErrorBudgetBurn", "slo", "web-latency")}}
+	c := &clock{t: live.Add(30 * time.Second)}
+	v := &Verifier{Sources: reg{"prometheus": src}, Hold: NewMemHold(), Now: c.now, Trigger: true, Regression: true,
+		Concurrent: func(context.Context, port.Incident, time.Time, time.Time) ([]string, error) {
+			return []string{"inc-b"}, nil
+		}}
+	d := runUntilDecided(t, v, c, cpuFixOnCrashingWorkload(), 30*time.Second, 40)
+	if d.Outcome.State == contract.OutcomeRegressed || d.Regression == nil || len(d.Regression.Concurrent) != 1 {
+		t.Fatalf("%s: %s %+v", d.Outcome.State, d.Outcome.Note, d.Regression)
+	}
+}
+
 func TestWorkloadOfPod(t *testing.T) {
 	for pod, want := range map[string]string{"api-7d9f8c6b5d-x2k4p": "api", "postgres-0": "postgres", "node-exporter-x2k4p": "node-exporter", "standalone": "standalone"} {
 		if got := workloadOfPod(pod); got != want {
