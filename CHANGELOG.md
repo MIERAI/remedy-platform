@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Evidence at diagnosis time (design §4.2): the server stamps each diagnosis with an evaluation time
+  (`remedy.eval_at`); AI queries and claims are evaluated then instead of at the alert start (a pod-not-ready alert
+  starts seconds after the pod, before the fault shows). `"at":"start"` evaluates one query / claim at the alert start
+  (a claim about change = the same expression at both). A symptom handed in with `eval_at` (replay, manual) is
+  pinned for its first diagnosis, so replays see the live instant. `signals` probe results fall back to the window
+  before the evaluation time when none failed before the start.
 - Context `kube_state` (read-only `kubectl get`, design §6.14): Pending pods with the scheduler's reason, pods a
   ResourceQuota keeps from being created, init containers that crash or hang, Services whose selector / targetPort
   reach no Ready pod, an HPA at its maxReplicas, recently changed NetworkPolicies and dnsPolicy None — as target labels

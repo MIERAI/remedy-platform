@@ -248,14 +248,19 @@ ai:
 	if strings.Contains(model.system, "metric:jvm_heap_used") {
 		t.Error("system prompt still teaches the bundle language")
 	}
-	// queries ran at the incident start; the AI saw series labels
+	// queries ran at the diagnosis's evaluation time (design §4.2「证据的时刻」), not the incident start; the AI saw
+	// series labels
+	evalAt := contract.EvalAt(inc.Symptom)
+	if evalAt.IsZero() || !evalAt.After(start) {
+		t.Fatalf("eval_at %v (start %v)", evalAt, start)
+	}
 	fake.mu.Lock()
 	n := 0
 	for i, q := range fake.asked {
 		if strings.Contains(q, "kube_job_failed") || strings.Contains(q, "last_terminated") {
 			n++
-			if fake.times[i] != fmt.Sprintf("%d.000", start.Unix()) {
-				t.Errorf("query %q at %s, want the incident start", q, fake.times[i])
+			if fake.times[i] != fmt.Sprintf("%d.000", evalAt.Unix()) {
+				t.Errorf("query %q at %s, want the evaluation time", q, fake.times[i])
 			}
 		}
 	}

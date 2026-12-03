@@ -271,6 +271,9 @@ func (s *Server) Once(ctx context.Context) (Report, error) {
 		if existing != nil {
 			continue // one incident per fingerprint while it is open
 		}
+		if sy.Annotations[contract.AnnotationEvalAt] != "" { // handed in with its evaluation time (replay, manual): pinned
+			sy.Annotations = withAnnotation(sy.Annotations, contract.AnnotationEvalPinned, "1")
+		}
 		inc := port.Incident{ID: incidentID(sy), Symptom: sy, State: StateOpen, CreatedAt: now, UpdatedAt: now}
 		if err := s.d.Store.PutIncident(ctx, inc); err != nil {
 			return r, fmt.Errorf("store: %w", err)
@@ -403,6 +406,12 @@ func (s *Server) put(ctx context.Context, r *Report, inc port.Incident) bool {
 
 func (s *Server) diagnose(ctx context.Context, r *Report, inc port.Incident, now time.Time) {
 	sy := inc.Symptom
+	// The evaluation time of this diagnosis (contract.AnnotationEvalAt): now, unless the symptom was handed in
+	// pinned and this is its first diagnosis (a replay sees the live instant). A re-diagnosis always looks again.
+	pinned := sy.Annotations[contract.AnnotationEvalPinned] != "" && sy.Annotations[contract.AnnotationEvalAt] != ""
+	if !pinned || len(inc.PreviousFixes) > 0 || len(inc.Tried) > 0 {
+		sy.Annotations = withAnnotation(sy.Annotations, contract.AnnotationEvalAt, s.d.Now().UTC().Format(time.RFC3339))
+	}
 	for _, c := range s.d.Context {
 		if err := c.Enrich(ctx, &sy); err != nil {
 			r.fail(fmt.Errorf("context %s: %w", inc.ID, err)) // diagnose with what we have
@@ -766,4 +775,14 @@ func joinReasonCN(a, b string) string {
 		return b
 	}
 	return a + "; " + b
+}
+
+// withAnnotation: a copy of m with k = v (symptom maps are shared with the stored incident).
+func withAnnotation(m map[string]string, k, v string) map[string]string {
+	out := make(map[string]string, len(m)+1)
+	for key, val := range m {
+		out[key] = val
+	}
+	out[k] = v
+	return out
 }

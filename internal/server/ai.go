@@ -251,7 +251,15 @@ func (c *Config) BuildAI() (*AIFallback, func() error, error) {
 // already enriched the symptom. The platform's own remedy.* annotations are rendered separately.
 func AlertDocs(s contract.Symptom) map[string]string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "starts_at: %s (every query and claim is evaluated at this time)\nsource: %s\n", s.StartsAt.UTC().Format(time.RFC3339), s.Source)
+	if ev := contract.EvalAt(s); ev.IsZero() {
+		fmt.Fprintf(&b, "starts_at: %s (every query and claim is evaluated at this time)\nsource: %s\n", s.StartsAt.UTC().Format(time.RFC3339), s.Source)
+	} else {
+		// design §4.2「证据的时刻」: the alert start is often too early (a pod-not-ready alert fires seconds after the pod
+		// was created); queries default to the moment this diagnosis started, "at":"start" asks for the alert's start.
+		fmt.Fprintf(&b, "starts_at: %s (when the alert started; a query or claim with \"at\":\"start\" is evaluated at this time)\n"+
+			"eval_at: %s (now: when this diagnosis started, %s after the start; every query and claim WITHOUT \"at\" is evaluated at this time)\n"+
+			"source: %s\n", s.StartsAt.UTC().Format(time.RFC3339), ev.Format(time.RFC3339), ev.Sub(s.StartsAt).Round(time.Second), s.Source)
+	}
 	if t := s.Target; t.Kind != "" {
 		fmt.Fprintf(&b, "target: kind=%s namespace=%s name=%s", t.Kind, t.Namespace, t.Name)
 		if t.API != "" {
