@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **Contract version 1.1** (`contract.ContractVersion`; every `contracts/*.schema.json` states it in `$comment`).
+  Additive only — the wire schema ids stay `symptom/v1`, `diagnosis/v1`, `outcome/v1`, `rule/v1`:
+  - `outcome.verified` (optional): the checks the verifier actually ran (symptom, workload health, cause, regression
+    watch), so a "resolved" can be told apart from "the alert went quiet".
+  - `outcome.state` gets the value `regressed`: after the fix went live the namespace got worse (new alerts held for
+    the hold window); the incident is re-diagnosed and a revert of the fix is proposed.
+  - `diagnosis.target` and `rule.target` (optional): the entity the cause is in when it is not the symptom's target.
+  - Symptom annotations `remedy.eval_at` / `remedy.eval_pinned` (in the existing free-form `annotations` map).
+
+  **Older consumers**: ignore unknown fields, and treat an unknown `outcome.state` (for a 1.0 consumer: `regressed`)
+  as **unresolved** — the incident is not closed, the fix does not count as effective, nothing is captured as a
+  finished case. The platform's own readers follow the same rule: op precision counts `regressed` as a not-effective
+  sample, the ledger recognises `-regressed` branches and names the state.
+
 - gitops `restore-probe` / template `restore-probe` (probe_misconfiguration): put one probe back to the environment's
   last different revision, found by rendering the repository's history, written as a set-probe of this environment
   only (timings the old probe did not set get Kubernetes defaults). A probe the old revision lacked, a non-httpGet one

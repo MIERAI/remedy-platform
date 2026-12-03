@@ -149,6 +149,7 @@ var stateNames = map[string]string{
 	contract.OutcomeNoFix:        "不修(外部原因)",
 	contract.OutcomeReportOnly:   "只出了报告",
 	contract.OutcomeMitigated:    "止血(症状暂时消失, 根因未除)",
+	contract.OutcomeRegressed:    "回退(上线后变差, 已提撤销)",
 }
 
 // Title of a ledger PR.

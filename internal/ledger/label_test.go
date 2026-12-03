@@ -21,6 +21,7 @@ func TestIncidentOf(t *testing.T) {
 		"remedy/ledger-inc-20261201-abc123-report-only": "inc-20261201-abc123",
 		"remedy/ledger-inc-1-not-effective":             "inc-1",
 		"remedy/ledger-inc-1-resolved":                  "inc-1",
+		"remedy/ledger-inc-1-regressed":                 "inc-1",
 		"remedy/ledger-inc-1-weird":                     "",
 	} {
 		if got := incidentOf(b); got != want {
