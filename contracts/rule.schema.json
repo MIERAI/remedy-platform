@@ -206,6 +206,25 @@
     "schema": {
       "const": "rule/v1"
     },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name"
+      ]
+    },
     "verify": {
       "$ref": "#/$defs/VerifySpec"
     },

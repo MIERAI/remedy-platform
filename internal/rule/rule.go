@@ -259,6 +259,16 @@ func Compile(r contract.Rule) (*Compiled, error) {
 	if err := CheckTemplate(r.Manual); err != nil {
 		bad("manual: %v", err)
 	}
+	if t := r.Target; t != nil {
+		if t.Kind == "" || t.Name == "" {
+			bad("target: kind and name are required")
+		}
+		for _, s := range []string{t.Kind, t.Name, t.Namespace} {
+			if err := CheckTemplate(s); err != nil {
+				bad("target: %v", err)
+			}
+		}
+	}
 	if r.Fix != nil {
 		if r.Fix.Plugin == "" || r.Fix.Op == "" {
 			bad("fix: plugin and op are required")

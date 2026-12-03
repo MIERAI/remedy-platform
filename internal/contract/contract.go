@@ -271,11 +271,15 @@ type Diagnosis struct {
 	Excludes   []string     `json:"excludes,omitempty"`   // fixes explicitly ruled out (go into the PR body)
 	Fix        *FixSpec     `json:"fix,omitempty"`        // nil for L0 or report-only
 	Verify     *VerifySpec  `json:"verify,omitempty"`
-	Mitigation *Mitigation  `json:"mitigation,omitempty"`  // the mitigation track (design §6.7); nil = none
-	ReportOnly bool         `json:"report_only,omitempty"` // true = do not open a PR (accuracy gate, ambiguous cause, ...)
-	Reason     string       `json:"reason,omitempty"`      // why report-only / why no conclusion
-	Cost       *Cost        `json:"cost,omitempty"`        // AI: the model calls of this diagnosis
-	At         time.Time    `json:"at"`
+	Mitigation *Mitigation  `json:"mitigation,omitempty"` // the mitigation track (design §6.7); nil = none
+	// Target: the entity the cause is in, when it is not (only) the symptom's target — the Service that misroutes, the
+	// drifted Deployment, the dependency scaled to zero. Recorded with every diagnosis, PR or not (report-only
+	// consumers otherwise see only the symptom's service). nil = the symptom's target.
+	Target     *Target   `json:"target,omitempty"`
+	ReportOnly bool      `json:"report_only,omitempty"` // true = do not open a PR (accuracy gate, ambiguous cause, ...)
+	Reason     string    `json:"reason,omitempty"`      // why report-only / why no conclusion
+	Cost       *Cost     `json:"cost,omitempty"`        // AI: the model calls of this diagnosis
+	At         time.Time `json:"at"`
 }
 
 // DiagnosisRef: how a proposal was diagnosed (kept small inside the proposal).
@@ -429,8 +433,18 @@ type Rule struct {
 	Verify *VerifySpec `json:"verify,omitempty" yaml:"verify,omitempty"`
 	// Mitigation: a fast, generic change to restore service while the cause is worked on (§6.7).
 	Mitigation *RuleMitigation `json:"mitigation,omitempty" yaml:"mitigation,omitempty"`
+	// Target: where the cause is (templated like evidence), when it is not the symptom's target: e.g.
+	// {kind: Service, name: $label_…}. Copied into the diagnosis (Diagnosis.Target).
+	Target *RuleTarget `json:"target,omitempty" yaml:"target,omitempty"`
 	// Priority: when several rules match, the highest priority wins; ties are a rule-set error.
 	Priority int `json:"priority,omitempty" yaml:"priority,omitempty"`
+}
+
+// RuleTarget: a rule's diagnosed entity (templated; namespace defaults to the symptom's).
+type RuleTarget struct {
+	Kind      string `json:"kind" yaml:"kind"` // Deployment | StatefulSet | Service | … or k8s-workload
+	Name      string `json:"name" yaml:"name"`
+	Namespace string `json:"namespace,omitempty" yaml:"namespace,omitempty"`
 }
 
 // PluginRequest / PluginResponse: the stdin/stdout protocol of fixer plugins (plugin/v1).

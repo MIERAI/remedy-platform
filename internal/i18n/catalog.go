@@ -309,6 +309,7 @@ var catalog = map[string]entry{
 	"rep.cause": {"- 原因：%s\n",
 		"- 原因:%s\n",
 		"- Cause: %s\n"},
+	"rep.diag-target": {"- 原因所在的对象：%s（不是症状所在的对象）\n", "- 原因がある対象：%s(症状が出た対象とは別)\n", "- The cause is in: %s (not the symptom's target)\n"},
 	"rep.category": {"- 类别：`%s`，修复层：%s\n",
 		"- 分類:`%s`、修正する層:%s\n",
 		"- Category: `%s`, fix layer: %s\n"},

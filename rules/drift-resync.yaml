@@ -25,6 +25,8 @@ evidence:
 match: drifted == 1 && still_firing >= 1
 cause: "$label_remedy_k8s_drift_kind/$label_remedy_k8s_drift_name 在症状前不久被集群外的改动改得和 gitops 仓库声明的不一样(仓库是对的)"
 layer: L1
+# 原因所在的对象(诊断里记下, 只出报告时下游也看得到; 不是症状所在的对象)
+target: {kind: $label_remedy_k8s_drift_kind, name: $label_remedy_k8s_drift_name}
 priority: 16
 fix:
   plugin: gitops

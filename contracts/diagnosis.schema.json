@@ -234,6 +234,36 @@
       ],
       "type": "object"
     },
+    "Target": {
+      "additionalProperties": false,
+      "properties": {
+        "api": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "labels": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "name": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
     "VerifyCheck": {
       "additionalProperties": false,
       "properties": {
@@ -348,6 +378,9 @@
     },
     "symptom": {
       "type": "string"
+    },
+    "target": {
+      "$ref": "#/$defs/Target"
     },
     "verify": {
       "$ref": "#/$defs/VerifySpec"
