@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Verification checks the workload's health (design §6.3, `verify.workload_health`, on with `verify.trigger`): a root
+  fix of a Kubernetes workload is resolved only when, besides its verify query and the triggering alert, the workload
+  has no container restarts since the fix went live, no container waiting in a failure state and no other alert
+  firing for its pods or itself. Symptom gone but the workload still unhealthy for the hold window → `mitigated`
+  (partly fixed), re-diagnosed with the observed symptoms (a CPU fix that cleared CPUThrottlingHigh while the same
+  container crash-looped on a too-low memory limit was recorded resolved).
 - Evidence at diagnosis time (design §4.2): the server stamps each diagnosis with an evaluation time
   (`remedy.eval_at`); AI queries and claims are evaluated then instead of at the alert start (a pod-not-ready alert
   starts seconds after the pod, before the fault shows). `"at":"start"` evaluates one query / claim at the alert start

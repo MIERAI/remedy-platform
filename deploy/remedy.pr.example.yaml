@@ -41,6 +41,11 @@ limits: {prs_per_repo_per_day: 3}
 live_after: 30m                    # or "manual": `remedy live <incident>` after the deploy
 verify:
   # hold: 5m, within: 2h           # overrides for tests / the lab only
+  trigger: true                     # 修好还要求触发事件的那条告警已经停了(design §6.3)
+  # 同一 workload 的其他症状(修法上线以来的重启、CrashLoopBackOff 等等待状态、它的 pod / 它自己的其他告警)
+  # 还在 → 不算修好: 记为「部分修好」(mitigated), 带着这些症状重新诊断。trigger 开时默认开。
+  workload_health: true
+  # health_window: 5m               # 重启的回看窗口(不早于修法上线)
   # 按类别的默认确认条件: 诊断自己没有 verify 时(AI 诊断都没有)用这里的; 规则自己的 verify 优先。
   # 没有确认条件的类别一律不开 PR, 只出报告(合并后无法判断是否修好)。
   # 写法和规则的 verify 相同: $namespace / $name / $api / $label_<k> / $annotation_<k> 按症状的目标展开;

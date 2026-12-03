@@ -55,3 +55,16 @@ func TestHandedInEvaluationTimeIsPinned(t *testing.T) {
 		t.Fatalf("pinned time not kept: %v", got.Annotations)
 	}
 }
+
+func TestWorkloadHealthDefaultsWithTrigger(t *testing.T) {
+	off, on := false, true
+	for _, c := range []struct {
+		v    VerifyConfig
+		want bool
+	}{{VerifyConfig{}, false}, {VerifyConfig{Trigger: true}, true}, {VerifyConfig{Trigger: true, WorkloadHealth: &off}, false},
+		{VerifyConfig{WorkloadHealth: &on}, true}} {
+		if c.v.HealthOn() != c.want {
+			t.Errorf("%+v: %v", c.v, !c.want)
+		}
+	}
+}

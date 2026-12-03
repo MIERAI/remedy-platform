@@ -924,6 +924,17 @@ var catalog = map[string]entry{
 		"You are an SRE documentation editor. Rewrite the given facts as a 2-3 sentence summary in English. Use only the given facts: add no new facts, no advice, and never say a change was already made (the facts contain only proposals). No lists, no Markdown headings."},
 
 	// ---- verification outcomes (internal/verify) ----
+	"vf.health.restarts": {"容器重启 %.0f 次(最近 %s)", "コンテナの再起動 %.0f 回(直近 %s)", "%.0f container restarts (last %s)"},
+	"vf.health.oom":      {", 上次退出是 OOMKilled", "、前回の終了は OOMKilled", ", last termination OOMKilled"},
+	"vf.health.waiting":  {"%.0f 个容器在等待(%s)", "%.0f 個のコンテナが待機中(%s)", "%.0f containers waiting (%s)"},
+	"vf.health.alerts":   {"同一 workload 的其他告警在响: %s", "同じ workload の別のアラートが発火中: %s", "other alerts firing for the same workload: %s"},
+	"vf.health.error":    {"workload 健康检查失败: ", "workload の健全性チェックに失敗: ", "workload health check failed: "},
+	"vf.health.bad": {"触发症状已消失, 但同一 workload 还不健康: %s",
+		"トリガーの症状は消えたが、同じ workload がまだ健全でない: %s",
+		"the triggering symptom is gone, but the same workload is still unhealthy: %s"},
+	"vf.partial": {"部分修好: %s %s 已连续 %s 成立、触发告警已停, 但同一 workload 的其他症状还在(%s); 记为止血, 带着这些症状重新诊断",
+		"一部だけ直った: %s %s が %s 続き、トリガーのアラートも止まったが、同じ workload の別の症状が残っている(%s)。止血として記録し、これらの症状を添えて再診断する",
+		"partly fixed: %s %s held for %s and the triggering alert stopped, but other symptoms of the same workload remain (%s); recorded as mitigated, re-diagnosed with them"},
 	"vf.trigger-error": {"触发告警查询失败: ",
 		"きっかけのアラートのクエリに失敗: ",
 		"the triggering-alert query failed: "},

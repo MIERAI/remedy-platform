@@ -49,6 +49,10 @@ type Verifier struct {
 	// when that alert has stopped firing too — the verify query alone can hold while the triggering signal
 	// persists (the fix acted on something else). At the deadline that is not-effective.
 	Trigger bool
+	// Health: the workload health check (health.go): a root fix of a Kubernetes workload is resolved only while no
+	// other symptom of the same workload persists or appears; the symptom gone but the workload still unhealthy →
+	// mitigated (partial), re-diagnosed with what was seen. nil = off.
+	Health *Health
 }
 
 // TriggerQuery: the triggering alert of an alert-born symptom, as "is it still firing" (> 0 = firing). Identity:
@@ -80,7 +84,10 @@ type Decision struct {
 	// Cause signal (only when the spec has one and the symptom holds).
 	CauseObserved *float64
 	CauseHolds    bool
-	Note          string
+	// Health: the workload health check (only when Verifier.Health is set, the change is a root fix and the
+	// symptom holds).
+	Health *HealthResult
+	Note   string
 }
 
 func (v *Verifier) now() time.Time {
@@ -151,8 +158,23 @@ func (v *Verifier) Check(ctx context.Context, inc port.Incident) (Decision, erro
 		}
 		d.Note = joinNote(d.Note, triggerNote)
 	}
+	healthOK, healthValid := true, true
+	if v.Health != nil && healthApplies(inc) && qerr == nil && d.Holds && triggerOK {
+		hr, err := v.Health.Check(ctx, src, inc, now)
+		switch {
+		case err != nil:
+			healthOK, healthValid = false, false
+			d.Note = joinNote(d.Note, i18n.T("vf.health.error")+err.Error())
+		case hr.Checked:
+			d.Health = &hr
+			healthOK = hr.OK
+			if !hr.OK {
+				d.Note = joinNote(d.Note, i18n.T("vf.health.bad", strings.Join(hr.Findings, i18n.T("sep.enum"))))
+			}
+		}
+	}
 	// pass: everything resolved needs. symptomOK: the symptom alone (for mitigated).
-	pass := qerr == nil && d.Holds && triggerOK && (spec.Cause == nil || d.CauseHolds) && !spec.Mitigation
+	pass := qerr == nil && d.Holds && triggerOK && healthOK && (spec.Cause == nil || d.CauseHolds) && !spec.Mitigation
 	symptomOK := qerr == nil && d.Holds && triggerOK
 
 	since, held, err := v.track(inc.ID, qerr == nil, pass, now)
@@ -164,16 +186,30 @@ func (v *Verifier) Check(ctx context.Context, inc port.Incident) (Decision, erro
 		return d, err
 	}
 	symptomHeldLong := sHeld && now.Sub(sSince) >= hold
+	// a co-located symptom that has persisted as long as the hold window while the triggering symptom stayed gone
+	uSince, uHeld, err := v.track(inc.ID+"#unhealthy", qerr == nil && healthValid, symptomOK && !healthOK, now)
+	if err != nil {
+		return d, err
+	}
+	partial := symptomHeldLong && uHeld && now.Sub(uSince) >= hold && d.Health != nil && !d.Health.OK
 
 	if pass && held && now.Sub(since) >= hold && !since.Add(hold).After(deadline) {
 		return v.decide(d, inc, contract.OutcomeResolved, StateResolved, now,
 			i18n.T("vf.resolved", query, spec.Expect, hold, since.Format(time.RFC3339), causeNote(spec, d))), nil
+	}
+	if partial {
+		return v.decide(d, inc, contract.OutcomeMitigated, StateMitigated, now,
+			i18n.T("vf.partial", query, spec.Expect, hold, strings.Join(d.Health.Findings, i18n.T("sep.enum")))), nil
 	}
 	if spec.Mitigation && symptomHeldLong {
 		return v.decide(d, inc, contract.OutcomeMitigated, StateMitigated, now,
 			mitigatedNote(inc, query, spec.Expect, hold)), nil
 	}
 	if now.After(deadline) {
+		if symptomHeldLong && d.Health != nil && !d.Health.OK {
+			return v.decide(d, inc, contract.OutcomeMitigated, StateMitigated, now,
+				i18n.T("vf.partial", query, spec.Expect, hold, strings.Join(d.Health.Findings, i18n.T("sep.enum")))), nil
+		}
 		if symptomHeldLong && spec.Cause != nil {
 			return v.decide(d, inc, contract.OutcomeMitigated, StateMitigated, now,
 				i18n.T("vf.mitigated-cause", within, query, spec.Expect, causeNote(spec, d))), nil
@@ -261,6 +297,7 @@ func (v *Verifier) decide(d Decision, inc port.Incident, outcome, state string, 
 	d.Changed = true
 	_ = v.Hold.Clear(inc.ID)
 	_ = v.Hold.Clear(inc.ID + "#symptom")
+	_ = v.Hold.Clear(inc.ID + "#unhealthy")
 	return d
 }
 

@@ -286,6 +286,15 @@ verify: { query: '...', expect: '< 0.5', within: 7d }
 - 规则检查：`within` 必须大于 `hold` + 查询自身的时间窗，否则永远确认不了。
 - **触发信号的事后检查**（`verify.trigger: true`，2026-12-02）：由告警触发的事件，`resolved` / `mitigated` 还要求**触发它的那条告警**已经不响（`ALERTS{alertname, namespace, slo, 目标 workload 的 pod}`）。确认查询成立但触发告警还在 → 修法作用在别的东西上；到期限 → `not-effective`。这个结果也是下面「按操作的精度」的样本。
 
+- **同一 workload 的其他症状**（`verify.workload_health`，2026-12-03）：只看触发告警也会把错的修法判成修好。动物园 12-03 run-1（memory-limit-too-low，limits.memory 4Mi）：先响的是 worker 的 CPUThrottlingHigh，AI 提了 CPU 的修法，合并后这条告警停了 → `resolved`；同一个容器的内存崩溃循环一直在（KubePodCrashLooping 要持续 15 分钟才响，在确认窗口里根本没响）。所以 Kubernetes workload 的根因修法要 `resolved`，除了确认查询和触发告警，还要求这个 workload **健康**（`internal/verify/health.go`，kube-state-metrics + ALERTS，只按 Kubernetes 语义）：
+  - 修法上线以来没有容器重启（回看窗口 `health_window` 默认 5m，不早于上线时刻——上线之前的重启正是修法要修的）；上次退出是 OOMKilled 时写进说明；
+  - 没有容器停在失败的等待状态（CrashLoopBackOff、CreateContainerConfigError、ImagePullBackOff 等）；
+  - 这个 workload 的 pod（按 Deployment / StatefulSet / DaemonSet 的 pod 命名规则匹配，`api` 不会匹配 `api-gateway-…`）或它本身（`deployment=` 等标签）没有其他告警在响（触发告警自己、Watchdog、severity none 除外）。
+  - 没有数据 = 健康（没装导出器不是症状）。查询出错 → 这一轮既不算成立也不算不成立。
+  - **结果**：任何一项不健康 → 不 `resolved`（只是推迟：上线时的一次重启过了窗口就不算了）。触发症状已经连续 `hold` 消失、而不健康也持续了 `hold` → **`mitigated`（部分修好）**，说明里列出看到的症状；事件重新诊断（和其他不是止血轨道的 mitigated 一样：修法记进 `PreviousFixes` 占一次尝试，`Tried` 的 observed 带着这些症状给 AI）。期限到时触发症状消失但 workload 不健康 → 同样是部分修好，不是 not-effective。止血轨道不查（它最好的结果本来就是 mitigated，之后接着根因）。
+  - **为什么不是「按 workload 把告警合成一个事件」**：同一 workload 的另一个症状常常在确认窗口里根本不告警（上面的 CrashLooping 要 15 分钟），合并告警救不了这一类；合并还会改变事件的身份、去重和按症状的准确率统计。确认时直接看 workload 的健康集合覆盖「已经告警」和「还没告警」两种情况，改动只在确认这一步。以后如果需要在诊断时就把同一 workload 的多个告警一起看，再在 intake 做分组。
+  - `trigger: true` 时默认打开（`workload_health: false` 关闭）。
+
 `outcome` 的累计就是「**哪种症状用哪种修法真的有效**」的数据，用于评估规则和 AI 的准确率。
 
 ### 6.4 事件的状态
