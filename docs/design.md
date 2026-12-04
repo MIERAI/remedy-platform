@@ -622,6 +622,14 @@ set-replicas：「gitops already declares 2 replicas」。需要的修法是**�
 | Deployment / StatefulSet | 集群里没有；`spec.replicas`（被 HPA 管的不比）；每个容器的镜像（`docker.io/library/` 归一）、resources 的 limits / requests（按数量的值比：0.5 = 500m）、liveness / readiness 的 httpGet path / port |
 | Service | 集群里没有；selector；每个端口的 targetPort（没写 = port，Kubernetes 的默认） |
 
+- **集群外加上的字段**（2026-12-04，`kubestate/drift_owned.go`）：逐字段比较只看得到仓库写了的字段，集群里加上的 nodeSelector /
+  affinity / toleration / 环境变量 / 探针看不到。managedFields 记着每个字段是谁写的：**影响行为的字段**（仓库没写的副本数——经 scale 子资源或编辑手工改成了不是默认 1 的值，比如缩到 0；被 HPA 管的不算；pod 模板的 nodeSelector、
+  affinity、tolerations；每个容器的 image、env（按变量）、resources（按数量）、liveness / readiness / startup 探针；仓库里没有的容器；
+  Service 的 selector、仓库里没有的端口）由 gitops 应用者（`kube_state.appliers`，默认 kubectl client-side apply、Argo CD、Flux、
+  Helm）以外的 manager 写过 → 也是漂移，同样可以 resync。不算：status 子资源的写、HPA 管的副本数、
+  `kube_state.ignore_managers`（默认 kube-controller-manager / scheduler / kubelet / apiserver）、默认值（API server 填的默认值没有 manager）、
+  mutating webhook 在应用者自己的请求里加的（记在应用者名下）。已经按值比出来的不重复。注意：重新应用能不能**去掉**一个加上的字段
+  取决于应用方式（替换 / 修剪的同步能，三方合并可能保留它从没声明过的字段）——差异里写明了，确认结果说了算。
 - **最近**：对象最后一次写入（managedFields）在症状开始前 `lookback`（默认 2h）以内——集群外的改动在症状之前不久。早就漂移的列出来但不算原因。
 - 标签：`remedy_k8s_drift`（最近漂移的对象个数）、`…_objects`，正好一个时 `…_kind` / `…_name`；文本（`k8s_state` 文档）：
   「Drift: Deployment api … replicas 0 (desired 2)」+ 怎么读（类别 `config_drift`，修法是重新同步，改仓库没用）。
@@ -663,9 +671,17 @@ Kubernetes 生成名的规则归到 workload（`web` 不会读到 `web-gateway-�
 - **标签**：`remedy_log_seen`、`remedy_log_error_lines`、`remedy_log_auth_failures`（通用的认证失败写法：password authentication failed、
   access denied for user、invalid credentials、401 unauthorized…，不写任何产品名）。
 - **规则 `auth-failure-manual`**（优先级 11）：认证失败的行 ≥ 1，**而且**指标 / 状态上目标在出问题（最近 15 分钟有重启或没就绪的 pod，或触发
-  告警还在响）→ `crash_loop_bad_config` L1，**manual**：人检查凭据（Secret / 配置）和对方的账号是否一致；平台看不到也不改 Secret 的值。只出报告，
+  告警还在响）→ `auth_credential_failure` L1（2026-12-04 起单独的类别；之前归到 `crash_loop_bad_config`），**manual**：人检查凭据（Secret / 配置）和对方的账号是否一致；平台看不到也不改 Secret 的值。只出报告，
   不开 PR——日志只用来把原因缩小到「凭据」。反例案例：只有日志（没有重启、告警已停）、崩溃但没有认证失败的行。
 - 回放不跑（日志是「现在」的），用 fixture 里记下的标签 / 文档。Loki 等日志后端没有做（同一个接口可以加：只要表达式以 `logs:` 开头、脱敏在来源里做）。
+
+### 6.18 级联：先诊断根因、下游先等、并行诊断（2026-12-04）
+
+一个故障在 namespace 里引起 10–15 个下游告警（每个调用方各自的 SLO 消耗），各开一个事件。按到达顺序一个一个诊断时，根因事件排在后面，每个下游诊断都是一次模型运行，结论最多是「依赖坏了」。三件事，都不丢事件：
+
+- **顺序**：像根因的先诊断——症状是对象状态的（crash loop、not ready、rollout / 副本、Job 失败、target down、卷、CPU 限流、节点）在纯服务级症状（SLO 消耗、SLI 缺失、黑盒探测）之前；诊断已经把原因放到某个对象上（`diagnosis.target`、`config_drift`）的事件也算根因候选，那个对象上的事件排在调用方之前（已知的依赖先于调用方）；同类里开始早的在前。漂移要等上下文（kube_state）取到才知道，所以只在诊断之后起作用。
+- **等待（hold，默认开）**：同一 namespace、开始时间相差 `cascade.window`（15m）以内有一个未结束的根因候选（还在诊断 / 修 / 确认，只出报告模式下告警还在响），纯服务级事件先不诊断，记下 `remedy.held_by`。等的期间告警消失 → 关闭为「随根因恢复」（不调用模型、不写经验库）；根因结束了（修好、止血过一次、被拒、无效）或从事件创建起超过 `cascade.hold_timeout`（10m）→ 照常诊断。超时保证猜错时（同一 namespace 里同时发生的独立故障）另一个故障也会被诊断，最多晚 `hold_timeout`。对象状态类事件从不等待。
+- **并行（`diagnosis.workers`，默认 1）**：最多 N 个诊断同时进行（上下文 + 诊断器）；诊断之后写经验库、报告、fixture 的部分一个一个来。每个诊断的模型调用按它自己的 context 记账（`ai.WithCallRecord`），并行时也不会算到别的事件头上。提案仍然一个一个提，加**对象锁**：另一个事件的修法正在途中（PR 开着 / 已合并 / 确认中）而且改的是同一个对象（`proposal.target`）时，这个事件留在 diagnosed，下一轮再提。闸门和按类别的准确率统计不变。
 
 ## 7. 架构
 

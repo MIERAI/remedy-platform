@@ -124,8 +124,10 @@ type Provider struct {
 	Get Getter
 	// Desired: the namespace's objects as the gitops repository declares them (rendered); nil = no drift check.
 	Desired  func(ctx context.Context, s contract.Symptom) ([]map[string]any, error)
-	Lookback time.Duration    // "changed shortly before the symptom": this long before its start (default 2h)
-	Now      func() time.Time // tests
+	Lookback time.Duration // "changed shortly before the symptom": this long before its start (default 2h)
+	// Appliers / IgnoreManagers: see Snapshot (nil = defaults).
+	Appliers, IgnoreManagers []string
+	Now                      func() time.Time // tests
 }
 
 // DefaultLookback: how far before the symptom a Service / NetworkPolicy change counts as recent.
@@ -169,6 +171,7 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 		return fmt.Errorf("kubestate: %w", err)
 	}
 	f := snap.Analyze(ns, name, since, now)
+	snap.Appliers, snap.Ignore = p.Appliers, p.IgnoreManagers
 	if p.Desired != nil {
 		if desired, err := p.Desired(ctx, *s); err == nil && len(desired) > 0 {
 			f.Drift, f.DriftChecked = snap.Drift(desired, since), true
@@ -205,9 +208,7 @@ type meta struct {
 		Kind string `json:"kind"`
 		Name string `json:"name"`
 	} `json:"ownerReferences"`
-	ManagedFields []struct {
-		Time *time.Time `json:"time"`
-	} `json:"managedFields"`
+	ManagedFields []managedEntry `json:"managedFields"`
 }
 
 // changedAt: the last write to the object (managedFields), else its creation.
@@ -532,6 +533,9 @@ type Snapshot struct {
 	NetPols     []NetworkPolicy
 	PVCs        []PVC
 	Events      []Event
+	// Appliers: field managers that apply the gitops repository (default DefaultAppliers); Ignore: managers whose
+	// writes are never out-of-band changes (default DefaultIgnoredManagers). drift_owned.go.
+	Appliers, Ignore []string
 }
 
 // Parse reads `kubectl get … -o json` output (a List, or a single object) of the kinds in Kinds, and the events.
