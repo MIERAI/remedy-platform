@@ -24,11 +24,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os/exec"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
@@ -127,6 +129,7 @@ type Provider struct {
 	Lookback time.Duration // "changed shortly before the symptom": this long before its start (default 2h)
 	// Appliers / IgnoreManagers: see Snapshot (nil = defaults).
 	Appliers, IgnoreManagers []string
+	warned                   sync.Map         // namespaces warned about (AppliersSeen)
 	Now                      func() time.Time // tests
 }
 
@@ -174,6 +177,12 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 	snap.Appliers, snap.Ignore = p.Appliers, p.IgnoreManagers
 	if p.Desired != nil {
 		if desired, err := p.Desired(ctx, *s); err == nil && len(desired) > 0 {
+			if seen, any := snap.AppliersSeen(); any && !seen {
+				if _, done := p.warned.LoadOrStore(ns, true); !done {
+					slog.Warn("kube_state: no write in this namespace comes from a configured applier (kube_state.appliers); "+
+						"fields the repository does not declare will all look out of band", "namespace", ns, "appliers", snap.Appliers)
+				}
+			}
 			f.Drift, f.DriftChecked = snap.Drift(desired, since), true
 		}
 	}
@@ -264,6 +273,15 @@ type podSpec struct {
 		Searches    []string `json:"searches"`
 	} `json:"dnsConfig"`
 	NodeSelector map[string]string `json:"nodeSelector"`
+	Affinity     map[string]any    `json:"affinity"`
+	Tolerations  []toleration      `json:"tolerations"`
+}
+
+type toleration struct {
+	Key      string `json:"key"`
+	Operator string `json:"operator"`
+	Value    string `json:"value"`
+	Effect   string `json:"effect"`
 }
 
 type condition struct {
