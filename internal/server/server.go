@@ -114,6 +114,10 @@ type Options struct {
 	Workers int
 	// Cascade: hold pure service-level incidents behind an open root candidate (cascade.go; zero = no hold).
 	Cascade Cascade
+	// Rescan: while diagnoses run, re-scan the alerts this often and re-order the queue (admission.go; default 20s).
+	Rescan time.Duration
+	// PassMax: a pass admits new work for at most this long (default 30m), then finishes what runs.
+	PassMax time.Duration
 }
 
 // Reporter writes the report of a diagnosed incident (report-only mode).
@@ -219,6 +223,8 @@ func (r *Report) fail(err error) { r.Errors = append(r.Errors, err.Error()) }
 func (s *Server) Run(ctx context.Context) error {
 	t := time.NewTicker(s.o.Interval)
 	defer t.Stop()
+	peek := time.NewTicker(s.rescanEvery()) // between passes: a new alert starts the next pass at once (admission.go)
+	defer peek.Stop()
 	for {
 		r, err := s.Once(ctx)
 		if err != nil {
@@ -226,10 +232,18 @@ func (s *Server) Run(ctx context.Context) error {
 		} else {
 			s.d.Log.Info("pass", "symptoms", r.Symptoms, "opened", len(r.Opened), "prs", len(r.PRs), "outcomes", len(r.Outcomes), "skipped", len(r.Skipped), "held", len(r.Held), "errors", len(r.Errors))
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-t.C:
+	wait:
+		for {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-t.C:
+				break wait
+			case <-peek.C:
+				if s.newWork(ctx) {
+					break wait
+				}
+			}
 		}
 	}
 }
@@ -243,93 +257,17 @@ func (s *Server) Once(ctx context.Context) (Report, error) {
 	now := s.d.Now().UTC()
 
 	// 1. intake
-	s.mu.Lock()
-	symptoms := s.in
-	s.in = nil
-	s.mu.Unlock()
-	active := map[string]bool{} // fingerprints currently reported by complete scanners
-	complete := true            // every complete scanner answered
-	for _, sc := range s.d.Scanners {
-		ss, err := sc.Scan(ctx, now)
-		if err != nil {
-			r.fail(fmt.Errorf("scan %s: %w", sc.Name(), err))
-			if sc.Complete() {
-				complete = false
-			}
-			continue
-		}
-		for _, sy := range ss {
-			if sc.Complete() {
-				active[sy.Fingerprint] = true
-			}
-		}
-		symptoms = append(symptoms, ss...)
-	}
-	r.Symptoms = len(symptoms)
-
-	for _, sy := range symptoms {
-		existing, err := s.d.Store.FindOpenByFingerprint(ctx, sy.Fingerprint)
-		if err != nil {
-			return r, fmt.Errorf("store: %w", err)
-		}
-		if sy.EndsAt != nil { // Alertmanager says resolved
-			if existing != nil {
-				s.symptomGone(ctx, &r, *existing, now, i18n.T("srv.alert-resolved"))
-			}
-			continue
-		}
-		if existing != nil {
-			continue // one incident per fingerprint while it is open
-		}
-		if sy.Annotations[contract.AnnotationEvalAt] != "" { // handed in with its evaluation time (replay, manual): pinned
-			sy.Annotations = withAnnotation(sy.Annotations, contract.AnnotationEvalPinned, "1")
-		}
-		inc := port.Incident{ID: incidentID(sy), Symptom: sy, State: StateOpen, CreatedAt: now, UpdatedAt: now}
-		if err := s.d.Store.PutIncident(ctx, inc); err != nil {
-			return r, fmt.Errorf("store: %w", err)
-		}
-		r.Opened = append(r.Opened, inc.ID)
-		r.touch(inc)
+	sc, err := s.intake(ctx, &r, now)
+	if err != nil {
+		return r, err
 	}
 
-	// 2. diagnose (new, reopened after not-effective, or interrupted)
-	todo, err := s.d.Store.ListByState(ctx, StateOpen, StateDiagnosing)
-	if err != nil {
-		return r, fmt.Errorf("store: %w", err)
+	// 2. diagnose (new, reopened after not-effective, or interrupted): workers pull from a root-first queue that a
+	// re-scan refreshes while diagnoses run (admission.go)
+	if sc, err = s.diagnosePhase(ctx, &r, now, sc); err != nil {
+		return r, err
 	}
-	scanned := complete && len(s.d.Scanners) > 0
-	view, err := s.cascadeView(ctx)
-	if err != nil {
-		return r, fmt.Errorf("store: %w", err)
-	}
-	view.order(todo) // likely roots first (cascade.go)
-	var queue []port.Incident
-	for _, inc := range todo {
-		if fromCompleteScanner(inc.Symptom) && len(inc.PreviousFixes) == 0 && len(inc.Tried) == 0 {
-			if scanned && !active[inc.Symptom.Fingerprint] {
-				// cleared before anyone looked: nothing to diagnose (a diagnosis of a past state can not be
-				// re-checked against the present anyway) — a held incident: its root's fix cleared it
-				inc.State, inc.UpdatedAt = StateResolved, now
-				s.put(ctx, &r, inc)
-				r.Skipped = append(r.Skipped, inc.ID+": "+resolvedNote(inc))
-				continue
-			}
-			if s.o.Settle > 0 && now.Sub(inc.Symptom.StartsAt) < s.o.Settle {
-				continue // not settled yet: diagnosed on a later pass if it still fires
-			}
-		}
-		if root := s.holder(view, inc, now); root != "" {
-			if inc.Symptom.Annotations[AnnotationHeldBy] != root {
-				inc.Symptom.Annotations = withAnnotation(inc.Symptom.Annotations, AnnotationHeldBy, root)
-				inc.UpdatedAt = now
-				s.put(ctx, &r, inc)
-			}
-			r.Held = append(r.Held, inc.ID+" → "+root)
-			continue
-		}
-		queue = append(queue, inc)
-	}
-	s.diagnoseAll(ctx, &r, queue, now)
+	active, complete := sc.active, sc.complete
 
 	if !s.o.ReportOnly {
 		if err := s.act(ctx, &r, now); err != nil {
@@ -343,7 +281,7 @@ func (s *Server) Once(ctx context.Context) (Report, error) {
 		if s.o.ReportOnly {
 			states = append(states, StateReportOnly)
 		}
-		todo, err = s.d.Store.ListByState(ctx, states...)
+		todo, err := s.d.Store.ListByState(ctx, states...)
 		if err != nil {
 			return r, fmt.Errorf("store: %w", err)
 		}
