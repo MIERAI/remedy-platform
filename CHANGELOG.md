@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- gitops `set-resources`: `limits.ephemeral-storage` / `requests.ephemeral-storage` (4Mi … 1Ti), also in the AI
+  template. The one-step growth bound is max(10 × the current value, a floor of 100m CPU / 128Mi memory / 1Gi
+  ephemeral storage), so a starved limit (5m CPU → 90m) can be fixed; the absolute ceilings stay. heldout-v2 (DEV)
+  feedback.
 - Traces as evidence (design §6.21, `traces:` in remedy.yaml, off by default): a read-only Jaeger or Tempo source.
   The AI may query and claim `traces:<service>:p50|p95|p99|error_ratio|calls` and one hop
   `traces:<caller>-><callee>:…`; claims are re-checked by running the same expression at the same time, like PromQL.
