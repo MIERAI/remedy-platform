@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Resync removes fields set out of band explicitly: a server-side-apply sync (Argo CD / Flux) keeps fields another
+  manager owns, so re-applying left an undeclared nodeSelector in place. kube_state records the drifted object's
+  undeclared fields (`remedy_k8s_drift_undeclared`); a resync of that object gets `fields.remove`, and the gitops plugin
+  then also marks the object for a replacing sync (`REMEDY_GITOPS_REPLACE_ANNOTATION`, default Argo CD's
+  `argocd.argoproj.io/sync-options: Replace=true`). Verification checks those fields are gone from the live object
+  (re-read through kube_state); the alert gone with the fields still there is mitigated, not resolved; when they are
+  gone `outcome.verified` includes `k8s_state`. AIOpsLab feedback (assign_node re-run).
 - Drift: scheduling fields on a workload's pod template that the repository does not declare at all (nodeSelector,
   affinity, tolerations) are drift whoever wrote them — also when an out-of-band writer shares the deployer's field
   manager; a declared nodeSelector is compared by value. The tolerations the cluster defaults (not-ready /

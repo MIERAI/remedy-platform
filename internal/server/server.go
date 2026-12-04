@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MIERAI/remedy-platform/internal/ai"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/intake"
@@ -503,6 +504,7 @@ func (s *Server) diagnose(ctx context.Context, r *Report, inc port.Incident, now
 		r.fail(fmt.Errorf("diagnose %s: %w", inc.ID, err)) // stays diagnosing: retried next pass
 		return
 	}
+	ai.ResyncRemovals(&d, sy) // undeclared out-of-band fields: removed explicitly, not only re-applied
 	inc.Diagnosis, inc.UpdatedAt = &d, now
 	inc.Cost = inc.Cost.Add(d.Cost)
 	s.sink.Lock() // the rest writes the ledger, reports and gap incidents: one diagnosis at a time

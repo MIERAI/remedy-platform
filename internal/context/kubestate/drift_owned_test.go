@@ -108,24 +108,24 @@ func TestUndeclaredScheduling(t *testing.T) {
 	live := podSpec{NodeSelector: map[string]string{"kubernetes.io/hostname": "nowhere"},
 		Tolerations: []toleration{{Key: "node.kubernetes.io/not-ready", Operator: "Exists", Effect: "NoExecute"},
 			{Key: "node.kubernetes.io/unreachable", Operator: "Exists", Effect: "NoExecute"}}}
-	got := undeclaredScheduling(live, map[string]any{})
+	got, _ := undeclaredScheduling(live, map[string]any{})
 	if len(got) != 1 || !strings.HasPrefix(got[0], "nodeSelector {kubernetes.io/hostname=nowhere}") {
 		t.Fatalf("%v", got)
 	}
 	// declared in the repository: compared by value
-	if got := undeclaredScheduling(live, map[string]any{"nodeSelector": map[string]any{"kubernetes.io/hostname": "nowhere"}}); len(got) != 0 {
+	if got, _ := undeclaredScheduling(live, map[string]any{"nodeSelector": map[string]any{"kubernetes.io/hostname": "nowhere"}}); len(got) != 0 {
 		t.Fatalf("%v", got)
 	}
-	if got := undeclaredScheduling(live, map[string]any{"nodeSelector": map[string]any{"disk": "ssd"}}); len(got) != 1 || !strings.Contains(got[0], "(desired {disk=ssd})") {
+	if got, _ := undeclaredScheduling(live, map[string]any{"nodeSelector": map[string]any{"disk": "ssd"}}); len(got) != 1 || !strings.Contains(got[0], "(desired {disk=ssd})") {
 		t.Fatalf("%v", got)
 	}
 	// only defaulted tolerations: nothing
 	live.NodeSelector = nil
-	if got := undeclaredScheduling(live, map[string]any{}); len(got) != 0 {
+	if got, _ := undeclaredScheduling(live, map[string]any{}); len(got) != 0 {
 		t.Fatalf("defaulted tolerations: %v", got)
 	}
 	live.Affinity = map[string]any{"nodeAffinity": map[string]any{}}
-	if got := undeclaredScheduling(live, map[string]any{}); len(got) != 1 || !strings.HasPrefix(got[0], "affinity nodeAffinity") {
+	if got, _ := undeclaredScheduling(live, map[string]any{}); len(got) != 1 || !strings.HasPrefix(got[0], "affinity nodeAffinity") {
 		t.Fatalf("%v", got)
 	}
 }

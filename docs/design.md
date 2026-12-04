@@ -637,6 +637,8 @@ set-replicas：「gitops already declares 2 replicas」。需要的修法是**�
   「Drift: Deployment api … replicas 0 (desired 2)」+ 怎么读（类别 `config_drift`，修法是重新同步，改仓库没用）。
 - 回放不跑 `kube_state`（API 给的是「现在」），用 fixture 里记下的标签 / 文本。
 
+**仓库没写的字段要显式去掉**（2026-12-04）：服务器端应用（Argo CD / Flux 的同步）会保留别的 manager 拥有的字段，所以重新应用去不掉集群外**加上**的字段（之前只是 kubectl 的 CSA → SSA 迁移碰巧去掉了）。kube_state 记下漂移对象上仓库根本没写的字段（`remedy_k8s_drift_undeclared`）；对这个对象的 resync 带上 `fields.remove`，gitops 插件同时给对象标上替换式同步（`REMEDY_GITOPS_REPLACE_ANNOTATION`，默认 Argo CD 的 `argocd.argoproj.io/sync-options: Replace=true`；别的控制器配自己的）。确认时经 kube_state 重读这个对象：告警停了但字段还在 → 止血（不是修好），字段真的没了才算修好（`outcome.verified` 里有 `k8s_state`）。
+
 **修法 `resync`**（gitops 插件，`internal/fixer/gitops/resync.go`）：平台对被观察的系统只读，唯一的写是 PR，所以「重新同步」也是一个
 提交：在这个环境的 kustomization 里加一个**行内的策略合并补丁**，只给那个对象加注解 `remedy.io/resync: <提案 id>`（不加在 pod 模板上：
 不触发滚动）。合并后自动同步的 gitops 控制器（Argo CD / Flux）同步新的版本，**把这个对象被改掉的字段全部放回仓库声明的值**；手动同步的

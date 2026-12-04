@@ -151,6 +151,11 @@ func (s *Snapshot) ownedDrift(kind, name string, desired map[string]any, f *Drif
 			return
 		}
 		f.Diffs = append(f.Diffs, fmt.Sprintf("%s set out of band by %s (not in the repository; a re-apply may keep a field it never declared)", what, e.Manager))
+		field := what
+		if strings.HasPrefix(what, "replicas ") {
+			field = "replicas"
+		}
+		f.Undeclared = append(f.Undeclared, field)
 		already += "\n" + what + " "
 		if e.Time != nil && e.Time.After(f.ChangedAt) {
 			f.ChangedAt = *e.Time

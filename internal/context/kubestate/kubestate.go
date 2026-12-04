@@ -63,6 +63,8 @@ const (
 	LabelDriftObjects = "remedy_k8s_drift_objects" // them, <Kind>/<name> "+"-joined ("none")
 	LabelDriftKind    = "remedy_k8s_drift_kind"    // the one recently drifted object's kind ("" unless exactly one)
 	LabelDriftName    = "remedy_k8s_drift_name"    // … and name
+	// … and its fields the repository does not declare at all, "+"-joined ("" = none)
+	LabelDriftUndeclared = "remedy_k8s_drift_undeclared"
 )
 
 // Getter: read-only access to one namespace's objects (`kubectl get <kinds> -o json`).
@@ -1286,8 +1288,10 @@ func (f Facts) Labels() map[string]string {
 		}
 		out[LabelDrift], out[LabelDriftObjects] = strconv.Itoa(len(rd)), orNoneJoin(objs)
 		out[LabelDriftKind], out[LabelDriftName] = "", ""
+		out[LabelDriftUndeclared] = ""
 		if len(rd) == 1 {
 			out[LabelDriftKind], out[LabelDriftName] = rd[0].Kind, rd[0].Name
+			out[LabelDriftUndeclared] = strings.Join(rd[0].Undeclared, "+")
 		}
 	}
 	return out
@@ -1411,4 +1415,32 @@ func orNoneJoin(xs []string) string {
 		return "none"
 	}
 	return strings.Join(xs, "+")
+}
+
+// Undeclared: the fields of kind/name that are live and not declared by the repository right now (the re-check after a
+// resync that had to remove fields set out of band). Needs Desired.
+func (p *Provider) Undeclared(ctx context.Context, s contract.Symptom, kind, name string) ([]string, error) {
+	ns := s.Target.Namespace
+	if p.Desired == nil || !dnsRe.MatchString(ns) {
+		return nil, fmt.Errorf("kubestate: no desired state to compare with")
+	}
+	objs, err := p.Get.Get(ctx, ns, Kinds...)
+	if err != nil {
+		return nil, fmt.Errorf("kubestate: %w", err)
+	}
+	snap, err := Parse(objs, nil)
+	if err != nil {
+		return nil, fmt.Errorf("kubestate: %w", err)
+	}
+	snap.Appliers, snap.Ignore = p.Appliers, p.IgnoreManagers
+	desired, err := p.Desired(ctx, s)
+	if err != nil {
+		return nil, fmt.Errorf("kubestate: desired: %w", err)
+	}
+	for _, f := range snap.Drift(desired, time.Time{}) {
+		if f.Kind == kind && f.Name == name {
+			return f.Undeclared, nil
+		}
+	}
+	return nil, nil
 }
