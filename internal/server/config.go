@@ -52,6 +52,10 @@ type Config struct {
 	// Siblings: error / throughput counters of the OTHER workloads of the symptom's namespace (design §6.15,
 	// context/siblings). nil = not looked up.
 	Siblings *SiblingsConfig `yaml:"siblings,omitempty"`
+	// Diagnosis: how many diagnoses run at the same time (cascade.go; default 1).
+	Diagnosis DiagnosisConfig `yaml:"diagnosis,omitempty"`
+	// Cascade: root-first holding of pure service-level incidents (cascade.go, design §6.18; on by default).
+	Cascade CascadeConfig `yaml:"cascade,omitempty"`
 	// Logs: container logs as evidence (design §6.17, source/kubelogs): the target's recent lines as a document and,
 	// for the AI, the read-only source "logs". nil = no logs.
 	Logs *LogsConfig `yaml:"logs,omitempty"`
@@ -423,6 +427,9 @@ func (c *Config) check() error {
 	if _, err := i18n.Parse(c.Language); err != nil {
 		return err
 	}
+	if err := c.checkCascade(); err != nil {
+		return err
+	}
 	for n, s := range c.Sources {
 		if s.Type != "prometheus" {
 			return fmt.Errorf("source %s: type %q (supported: prometheus)", n, s.Type)
@@ -744,7 +751,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	}
 	b.closers = append(b.closers, d.Store.Close)
 
-	opts := Options{Interval: time.Duration(c.Interval), ReportOnly: reportOnly}
+	opts := Options{Interval: time.Duration(c.Interval), ReportOnly: reportOnly, Workers: c.Diagnosis.Workers, Cascade: c.Cascade.options()}
 	if a := c.Intake.Alerts; a != nil {
 		opts.Settle = time.Duration(a.Settle)
 	}

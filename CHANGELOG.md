@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Cascades (design §6.18): open incidents are diagnosed likely-root first (object-state symptoms before pure
+  service-level ones, a known dependency before its callers, earlier onset first). `cascade:` (hold on by default):
+  a pure service-level incident waits while an open root candidate of the same namespace started within `window`
+  (15m); its alert clearing meanwhile closes it as resolved by that root without a model call; the root ending or
+  `hold_timeout` (10m from creation) releases it to a normal diagnosis. `diagnosis.workers` (default 1): concurrent
+  diagnoses; the steps after a diagnosis (ledger, reports, fixtures) are serialized, each diagnosis's model calls are
+  attributed through its own context, and proposals keep a per-object lock (one change in flight per object).
 - `proposal.target` is the object the change edits (`propose.ChangedTarget`): a resync of another object (fields
   kind / name — e.g. a drifted Service while the symptom is on its caller) targets that object in the symptom's
   namespace and repository; the proposal id, the PR text and the fixer's target follow it. Every other change keeps the
