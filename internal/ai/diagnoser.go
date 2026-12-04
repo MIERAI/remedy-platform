@@ -180,6 +180,9 @@ type runState struct {
 	log     []string // rendered investigation so far
 	run     *Run
 	allowed map[string]bool
+	// query budget (queryfix.go): queries refunded for syntax errors, extra queries granted while converging
+	refunds, bonus int
+	recent         []bool // whether each query returned data, in order
 }
 
 // Run diagnoses one symptom and returns the full record.
@@ -413,6 +416,7 @@ func (st *runState) renderLog() string {
 func (st *runState) render(turn, maxTurns, maxQ int) string {
 	var sb strings.Builder
 	sb.WriteString(st.renderLog())
+	maxQ += st.bonus
 	fmt.Fprintf(&sb, "\n## Now\nTurn %d of %d; queries used %d of %d.", turn, maxTurns, st.run.Queries, maxQ)
 	if turn == maxTurns || st.run.Queries >= maxQ {
 		sb.WriteString(" No more queries: you must conclude or give_up now.")
@@ -433,17 +437,27 @@ func (st *runState) runQueries(ctx context.Context, turn int, qs []queryReq, max
 			fb = append(fb, fmt.Sprintf("only %d queries per turn; the rest were not run", maxQueriesPerTurn))
 			break
 		}
-		if st.run.Queries >= maxQ {
+		if st.run.Queries >= maxQ+st.bonus && !st.grant() {
 			fb = append(fb, "query budget exhausted; conclude now")
 			break
 		}
 		st.run.Queries++
-		res, _, err := st.query(ctx, q.Source, q.Expr, q.At)
+		res, when, err := st.query(ctx, q.Source, q.Expr, q.At)
 		var body string
-		if err != nil {
+		switch {
+		case err != nil && isSyntaxError(err) && st.refunds < maxRefunds:
+			st.refunds++
+			st.run.Queries-- // a query that did not parse costs nothing (queryfix.go)
+			body = "syntax error (not counted against the budget): " + err.Error()
+		case err != nil:
 			body = "error: " + err.Error()
-		} else {
+			st.recent = append(st.recent, false)
+		default:
 			body = formatResult(res)
+			st.recent = append(st.recent, hasData(res))
+			if !hasData(res) {
+				body += st.labelHint(ctx, q.Source, q.Expr, when)
+			}
 		}
 		fmt.Fprintf(&sb, "  %s %s%s →\n", q.Source, oneLine(q.Expr), atNote(q.At))
 		sb.WriteString(st.wrap(fmt.Sprintf("r%d", st.run.Queries), body))
@@ -513,6 +527,12 @@ func atNote(at string) string {
 func (st *runState) query(ctx context.Context, source, expr, at string) (port.Result, time.Time, error) {
 	source, expr = st.normalize(source, expr)
 	expr, at = splitAt(expr, at)
+	if isPromQL(expr) {
+		if fixed, note := RepairPromQL(expr); note != "" {
+			st.log = append(st.log, fmt.Sprintf("[platform] repaired %s: %s → %s", note, oneLine(expr), oneLine(fixed)))
+			expr = fixed
+		}
+	}
 	when, err := st.atTime(at)
 	if err != nil {
 		return port.Result{}, when, err
@@ -648,8 +668,12 @@ func (st *runState) evaluate(ctx context.Context, rep reply, attempt int) ([]con
 			if name == "" {
 				name = fmt.Sprintf("h%d.c%d", hi, ci)
 			}
+			q := c.Expr
+			if isPromQL(q) {
+				q, _ = RepairPromQL(q) // the expression that runs (and is recorded) is the repaired one
+			}
 			claim := contract.Claim{
-				Evidence: contract.Evidence{Name: name, Source: c.Source, Query: c.Expr},
+				Evidence: contract.Evidence{Name: name, Source: c.Source, Query: q},
 				Expect:   c.Expect,
 			}
 			// Re-check: run the query again ourselves, at the time the claim names; never trust a value the model reports.

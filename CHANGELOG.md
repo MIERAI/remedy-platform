@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- AI query hygiene (design §4.2, `internal/ai/queryfix.go`): unambiguous PromQL slips are repaired before a query or
+  claim runs (a `[range]` inside the `{…}` matchers, `==` in a matcher; the model is told, the repaired expression is
+  what is recorded); a query Prometheus refuses to parse does not use up the budget (at most 6); a query without data
+  is answered, for free, with the label sets that exist for its metrics in the symptom's namespace (series API, last
+  hour) so the model stops guessing labels; when the budget runs out while the last two queries returned data, 2 more
+  are granted (at most 4). heldout-v2 (DEV): "no conclusion" was the top loss (7/19).
 - Drift sees out-of-band additions (`kubestate/drift_owned.go`): behaviour fields (replicas the repository does not
   declare, set by hand through the scale subresource or an edit — e.g. scaled to 0 — unless an HPA scales the workload;
   pod-template nodeSelector, affinity,
