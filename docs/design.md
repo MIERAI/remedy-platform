@@ -671,6 +671,8 @@ Kubernetes 生成名的规则归到 workload（`web` 不会读到 `web-gateway-�
 
 AI 把调用方的症状事件诊断成被调用方的类别时（调用方的 SLO 消耗，证据是被调用方的 pod Pending / 探针失败），原因在被调用方，不在症状所在的 workload。诊断结束时平台从**被采纳的声明自己的查询**里读出它们说的是哪个 workload（PromQL 的 pod / deployment / statefulset / daemonset 匹配器，pod 名去掉 ReplicaSet / 序号后缀；`logs:<ns>/<workload>`）：没有一条说的是症状所在的对象（任何标签匹配到它的名字都算），而且正好说到另一个 workload → `diagnosis.target` = 那个 workload。**一致性检查**：这时会改症状所在 workload 的修法（除了重新同步那个对象）和止血都不提，只出报告并写明原因——不在没有故障的地方动手。级联的先诊断根因 + 下游等待（§6.18）让这种情况变少，这条兜底。
 
+**`dependency_failure` 必须说出是哪个依赖**：结论是 `dependency_failure` 时，被采纳、经过复核而且成立的声明里要有一条**说明那个依赖在出错**——它自己的错误率 / 延迟 / 超时（`>` 的期望）、不可用 / 没就绪（`== 0` / `<` 的期望），或者调用方看到的对它的失败调用（destination / upstream / peer / server / target 之类的标签）；pod / deployment / service / job / app 标签都算点名（监控组件自己的 job 不算）。正好点到一个症状对象以外的依赖 → `diagnosis.target` = 它；否则**降为 `unknown`**（target 留在症状对象上），不猜。说依赖「正常」的声明、没成立的声明、只关于调用方自己的声明都不能把 target 移到被调用方。
+
 ## 7. 架构
 
 ```

@@ -139,3 +139,89 @@ func workloadName(label, op, v string) string {
 	}
 	return v
 }
+
+// dependencyLabelRe: label matchers that name the other side of a call, seen from the caller (service meshes,
+// OpenTelemetry, client libraries): destination_workload, upstream, peer_service, server_address, target_service …
+// The callee's own series are also named by service / job / app labels.
+var dependencyLabelRe = regexp.MustCompile(`\b((?:destination|dest|upstream|peer|server|target|callee|dependency|remote)[a-z_]*|service|job|app|app_kubernetes_io_name)\s*(=~|=)\s*"([^"]*)"`)
+
+// infraRe: scrape jobs of the monitoring stack itself, never a dependency.
+var infraRe = regexp.MustCompile(`(?i)(kube-state-metrics|node-exporter|kubelet|cadvisor|apiserver|prometheus|blackbox)`)
+
+var (
+	failMetricRe = regexp.MustCompile(`(?i)(error|errors|fail|5\.\.|5xx|"5|timeout|refus|unavail|latency|duration|seconds_bucket|restart|reset|dropped|retries)`)
+	downMetricRe = regexp.MustCompile(`(?i)(\bup\b|ready|available|replicas)`)
+	logFailRe    = regexp.MustCompile(`(?i)(error|fail|refus|timeout|unavailable|reset|unreachable)`)
+)
+
+// failing: a verified claim that shows something failing (more errors / latency / timeouts, or down / not ready),
+// not merely that it exists or is healthy.
+func failing(c contract.Claim) bool {
+	if !c.Rechecked || !c.Holds {
+		return false
+	}
+	q, e := c.Evidence.Query, strings.TrimSpace(c.Expect)
+	switch {
+	case strings.HasPrefix(q, "logs:"):
+		return logFailRe.MatchString(q + " " + e)
+	case strings.HasPrefix(e, ">"):
+		return failMetricRe.MatchString(q)
+	case strings.HasPrefix(e, "<") || strings.HasPrefix(e, "=="):
+		return downMetricRe.MatchString(q) && !failMetricRe.MatchString(q)
+	}
+	return false
+}
+
+// DependencyTarget: the dependency a dependency_failure conclusion is about — named by a verified claim that shows
+// it failing: the callee's own error rate / latency / readiness (pod / deployment … matchers, logs:<ns>/<workload>),
+// or failing calls to it seen from the caller (destination / upstream / peer … labels). Exactly one dependency other
+// than the subject, else nil.
+func DependencyTarget(hyps []contract.Hypothesis, s contract.Symptom) *contract.Target {
+	deps := map[string]contract.Target{}
+	for _, h := range hyps {
+		if !h.Accepted {
+			continue
+		}
+		for _, c := range h.Claims {
+			if !failing(c) {
+				continue
+			}
+			ts := queryObjects(c.Evidence.Query, s.Target.Namespace)
+			for _, m := range dependencyLabelRe.FindAllStringSubmatch(c.Evidence.Query, -1) {
+				if w := workloadName("", m[2], m[3]); w != "" && !infraRe.MatchString(w) {
+					ts = append(ts, contract.Target{Kind: "k8s-workload", Namespace: s.Target.Namespace, Name: w})
+				}
+			}
+			for _, t := range ts {
+				if t.Name != s.Target.Name || t.Namespace != s.Target.Namespace {
+					deps[t.Namespace+"/"+t.Name] = t
+				}
+			}
+		}
+	}
+	if len(deps) != 1 {
+		return nil
+	}
+	for _, t := range deps {
+		return &t
+	}
+	return nil
+}
+
+// dependencyCheck: a dependency_failure conclusion must name its dependency through a verified claim; without one
+// it is downgraded to unknown (the symptom's target stays) rather than guessed.
+func dependencyCheck(d *contract.Diagnosis, s contract.Symptom) {
+	c := d.Conclusion
+	if c == nil || c.Category != "dependency_failure" {
+		return
+	}
+	if t := DependencyTarget(d.Hypotheses, s); t != nil {
+		d.Target = t
+		return
+	}
+	cc := *c
+	cc.Category, cc.Layer = "unknown", contract.L0NoFix
+	d.Conclusion = &cc
+	d.Fix, d.Mitigation, d.Target = nil, nil, nil
+	d.Reason = joinReason(d.Reason, i18n.T("ai.dep-unverified"))
+}
