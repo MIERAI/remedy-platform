@@ -75,7 +75,9 @@ type ProposeResult struct {
 
 // Deps: the parts of the loop.
 type Deps struct {
-	Scanners  []intake.Scanner
+	Scanners []intake.Scanner
+	// Intake: cheap facts read once when an incident opens, before ordering and holding (alert history, cascade.go).
+	Intake    []port.ContextProvider
 	Context   []port.ContextProvider
 	Diagnoser port.Diagnoser
 	Proposer  Proposer
@@ -284,7 +286,13 @@ func (s *Server) Once(ctx context.Context) (Report, error) {
 		if sy.Annotations[contract.AnnotationEvalAt] != "" { // handed in with its evaluation time (replay, manual): pinned
 			sy.Annotations = withAnnotation(sy.Annotations, contract.AnnotationEvalPinned, "1")
 		}
-		inc := port.Incident{ID: incidentID(sy), Symptom: sy, State: StateOpen, CreatedAt: now, UpdatedAt: now}
+		id := incidentID(sy)
+		for _, c := range s.d.Intake {
+			if err := c.Enrich(ctx, &sy); err != nil {
+				r.fail(fmt.Errorf("intake context %s: %w", id, err)) // opened anyway
+			}
+		}
+		inc := port.Incident{ID: id, Symptom: sy, State: StateOpen, CreatedAt: now, UpdatedAt: now}
 		if err := s.d.Store.PutIncident(ctx, inc); err != nil {
 			return r, fmt.Errorf("store: %w", err)
 		}

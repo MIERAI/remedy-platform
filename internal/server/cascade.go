@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MIERAI/remedy-platform/internal/context/alerthistory"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/intake"
@@ -101,10 +102,15 @@ func rootCandidate(inc port.Incident) bool {
 	return d != nil && d.Conclusion != nil && (d.Target != nil || d.Conclusion.Category == "config_drift")
 }
 
+// rootClass: 0 root candidate, 1 a chronic root candidate (alert history: fired most of the recent hours and did not
+// get worse) or neither kind, 2 a pure service-level symptom, 3 a chronic one.
 func rootClass(inc port.Incident) int {
+	weak := alerthistory.Weak(inc.Symptom.Target.Labels)
 	switch {
-	case rootCandidate(inc):
+	case rootCandidate(inc) && !weak:
 		return 0
+	case serviceKinds[inc.Symptom.Kind] && weak:
+		return 3
 	case serviceKinds[inc.Symptom.Kind]:
 		return 2
 	}
@@ -143,7 +149,9 @@ func (s *Server) cascadeView(ctx context.Context) (cascadeView, error) {
 			v.deps[objKey(ns, d.Target.Name)] = true
 		}
 		// a root that was fixed or mitigated once (Tried) holds nothing any more: what still fires is re-checked
-		if rootCandidate(inc) && inc.Symptom.Target.Namespace != "" && len(inc.Tried) == 0 && len(inc.PreviousFixes) == 0 {
+		// a chronic alert that did not get worse holds nothing: it was firing before the cascade started
+		if rootCandidate(inc) && !alerthistory.Weak(inc.Symptom.Target.Labels) && inc.Symptom.Target.Namespace != "" &&
+			len(inc.Tried) == 0 && len(inc.PreviousFixes) == 0 {
 			v.holders = append(v.holders, inc)
 		}
 	}

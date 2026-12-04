@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Chronic alerts are weak root candidates (`context/alerthistory`, `intake.alerts.history`, on by default): when an
+  alert incident opens, the share of the 6h before its start (minus 15m) in which the same alert fired, and whether
+  the rule's expression for this alert's series is now ≥ 2× its median while firing (step change). Chronic (≥ 0.5) and
+  not worse: ordered after fresh root candidates (service-level ones last), holds nothing, flagged "pre-existing" in
+  the report, and the AI gets an `alert_history` document. A chronic alert that clearly got worse stays a normal
+  candidate. ITBench feedback (s58).
 - Cascades (design §6.18): open incidents are diagnosed likely-root first (object-state symptoms before pure
   service-level ones, a known dependency before its callers, earlier onset first). `cascade:` (hold on by default):
   a pure service-level incident waits while an open root candidate of the same namespace started within `window`

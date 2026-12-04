@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/ai"
+	"github.com/MIERAI/remedy-platform/internal/context/alerthistory"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
@@ -94,6 +95,14 @@ func RenderReport(inc port.Incident, run *ai.Run) string {
 	}
 	b.WriteString(i18n.T("rep.start", s.StartsAt.UTC().Format(time.RFC3339)))
 	b.WriteString(i18n.T("rep.source", orDash(s.Source), s.ID, s.Fingerprint))
+	if l := s.Target.Labels; l[alerthistory.LabelChronic] == "1" {
+		frac, _ := strconv.ParseFloat(l[alerthistory.LabelFiringFrac], 64)
+		if l[alerthistory.LabelWorse] == "1" {
+			b.WriteString(i18n.T("rep.preexisting-worse", frac*100))
+		} else {
+			b.WriteString(i18n.T("rep.preexisting", frac*100))
+		}
+	}
 	if len(s.Labels) > 0 {
 		keys := make([]string, 0, len(s.Labels))
 		for k := range s.Labels {
