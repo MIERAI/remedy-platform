@@ -61,6 +61,7 @@ func TestOwnedDrift(t *testing.T) {
 		t.Fatal(err)
 	}
 	since := time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
+	snap.Appliers = []string{"kubectl-client-side-apply"} // this environment deploys with kubectl apply
 	got := map[string]DriftFinding{}
 	for _, d := range snap.Drift(desired, since) {
 		got[d.Kind+"/"+d.Name] = d
@@ -95,7 +96,7 @@ func TestOwnedDrift(t *testing.T) {
 		t.Errorf("declared: %+v", d)
 	}
 	// an operator's own applier name: its writes are not out of band
-	snap.Appliers = append(DefaultAppliers, "kubectl-patch", "kubectl-set", "kubectl-edit", "kubectl")
+	snap.Appliers = []string{"kubectl-client-side-apply", "kubectl-patch", "kubectl-set", "kubectl-edit", "kubectl"}
 	if n := len(snap.Drift(desired, since)); n != 2 { // the declared replicas and the undeclared scheduling fields
 		t.Errorf("with the managers as appliers: %d findings", n)
 	}
@@ -126,5 +127,39 @@ func TestUndeclaredScheduling(t *testing.T) {
 	live.Affinity = map[string]any{"nodeAffinity": map[string]any{}}
 	if got := undeclaredScheduling(live, map[string]any{}); len(got) != 1 || !strings.HasPrefix(got[0], "affinity nodeAffinity") {
 		t.Fatalf("%v", got)
+	}
+}
+
+// Value first: an ownership transfer (an applier switch, CSA → SSA) with identical values is no drift, whoever now
+// owns the fields; only undeclared fields are attributed to managers.
+func TestOwnershipTransferSameValues(t *testing.T) {
+	live := `{"items":[{"kind":"Deployment","metadata":{"name":"api","managedFields":[
+   {"manager":"new-applier","operation":"Apply","time":"2026-12-03T09:50:00Z","fieldsV1":
+     {"f:spec":{"f:replicas":{},"f:template":{"f:spec":{"f:containers":{"k:{\"name\":\"api\"}":{"f:image":{},
+       "f:env":{"k:{\"name\":\"MODE\"}":{}},"f:resources":{"f:limits":{"f:memory":{}}},"f:livenessProbe":{}}}}}}}}]},
+  "spec":{"replicas":2,"template":{"spec":{"containers":[{"name":"api","image":"api:1","env":[{"name":"MODE","value":"x"}],
+   "resources":{"limits":{"memory":"128Mi"}},"livenessProbe":{"httpGet":{"path":"/healthz","port":8080}}}]}}}},
+ {"kind":"Service","metadata":{"name":"api","managedFields":[{"manager":"new-applier","operation":"Apply","time":"2026-12-03T09:50:00Z",
+   "fieldsV1":{"f:spec":{"f:selector":{},"f:ports":{"k:{\"port\":80,\"protocol\":\"TCP\"}":{}}}}}]},
+  "spec":{"selector":{"app":"api"},"ports":[{"port":80,"targetPort":8080}]}}]}`
+	desiredYAML := `
+- {kind: Deployment, metadata: {name: api}, spec: {replicas: 2, template: {spec: {containers: [{name: api, image: "api:1",
+    env: [{name: MODE, value: x}], resources: {limits: {memory: 128Mi}}, livenessProbe: {httpGet: {path: /healthz, port: 8080}}}]}}}}
+- {kind: Service, metadata: {name: api}, spec: {selector: {app: api}, ports: [{port: 80, targetPort: 8080}]}}
+`
+	snap, err := Parse([]byte(live), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var desired []map[string]any
+	if err := yaml.Unmarshal([]byte(desiredYAML), &desired); err != nil {
+		t.Fatal(err)
+	}
+	// new-applier is not a configured applier (the switch is not configured yet): still no drift
+	if d := snap.Drift(desired, time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)); len(d) != 0 {
+		t.Fatalf("%v", d)
+	}
+	if seen, any := snap.AppliersSeen(); seen || !any {
+		t.Fatalf("appliers seen %v %v (the startup warning case)", seen, any)
 	}
 }
