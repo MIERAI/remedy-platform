@@ -192,11 +192,11 @@ func (e *Engine) fromRule(s contract.Symptom, rr *RuleResult) (contract.Diagnosi
 		By:      "rule",
 		Rule:    r.ID,
 		Hypotheses: []contract.Hypothesis{{
-			Statement: i18n.Rule(r.ID, "cause", r.Cause),
+			Statement: rr.rendered.Cause,
 			Claims:    claims,
 			Accepted:  true,
 		}},
-		Conclusion: &contract.Conclusion{Cause: i18n.Rule(r.ID, "cause", r.Cause), Category: r.Category, Layer: r.Layer},
+		Conclusion: &contract.Conclusion{Cause: rr.rendered.Cause, Category: r.Category, Layer: r.Layer},
 		Excludes:   append([]string(nil), r.Excludes...),
 		Fix:        rr.rendered.Fix,
 		Verify:     rr.rendered.Verify,
