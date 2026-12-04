@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `eval/ollama-model.py` caps one answer at `OLLAMA_NUM_PREDICT` tokens (default 2048; 0 = no cap) and logs
+  `truncated` when Ollama stops on the cap. Without it a model that loops generated until the context was full (11k–26k
+  tokens, 5–10 minutes per call), blocking the GPU for everyone. Over 1312 recorded zoo calls the median answer was
+  147 tokens, p99 1249. No repeat penalty (not shown to leave normal answers unchanged).
 - Resync removes fields set out of band explicitly: a server-side-apply sync (Argo CD / Flux) keeps fields another
   manager owns, so re-applying left an undeclared nodeSelector in place. kube_state records the drifted object's
   undeclared fields (`remedy_k8s_drift_undeclared`); a resync of that object gets `fields.remove`, and the gitops plugin
