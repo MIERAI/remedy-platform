@@ -51,7 +51,8 @@ type DiagnosisConfig struct {
 	Workers int `yaml:"workers,omitempty"`
 	// Rescan: while diagnoses run (and between passes of serve), re-scan the alerts this often (default 20s).
 	Rescan Duration `yaml:"rescan,omitempty"`
-	// PassMax: one pass admits new work for at most this long (default 30m; `remedy once` is bounded by it).
+	// PassMax: one pass diagnoses for at most this long (default 30m; a hard bound, also for `remedy once`): running
+	// diagnoses are cancelled then and retried on the next pass.
 	PassMax Duration `yaml:"pass_max,omitempty"`
 }
 

@@ -16,7 +16,8 @@ import (
 // while any diagnosis runs, the alerts are scanned again every Options.Rescan (default 20s), new incidents are opened
 // and the queue is rebuilt — a root candidate that fires mid-pass goes ahead of every symptom incident that has not
 // started yet and holds the ones of its namespace and window. Diagnoses in flight are never cancelled. New work is
-// admitted for at most Options.PassMax (default 30m) after the pass started; then the pass finishes what runs.
+// admitted for at most Options.PassMax (default 30m) after the diagnoses started; diagnoses still running then are
+// cancelled (the incident stays diagnosing and is diagnosed again on the next pass) — a hard bound for `remedy once`.
 
 const (
 	defaultRescan  = 20 * time.Second
@@ -157,7 +158,10 @@ func (s *Server) diagnosePhase(ctx context.Context, r *Report, now time.Time, sc
 	if len(queue) == 0 {
 		return sc, nil
 	}
-	t0 := time.Now()
+	// pass_max is a hard bound (`remedy once` runs under a cap): no admission after it, and diagnoses still running
+	// then are cancelled — the incident stays diagnosing and is diagnosed again on the next pass
+	ctx, cancel := context.WithTimeout(ctx, s.passMax())
+	defer cancel()
 	done := make(chan struct{})
 	var wg, rescans sync.WaitGroup
 	// the re-scan: new incidents and a fresh root-first queue while anything runs
@@ -177,13 +181,6 @@ func (s *Server) diagnosePhase(ctx context.Context, r *Report, now time.Time, sc
 				mu.Unlock()
 				return
 			case <-tick.C:
-			}
-			if time.Since(t0) >= s.passMax() {
-				mu.Lock()
-				stopped, queue = true, nil
-				cond.Broadcast()
-				mu.Unlock()
-				return
 			}
 			var part Report
 			at := s.d.Now().UTC()

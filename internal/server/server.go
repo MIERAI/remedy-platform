@@ -116,7 +116,8 @@ type Options struct {
 	Cascade Cascade
 	// Rescan: while diagnoses run, re-scan the alerts this often and re-order the queue (admission.go; default 20s).
 	Rescan time.Duration
-	// PassMax: a pass admits new work for at most this long (default 30m), then finishes what runs.
+	// PassMax: a pass diagnoses for at most this long (default 30m): no admission after it, running diagnoses are
+	// cancelled and retried on the next pass.
 	PassMax time.Duration
 }
 

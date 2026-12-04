@@ -63,7 +63,7 @@ ledger:
 # diagnosis:
 #   workers: 1
 #   rescan: 20s                      # 诊断进行中(和 serve 的两轮之间)多久重新扫一次告警: 半路响起的根因插到队首
-#   pass_max: 30m                    # 一轮最多接纳新工作多久(remedy once 也受它限制)
+#   pass_max: 30m                    # 一轮诊断最多多久(硬上限, remedy once 也是): 到时还在跑的诊断取消, 下一轮重来
 # siblings:
 #   source: prometheus
 #   errors: '.+_(errors|failures|failed)_total'

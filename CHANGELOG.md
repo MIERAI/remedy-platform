@@ -5,8 +5,9 @@
 - Continuous admission (design §6.18): a pass's diagnoses are no longer one batch. Workers pull from a root-first
   queue that a re-scan of the alerts rebuilds every `diagnosis.rescan` (default 20s) while diagnoses run: a root
   candidate that fires mid-pass goes ahead of every symptom incident not yet started and holds those of its namespace
-  and window; in-flight diagnoses are not cancelled. A pass admits new work for at most `diagnosis.pass_max` (30m;
-  bounds `remedy once`). Between passes `serve` re-scans every `rescan` too and starts the next pass at once when an
+  and window; in-flight diagnoses are not cancelled. `diagnosis.pass_max` (30m) is a hard bound on a pass's
+  diagnoses (bounds `remedy once`): no admission after it, and diagnoses still running are cancelled and retried on
+  the next pass. Between passes `serve` re-scans every `rescan` too and starts the next pass at once when an
   alert has no open incident. ITBench feedback (s20: the root's not-ready alert waited 16 minutes behind a pass).
 - Drift sees out-of-band additions (`kubestate/drift_owned.go`): behaviour fields (replicas the repository does not
   declare, set by hand through the scale subresource or an edit — e.g. scaled to 0 — unless an HPA scales the workload;

@@ -44,9 +44,10 @@ type slowDiag struct {
 	delay     time.Duration
 	target    map[string]*contract.Target // symptom id → diagnosis target (cause elsewhere)
 	startedAt map[string]time.Time
+	honourCtx bool // the delay ends early when the context does (like a model call)
 }
 
-func (d *slowDiag) Diagnose(_ context.Context, s contract.Symptom) (contract.Diagnosis, error) {
+func (d *slowDiag) Diagnose(ctx context.Context, s contract.Symptom) (contract.Diagnosis, error) {
 	d.mu.Lock()
 	d.order = append(d.order, s.ID)
 	if d.startedAt == nil {
@@ -56,7 +57,18 @@ func (d *slowDiag) Diagnose(_ context.Context, s contract.Symptom) (contract.Dia
 	d.running++
 	d.maxAtOnce = max(d.maxAtOnce, d.running)
 	d.mu.Unlock()
-	time.Sleep(d.delay)
+	if d.honourCtx {
+		select {
+		case <-time.After(d.delay):
+		case <-ctx.Done():
+			d.mu.Lock()
+			d.running--
+			d.mu.Unlock()
+			return contract.Diagnosis{}, ctx.Err()
+		}
+	} else {
+		time.Sleep(d.delay)
+	}
 	d.mu.Lock()
 	d.running--
 	t := d.target[s.ID]
@@ -362,5 +374,22 @@ func TestNewWorkBetweenPasses(t *testing.T) {
 	g.once(t)
 	if g.s.newWork(context.Background()) {
 		t.Fatal("an alert with an open (reported) incident is new work")
+	}
+}
+
+// pass_max is a hard bound: a diagnosis still running then is cancelled; the incident stays diagnosing and is
+// diagnosed again on the next pass.
+func TestPassMaxHard(t *testing.T) {
+	g := newCascadeRig(t, Options{ReportOnly: true, PassMax: 100 * time.Millisecond, Rescan: 20 * time.Millisecond})
+	g.diag.delay = 2 * time.Second
+	g.diag.honourCtx = true
+	g.alert.set(sym("slow", intake.KindLatencyBurn, "shop", "web", 0))
+	start := time.Now()
+	g.once(t)
+	if el := time.Since(start); el > time.Second {
+		t.Fatalf("pass took %s", el)
+	}
+	if st := g.state("slow").State; st != StateDiagnosing {
+		t.Fatalf("state %s", st)
 	}
 }
