@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `deploy/alerts/kube-job-failures-repeated.yaml`: alert KubeJobFailuresRepeated — 3 or more distinct Jobs of one owner
+  (a CronJob, or any controller that re-creates Jobs) failed within 15 minutes. KubeJobFailed (`for: 1m`) never fires
+  when each failed Job is replaced within a minute. The kube-prometheus intake preset maps it to the owner (kind
+  job-failed); the zoo applies it. promtool unit test in `deploy/alerts/tests` (`run.sh`, promtool or docker).
+  heldout-v2 (DEV) feedback.
 - gitops `set-resources`: `limits.ephemeral-storage` / `requests.ephemeral-storage` (4Mi … 1Ti), also in the AI
   template. The one-step growth bound is max(10 × the current value, a floor of 100m CPU / 128Mi memory / 1Gi
   ephemeral storage), so a starved limit (5m CPU → 90m) can be fixed; the absolute ceilings stay. heldout-v2 (DEV)

@@ -55,6 +55,8 @@ var Presets = map[string][]AlertRule{
 		{Alert: "KubeDaemonSet.*", Kind: KindRolloutStuck, Target: objectLabels("daemonset")},
 		{Alert: "KubeHpa.*", Kind: KindRolloutStuck, Target: objectLabels("horizontalpodautoscaler")},
 		{Alert: "KubeJobFailed|KubeJobNotCompleted", Kind: KindJobFailed, Target: objectLabels("job_name"), NamePattern: `(.+)-[0-9]+`},
+		// deploy/alerts/kube-job-failures-repeated.yaml: the owner (CronJob …) whose Jobs keep failing
+		{Alert: "KubeJobFailuresRepeated", Kind: KindJobFailed, Target: objectLabels("owner_name")},
 		{Alert: "CPUThrottlingHigh", Kind: KindCPUThrottling, Target: objectLabels("pod"), NamePattern: podName},
 		{Alert: "KubePersistentVolume.*", Kind: KindVolumeFilling, Target: objectLabels("persistentvolumeclaim")},
 		{Alert: "TargetDown", Kind: KindTargetDown, Target: objectLabels("service", "job")},
