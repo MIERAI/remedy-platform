@@ -110,6 +110,10 @@ type Options struct {
 	ReportOnly bool
 	// Settle: alerts (complete scanners) are diagnosed only after firing this long; see AlertsConfig.Settle.
 	Settle time.Duration
+	// Workers: diagnoses run at the same time (0 / 1 = one after the other). cascade.go.
+	Workers int
+	// Cascade: hold pure service-level incidents behind an open root candidate (cascade.go; zero = no hold).
+	Cascade Cascade
 }
 
 // Reporter writes the report of a diagnosed incident (report-only mode).
@@ -126,6 +130,7 @@ type Server struct {
 	o    Options
 	mu   sync.Mutex
 	pass sync.Mutex
+	sink sync.Mutex // concurrent diagnoses: ledger, reports, fixtures, gaps one at a time
 	in   []contract.Symptom
 }
 
@@ -198,6 +203,7 @@ type Report struct {
 	Fixtures  []string          // regression fixtures written (closed incidents)
 	Scans     []string          // horizontal scan reports written
 	Gaps      []string          // SLI gap reports written (obsgap.go)
+	Held      []string          // incidents held behind a root candidate this pass: "<id> → <root>" (cascade.go)
 }
 
 func (r *Report) touch(inc port.Incident) {
@@ -218,7 +224,7 @@ func (s *Server) Run(ctx context.Context) error {
 		if err != nil {
 			s.d.Log.Error("pass", "err", err)
 		} else {
-			s.d.Log.Info("pass", "symptoms", r.Symptoms, "opened", len(r.Opened), "prs", len(r.PRs), "outcomes", len(r.Outcomes), "skipped", len(r.Skipped), "errors", len(r.Errors))
+			s.d.Log.Info("pass", "symptoms", r.Symptoms, "opened", len(r.Opened), "prs", len(r.PRs), "outcomes", len(r.Outcomes), "skipped", len(r.Skipped), "held", len(r.Held), "errors", len(r.Errors))
 		}
 		select {
 		case <-ctx.Done():
@@ -292,22 +298,38 @@ func (s *Server) Once(ctx context.Context) (Report, error) {
 		return r, fmt.Errorf("store: %w", err)
 	}
 	scanned := complete && len(s.d.Scanners) > 0
+	view, err := s.cascadeView(ctx)
+	if err != nil {
+		return r, fmt.Errorf("store: %w", err)
+	}
+	view.order(todo) // likely roots first (cascade.go)
+	var queue []port.Incident
 	for _, inc := range todo {
 		if fromCompleteScanner(inc.Symptom) && len(inc.PreviousFixes) == 0 && len(inc.Tried) == 0 {
 			if scanned && !active[inc.Symptom.Fingerprint] {
 				// cleared before anyone looked: nothing to diagnose (a diagnosis of a past state can not be
-				// re-checked against the present anyway)
+				// re-checked against the present anyway) — a held incident: its root's fix cleared it
 				inc.State, inc.UpdatedAt = StateResolved, now
 				s.put(ctx, &r, inc)
-				r.Skipped = append(r.Skipped, inc.ID+": "+i18n.T("srv.resolved-before"))
+				r.Skipped = append(r.Skipped, inc.ID+": "+resolvedNote(inc))
 				continue
 			}
 			if s.o.Settle > 0 && now.Sub(inc.Symptom.StartsAt) < s.o.Settle {
 				continue // not settled yet: diagnosed on a later pass if it still fires
 			}
 		}
-		s.diagnose(ctx, &r, inc, now)
+		if root := s.holder(view, inc, now); root != "" {
+			if inc.Symptom.Annotations[AnnotationHeldBy] != root {
+				inc.Symptom.Annotations = withAnnotation(inc.Symptom.Annotations, AnnotationHeldBy, root)
+				inc.UpdatedAt = now
+				s.put(ctx, &r, inc)
+			}
+			r.Held = append(r.Held, inc.ID+" → "+root)
+			continue
+		}
+		queue = append(queue, inc)
 	}
+	s.diagnoseAll(ctx, &r, queue, now)
 
 	if !s.o.ReportOnly {
 		if err := s.act(ctx, &r, now); err != nil {
@@ -342,8 +364,19 @@ func (s *Server) act(ctx context.Context, r *Report, now time.Time) error {
 	if err != nil {
 		return fmt.Errorf("store: %w", err)
 	}
+	locks, err := s.targetLocks(ctx)
+	if err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
 	for _, inc := range todo {
+		if other := locks.busy(inc); other != "" {
+			r.Held = append(r.Held, inc.ID+" ⏸ "+other) // another fix on the same object is in flight: next pass
+			continue
+		}
 		s.propose(ctx, r, inc, now)
+		if got, err := s.d.Store.GetIncident(ctx, inc.ID); err == nil && got != nil {
+			locks.add(*got)
+		}
 	}
 
 	// 4. PR state
@@ -445,12 +478,17 @@ func (s *Server) diagnose(ctx context.Context, r *Report, inc port.Incident, now
 		o := outcome(inc, contract.OutcomeReportOnly, now, i18n.T("srv.tried-all", len(inc.PreviousFixes), strings.Join(inc.PreviousFixes, ", ")))
 		inc.Outcome = &o
 		if s.put(ctx, r, inc) {
+			s.sink.Lock()
 			s.record(ctx, r, o)
+			s.sink.Unlock()
 		}
 		return
 	}
 	if s.d.Regress != nil && sy.Source != SourceHorizontalScan {
-		if err := s.d.Regress.Begin(ctx, inc.ID, sy, now); err != nil {
+		s.sink.Lock()
+		err := s.d.Regress.Begin(ctx, inc.ID, sy, now)
+		s.sink.Unlock()
+		if err != nil {
 			r.fail(fmt.Errorf("regression %s: %w", inc.ID, err)) // the diagnosis goes on
 		}
 	}
@@ -467,6 +505,8 @@ func (s *Server) diagnose(ctx context.Context, r *Report, inc port.Incident, now
 	}
 	inc.Diagnosis, inc.UpdatedAt = &d, now
 	inc.Cost = inc.Cost.Add(d.Cost)
+	s.sink.Lock() // the rest writes the ledger, reports and gap incidents: one diagnosis at a time
+	defer s.sink.Unlock()
 	s.obsGap(ctx, r, inc, now)
 	if s.o.ReportOnly {
 		s.reportOnly(ctx, r, inc, now)

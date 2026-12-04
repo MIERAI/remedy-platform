@@ -188,7 +188,7 @@ func (m *CommandModel) CompleteSystemCost(ctx context.Context, system, prompt st
 		if runErr != nil {
 			return "", 0, fmt.Errorf("model %s: %v: %s", m.cfg.ID, runErr, tail(errb.String()))
 		}
-		m.account(0, call)
+		m.account(ctx, 0, call)
 		return out.String(), 0, nil
 	}
 	var r claudeResult
@@ -203,7 +203,7 @@ func (m *CommandModel) CompleteSystemCost(ctx context.Context, system, prompt st
 		call.TokensIn = r.Usage.InputTokens + r.Usage.CacheRead + r.Usage.CacheCreation
 		call.TokensOut = r.Usage.OutputTokens
 	}
-	m.account(r.TotalCostUSD, call) // cost counts even for failed calls
+	m.account(ctx, r.TotalCostUSD, call) // cost counts even for failed calls
 	cost := r.TotalCostUSD
 	if r.IsError || runErr != nil {
 		return "", cost, fmt.Errorf("model %s: error (%s): %s", m.cfg.ID, r.Subtype, tail(r.Result+errb.String()))
@@ -220,7 +220,8 @@ func (m *CommandModel) CompleteSystemCost(ctx context.Context, system, prompt st
 	return r.Result, cost, nil
 }
 
-func (m *CommandModel) account(cost float64, call contract.AICall) {
+func (m *CommandModel) account(ctx context.Context, cost float64, call contract.AICall) {
+	RecordCall(ctx, call)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.log = append(m.log, call)
@@ -271,4 +272,32 @@ func (m *Meter) Spent() float64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.spent
+}
+
+// Call records: the calls made under one context (one diagnosis), whatever else runs on the same model at the same
+// time. The model's own log (NCalls / CallsSince) interleaves concurrent diagnoses; a record does not.
+type callRecord struct {
+	mu    sync.Mutex
+	calls []contract.AICall
+}
+
+type callRecordKey struct{}
+
+// WithCallRecord: a context whose model calls are recorded; the func returns them (in call order).
+func WithCallRecord(ctx context.Context) (context.Context, func() []contract.AICall) {
+	r := &callRecord{}
+	return context.WithValue(ctx, callRecordKey{}, r), func() []contract.AICall {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return append([]contract.AICall(nil), r.calls...)
+	}
+}
+
+// RecordCall adds a call to the context's record, if it has one (models other than CommandModel call it too).
+func RecordCall(ctx context.Context, call contract.AICall) {
+	if r, ok := ctx.Value(callRecordKey{}).(*callRecord); ok {
+		r.mu.Lock()
+		r.calls = append(r.calls, call)
+		r.mu.Unlock()
+	}
 }
