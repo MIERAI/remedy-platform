@@ -61,6 +61,11 @@ const (
 	LabelDriftObjects = "remedy_k8s_drift_objects" // them, <Kind>/<name> "+"-joined ("none")
 	LabelDriftKind    = "remedy_k8s_drift_kind"    // the one recently drifted object's kind ("" unless exactly one)
 	LabelDriftName    = "remedy_k8s_drift_name"    // … and name
+	// disruption of the target's pods around the symptom (disruption.go)
+	LabelDisrupted = "remedy_k8s_disrupted" // pods created + containers terminated since 10 minutes before the symptom start
+	LabelCrashLoop = "remedy_k8s_crashloop" // 1 = a container waits in CrashLoopBackOff, or one that terminated in that window restarted ≥ 3 times
+	LabelRecovered = "remedy_k8s_recovered" // 1 = every desired pod is Ready now and no container waits
+	LabelLastExit  = "remedy_k8s_last_exit" // exit code of the latest termination in the window ("" = none)
 )
 
 // Getter: read-only access to one namespace's objects (`kubectl get <kinds> -o json`).
@@ -168,6 +173,9 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 		return fmt.Errorf("kubestate: %w", err)
 	}
 	f := snap.Analyze(ns, name, since, now)
+	if !s.StartsAt.IsZero() {
+		f.Disruption = snap.Disruption(name, s.StartsAt.Add(-10*time.Minute))
+	}
 	if p.Desired != nil {
 		if desired, err := p.Desired(ctx, *s); err == nil && len(desired) > 0 {
 			f.Drift, f.DriftChecked = snap.Drift(desired, since), true
@@ -280,8 +288,9 @@ type containerState struct {
 		StartedAt time.Time `json:"startedAt"`
 	} `json:"running"`
 	Terminated *struct {
-		ExitCode int    `json:"exitCode"`
-		Reason   string `json:"reason"`
+		ExitCode   int       `json:"exitCode"`
+		Reason     string    `json:"reason"`
+		FinishedAt time.Time `json:"finishedAt"`
 	} `json:"terminated"`
 }
 
@@ -683,6 +692,7 @@ type Facts struct {
 	NetPols           []NetPolFacts
 	Drift             []DriftFinding // live ≠ gitops desired (DriftChecked: compared at all)
 	DriftChecked      bool
+	Disruption        *Disruption // the target's pods around the symptom (nil = not looked at)
 }
 
 // RecentDrift: drifted objects changed after Since.
@@ -1255,6 +1265,10 @@ func (f Facts) Labels() map[string]string {
 	out[LabelSvcPortSuspect], out[LabelSvcPortSuspectName] = strconv.Itoa(len(sus)), "none"
 	if len(sus) == 1 {
 		out[LabelSvcPortSuspectName] = sus[0]
+	}
+	if d := f.Disruption; d != nil {
+		out[LabelDisrupted], out[LabelCrashLoop], out[LabelRecovered], out[LabelLastExit] =
+			strconv.Itoa(d.Created+d.Terminated), b01(d.CrashLoop), b01(d.Recovered), d.LastExit
 	}
 	if f.DriftChecked {
 		rd := f.RecentDrift()

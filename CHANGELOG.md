@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Category `transient_pod_disruption` (L0): pods replaced or containers killed once around the symptom, and everything
+  Ready again without any change — self-resolved; check for an external disruption (eviction, node event, chaos).
+  kube_state adds the target's disruption facts (`remedy_k8s_disrupted`, `_crashloop`, `_recovered`, `_last_exit`);
+  a diagnosis without a conclusion or with `unknown` on such facts is reconciled to it (to the existing
+  `graceful_termination_not_incident` when the termination was exit 143). As L0 the incident ends no-fix when its
+  alert clears. A crash loop (CrashLoopBackOff, ≥ 3 restarts) or a workload that is not back is left alone.
+  AIOpsLab feedback (pod_failure).
 - `proposal.target` is the object the change edits (`propose.ChangedTarget`): a resync of another object (fields
   kind / name — e.g. a drifted Service while the symptom is on its caller) targets that object in the symptom's
   namespace and repository; the proposal id, the PR text and the fixer's target follow it. Every other change keeps the
