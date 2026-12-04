@@ -83,11 +83,11 @@ func (p *plan) check(cont map[string]any, where string) error {
 			if p.mitigation && s.label == "limits.memory" && ok && s.size <= cur {
 				return refuse(i18n.T("gx.mit-shrink"), s.label, getPath(cont, s.path...), s.value)
 			}
-			if ok && cur > 0 && s.size > cur*maxFactor {
+			if ok && !growthOK(s.label, cur, s.size) {
 				return refuse(i18n.T("gx.factor"), s.label, getPath(cont, s.path...), s.value, maxFactor)
 			}
 		}
-		for _, r := range []string{"cpu", "memory"} {
+		for _, r := range resourceNames {
 			after := func(kind string) (int64, string, bool) {
 				if s := p.find(kind + "." + r); s != nil {
 					return s.size, s.value, true
