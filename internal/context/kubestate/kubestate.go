@@ -263,6 +263,15 @@ type podSpec struct {
 		Searches    []string `json:"searches"`
 	} `json:"dnsConfig"`
 	NodeSelector map[string]string `json:"nodeSelector"`
+	Affinity     map[string]any    `json:"affinity"`
+	Tolerations  []toleration      `json:"tolerations"`
+}
+
+type toleration struct {
+	Key      string `json:"key"`
+	Operator string `json:"operator"`
+	Value    string `json:"value"`
+	Effect   string `json:"effect"`
 }
 
 type condition struct {

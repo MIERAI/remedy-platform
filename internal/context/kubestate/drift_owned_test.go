@@ -68,12 +68,14 @@ func TestOwnedDrift(t *testing.T) {
 	// added live: nodeSelector + tolerations (kubectl patch), an env var + a memory limit (kubectl set); NOT the env
 	// var recorded under the applier (a webhook during its request), the restart annotation, defaults, status
 	d := got["Deployment/pinned"]
-	want := []string{"nodeSelector", "tolerations", "container app env DEBUG", "container app limits.memory"}
+	// (the scheduling fields are reported by the value comparison: not declared at all, whoever wrote them)
+	want := []string{"nodeSelector {disk=ssd} (not in the repository)", "tolerations x: (not in the repository)",
+		"container app env DEBUG set out of band by kubectl-set", "container app limits.memory set out of band by kubectl-set"}
 	if !d.Recent || len(d.Diffs) != len(want) {
 		t.Fatalf("pinned: %+v", d)
 	}
 	for i, w := range want {
-		if !strings.HasPrefix(d.Diffs[i], w+" set out of band") || !strings.Contains(d.Diffs[i], "by kubectl-") {
+		if !strings.HasPrefix(d.Diffs[i], w) {
 			t.Errorf("pinned diff %d: %q, want %s", i, d.Diffs[i], w)
 		}
 	}
@@ -94,7 +96,35 @@ func TestOwnedDrift(t *testing.T) {
 	}
 	// an operator's own applier name: its writes are not out of band
 	snap.Appliers = append(DefaultAppliers, "kubectl-patch", "kubectl-set", "kubectl-edit", "kubectl")
-	if n := len(snap.Drift(desired, since)); n != 1 { // only the declared replicas (value comparison)
+	if n := len(snap.Drift(desired, since)); n != 2 { // the declared replicas and the undeclared scheduling fields
 		t.Errorf("with the managers as appliers: %d findings", n)
+	}
+}
+
+// Scheduling fields live but not declared are drift whoever wrote them (here the applier's own name, as when an
+// injector shares the deployer's field manager); the tolerations the cluster defaults are not.
+func TestUndeclaredScheduling(t *testing.T) {
+	live := podSpec{NodeSelector: map[string]string{"kubernetes.io/hostname": "nowhere"},
+		Tolerations: []toleration{{Key: "node.kubernetes.io/not-ready", Operator: "Exists", Effect: "NoExecute"},
+			{Key: "node.kubernetes.io/unreachable", Operator: "Exists", Effect: "NoExecute"}}}
+	got := undeclaredScheduling(live, map[string]any{})
+	if len(got) != 1 || !strings.HasPrefix(got[0], "nodeSelector {kubernetes.io/hostname=nowhere}") {
+		t.Fatalf("%v", got)
+	}
+	// declared in the repository: compared by value
+	if got := undeclaredScheduling(live, map[string]any{"nodeSelector": map[string]any{"kubernetes.io/hostname": "nowhere"}}); len(got) != 0 {
+		t.Fatalf("%v", got)
+	}
+	if got := undeclaredScheduling(live, map[string]any{"nodeSelector": map[string]any{"disk": "ssd"}}); len(got) != 1 || !strings.Contains(got[0], "(desired {disk=ssd})") {
+		t.Fatalf("%v", got)
+	}
+	// only defaulted tolerations: nothing
+	live.NodeSelector = nil
+	if got := undeclaredScheduling(live, map[string]any{}); len(got) != 0 {
+		t.Fatalf("defaulted tolerations: %v", got)
+	}
+	live.Affinity = map[string]any{"nodeAffinity": map[string]any{}}
+	if got := undeclaredScheduling(live, map[string]any{}); len(got) != 1 || !strings.HasPrefix(got[0], "affinity nodeAffinity") {
+		t.Fatalf("%v", got)
 	}
 }

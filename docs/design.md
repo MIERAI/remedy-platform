@@ -630,6 +630,7 @@ set-replicas：「gitops already declares 2 replicas」。需要的修法是**�
   `kube_state.ignore_managers`（默认 kube-controller-manager / scheduler / kubelet / apiserver）、默认值（API server 填的默认值没有 manager）、
   mutating webhook 在应用者自己的请求里加的（记在应用者名下）。已经按值比出来的不重复。注意：重新应用能不能**去掉**一个加上的字段
   取决于应用方式（替换 / 修剪的同步能，三方合并可能保留它从没声明过的字段）——差异里写明了，确认结果说了算。
+- **调度字段**：pod 模板上仓库根本没写的 nodeSelector / affinity / tolerations，不管是谁写的都算漂移（注入者和部署者用同一个 field manager 时 managedFields 分不出来）；仓库写了的 nodeSelector 按值比。集群自己加的容忍（not-ready / unreachable 的 NoExecute）不算。
 - **最近**：对象最后一次写入（managedFields）在症状开始前 `lookback`（默认 2h）以内——集群外的改动在症状之前不久。早就漂移的列出来但不算原因。
 - 标签：`remedy_k8s_drift`（最近漂移的对象个数）、`…_objects`，正好一个时 `…_kind` / `…_name`；文本（`k8s_state` 文档）：
   「Drift: Deployment api … replicas 0 (desired 2)」+ 怎么读（类别 `config_drift`，修法是重新同步，改仓库没用）。
