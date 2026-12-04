@@ -13,11 +13,11 @@ import (
 // each field: a field that matters for behaviour, owned by a manager other than the gitops applier and not by the
 // cluster's own controllers, was changed out of band.
 //
-//	workloads   pod template: nodeSelector, affinity, tolerations; per container: image, env (per variable), resources
+//	workloads   replicas (not when an HPA scales the workload); pod template: nodeSelector, affinity, tolerations; per container: image, env (per variable), resources
 //	            (per quantity), liveness / readiness / startup probes; a container the repository does not declare
 //	Service     selector; a port the repository does not declare
 //
-// Not drift: writes through a subresource (status, scale — an HPA's replicas), the managers in Ignore (controllers,
+// Not drift: writes through the status subresource, replicas of an HPA-scaled workload, the managers in Ignore (controllers,
 // the scheduler, kubelet), defaulted fields (the API server's defaults have no manager), and what a mutating webhook
 // adds during the applier's own request (it is recorded under the applier). Fields the value comparison already
 // reports are not repeated.
@@ -43,7 +43,8 @@ var DefaultAppliers = []string{"kubectl-client-side-apply", "argocd-controller",
 var DefaultIgnoredManagers = []string{"kube-controller-manager", "kube-scheduler", "kubelet", "kube-apiserver"}
 
 func (s *Snapshot) outOfBand(e managedEntry) bool {
-	if e.Subresource != "" || e.Manager == "" || (e.Operation != "Update" && e.Operation != "Apply") {
+	// the scale subresource is how kubectl scale writes replicas (an HPA writes it too, as an ignored manager)
+	if (e.Subresource != "" && e.Subresource != "scale") || e.Manager == "" || (e.Operation != "Update" && e.Operation != "Apply") {
 		return false
 	}
 	appliers, ignore := s.Appliers, s.Ignore
@@ -120,13 +121,14 @@ func named(list any, name string) map[string]any {
 }
 
 // ownedDrift adds the out-of-band writes of one desired object's live counterpart to f.
-func (s *Snapshot) ownedDrift(kind, name string, desired map[string]any, f *DriftFinding) {
+func (s *Snapshot) ownedDrift(kind, name string, desired map[string]any, f *DriftFinding, hpa bool) {
 	var m *meta
+	var liveReplicas *int
 	switch kind {
 	case "Deployment", "StatefulSet":
 		for i := range s.Workloads {
 			if s.Workloads[i].Kind == kind && s.Workloads[i].Metadata.Name == name {
-				m = &s.Workloads[i].Metadata
+				m, liveReplicas = &s.Workloads[i].Metadata, s.Workloads[i].Spec.Replicas
 			}
 		}
 	case "Service":
@@ -180,6 +182,16 @@ func (s *Snapshot) ownedDrift(kind, name string, desired map[string]any, f *Drif
 				}
 			}
 			continue
+		}
+		if e.Subresource == "scale" || fs.sub("f:spec").has("f:replicas") {
+			// replicas set by hand (kubectl scale / edit / patch): drift unless an HPA scales the workload; when the
+			// repository does not declare replicas, its value is the default 1
+			if !hpa && fs.sub("f:spec").has("f:replicas") && dspec["replicas"] == nil && liveReplicas != nil && *liveReplicas != 1 {
+				add(e, fmt.Sprintf("replicas %d (repository default 1)", *liveReplicas), false) // declared: the value comparison
+			}
+			if e.Subresource == "scale" {
+				continue
+			}
 		}
 		pod := fs.sub("f:spec", "f:template", "f:spec")
 		dpod := mapOf(mapOf(dspec["template"])["spec"])

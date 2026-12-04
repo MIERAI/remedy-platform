@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- Drift sees out-of-band additions (`kubestate/drift_owned.go`): behaviour fields (pod-template nodeSelector, affinity,
+- Drift sees out-of-band additions (`kubestate/drift_owned.go`): behaviour fields (replicas the repository does not
+  declare, set by hand through the scale subresource or an edit — e.g. scaled to 0 — unless an HPA scales the workload;
+  pod-template nodeSelector, affinity,
   tolerations; per container image, env per variable, resources per quantity, probes; an undeclared container;
   Service selector and undeclared ports) written by a field manager other than the gitops applier
   (`kube_state.appliers`; `ignore_managers` for the cluster's own writers) are drift and eligible for resync, also

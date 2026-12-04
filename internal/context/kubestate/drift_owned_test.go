@@ -31,6 +31,13 @@ const ownedLiveJSON = `{"items":[
    {"manager":"kube-controller-manager","operation":"Update","subresource":"scale","time":"2026-12-03T09:55:00Z","fieldsV1":{"f:spec":{"f:replicas":{}}}}]},
   "spec":{"replicas":6,"template":{"spec":{"terminationGracePeriodSeconds":30,"containers":[{"name":"h","image":"h:1","imagePullPolicy":"Always"}]}}}},
  {"kind":"HorizontalPodAutoscaler","metadata":{"name":"hpa"},"spec":{"scaleTargetRef":{"kind":"Deployment","name":"hpa"},"maxReplicas":10}},
+ {"kind":"Deployment","metadata":{"name":"zeroed","managedFields":[
+   {"manager":"kubectl-client-side-apply","operation":"Update","time":"2026-12-01T00:00:00Z","fieldsV1":{"f:spec":{"f:template":{}}}},
+   {"manager":"kubectl","operation":"Update","subresource":"scale","time":"2026-12-03T09:57:00Z","fieldsV1":{"f:spec":{"f:replicas":{}}}}]},
+  "spec":{"replicas":0,"template":{"spec":{"containers":[{"name":"z","image":"z:1"}]}}}},
+ {"kind":"Deployment","metadata":{"name":"declared","managedFields":[
+   {"manager":"kubectl","operation":"Update","subresource":"scale","time":"2026-12-03T09:57:00Z","fieldsV1":{"f:spec":{"f:replicas":{}}}}]},
+  "spec":{"replicas":0,"template":{"spec":{"containers":[{"name":"d","image":"d:1"}]}}}},
  {"kind":"Service","metadata":{"name":"svc","managedFields":[
    {"manager":"kubectl-edit","operation":"Update","time":"2026-12-03T09:56:00Z","fieldsV1":{"f:spec":{"f:ports":{"k:{\"port\":9000,\"protocol\":\"TCP\"}":{}}}}}]},
   "spec":{"selector":{"app":"svc"},"ports":[{"port":80,"targetPort":80},{"port":9000,"targetPort":9000}]}}
@@ -39,6 +46,8 @@ const ownedLiveJSON = `{"items":[
 const ownedDesiredYAML = `
 - {kind: Deployment, metadata: {name: pinned}, spec: {replicas: 2, template: {spec: {containers: [{name: app, image: "app:1"}]}}}}
 - {kind: Deployment, metadata: {name: hpa}, spec: {replicas: 2, template: {spec: {containers: [{name: h, image: "h:1"}]}}}}
+- {kind: Deployment, metadata: {name: zeroed}, spec: {template: {spec: {containers: [{name: z, image: "z:1"}]}}}}
+- {kind: Deployment, metadata: {name: declared}, spec: {replicas: 3, template: {spec: {containers: [{name: d, image: "d:1"}]}}}}
 - {kind: Service, metadata: {name: svc}, spec: {selector: {app: svc}, ports: [{port: 80, targetPort: 80}]}}
 `
 
@@ -75,9 +84,17 @@ func TestOwnedDrift(t *testing.T) {
 	if d := got["Service/svc"]; len(d.Diffs) != 1 || !strings.HasPrefix(d.Diffs[0], "port 9000 set out of band by kubectl-edit") {
 		t.Errorf("svc: %+v", d)
 	}
+	// replicas scaled to 0 by hand (kubectl scale, the scale subresource) where the repository does not declare
+	// replicas: drift (eligible for resync); declared replicas: reported once, by the value comparison
+	if d := got["Deployment/zeroed"]; !d.Recent || len(d.Diffs) != 1 || !strings.HasPrefix(d.Diffs[0], "replicas 0 (repository default 1) set out of band by kubectl") {
+		t.Errorf("zeroed: %+v", d)
+	}
+	if d := got["Deployment/declared"]; len(d.Diffs) != 1 || d.Diffs[0] != "replicas 0 (desired 3)" {
+		t.Errorf("declared: %+v", d)
+	}
 	// an operator's own applier name: its writes are not out of band
-	snap.Appliers = append(DefaultAppliers, "kubectl-patch", "kubectl-set", "kubectl-edit")
-	if n := len(snap.Drift(desired, since)); n != 0 {
+	snap.Appliers = append(DefaultAppliers, "kubectl-patch", "kubectl-set", "kubectl-edit", "kubectl")
+	if n := len(snap.Drift(desired, since)); n != 1 { // only the declared replicas (value comparison)
 		t.Errorf("with the managers as appliers: %d findings", n)
 	}
 }

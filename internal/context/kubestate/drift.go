@@ -61,7 +61,7 @@ func (s *Snapshot) Drift(desired []map[string]any, since time.Time) []DriftFindi
 			continue
 		}
 		if !f.Missing {
-			s.ownedDrift(kind, name, o, &f) // out-of-band writes to fields the repository does not compare (drift_owned.go)
+			s.ownedDrift(kind, name, o, &f, scaled[kind+"/"+name]) // out-of-band writes the value comparison misses (drift_owned.go)
 		}
 		if f.Missing || len(f.Diffs) > 0 {
 			f.Kind, f.Name = kind, name
