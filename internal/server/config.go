@@ -255,7 +255,9 @@ type KubeStateConfig struct {
 	Lookback   Duration `yaml:"lookback,omitempty"` // a Service / NetworkPolicy change this long before the symptom counts as recent (default 2h)
 	Kubectl    string   `yaml:"kubectl,omitempty"`  // the kubectl binary (default: kubectl on PATH)
 	// Appliers: field managers that apply the gitops repository; writes by any other manager (except IgnoreManagers)
-	// to behaviour fields are out-of-band drift (kubestate/drift_owned.go). Default kubestate.DefaultAppliers.
+	// to fields the repository does not declare are out-of-band drift (kubestate/drift_owned.go). Default
+	// kubestate.DefaultAppliers: GitOps controllers only (Argo CD, Flux) — an environment that deploys with kubectl apply
+	// or the helm CLI names that manager here (a warning is logged when no write comes from a configured applier).
 	Appliers []string `yaml:"appliers,omitempty"`
 	// IgnoreManagers: the cluster's own writers (default kubestate.DefaultIgnoredManagers).
 	IgnoreManagers []string `yaml:"ignore_managers,omitempty"`

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Drift: scheduling fields on a workload's pod template that the repository does not declare at all (nodeSelector,
+  affinity, tolerations) are drift whoever wrote them — also when an out-of-band writer shares the deployer's field
+  manager; a declared nodeSelector is compared by value. The tolerations the cluster defaults (not-ready /
+  unreachable, NoExecute) are not drift. Value first: a declared field equal to the repository is never drift
+  whoever wrote it (an applier switch, CSA → SSA, moves ownership only); managers only matter for undeclared fields.
+  `kube_state.appliers` defaults to GitOps controllers only (Argo CD, Flux) — no longer kubectl client-side apply or
+  the helm CLI, which is how humans change things out of band; a warning is logged when no write in a namespace comes
+  from a configured applier. The zoo names its applier. AIOpsLab feedback (assign_to_non_existent_node).
 - Rule causes are expanded: a rule's `cause` template ($name, $label_…) went into diagnoses, reports and PR bodies
   verbatim (seen on drift-resync: "$label_remedy_k8s_drift_kind/$label_remedy_k8s_drift_name …"). It is now rendered
   with the rule's other templates and linted like them; a test fails on any unexpanded `$label_` / `$name` / `${` in a
