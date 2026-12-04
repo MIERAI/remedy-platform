@@ -19,8 +19,30 @@ const (
 	maxMilliCPU = 64000     // 64 cores
 	minMemory   = 4 << 20   // 4Mi
 	maxMemory   = 256 << 30 // 256Gi
-	maxFactor   = 10        // a resource may grow at most 10x over its current value in one fix
+	maxStorage  = 1 << 40   // 1Ti (ephemeral-storage)
+	maxFactor   = 10        // a resource may grow at most 10x over its current value in one fix …
+
+	// … or up to these floors, whichever is larger: a tiny starved limit (5m CPU) can be fixed in one step. The
+	// absolute bounds above stay the ceiling.
+	floorMilliCPU = 100       // 100m
+	floorMemory   = 128 << 20 // 128Mi
+	floorStorage  = 1 << 30   // 1Gi
 )
+
+// growthOK: a resource may go from cur to next in one fix (≤ max(10 × cur, the floor)).
+func growthOK(key string, cur, next int64) bool {
+	floor := int64(floorMemory)
+	switch {
+	case strings.HasSuffix(key, ".cpu"):
+		floor = floorMilliCPU
+	case strings.HasSuffix(key, ".ephemeral-storage"):
+		floor = floorStorage
+	}
+	return cur <= 0 || next <= max(cur*maxFactor, floor)
+}
+
+// resourceNames: the container resources set-resources may change.
+var resourceNames = []string{"cpu", "memory", "ephemeral-storage"}
 
 // probe int fields: Fields key → (Kubernetes field, min, max).
 var probeInts = []struct {
@@ -35,7 +57,8 @@ var probeInts = []struct {
 
 var probeKinds = map[string]string{"liveness": "livenessProbe", "readiness": "readinessProbe", "startup": "startupProbe"}
 
-var resourceKeys = []string{"limits.cpu", "limits.memory", "requests.cpu", "requests.memory"}
+var resourceKeys = []string{"limits.cpu", "limits.memory", "requests.cpu", "requests.memory",
+	"limits.ephemeral-storage", "requests.ephemeral-storage"}
 
 var (
 	cpuRe      = regexp.MustCompile(`^([0-9]+)m$|^[0-9]+(\.[0-9]{1,3})?$`)
@@ -110,6 +133,12 @@ func quantity(key string, v any) (string, int64, error) {
 	b, err := memBytes(s)
 	if err != nil {
 		return "", 0, fmt.Errorf("%s: %w", key, err)
+	}
+	if strings.HasSuffix(key, ".ephemeral-storage") {
+		if b < minMemory || b > maxStorage {
+			return "", 0, fmt.Errorf("%s: %s 超出范围(4Mi … 1Ti)", key, s)
+		}
+		return s, b, nil
 	}
 	if b < minMemory || b > maxMemory {
 		return "", 0, fmt.Errorf("%s: %s 超出范围(4Mi … 256Gi)", key, s)

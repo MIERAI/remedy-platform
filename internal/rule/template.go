@@ -199,6 +199,7 @@ type Rendered struct {
 	Evidence []contract.RuleEvidence
 	Fix      *contract.FixSpec
 	Manual   string // the change a human makes (rule.Manual, expanded)
+	Cause    string // rule.Cause (localized), expanded
 	Verify   *contract.VerifySpec
 	// Mitigation: the rule's mitigation, expanded; its verify (when given) is always marked Mitigation.
 	Mitigation *contract.Mitigation
@@ -225,6 +226,13 @@ func (c *Compiled) Render(s contract.Symptom) (Rendered, error) {
 			errs = append(errs, fmt.Errorf("fix: %w", err))
 		}
 		out.Fix = &f
+	}
+	if c.Cause != "" {
+		x, err := v.Expand(i18n.Rule(c.ID, "cause", c.Cause))
+		if err != nil {
+			errs = append(errs, fmt.Errorf("cause: %w", err))
+		}
+		out.Cause = x
 	}
 	if c.Manual != "" {
 		m, err := v.Expand(i18n.Rule(c.ID, "manual", c.Manual))
