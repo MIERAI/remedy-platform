@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fault zoo: a Prometheus watchdog during each scenario restarts the port-forward when it is down and aborts the
+  scenario as invalid when Prometheus stays unreachable for more than 60 s (the diagnoses would only give up on
+  connection refused); a node reporting DiskPressure / MemoryPressure / PIDPressure before the injection makes the
+  scenario invalid. Seen 2026-12-04: a live run under docker disk pressure (Prometheus evicted).
 - Resync removes fields set out of band explicitly: a server-side-apply sync (Argo CD / Flux) keeps fields another
   manager owns, so re-applying left an undeclared nodeSelector in place. kube_state records the drifted object's
   undeclared fields (`remedy_k8s_drift_undeclared`); a resync of that object gets `fields.remove`, and the gitops plugin

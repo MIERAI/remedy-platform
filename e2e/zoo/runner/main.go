@@ -75,6 +75,7 @@ type runner struct {
 	language             string // @LANG@ (remedy.yaml language) and the language of the summaries; "" = zh
 	pass                 time.Duration
 	pf                   *exec.Cmd
+	pfMu                 *sync.Mutex         // the port-forward is shared by the lanes and the watchdog (watchdog.go)
 	prs                  map[string][]string // incident → PR branches the runner merged (this scenario)
 	dirty                bool                // the last scenario used Chaos Mesh: reset replaces the pods
 	logf                 io.Writer
@@ -93,7 +94,7 @@ func envOr(k, def string) string {
 }
 
 func main() {
-	r := &runner{ns: ns, lane: lanes[0], gitMu: &sync.Mutex{}}
+	r := &runner{ns: ns, lane: lanes[0], gitMu: &sync.Mutex{}, pfMu: &sync.Mutex{}}
 	flag.StringVar(&r.zoo, "zoo", "e2e/zoo", "the harness directory (scenarios/, remedy.zoo.yaml)")
 	flag.StringVar(&r.work, "work", "", "zoo work dir (kubeconfig, gitops, ledger, bin)")
 	flag.StringVar(&r.repo, "repo", ".", "remedy-platform checkout (rules, eval/ollama-model.py)")
@@ -519,6 +520,10 @@ func (r *runner) promURL() string { return fmt.Sprintf("http://127.0.0.1:%d", r.
 
 // ensurePF keeps a kubectl port-forward to the zoo's Prometheus open.
 func (r *runner) ensurePF() error {
+	if r.pfMu != nil {
+		r.pfMu.Lock()
+		defer r.pfMu.Unlock()
+	}
 	cl := &http.Client{Timeout: 3 * time.Second}
 	if resp, err := cl.Get(r.promURL() + "/-/ready"); err == nil {
 		resp.Body.Close()

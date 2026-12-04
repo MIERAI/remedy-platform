@@ -158,6 +158,13 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 		_, _ = timeline.Write(append(b, '\n'))
 	}
 	r.snapshot(ctx, filepath.Join(dir, "pods-before.txt"))
+	if why := r.nodePressure(ctx); why != "" { // a node under pressure evicts what the scenario measures
+		res.Invalid = "precheck: " + why
+		log.Printf("%s: INVALID %s", s.ID, res.Invalid)
+		return res
+	}
+	wd := r.watchProm(ctx)
+	defer wd.stop()
 
 	t0 := time.Now()
 	res.Started = t0.UTC()
@@ -187,6 +194,13 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 	snappedDetect := false
 	for {
 		now := time.Now()
+		if down := wd.downFor(); down > promDownLimit {
+			// the diagnoses would only give up on connection refused: the run does not count
+			res.Invalid = fmt.Sprintf("prometheus unreachable for %s (watchdog)", down.Round(time.Second))
+			log.Printf("%s: INVALID %s", s.ID, res.Invalid)
+			r.cleanup(ctx, s)
+			return res
+		}
 		if healPending && now.Sub(t0) >= s.Heal.After.D() {
 			log.Printf("%s: heal", s.ID)
 			for _, st := range s.Heal.Steps {
