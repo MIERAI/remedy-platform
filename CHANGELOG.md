@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The load fix follows the shape of the load (`signals` + `ai.ReconcileLoad`, rule and AI diagnoses alike): per-pod
+  CPU skew (busiest / median pod, `remedy_load_skew`) ≥ 3 is a hotspot — a traffic_spike / cpu_saturation fix or
+  mitigation is dropped and the incident reported (more replicas or CPU per pod do not help); a growing backlog gauge
+  of the workload (`*queue*|*backlog*|*lag*|*pending*|*waiting*`, now ≥ 2× its value 15 minutes earlier and ≥ 10,
+  `remedy_backlog_growing`) turns a CPU set-resources fix into set-replicas (the suggested count, else twice the
+  current) with category traffic_spike. The load document mentions either only when it holds. heldout-v2 (DEV)
+  feedback.
 - Drift sees out-of-band additions (`kubestate/drift_owned.go`): behaviour fields (replicas the repository does not
   declare, set by hand through the scale subresource or an edit — e.g. scaled to 0 — unless an HPA scales the workload;
   pod-template nodeSelector, affinity,
