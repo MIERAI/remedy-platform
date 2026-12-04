@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Rule causes are expanded: a rule's `cause` template ($name, $label_…) went into diagnoses, reports and PR bodies
+  verbatim (seen on drift-resync: "$label_remedy_k8s_drift_kind/$label_remedy_k8s_drift_name …"). It is now rendered
+  with the rule's other templates and linted like them; a test fails on any unexpanded `$label_` / `$name` / `${` in a
+  diagnosis, report or PR title / body of any shipped rule case. kube_state adds `remedy_k8s_drift_diffs` (what differs on
+  the one drifted object). AIOpsLab feedback.
 - Drift sees out-of-band additions (`kubestate/drift_owned.go`): behaviour fields (replicas the repository does not
   declare, set by hand through the scale subresource or an edit — e.g. scaled to 0 — unless an HPA scales the workload;
   pod-template nodeSelector, affinity,

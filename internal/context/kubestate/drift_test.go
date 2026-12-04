@@ -74,7 +74,7 @@ func TestDrift(t *testing.T) {
 		t.Errorf("labels %v", l)
 	}
 	f.Drift = f.Drift[:1] // only api
-	if l = f.Labels(); l[LabelDrift] != "1" || l[LabelDriftKind] != "Deployment" || l[LabelDriftName] != "api" {
+	if l = f.Labels(); l[LabelDrift] != "1" || l[LabelDriftKind] != "Deployment" || l[LabelDriftName] != "api" || l[LabelDriftDiffs] != "replicas 0 (desired 2)" {
 		t.Errorf("one: %v", l)
 	}
 	if l = (Facts{}).Labels(); l[LabelDrift] != "" {
