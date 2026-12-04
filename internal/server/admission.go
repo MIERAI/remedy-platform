@@ -81,6 +81,9 @@ func (s *Server) intake(ctx context.Context, r *Report, now time.Time) (alertSca
 		r.Opened = append(r.Opened, inc.ID)
 		r.touch(inc)
 	}
+	if err := s.burstScan(ctx, r, now, &sc); err != nil {
+		return sc, err
+	}
 	return sc, nil
 }
 

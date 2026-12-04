@@ -36,6 +36,7 @@ type Cascade struct {
 	Hold        bool
 	Window      time.Duration // root and held incident start within this of each other (default 15m)
 	HoldTimeout time.Duration // a held incident is diagnosed after this long anyway (default 10m)
+	BurstN      int           // service-level incidents in a namespace within Window that start the burst scan (default 3)
 }
 
 // CascadeConfig: remedy.yaml `cascade:`.
@@ -90,6 +91,7 @@ func (c *Config) checkCascade() error {
 var stateKinds = map[string]bool{
 	intake.KindCrashLoop: true, intake.KindPodNotReady: true, intake.KindRolloutStuck: true, intake.KindJobFailed: true,
 	intake.KindTargetDown: true, intake.KindVolumeFilling: true, intake.KindCPUThrottling: true, intake.KindNode: true,
+	KindSaturation: true,
 }
 
 // serviceKinds: pure service-level symptoms — what a cascade adds downstream; only these are ever held.
