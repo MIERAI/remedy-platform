@@ -622,6 +622,14 @@ set-replicas：「gitops already declares 2 replicas」。需要的修法是**�
 | Deployment / StatefulSet | 集群里没有；`spec.replicas`（被 HPA 管的不比）；每个容器的镜像（`docker.io/library/` 归一）、resources 的 limits / requests（按数量的值比：0.5 = 500m）、liveness / readiness 的 httpGet path / port |
 | Service | 集群里没有；selector；每个端口的 targetPort（没写 = port，Kubernetes 的默认） |
 
+- **集群外加上的字段**（2026-12-04，`kubestate/drift_owned.go`）：逐字段比较只看得到仓库写了的字段，集群里加上的 nodeSelector /
+  affinity / toleration / 环境变量 / 探针看不到。managedFields 记着每个字段是谁写的：**影响行为的字段**（仓库没写的副本数——经 scale 子资源或编辑手工改成了不是默认 1 的值，比如缩到 0；被 HPA 管的不算；pod 模板的 nodeSelector、
+  affinity、tolerations；每个容器的 image、env（按变量）、resources（按数量）、liveness / readiness / startup 探针；仓库里没有的容器；
+  Service 的 selector、仓库里没有的端口）由 gitops 应用者（`kube_state.appliers`，默认 kubectl client-side apply、Argo CD、Flux、
+  Helm）以外的 manager 写过 → 也是漂移，同样可以 resync。不算：status 子资源的写、HPA 管的副本数、
+  `kube_state.ignore_managers`（默认 kube-controller-manager / scheduler / kubelet / apiserver）、默认值（API server 填的默认值没有 manager）、
+  mutating webhook 在应用者自己的请求里加的（记在应用者名下）。已经按值比出来的不重复。注意：重新应用能不能**去掉**一个加上的字段
+  取决于应用方式（替换 / 修剪的同步能，三方合并可能保留它从没声明过的字段）——差异里写明了，确认结果说了算。
 - **最近**：对象最后一次写入（managedFields）在症状开始前 `lookback`（默认 2h）以内——集群外的改动在症状之前不久。早就漂移的列出来但不算原因。
 - 标签：`remedy_k8s_drift`（最近漂移的对象个数）、`…_objects`，正好一个时 `…_kind` / `…_name`；文本（`k8s_state` 文档）：
   「Drift: Deployment api … replicas 0 (desired 2)」+ 怎么读（类别 `config_drift`，修法是重新同步，改仓库没用）。
