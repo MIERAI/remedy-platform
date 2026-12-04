@@ -38,6 +38,9 @@ type Cascade struct {
 	Hold        bool
 	Window      time.Duration // root and held incident start within this of each other (default 15m)
 	HoldTimeout time.Duration // a held incident is diagnosed after this long anyway (default 10m)
+	// ExplainedTimeout: an incident explained by a root without a fix is diagnosed on its own after this long if its
+	// alert still fires (default 30m; explained.go).
+	ExplainedTimeout time.Duration
 }
 
 // CascadeConfig: remedy.yaml `cascade:`.
@@ -45,6 +48,8 @@ type CascadeConfig struct {
 	Hold        *bool    `yaml:"hold,omitempty"` // default true
 	Window      Duration `yaml:"window,omitempty"`
 	HoldTimeout Duration `yaml:"hold_timeout,omitempty"`
+	// ExplainedTimeout: see Cascade.ExplainedTimeout (default 30m).
+	ExplainedTimeout Duration `yaml:"explained_timeout,omitempty"`
 }
 
 // DiagnosisConfig: remedy.yaml `diagnosis:`.
@@ -60,11 +65,14 @@ type DiagnosisConfig struct {
 const (
 	defaultCascadeWindow = 15 * time.Minute
 	defaultHoldTimeout   = 10 * time.Minute
+
+	defaultExplainedTimeout = 30 * time.Minute
 )
 
 // options: the loop's cascade options from the config (hold on by default).
 func (c CascadeConfig) options() Cascade {
-	o := Cascade{Hold: c.Hold == nil || *c.Hold, Window: time.Duration(c.Window), HoldTimeout: time.Duration(c.HoldTimeout)}
+	o := Cascade{Hold: c.Hold == nil || *c.Hold, Window: time.Duration(c.Window), HoldTimeout: time.Duration(c.HoldTimeout),
+		ExplainedTimeout: time.Duration(c.ExplainedTimeout)}
 	if o.Window <= 0 {
 		o.Window = defaultCascadeWindow
 	}

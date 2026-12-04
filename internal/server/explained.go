@@ -16,7 +16,8 @@ import (
 // without the root's context. Instead it is linked to the root right away: a platform diagnosis "explained by root
 // <id>, pending the root's manual fix" with the root's category and target, no model call, state no-fix (it ends
 // when its alert clears). It is opened again — and diagnosed normally — when the root closes (or was fixed /
-// mitigated once) while its own alert still fires.
+// mitigated once) while its own alert still fires — or, still firing ExplainedTimeout (default 30m) after it opened,
+// with the root as context: an independent fault in the same namespace is not hidden for ever.
 const (
 	AnnotationExplainedBy = "remedy.explained_by"
 	// AnnotationCascadeRoot: the open root's conclusion, for an incident diagnosed after its hold timed out (AI
@@ -78,15 +79,19 @@ func (s *Server) reopenExplained(ctx context.Context, r *Report, now time.Time, 
 	}
 	for _, inc := range incs {
 		root := inc.Symptom.Annotations[AnnotationExplainedBy]
-		if root == "" || (fromCompleteScanner(inc.Symptom) && !(sc.scanned(s) && sc.active[inc.Symptom.Fingerprint])) {
+		if root == "" || (fromCompleteScanner(inc.Symptom) && (!sc.scanned(s) || !sc.active[inc.Symptom.Fingerprint])) {
 			continue // not explained, or its alert is gone (it ends no-fix as usual)
 		}
 		h, err := s.d.Store.GetIncident(ctx, root)
 		if err != nil {
 			return fmt.Errorf("store: %w", err)
 		}
-		if h != nil && (h.State == StateReportOnly || h.State == StateNoFix) && len(h.Tried) == 0 {
+		open := h != nil && (h.State == StateReportOnly || h.State == StateNoFix) && len(h.Tried) == 0
+		if open && now.Sub(inc.CreatedAt) < s.explainedTimeout() {
 			continue // the root is still open without a fix: still explained
+		}
+		if open { // a wrong guess must not hide an independent fault for ever: diagnosed with the root as context
+			inc.Symptom.Annotations = withAnnotation(inc.Symptom.Annotations, AnnotationCascadeRoot, rootContext(*h))
 		}
 		ann := make(map[string]string, len(inc.Symptom.Annotations))
 		for k, v := range inc.Symptom.Annotations {
@@ -99,6 +104,13 @@ func (s *Server) reopenExplained(ctx context.Context, r *Report, now time.Time, 
 		s.put(ctx, r, inc)
 	}
 	return nil
+}
+
+func (s *Server) explainedTimeout() time.Duration {
+	if t := s.o.Cascade.ExplainedTimeout; t > 0 {
+		return t
+	}
+	return defaultExplainedTimeout
 }
 
 // rootContext: the open root as text for an incident diagnosed while it is still open.

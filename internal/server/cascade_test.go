@@ -266,10 +266,16 @@ func TestCascadeIndependentFaultsBothDiagnosed(t *testing.T) {
 	if got := g.diag.diagnosed(); len(got) != 1 {
 		t.Fatalf("held before the timeout: %v", got)
 	}
-	g.clock.add(5 * time.Minute) // hold timeout from the incident's creation
+	g.clock.add(5 * time.Minute) // the root concluded without a fix: the slo is explained by it meanwhile
 	g.once(t)
-	if got := g.diag.diagnosed(); strings.Join(got, ",") != "crash,slo" {
-		t.Fatalf("same namespace, after the timeout: %v", got)
+	if got := g.diag.diagnosed(); len(got) != 1 || g.state("slo").Diagnosis == nil || g.state("slo").Diagnosis.By != ByCascade {
+		t.Fatalf("explained: %v", got)
+	}
+	g.clock.add(25 * time.Minute) // still firing after the explained timeout: diagnosed on its own, with the root as context
+	g.once(t)
+	g.once(t)
+	if got := g.diag.diagnosed(); strings.Join(got, ",") != "crash,slo" || !strings.Contains(g.state("slo").Symptom.Annotations[AnnotationCascadeRoot], "likely root") {
+		t.Fatalf("same namespace, after the explained timeout: %v", got)
 	}
 	// and outside the time window there is no hold at all
 	g = newCascadeRig(t, Options{ReportOnly: true, Cascade: hold})

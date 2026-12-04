@@ -122,7 +122,7 @@ func (s *Server) admit(ctx context.Context, r *Report, now time.Time, sc alertSc
 				continue // not settled yet: diagnosed later if it still fires
 			}
 		}
-		if h, ok := view.byID[s.openRoot(view, inc)]; ok && concludedWithoutFix(h) {
+		if h, ok := view.byID[s.openRoot(view, inc)]; ok && concludedWithoutFix(h) && now.Sub(inc.CreatedAt) < s.explainedTimeout() {
 			s.explain(ctx, r, inc, h, now) // no model call: the root explains it, pending the root's manual fix
 			continue
 		}
