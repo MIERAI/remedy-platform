@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- An out-of-band change is not a bad deployment (`ai.ReconcileDrift`, rule and AI diagnoses alike): a
+  `bad_deployment` conclusion about a workload the drift check found changed out of band shortly before becomes
+  `config_drift` with the resync of that workload and no git rollback mitigation (the change did not come through the
+  pipeline; rolling back git changes nothing). A bad deploy that is in git stays `bad_deployment`. The drift finding
+  already reaches the AI through `k8s_state`. AIOpsLab feedback.
 - Drift: scheduling fields on a workload's pod template that the repository does not declare at all (nodeSelector,
   affinity, tolerations) are drift whoever wrote them — also when an out-of-band writer shares the deployer's field
   manager; a declared nodeSelector is compared by value. The tolerations the cluster defaults (not-ready /
