@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Drift sees out-of-band additions (`kubestate/drift_owned.go`): behaviour fields (pod-template nodeSelector, affinity,
+  tolerations; per container image, env per variable, resources per quantity, probes; an undeclared container;
+  Service selector and undeclared ports) written by a field manager other than the gitops applier
+  (`kube_state.appliers`; `ignore_managers` for the cluster's own writers) are drift and eligible for resync, also
+  when the repository does not declare them. Not drift: subresource writes (HPA-owned replicas), defaulted fields,
+  webhook additions recorded under the applier. AIOpsLab feedback (a nodeSelector added live was invisible).
 - `proposal.target` is the object the change edits (`propose.ChangedTarget`): a resync of another object (fields
   kind / name — e.g. a drifted Service while the symptom is on its caller) targets that object in the symptom's
   namespace and repository; the proposal id, the PR text and the fixer's target follow it. Every other change keeps the

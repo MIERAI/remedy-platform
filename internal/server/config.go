@@ -250,6 +250,11 @@ type KubeStateConfig struct {
 	Timeout    Duration `yaml:"timeout,omitempty"`  // per API call, default 20s
 	Lookback   Duration `yaml:"lookback,omitempty"` // a Service / NetworkPolicy change this long before the symptom counts as recent (default 2h)
 	Kubectl    string   `yaml:"kubectl,omitempty"`  // the kubectl binary (default: kubectl on PATH)
+	// Appliers: field managers that apply the gitops repository; writes by any other manager (except IgnoreManagers)
+	// to behaviour fields are out-of-band drift (kubestate/drift_owned.go). Default kubestate.DefaultAppliers.
+	Appliers []string `yaml:"appliers,omitempty"`
+	// IgnoreManagers: the cluster's own writers (default kubestate.DefaultIgnoredManagers).
+	IgnoreManagers []string `yaml:"ignore_managers,omitempty"`
 }
 
 type ReviewConfig struct {
@@ -693,6 +698,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	}
 	if ks := c.KubeState; ks != nil {
 		d.Context = append(d.Context, &kubestate.Provider{Lookback: time.Duration(ks.Lookback), Desired: desired,
+			Appliers: ks.Appliers, IgnoreManagers: ks.IgnoreManagers,
 			Get: kubestate.Kubectl{Bin: ks.Kubectl, Kubeconfig: c.Path(ks.Kubeconfig), Context: ks.Context, Timeout: time.Duration(ks.Timeout)}})
 	}
 	if c.Logs != nil {

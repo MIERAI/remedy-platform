@@ -18,6 +18,9 @@ import (
 //	                           resources limits / requests, liveness / readiness httpGet path and port
 //	Service                    missing live; spec.selector; each port's targetPort
 //
+// Out-of-band writes (drift_owned.go): fields that matter for behaviour, written by a field manager other than the
+// gitops applier — also when the repository does not declare them (a nodeSelector, a toleration, an env var added live).
+//
 // Recent: the object's last write (managedFields) is after `since` (lookback before the symptom start): the
 // out-of-band change came shortly before the symptom. An old drift is reported but is not a cause of this symptom.
 
@@ -56,6 +59,9 @@ func (s *Snapshot) Drift(desired []map[string]any, since time.Time) []DriftFindi
 			f = s.serviceDrift(name, o)
 		default:
 			continue
+		}
+		if !f.Missing {
+			s.ownedDrift(kind, name, o, &f) // out-of-band writes to fields the repository does not compare (drift_owned.go)
 		}
 		if f.Missing || len(f.Diffs) > 0 {
 			f.Kind, f.Name = kind, name
