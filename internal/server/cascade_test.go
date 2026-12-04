@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MIERAI/remedy-platform/internal/context/alerthistory"
+	"github.com/MIERAI/remedy-platform/internal/context/kubestate"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/intake"
 	"github.com/MIERAI/remedy-platform/internal/port"
@@ -302,4 +304,66 @@ func TestCascadeTargetLock(t *testing.T) {
 
 func verifierStub() *verify.Verifier {
 	return &verify.Verifier{Sources: Sources{}, Hold: verify.NewMemHold()}
+}
+
+func chronic(s contract.Symptom, worse string) contract.Symptom {
+	s.Target.Labels = map[string]string{alerthistory.LabelChronic: "1", alerthistory.LabelFiringFrac: "0.85", alerthistory.LabelWorse: worse}
+	return s
+}
+
+// A chronic alert that did not get worse is a weak root: the fresh root goes first, a chronic service-level alert
+// last; a chronic alert that clearly got worse is a root candidate like any other.
+func TestCascadeChronicAlertsWeak(t *testing.T) {
+	g := newCascadeRig(t, Options{ReportOnly: true, Cascade: hold})
+	g.alert.set(
+		chronic(sym("noisy-proxy", intake.KindCrashLoop, "shop", "proxy", -2*time.Hour), "0"),
+		sym("scaled-zero", intake.KindRolloutStuck, "shop", "accounting", time.Minute),
+		chronic(sym("noisy-slo", intake.KindAvailabilityBurn, "shop", "web", -3*time.Hour), "0"),
+		sym("slo", intake.KindAvailabilityBurn, "blog", "web", 0),
+	)
+	g.once(t)
+	// the chronic SLO burn started hours before the window: not held, diagnosed last
+	if got := strings.Join(g.diag.diagnosed(), ","); got != "scaled-zero,noisy-proxy,slo,noisy-slo" {
+		t.Fatalf("order %s", got)
+	}
+	// negative: worse → a root again, first by onset
+	g = newCascadeRig(t, Options{ReportOnly: true})
+	g.alert.set(sym("scaled-zero", intake.KindRolloutStuck, "shop", "accounting", time.Minute),
+		chronic(sym("worse-proxy", intake.KindCrashLoop, "shop", "proxy", 0), "1"))
+	g.once(t)
+	if got := strings.Join(g.diag.diagnosed(), ","); got != "worse-proxy,scaled-zero" {
+		t.Fatalf("order %s", got)
+	}
+}
+
+// A chronic root candidate that did not get worse holds nothing; the same incident fresh does.
+func TestCascadeChronicHoldsNothing(t *testing.T) {
+	g := newCascadeRig(t, Options{ReportOnly: true, Cascade: hold})
+	g.alert.set(chronic(sym("noisy", intake.KindCrashLoop, "shop", "proxy", 0), "0"), sym("slo", intake.KindLatencyBurn, "shop", "web", time.Minute))
+	if r := g.once(t); len(r.Held) != 0 || len(g.diag.diagnosed()) != 2 {
+		t.Fatalf("held %v, diagnosed %v", r.Held, g.diag.diagnosed())
+	}
+}
+
+func readinessOnlySym(id, ns, name string, start time.Duration) contract.Symptom {
+	s := sym(id, intake.KindPodNotReady, ns, name, start)
+	s.Target.Labels = map[string]string{kubestate.LabelReadinessOnly: "1"}
+	return s
+}
+
+// A caller whose pods run but fail readiness (its probe checks the callee) waits behind a callee whose pods cannot
+// run; two readiness-only incidents with no root among them are both diagnosed.
+func TestCascadeReadinessOnlyHeld(t *testing.T) {
+	g := newCascadeRig(t, Options{ReportOnly: true, Cascade: hold})
+	g.alert.set(readinessOnlySym("caller", "shop", "nginx", 0), sym("callee", intake.KindPodNotReady, "shop", "users", time.Minute))
+	r := g.once(t)
+	if got := strings.Join(g.diag.diagnosed(), ","); got != "callee" || len(r.Held) != 1 {
+		t.Fatalf("diagnosed %s, held %v", got, r.Held)
+	}
+	g = newCascadeRig(t, Options{ReportOnly: true, Cascade: hold})
+	g.alert.set(readinessOnlySym("a", "shop", "nginx", 0), readinessOnlySym("b", "shop", "web", 0))
+	g.once(t)
+	if got := g.diag.diagnosed(); len(got) != 2 {
+		t.Fatalf("diagnosed %v", got)
+	}
 }

@@ -7,6 +7,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MIERAI/remedy-platform/internal/context/alerthistory"
+	"github.com/MIERAI/remedy-platform/internal/context/kubestate"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/intake"
@@ -91,21 +93,35 @@ var serviceKinds = map[string]bool{
 	intake.KindFreshnessBurn: true, intake.KindSLIAbsent: true,
 }
 
+// readinessOnly: a pod-not-ready incident whose pods all run and only fail readiness (intake fact) — it can be the
+// effect of a failing dependency, so it is ordered and held like a service-level symptom.
+func readinessOnly(inc port.Incident) bool {
+	return inc.Symptom.Kind == intake.KindPodNotReady && inc.Symptom.Target.Labels[kubestate.LabelReadinessOnly] == "1"
+}
+
+// holdable: what waits behind an open root candidate.
+func holdable(inc port.Incident) bool { return serviceKinds[inc.Symptom.Kind] || readinessOnly(inc) }
+
 // rootCandidate: an incident whose symptom is an object's state, or whose diagnosis put the cause in another object
 // (a dependency, a drifted object).
 func rootCandidate(inc port.Incident) bool {
-	if stateKinds[inc.Symptom.Kind] {
+	if stateKinds[inc.Symptom.Kind] && !readinessOnly(inc) {
 		return true
 	}
 	d := inc.Diagnosis
 	return d != nil && d.Conclusion != nil && (d.Target != nil || d.Conclusion.Category == "config_drift")
 }
 
+// rootClass: 0 root candidate, 1 a chronic root candidate (alert history: fired most of the recent hours and did not
+// get worse) or neither kind, 2 a pure service-level symptom, 3 a chronic one.
 func rootClass(inc port.Incident) int {
+	weak := alerthistory.Weak(inc.Symptom.Target.Labels)
 	switch {
-	case rootCandidate(inc):
+	case rootCandidate(inc) && !weak:
 		return 0
-	case serviceKinds[inc.Symptom.Kind]:
+	case holdable(inc) && weak:
+		return 3
+	case holdable(inc):
 		return 2
 	}
 	return 1
@@ -143,7 +159,9 @@ func (s *Server) cascadeView(ctx context.Context) (cascadeView, error) {
 			v.deps[objKey(ns, d.Target.Name)] = true
 		}
 		// a root that was fixed or mitigated once (Tried) holds nothing any more: what still fires is re-checked
-		if rootCandidate(inc) && inc.Symptom.Target.Namespace != "" && len(inc.Tried) == 0 && len(inc.PreviousFixes) == 0 {
+		// a chronic alert that did not get worse holds nothing: it was firing before the cascade started
+		if rootCandidate(inc) && !alerthistory.Weak(inc.Symptom.Target.Labels) && inc.Symptom.Target.Namespace != "" &&
+			len(inc.Tried) == 0 && len(inc.PreviousFixes) == 0 {
 			v.holders = append(v.holders, inc)
 		}
 	}
@@ -176,7 +194,7 @@ func (v cascadeView) order(todo []port.Incident) {
 // holder: the open root candidate a pure service-level incident waits for ("" = diagnose it now).
 func (s *Server) holder(v cascadeView, inc port.Incident, now time.Time) string {
 	c := s.o.Cascade
-	if !c.Hold || !serviceKinds[inc.Symptom.Kind] || len(inc.PreviousFixes) > 0 || len(inc.Tried) > 0 {
+	if !c.Hold || !holdable(inc) || len(inc.PreviousFixes) > 0 || len(inc.Tried) > 0 {
 		return ""
 	}
 	ns := inc.Symptom.Target.Namespace
