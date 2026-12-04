@@ -106,6 +106,21 @@ var MitigationTemplates = map[string]string{
 	"image_config_error": "rollback",
 }
 
+// ManualCategories: categories without any automatic fix or mitigation — the change is a human's. The model's fix /
+// mitigation for them is ignored and the diagnosis says what a human does (ManualAction).
+var ManualCategories = map[string]bool{
+	"auth_credential_failure": true,
+}
+
+// ManualAction: the human action of a manual category ("" = not manual).
+func ManualAction(category string) string {
+	switch category {
+	case "auth_credential_failure":
+		return i18n.T("manual.auth-credential")
+	}
+	return ""
+}
+
 // HasTemplates: the category's fix is chosen from templates.
 func HasTemplates(category string) bool { return len(FixTemplates[category]) > 0 }
 
@@ -132,6 +147,9 @@ func FixFromReply(raw json.RawMessage, c *contract.Conclusion) (*contract.FixSpe
 	var fc fixChoice
 	if err := json.Unmarshal(raw, &fc); err != nil {
 		return nil, fmt.Errorf("fix is not an object: %v", err)
+	}
+	if ManualCategories[c.Category] {
+		return nil, nil // no automatic fix (the diagnosis carries the manual action)
 	}
 	if !HasTemplates(c.Category) {
 		if fc.Template != "" {
@@ -383,7 +401,7 @@ func ReviseTurnPrompt(c *contract.Conclusion, track string, change contract.FixS
 // own facts allow it (MitigationTemplates; a rollback needs the recent-change record). nil = none.
 func PlatformMitigation(c *contract.Conclusion, s contract.Symptom) *contract.Mitigation {
 	op := MitigationTemplates[c.Category]
-	if op == "" || c.Layer == contract.L0NoFix {
+	if op == "" || c.Layer == contract.L0NoFix || ManualCategories[c.Category] {
 		return nil
 	}
 	m, err := CheckMitigation(contract.FixSpec{Plugin: "gitops", Op: op, Fields: map[string]any{}}, c.Layer, s)

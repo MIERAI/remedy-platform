@@ -7,6 +7,44 @@
   `traces:<caller>-><callee>:…`; claims are re-checked by running the same expression at the same time, like PromQL.
   The document `traces` lists the hops of the symptom service's failing requests (errors, or the slowest 10%).
   AIOpsLab feedback (network_delay / network_loss: no per-service latency metrics).
+- An out-of-band change is not a bad deployment (`ai.ReconcileDrift`, rule and AI diagnoses alike): a
+  `bad_deployment` conclusion about a workload the drift check found changed out of band shortly before becomes
+  `config_drift` with the resync of that workload and no git rollback mitigation (the change did not come through the
+  pipeline; rolling back git changes nothing). A bad deploy that is in git stays `bad_deployment`. The drift finding
+  already reaches the AI through `k8s_state`. AIOpsLab feedback.
+- Drift: scheduling fields on a workload's pod template that the repository does not declare at all (nodeSelector,
+  affinity, tolerations) are drift whoever wrote them — also when an out-of-band writer shares the deployer's field
+  manager; a declared nodeSelector is compared by value. The tolerations the cluster defaults (not-ready /
+  unreachable, NoExecute) are not drift. Value first: a declared field equal to the repository is never drift
+  whoever wrote it (an applier switch, CSA → SSA, moves ownership only); managers only matter for undeclared fields.
+  `kube_state.appliers` defaults to GitOps controllers only (Argo CD, Flux) — no longer kubectl client-side apply or
+  the helm CLI, which is how humans change things out of band; a warning is logged when no write in a namespace comes
+  from a configured applier. The zoo names its applier. AIOpsLab feedback (assign_to_non_existent_node).
+- Rule causes are expanded: a rule's `cause` template ($name, $label_…) went into diagnoses, reports and PR bodies
+  verbatim (seen on drift-resync: "$label_remedy_k8s_drift_kind/$label_remedy_k8s_drift_name …"). It is now rendered
+  with the rule's other templates and linted like them; a test fails on any unexpanded `$label_` / `$name` / `${` in a
+  diagnosis, report or PR title / body of any shipped rule case. kube_state adds `remedy_k8s_drift_diffs` (what differs on
+  the one drifted object). AIOpsLab feedback.
+- Drift sees out-of-band additions (`kubestate/drift_owned.go`): behaviour fields (replicas the repository does not
+  declare, set by hand through the scale subresource or an edit — e.g. scaled to 0 — unless an HPA scales the workload;
+  pod-template nodeSelector, affinity,
+  tolerations; per container image, env per variable, resources per quantity, probes; an undeclared container;
+  Service selector and undeclared ports) written by a field manager other than the gitops applier
+  (`kube_state.appliers`; `ignore_managers` for the cluster's own writers) are drift and eligible for resync, also
+  when the repository does not declare them. Not drift: subresource writes (HPA-owned replicas), defaulted fields,
+  webhook additions recorded under the applier. AIOpsLab feedback (a nodeSelector added live was invisible).
+- Category `auth_credential_failure` (L1, report-only): credentials rejected (wrong, expired, rotated user / password /
+  token / certificate). No automatic fix or mitigation — a model's fix for it is ignored and the diagnosis names the
+  human action (check or restore the credentials; the platform never sees secret values). Rule `auth-failure-manual`
+  now concludes it instead of `crash_loop_bad_config`; configuration errors unrelated to credentials stay
+  `crash_loop_bad_config` (negative case `logs-config-error-crash`, AuthPattern test). AIOpsLab feedback.
+- Cascades (design §6.18): open incidents are diagnosed likely-root first (object-state symptoms before pure
+  service-level ones, a known dependency before its callers, earlier onset first). `cascade:` (hold on by default):
+  a pure service-level incident waits while an open root candidate of the same namespace started within `window`
+  (15m); its alert clearing meanwhile closes it as resolved by that root without a model call; the root ending or
+  `hold_timeout` (10m from creation) releases it to a normal diagnosis. `diagnosis.workers` (default 1): concurrent
+  diagnoses; the steps after a diagnosis (ledger, reports, fixtures) are serialized, each diagnosis's model calls are
+  attributed through its own context, and proposals keep a per-object lock (one change in flight per object).
 - `proposal.target` is the object the change edits (`propose.ChangedTarget`): a resync of another object (fields
   kind / name — e.g. a drifted Service while the symptom is on its caller) targets that object in the symptom's
   namespace and repository; the proposal id, the PR text and the fixer's target follow it. Every other change keeps the

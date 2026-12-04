@@ -121,14 +121,12 @@ func (f *AIFallback) Diagnose(ctx context.Context, s contract.Symptom) (contract
 	f.used++
 	f.mu.Unlock()
 
-	n0 := nCalls(f.D.Model)
-	e0 := 0
+	ctx, recorded := ai.WithCallRecord(ctx) // this diagnosis's calls only (diagnoses may run concurrently)
 	var primary ai.Runner = f.D
 	if f.Samples > 1 {
 		primary = &ai.Vote{D: f.D, K: f.Samples}
 	}
 	if f.Escalate != nil {
-		e0 = nCalls(f.Escalate.Model)
 		primary = &ai.Escalator{Primary: primary, PrimaryModel: f.D.Model.ID(), Escalate: f.Escalate,
 			Policy: f.EscalatePolicy, Admit: f.admitEscalation}
 	}
@@ -136,10 +134,7 @@ func (f *AIFallback) Diagnose(ctx context.Context, s contract.Symptom) (contract
 	if run == nil {
 		return contract.Diagnosis{}, err
 	}
-	calls := markStarts(callsSince(f.D.Model, n0, "diagnose"))
-	if f.Escalate != nil {
-		calls = append(calls, markStarts(callsSince(f.Escalate.Model, e0, "escalate"))...)
-	}
+	calls := splitCalls(recorded(), f.D.Model.ID(), f.Escalate)
 	run.Diagnosis.Cost = contract.CostOf(calls)
 	f.mu.Lock()
 	if f.runs == nil {
@@ -342,4 +337,20 @@ func (f *AIFallback) Revise(ctx context.Context, s contract.Symptom, d contract.
 	n0 := nCalls(dg.Model)
 	fix, m, err := dg.Revise(ctx, s, d, track, refusal)
 	return fix, m, contract.CostOf(callsSince(dg.Model, n0, "revise")), err
+}
+
+// splitCalls: a diagnosis's recorded calls as "diagnose" and "escalate" (by the escalation model's id; the same id
+// for both models counts everything as diagnose), the first of each marked as a start.
+func splitCalls(all []contract.AICall, primary string, esc *ai.Diagnoser) []contract.AICall {
+	var d, e []contract.AICall
+	for _, c := range all {
+		if esc != nil && c.Model == esc.Model.ID() && c.Model != primary {
+			c.Purpose = "escalate"
+			e = append(e, c)
+			continue
+		}
+		c.Purpose = "diagnose"
+		d = append(d, c)
+	}
+	return append(markStarts(d), markStarts(e)...)
 }
