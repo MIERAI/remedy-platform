@@ -22,8 +22,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/context/alertrule"
+	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/port"
 )
 
