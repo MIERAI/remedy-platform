@@ -637,6 +637,7 @@ set-replicas：「gitops already declares 2 replicas」。需要的修法是**�
   「Drift: Deployment api … replicas 0 (desired 2)」+ 怎么读（类别 `config_drift`，修法是重新同步，改仓库没用）。
 - 回放不跑 `kube_state`（API 给的是「现在」），用 fixture 里记下的标签 / 文本。
 
+**仓库没写的字段要显式去掉**（2026-12-04）：服务器端应用（Argo CD / Flux 的同步）会保留别的 manager 拥有的字段，所以重新应用去不掉集群外**加上**的字段（之前只是 kubectl 的 CSA → SSA 迁移碰巧去掉了）。kube_state 记下漂移对象上仓库根本没写的字段（`remedy_k8s_drift_undeclared`）；对这个对象的 resync 带上 `fields.remove`，gitops 插件同时给对象标上替换式同步（`REMEDY_GITOPS_REPLACE_ANNOTATION`，默认 Argo CD 的 `argocd.argoproj.io/sync-options: Replace=true`；别的控制器配自己的）。确认时经 kube_state 重读这个对象：告警停了但字段还在 → 止血（不是修好），字段真的没了才算修好（`outcome.verified` 里有 `k8s_state`）。
 **和 `bad_deployment` 对账**（2026-12-04，`ai.ReconcileDrift`）：结论是 `bad_deployment`（上线引起的），而漂移检查同时发现这个 workload 在症状前不久被集群外改过（`remedy_k8s_drift_objects` 里有它）——这次「上线」没有经过流水线，仓库是对的，在 git 里回滚什么也不改。结论改成 `config_drift`、修法 = 重新同步这个 workload、不提 git 回滚的止血；理由里写明。规则和 AI 的诊断都经过这一步（在服务器拿到诊断之后）。仓库里的错误上线（这个 workload 没有漂移）仍是 `bad_deployment`。
 
 **修法 `resync`**（gitops 插件，`internal/fixer/gitops/resync.go`）：平台对被观察的系统只读，唯一的写是 PR，所以「重新同步」也是一个

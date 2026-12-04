@@ -444,6 +444,7 @@ func (s *Server) diagnose(ctx context.Context, r *Report, inc port.Incident, now
 		return
 	}
 	ai.ReconcileDrift(&d, sy) // an out-of-band change is not a bad deployment (design §6.16)
+	ai.ResyncRemovals(&d, sy) // undeclared out-of-band fields: removed explicitly, not only re-applied
 	inc.Diagnosis, inc.UpdatedAt = &d, now
 	inc.Cost = inc.Cost.Add(d.Cost)
 	s.sink.Lock() // the rest writes the ledger, reports and gap incidents: one diagnosis at a time

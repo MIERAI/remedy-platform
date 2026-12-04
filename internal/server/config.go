@@ -720,6 +720,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		d.Context = append(d.Context, p)
 	}
 	var desired func(context.Context, contract.Symptom) ([]map[string]any, error) // the drift check's desired state
+	var ksProv *kubestate.Provider
 	if c.WorkloadSpec {
 		if w.Forge == nil {
 			return nil, fmt.Errorf("workload_spec needs a forge (checkout of the gitops repo)")
@@ -760,9 +761,10 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 			Window: time.Duration(sb.Window), Baseline: time.Duration(sb.Baseline), Gap: time.Duration(sb.Gap), MaxMetrics: sb.MaxMetrics})
 	}
 	if ks := c.KubeState; ks != nil {
-		d.Context = append(d.Context, &kubestate.Provider{Lookback: time.Duration(ks.Lookback), Desired: desired,
+		ksProv = &kubestate.Provider{Lookback: time.Duration(ks.Lookback), Desired: desired,
 			Appliers: ks.Appliers, IgnoreManagers: ks.IgnoreManagers,
-			Get: kubestate.Kubectl{Bin: ks.Kubectl, Kubeconfig: c.Path(ks.Kubeconfig), Context: ks.Context, Timeout: time.Duration(ks.Timeout)}})
+			Get: kubestate.Kubectl{Bin: ks.Kubectl, Kubeconfig: c.Path(ks.Kubeconfig), Context: ks.Context, Timeout: time.Duration(ks.Timeout)}}
+		d.Context = append(d.Context, ksProv)
 	}
 	if c.Logs != nil {
 		d.Context = append(d.Context, &kubelogs.Provider{R: c.logsReader(), Lines: c.Logs.Lines})
@@ -847,6 +849,9 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		d.Verifier = &verify.Verifier{Sources: srcs, Hold: hold, HoldOverride: time.Duration(c.Verify.Hold), WithinOverride: time.Duration(c.Verify.Within),
 			Trigger: c.Verify.Trigger}
 		d.Verifier.Regression = c.Verify.RegressionOn()
+		if ksProv != nil && ksProv.Desired != nil { // a resync that had to remove fields: are they gone? (design §6.16)
+			d.Verifier.Remaining = remainingFields(ksProv)
+		}
 		if c.Verify.HealthOn() {
 			d.Verifier.Health = &verify.Health{Window: time.Duration(c.Verify.HealthWindow)}
 		}
@@ -923,4 +928,28 @@ func ruleEngine(c *Config, srcs port.Sources) (*diagnose.Engine, error) {
 		return nil, err
 	}
 	return &diagnose.Engine{Rules: set, Sources: srcs}, nil
+}
+
+// remainingFields: verify.Verifier.Remaining over kube_state — the fields of the resynced object still live and
+// undeclared, among those the resync had to remove.
+func remainingFields(p *kubestate.Provider) func(context.Context, port.Incident, []string) ([]string, error) {
+	return func(ctx context.Context, inc port.Incident, fields []string) ([]string, error) {
+		kind, _ := inc.Proposal.Change.Fields["kind"].(string)
+		name, _ := inc.Proposal.Change.Fields["name"].(string)
+		live, err := p.Undeclared(ctx, inc.Symptom, kind, name)
+		if err != nil {
+			return nil, err
+		}
+		set := map[string]bool{}
+		for _, f := range live {
+			set[f] = true
+		}
+		var still []string
+		for _, f := range fields {
+			if set[f] {
+				still = append(still, f)
+			}
+		}
+		return still, nil
+	}
 }

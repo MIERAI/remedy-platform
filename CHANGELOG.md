@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Resync removes fields set out of band explicitly: a server-side-apply sync (Argo CD / Flux) keeps fields another
+  manager owns, so re-applying left an undeclared nodeSelector in place. kube_state records the drifted object's
+  undeclared fields (`remedy_k8s_drift_undeclared`); a resync of that object gets `fields.remove`, and the gitops plugin
+  then also marks the object for a replacing sync (`REMEDY_GITOPS_REPLACE_ANNOTATION`, default Argo CD's
+  `argocd.argoproj.io/sync-options: Replace=true`). Verification checks those fields are gone from the live object
+  (re-read through kube_state); the alert gone with the fields still there is mitigated, not resolved; when they are
+  gone `outcome.verified` includes `k8s_state`. AIOpsLab feedback (assign_node re-run).
 - Continuous admission (design §6.18): a pass's diagnoses are no longer one batch. Workers pull from a root-first
   queue that a re-scan of the alerts rebuilds every `diagnosis.rescan` (default 20s) while diagnoses run: a root
   candidate that fires mid-pass goes ahead of every symptom incident not yet started and holds those of its namespace

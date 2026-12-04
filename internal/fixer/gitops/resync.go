@@ -2,6 +2,7 @@ package gitops
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -35,8 +36,16 @@ func resync(workdir string, target contract.Target, c contract.FixSpec) ([]strin
 		return nil, "", refuse("resync 需要 fields.kind(如 Deployment)和 fields.name(got %q / %q)", kind, name)
 	}
 	for k := range c.Fields {
-		if k != "kind" && k != "name" && k != ProposalField && k != TrackField {
+		if k != "kind" && k != "name" && k != "remove" && k != ProposalField && k != TrackField {
 			return nil, "", refuse("resync 不接受字段 %s", k)
+		}
+	}
+	remove, _ := c.Fields["remove"].(string) // fields set out of band that the repository does not declare
+	var replace [2]string
+	if remove != "" {
+		var err error
+		if replace, err = replaceAnnotation(); err != nil {
+			return nil, "", err
 		}
 	}
 	if c.Value != nil || c.Path != "" {
@@ -88,6 +97,12 @@ func resync(workdir string, target contract.Target, c contract.FixSpec) ([]strin
 				if l := kd.lines[i]; strings.Contains(l, ResyncAnnotation+":") {
 					indent := l[:len(l)-len(strings.TrimLeft(l, " "))]
 					kd.lines[i] = fmt.Sprintf("%s%s: %q", indent, ResyncAnnotation, id)
+					if remove != "" && !strings.Contains(p, replace[0]+":") {
+						if err := kd.insert(i+1, fmt.Sprintf("%s%s: %q", indent, replace[0], replace[1])); err != nil {
+							return nil, "", err
+						}
+						i++
+					}
 				}
 				if l := kd.lines[i]; strings.Contains(l, "- patch: |") {
 					head, _, _ := strings.Cut(l, "#")
@@ -97,7 +112,7 @@ func resync(workdir string, target contract.Target, c contract.FixSpec) ([]strin
 			if err := kd.parse(); err != nil {
 				return nil, "", err
 			}
-			return saveResync(workdir, kd, kustRel, loc, kind, name)
+			return saveResync(workdir, kd, kustRel, loc, kind, name, removeNote(remove, replace))
 		}
 	}
 	item := []string{
@@ -108,6 +123,9 @@ func resync(workdir string, target contract.Target, c contract.FixSpec) ([]strin
 		"      name: " + name,
 		"      annotations:",
 		fmt.Sprintf("        %s: %q", ResyncAnnotation, id),
+	}
+	if remove != "" {
+		item = append(item, fmt.Sprintf("        %s: %q", replace[0], replace[1]))
 	}
 	k, v := pair(kd.root, "patches")
 	switch {
@@ -139,10 +157,17 @@ func resync(workdir string, target contract.Target, c contract.FixSpec) ([]strin
 	if err != nil {
 		return nil, "", err
 	}
-	return saveResync(workdir, kd, kustRel, loc, kind, name)
+	return saveResync(workdir, kd, kustRel, loc, kind, name, removeNote(remove, replace))
 }
 
-func saveResync(workdir string, kd *doc, kustRel string, loc *location, kind, name string) ([]string, string, error) {
+func removeNote(remove string, replace [2]string) string {
+	if remove == "" {
+		return ""
+	}
+	return i18n.T("gx.resync-remove", strings.ReplaceAll(remove, "+", ", "), replace[0]+": "+replace[1])
+}
+
+func saveResync(workdir string, kd *doc, kustRel string, loc *location, kind, name, extra string) ([]string, string, error) {
 	if err := kd.save(); err != nil {
 		return nil, "", err
 	}
@@ -150,5 +175,28 @@ func saveResync(workdir string, kd *doc, kustRel string, loc *location, kind, na
 	if err != nil {
 		return nil, "", err
 	}
-	return []string{kustRel}, i18n.T("gx.resync", loc.app.Dir, loc.env, kind, name, kustRel) + note, nil
+	return []string{kustRel}, i18n.T("gx.resync", loc.app.Dir, loc.env, kind, name, kustRel) + extra + note, nil
+}
+
+// EnvReplaceAnnotation: the annotation that makes this environment's applier REPLACE an object on its next sync
+// ("key: value"; default Argo CD's sync option Replace=true). A resync that must remove fields set out of band adds
+// it: a server-side-apply sync keeps fields another manager owns, so re-applying alone leaves them in place.
+const EnvReplaceAnnotation = "REMEDY_GITOPS_REPLACE_ANNOTATION"
+
+// DefaultReplaceAnnotation: Argo CD's per-object sync option.
+const DefaultReplaceAnnotation = "argocd.argoproj.io/sync-options: Replace=true"
+
+var annKeyRe = regexp.MustCompile(`^([a-z0-9]([-a-z0-9.]*[a-z0-9])?/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$`)
+
+func replaceAnnotation() ([2]string, error) {
+	v := strings.TrimSpace(os.Getenv(EnvReplaceAnnotation))
+	if v == "" {
+		v = DefaultReplaceAnnotation
+	}
+	k, val, ok := strings.Cut(v, ":")
+	k, val = strings.TrimSpace(k), strings.TrimSpace(val)
+	if !ok || !annKeyRe.MatchString(k) || val == "" || strings.ContainsAny(val, "\n\"") {
+		return [2]string{}, refuse("%s 必须是 \"<annotation key>: <value>\"(got %q)", EnvReplaceAnnotation, v)
+	}
+	return [2]string{k, val}, nil
 }
