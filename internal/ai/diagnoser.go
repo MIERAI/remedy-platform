@@ -306,6 +306,9 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 				if diag.Mitigation == nil {
 					diag.Mitigation = PlatformMitigation(conc, s) // by category, from platform facts only
 				}
+				if diag.Target == nil {
+					evidenceTarget(&diag, s)
+				}
 				return finish(nil)
 			}
 			t.Feedback = failures

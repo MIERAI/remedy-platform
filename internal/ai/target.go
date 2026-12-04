@@ -1,0 +1,142 @@
+package ai
+
+import (
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
+)
+
+// EvidenceTarget (design §6.18): the workload the accepted evidence is about, when it is not the incident's subject.
+// A caller's SLO incident diagnosed with the callee's category (its pods Pending, its probe failing) has the fault in
+// the callee: the diagnosis records the callee as its target. Read from the claims' own queries — PromQL label
+// matchers on pod / deployment / statefulset / daemonset / container and `logs:<ns>/<workload>` expressions. Only when
+// no accepted claim is about the subject and exactly one other workload is named; otherwise nil (the subject).
+func EvidenceTarget(hyps []contract.Hypothesis, s contract.Symptom) *contract.Target {
+	objs := map[string]contract.Target{}
+	subject := false
+	for _, h := range hyps {
+		if !h.Accepted {
+			continue
+		}
+		for _, c := range h.Claims {
+			if namesSubject(c.Evidence.Query, s.Target.Name) {
+				subject = true
+			}
+			for _, t := range queryObjects(c.Evidence.Query, s.Target.Namespace) {
+				if t.Namespace == s.Target.Namespace && t.Name == s.Target.Name {
+					subject = true
+					continue
+				}
+				objs[t.Namespace+"/"+t.Name] = t
+			}
+		}
+	}
+	if subject || len(objs) != 1 {
+		return nil
+	}
+	for _, t := range objs {
+		t := t
+		return &t
+	}
+	return nil
+}
+
+var (
+	matcherRe  = regexp.MustCompile(`\b(pod|deployment|statefulset|daemonset|namespace)\s*(=~|=)\s*"([^"]*)"`)
+	podOrdRe   = regexp.MustCompile(`^(.+)-[0-9]+$`)
+	podHashRe  = regexp.MustCompile(`^(.+?)-(?:[a-z0-9]{6,10}-)?[a-z0-9]{5}$`)
+	logsExprRe = regexp.MustCompile(`^logs:([a-z0-9-]+)/([a-z0-9-]+)`)
+)
+
+// evidenceTarget: the diagnosis's target from its evidence, and the consistency check that goes with it — a change
+// the platform would land on the subject (any fix but a resync of another object; any mitigation) does not act where
+// the evidence puts the fault: it is dropped, the incident is reported with the target.
+func evidenceTarget(d *contract.Diagnosis, s contract.Symptom) {
+	t := EvidenceTarget(d.Hypotheses, s)
+	if t == nil {
+		return
+	}
+	d.Target = t
+	name := t.Namespace + "/" + t.Name
+	if f := d.Fix; f != nil && PlatformTarget(f, s) == nil {
+		d.Fix = nil
+		d.Reason = joinReason(d.Reason, i18n.T("ai.fix-other-object", name, s.Target.Namespace+"/"+s.Target.Name))
+	}
+	if d.Mitigation != nil {
+		d.Mitigation = nil
+		d.Reason = joinReason(d.Reason, i18n.T("ai.mit-other-object", name))
+	}
+}
+
+var anyMatcherRe = regexp.MustCompile(`\b[a-zA-Z_][a-zA-Z0-9_]*\s*(=~|=)\s*"([^"]*)"`)
+
+// namesSubject: any label matcher of the query names the subject (service="web", app=~"web.*", job="web" …).
+func namesSubject(q, name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, m := range anyMatcherRe.FindAllStringSubmatch(q, -1) {
+		if workloadName("", m[1], m[2]) == name {
+			return true
+		}
+	}
+	return false
+}
+
+// queryObjects: the workloads one query names (namespace from its matcher, else ns).
+func queryObjects(q, ns string) []contract.Target {
+	if m := logsExprRe.FindStringSubmatch(strings.TrimSpace(q)); m != nil {
+		return []contract.Target{{Kind: "k8s-workload", Namespace: m[1], Name: m[2]}}
+	}
+	// one selector {…} at a time: a namespace matcher belongs to the names in the same braces
+	var out []contract.Target
+	for _, sel := range regexp.MustCompile(`\{[^}]*\}`).FindAllString(q, -1) {
+		n := ns
+		var names []string
+		for _, m := range matcherRe.FindAllStringSubmatch(sel, -1) {
+			v := m[3]
+			if m[1] == "namespace" {
+				if m[2] == "=" && v != "" {
+					n = v
+				}
+				continue
+			}
+			if w := workloadName(m[1], m[2], v); w != "" {
+				names = append(names, w)
+			}
+		}
+		for _, w := range names {
+			out = append(out, contract.Target{Kind: "k8s-workload", Namespace: n, Name: w})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// workloadName: the workload a matcher value names ("" = not one name: a wide regex, an alternation).
+func workloadName(label, op, v string) string {
+	if op == "=~" {
+		v = strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(v, ".*"), "-"), ".+")
+		v = strings.TrimSuffix(v, "-")
+		if strings.ContainsAny(v, `|()[]*+?\^$.`) {
+			return ""
+		}
+	}
+	if v == "" {
+		return ""
+	}
+	if label == "pod" {
+		if op == "=" {
+			if m := podOrdRe.FindStringSubmatch(v); m != nil { // a StatefulSet's pod
+				return m[1]
+			}
+			if m := podHashRe.FindStringSubmatch(v); m != nil {
+				return m[1]
+			}
+		}
+	}
+	return v
+}

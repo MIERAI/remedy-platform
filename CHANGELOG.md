@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- AI diagnoses record where the evidence puts the fault (`ai.EvidenceTarget`): when no accepted claim is about the
+  incident's subject and the claims' queries name exactly one other workload (PromQL pod / deployment / statefulset /
+  daemonset matchers, `logs:<ns>/<workload>`), `diagnosis.target` is that workload — a caller's SLO incident diagnosed
+  with the callee's category now points at the callee. Consistency check: a fix or mitigation that would change the
+  subject is then dropped (report only, with the reason); a resync of the other object stays. AIOpsLab feedback.
 - `proposal.target` is the object the change edits (`propose.ChangedTarget`): a resync of another object (fields
   kind / name — e.g. a drifted Service while the symptom is on its caller) targets that object in the symptom's
   namespace and repository; the proposal id, the PR text and the fixer's target follow it. Every other change keeps the
