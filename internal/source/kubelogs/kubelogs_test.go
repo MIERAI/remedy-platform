@@ -103,3 +103,28 @@ func TestSourceAndProvider(t *testing.T) {
 		t.Fatalf("%v %v", s.Annotations, s.Target.Labels)
 	}
 }
+
+// Config errors that have nothing to do with credentials are not authentication failures (they stay with
+// crash_loop_bad_config); credential rejections are.
+func TestAuthPatternConfigErrors(t *testing.T) {
+	for _, l := range []string{
+		"FATAL: invalid configuration: missing required key DATABASE_URL",
+		"error: unknown flag: --listen-port",
+		"open /etc/app/config.yaml: no such file or directory",
+		`level=error msg="failed to parse env MAX_CONNS: strconv.Atoi: parsing \"ten\": invalid syntax"`,
+		"panic: config: field timeout: invalid duration \"5 seconds\"",
+	} {
+		if AuthPattern.MatchString(l) {
+			t.Errorf("config error counted as auth failure: %s", l)
+		}
+	}
+	for _, l := range []string{
+		`FATAL: password authentication failed for user "app"`,
+		"upstream returned 401 Unauthorized",
+		"Access denied for user 'app'@'10.0.0.1' (using password: YES)",
+	} {
+		if !AuthPattern.MatchString(l) {
+			t.Errorf("auth failure not counted: %s", l)
+		}
+	}
+}
