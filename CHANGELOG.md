@@ -6,6 +6,16 @@
   template. The one-step growth bound is max(10 × the current value, a floor of 100m CPU / 128Mi memory / 1Gi
   ephemeral storage), so a starved limit (5m CPU → 90m) can be fixed; the absolute ceilings stay. heldout-v2 (DEV)
   feedback.
+- Traces as evidence (design §6.21, `traces:` in remedy.yaml, off by default): a read-only Jaeger or Tempo source.
+  The AI may query and claim `traces:<service>:p50|p95|p99|error_ratio|calls` and one hop
+  `traces:<caller>-><callee>:…`; claims are re-checked by running the same expression at the same time, like PromQL.
+  The document `traces` lists the hops of the symptom service's failing requests (errors, or the slowest 10%).
+  AIOpsLab feedback (network_delay / network_loss: no per-service latency metrics).
+- An out-of-band change is not a bad deployment (`ai.ReconcileDrift`, rule and AI diagnoses alike): a
+  `bad_deployment` conclusion about a workload the drift check found changed out of band shortly before becomes
+  `config_drift` with the resync of that workload and no git rollback mitigation (the change did not come through the
+  pipeline; rolling back git changes nothing). A bad deploy that is in git stays `bad_deployment`. The drift finding
+  already reaches the AI through `k8s_state`. AIOpsLab feedback.
 - Drift: scheduling fields on a workload's pod template that the repository does not declare at all (nodeSelector,
   affinity, tolerations) are drift whoever wrote them — also when an out-of-band writer shares the deployer's field
   manager; a declared nodeSelector is compared by value. The tolerations the cluster defaults (not-ready /
