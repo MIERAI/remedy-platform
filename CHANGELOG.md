@@ -8,6 +8,16 @@
   and window; in-flight diagnoses are not cancelled. A pass admits new work for at most `diagnosis.pass_max` (30m;
   bounds `remedy once`). Between passes `serve` re-scans every `rescan` too and starts the next pass at once when an
   alert has no open incident. ITBench feedback (s20: the root's not-ready alert waited 16 minutes behind a pass).
+- Cascades: a pod-not-ready incident whose pods all run and only fail readiness (`remedy_k8s_readiness_only`, read at
+  intake with one `kubectl get` when `kube_state` is configured) can be the effect of a failing dependency — it is
+  ordered and held like a service-level symptom; pods that cannot run (Pending, unschedulable, image, crash loop)
+  stay root candidates. AIOpsLab feedback (a caller's probe incident was not held behind the unschedulable callee).
+- Chronic alerts are weak root candidates (`context/alerthistory`, `intake.alerts.history`, on by default): when an
+  alert incident opens, the share of the 6h before its start (minus 15m) in which the same alert fired, and whether
+  the rule's expression for this alert's series is now ≥ 2× its median while firing (step change). Chronic (≥ 0.5) and
+  not worse: ordered after fresh root candidates (service-level ones last), holds nothing, flagged "pre-existing" in
+  the report, and the AI gets an `alert_history` document. A chronic alert that clearly got worse stays a normal
+  candidate. ITBench feedback (s58).
 - Drift sees out-of-band additions (`kubestate/drift_owned.go`): behaviour fields (replicas the repository does not
   declare, set by hand through the scale subresource or an edit — e.g. scaled to 0 — unless an HPA scales the workload;
   pod-template nodeSelector, affinity,

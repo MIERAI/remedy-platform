@@ -73,7 +73,13 @@ func (s *Server) intake(ctx context.Context, r *Report, now time.Time) (alertSca
 		if sy.Annotations[contract.AnnotationEvalAt] != "" { // handed in with its evaluation time (replay, manual): pinned
 			sy.Annotations = withAnnotation(sy.Annotations, contract.AnnotationEvalPinned, "1")
 		}
-		inc := port.Incident{ID: incidentID(sy), Symptom: sy, State: StateOpen, CreatedAt: now, UpdatedAt: now}
+		id := incidentID(sy)
+		for _, c := range s.d.Intake { // cheap facts for ordering and holding (alert history, readiness)
+			if err := c.Enrich(ctx, &sy); err != nil {
+				r.fail(fmt.Errorf("intake context %s: %w", id, err)) // opened anyway
+			}
+		}
+		inc := port.Incident{ID: id, Symptom: sy, State: StateOpen, CreatedAt: now, UpdatedAt: now}
 		if err := s.d.Store.PutIncident(ctx, inc); err != nil {
 			return sc, fmt.Errorf("store: %w", err)
 		}
