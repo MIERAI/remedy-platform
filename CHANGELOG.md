@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Traces as evidence (design §6.21, `traces:` in remedy.yaml, off by default): a read-only Jaeger or Tempo source.
+  The AI may query and claim `traces:<service>:p50|p95|p99|error_ratio|calls` and one hop
+  `traces:<caller>-><callee>:…`; claims are re-checked by running the same expression at the same time, like PromQL.
+  The document `traces` lists the hops of the symptom service's failing requests (errors, or the slowest 10%).
+  AIOpsLab feedback (network_delay / network_loss: no per-service latency metrics).
 - An out-of-band change is not a bad deployment (`ai.ReconcileDrift`, rule and AI diagnoses alike): a
   `bad_deployment` conclusion about a workload the drift check found changed out of band shortly before becomes
   `config_drift` with the resync of that workload and no git rollback mitigation (the change did not come through the
