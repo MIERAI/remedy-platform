@@ -92,6 +92,9 @@ func (s *Server) intake(ctx context.Context, r *Report, now time.Time) (alertSca
 // admit: the incidents to diagnose now, root-first; skip = already started this pass. Cleared ones are closed,
 // unsettled ones wait, pure service-level ones behind an open root candidate are held (cascade.go).
 func (s *Server) admit(ctx context.Context, r *Report, now time.Time, sc alertScan, skip map[string]bool) ([]port.Incident, error) {
+	if err := s.reopenExplained(ctx, r, now, sc); err != nil {
+		return nil, err
+	}
 	todo, err := s.d.Store.ListByState(ctx, StateOpen, StateDiagnosing)
 	if err != nil {
 		return nil, fmt.Errorf("store: %w", err)
@@ -119,6 +122,10 @@ func (s *Server) admit(ctx context.Context, r *Report, now time.Time, sc alertSc
 				continue // not settled yet: diagnosed later if it still fires
 			}
 		}
+		if h, ok := view.byID[s.openRoot(view, inc)]; ok && concludedWithoutFix(h) {
+			s.explain(ctx, r, inc, h, now) // no model call: the root explains it, pending the root's manual fix
+			continue
+		}
 		if root := s.holder(view, inc, now); root != "" {
 			if inc.Symptom.Annotations[AnnotationHeldBy] != root {
 				inc.Symptom.Annotations = withAnnotation(inc.Symptom.Annotations, AnnotationHeldBy, root)
@@ -127,6 +134,9 @@ func (s *Server) admit(ctx context.Context, r *Report, now time.Time, sc alertSc
 			}
 			r.Held = append(r.Held, inc.ID+" → "+root)
 			continue
+		}
+		if h, ok := view.byID[s.openRoot(view, inc)]; ok { // held out its timeout: diagnosed with the root in its context
+			inc.Symptom.Annotations = withAnnotation(inc.Symptom.Annotations, AnnotationCascadeRoot, rootContext(h))
 		}
 		queue = append(queue, inc)
 	}

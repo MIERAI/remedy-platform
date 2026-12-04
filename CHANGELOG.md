@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Cascades: a held incident whose root concluded without a fix the platform will land (report-only, manual, no-fix)
+  no longer waits out the hold timeout — it is explained by the root at once: a platform diagnosis (`by: cascade`)
+  with the root's category and target, "pending the root's manual fix", no model call, state no-fix. It is opened
+  again and diagnosed on its own only when the root closes (or was fixed / mitigated once) while its own alert still
+  fires. An incident diagnosed after a hold timeout gets the open root's conclusion as the document `cascade_root`.
+  AIOpsLab feedback (assign_node: the probe incident waited 16 minutes for a report-only root).
 - Continuous admission (design §6.18): a pass's diagnoses are no longer one batch. Workers pull from a root-first
   queue that a re-scan of the alerts rebuilds every `diagnosis.rescan` (default 20s) while diagnoses run: a root
   candidate that fires mid-pass goes ahead of every symptom incident not yet started and holds those of its namespace

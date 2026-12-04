@@ -138,6 +138,7 @@ func objKey(ns, name string) string { return ns + "/" + name }
 // cascadeView: the incidents that matter for ordering and holding, read once per pass.
 type cascadeView struct {
 	holders []port.Incident // open root candidates
+	byID    map[string]port.Incident
 	deps    map[string]bool // ns/name of objects an earlier diagnosis put the cause in
 }
 
@@ -151,7 +152,7 @@ func (s *Server) openRootStates() []string {
 }
 
 func (s *Server) cascadeView(ctx context.Context) (cascadeView, error) {
-	v := cascadeView{deps: map[string]bool{}}
+	v := cascadeView{deps: map[string]bool{}, byID: map[string]port.Incident{}}
 	incs, err := s.d.Store.ListByState(ctx, s.openRootStates()...)
 	if err != nil {
 		return v, err
@@ -169,6 +170,7 @@ func (s *Server) cascadeView(ctx context.Context) (cascadeView, error) {
 		if rootCandidate(inc) && !alerthistory.Weak(inc.Symptom.Target.Labels) && inc.Symptom.Target.Namespace != "" &&
 			len(inc.Tried) == 0 && len(inc.PreviousFixes) == 0 {
 			v.holders = append(v.holders, inc)
+			v.byID[inc.ID] = inc
 		}
 	}
 	return v, nil
@@ -199,12 +201,20 @@ func (v cascadeView) order(todo []port.Incident) {
 
 // holder: the open root candidate a pure service-level incident waits for ("" = diagnose it now).
 func (s *Server) holder(v cascadeView, inc port.Incident, now time.Time) string {
+	if now.Sub(inc.CreatedAt) >= s.o.Cascade.HoldTimeout {
+		return ""
+	}
+	return s.openRoot(v, inc)
+}
+
+// openRoot: the open root candidate of the incident's namespace and window ("" = none), whatever the hold timeout.
+func (s *Server) openRoot(v cascadeView, inc port.Incident) string {
 	c := s.o.Cascade
 	if !c.Hold || !holdable(inc) || len(inc.PreviousFixes) > 0 || len(inc.Tried) > 0 {
 		return ""
 	}
 	ns := inc.Symptom.Target.Namespace
-	if ns == "" || now.Sub(inc.CreatedAt) >= c.HoldTimeout {
+	if ns == "" {
 		return ""
 	}
 	best := ""

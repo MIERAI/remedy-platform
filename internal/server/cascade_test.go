@@ -46,10 +46,15 @@ type slowDiag struct {
 	delay     time.Duration
 	target    map[string]*contract.Target // symptom id → diagnosis target (cause elsewhere)
 	startedAt map[string]time.Time
+	skip      map[string]bool // symptom ids that fail (stay diagnosing)
 }
 
 func (d *slowDiag) Diagnose(_ context.Context, s contract.Symptom) (contract.Diagnosis, error) {
 	d.mu.Lock()
+	if d.skip[s.ID] {
+		d.mu.Unlock()
+		return contract.Diagnosis{}, fmt.Errorf("model busy")
+	}
 	d.order = append(d.order, s.ID)
 	if d.startedAt == nil {
 		d.startedAt = map[string]time.Time{}
@@ -426,5 +431,62 @@ func TestCascadeReadinessOnlyHeld(t *testing.T) {
 	g.once(t)
 	if got := g.diag.diagnosed(); len(got) != 2 {
 		t.Fatalf("diagnosed %v", got)
+	}
+}
+
+// A held incident whose root concluded without a fix is explained by the root at once (no model call), and is
+// diagnosed on its own only if its alert outlives the root.
+func TestCascadeExplainedByRoot(t *testing.T) {
+	g := newCascadeRig(t, Options{ReportOnly: true, Cascade: hold})
+	root := sym("root", intake.KindPodNotReady, "shop", "users", 0)
+	slo := sym("slo", intake.KindLatencyBurn, "shop", "nginx", time.Minute)
+	g.alert.set(root, slo)
+	g.once(t) // root diagnosed (report-only), slo held
+	g.clock.add(time.Minute)
+	g.once(t) // root concluded without a fix: slo explained
+	inc := g.state("slo")
+	if got := g.diag.diagnosed(); len(got) != 1 || inc.State != StateNoFix || inc.Diagnosis == nil || inc.Diagnosis.By != ByCascade ||
+		inc.Diagnosis.Target == nil || inc.Diagnosis.Target.Name != "users" || inc.Symptom.Annotations[AnnotationExplainedBy] != g.state("root").ID {
+		t.Fatalf("diagnosed %v, slo %s %+v", got, inc.State, inc.Diagnosis)
+	}
+	// still explained while the root is open
+	g.clock.add(20 * time.Minute)
+	g.once(t)
+	if got := g.diag.diagnosed(); len(got) != 1 {
+		t.Fatalf("diagnosed %v", got)
+	}
+	// the root's alert clears, the slo still burns: opened again and diagnosed on its own
+	g.alert.set(slo)
+	g.once(t) // root closed
+	g.clock.add(time.Minute)
+	g.once(t)
+	if got := strings.Join(g.diag.diagnosed(), ","); got != "root,slo" {
+		t.Fatalf("diagnosed %s", got)
+	}
+}
+
+// A root still without a conclusion: the held incident is diagnosed after the timeout, with the root in its context.
+func TestCascadeTimeoutCarriesRootContext(t *testing.T) {
+	g := newCascadeRig(t, Options{ReportOnly: true, Cascade: hold})
+	root := sym("root", intake.KindPodNotReady, "shop", "users", 0)
+	g.alert.set(root)
+	g.once(t)
+	// the root is open again without a conclusion (e.g. re-diagnosing): fake it
+	ri := g.state("root")
+	ri.State, ri.Diagnosis = StateDiagnosing, nil
+	if err := g.store.PutIncident(context.Background(), ri); err != nil {
+		t.Fatal(err)
+	}
+	g.alert.set(root, sym("slo", intake.KindLatencyBurn, "shop", "nginx", time.Minute))
+	g.diag.mu.Lock()
+	g.diag.order = nil
+	g.diag.mu.Unlock()
+	g.diag.skip = map[string]bool{"root": true}
+	g.once(t) // slo held
+	g.clock.add(11 * time.Minute)
+	g.once(t)
+	inc := g.state("slo")
+	if inc.Diagnosis == nil || !strings.Contains(inc.Symptom.Annotations[AnnotationCascadeRoot], ri.ID) {
+		t.Fatalf("slo %s: %+v", inc.State, inc.Symptom.Annotations)
 	}
 }
