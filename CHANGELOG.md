@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Claim / verify expectations can assert presence: `empty` (the query returned no series, value or text; also
+  `absent`, `(empty)`, `== (empty)`) and `present` (`exists`, `!empty`). The live prompt shows it (a metric that
+  stopped being exported); the bundle prompt is unchanged. A model wrote `"(empty)"` and the claim could not hold.
 - `eval/ollama-model.py` caps one answer at `OLLAMA_NUM_PREDICT` tokens (default 2048; 0 = no cap) and logs
   `truncated` when Ollama stops on the cap. Without it a model that loops generated until the context was full (11k–26k
   tokens, 5–10 minutes per call), blocking the GPU for everyone. Over 1312 recorded zoo calls the median answer was

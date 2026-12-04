@@ -18,6 +18,8 @@ import (
 //	                                        has no Value or text is not numeric
 //	contains text                           case-insensitive substring of Text
 //	!contains text                          the negation
+//	empty | present                         the query returned nothing (no series, no value, no text) / something
+//	                                        (also accepted: absent, "(empty)", "== (empty)", exists, !empty)
 //
 // Anything else is an invalid expectation (and the claim does not hold).
 
@@ -27,6 +29,13 @@ func EvalExpect(expect string, r port.Result) (bool, error) {
 	e := strings.TrimSpace(expect)
 	if e == "" {
 		return false, fmt.Errorf("empty expect")
+	}
+	// an assertion about presence: "the series is absent" is a fact a claim may rest on (a metric that stopped)
+	switch strings.ToLower(strings.Trim(e, `"'`)) {
+	case "empty", "absent", "(empty)", "== (empty)", "== empty", "no data":
+		return isEmpty(r), nil
+	case "present", "exists", "!empty", "!= (empty)", "!= empty", "not empty":
+		return !isEmpty(r), nil
 	}
 	// Tolerated shapes: a bare value means equality ("137", "OOMKilled"); "contains text=X" means
 	// "contains X" (models echo the result format "text=..."). The value is still checked against the
@@ -110,4 +119,9 @@ func cmp(op string, got, want float64) bool {
 		return math.Abs(got-want) > eps*math.Max(1, math.Abs(want))
 	}
 	return false
+}
+
+// isEmpty: the query returned nothing at all.
+func isEmpty(r port.Result) bool {
+	return r.Value == nil && r.Series == 0 && strings.TrimSpace(r.Text) == ""
 }

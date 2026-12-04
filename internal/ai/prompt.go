@@ -35,7 +35,7 @@ RE-CHECK — the platform re-runs every claim's query itself and evaluates "expe
     text, against the result text:      "== <exact text>", "!= <exact text>", "contains <substring>", "!contains <substring>"
                                         (case-insensitive; <substring> must literally appear in the result text)
   Examples: "> 2e8", "== 137", "== OOMKilled", "contains OutOfMemoryError", ">= 1".
-` + recheckRules(lang) + `  The conclusion must name an accepted hypothesis (index into "hypotheses"); otherwise there is NO conclusion.
+` + presenceRule(lang) + recheckRules(lang) + `  The conclusion must name an accepted hypothesis (index into "hypotheses"); otherwise there is NO conclusion.
   Make claims discriminating: include the evidence that separates your category from the closest alternative
   (e.g. heap growing over the window vs flat; downstream latency high vs zero; refused vs timeout vs name resolution).
   Only claim what you actually observed in query results.
@@ -247,4 +247,14 @@ LANGUAGE — write the free-text values ("statement", "cause", "excludes", "reas
   report and the pull request. Everything else stays exactly as specified above: JSON keys, "action" values,
   category ids, queries, "expect" strings, fix / mitigation ops and fields.
 `, l.Name())
+}
+
+// presenceRule: live sources only (the bundle prompt stays byte-identical for the eval).
+func presenceRule(l promptLang) string {
+	if l.bundle {
+		return ""
+	}
+	return `    presence, against the whole result:  "empty" (the query returned no series / no value) or "present"
+                                        e.g. a metric that stopped being exported: {"expr":"up{job=\"db\"}","expect":"empty"}
+`
 }
