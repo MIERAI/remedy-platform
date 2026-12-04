@@ -35,6 +35,8 @@ func TestPresets(t *testing.T) {
 		{"absent", map[string]string{"alertname": "SLOMetricAbsent", "app": "api", "namespace": "shop-dev", "slo": "x", "severity": "ticket"}, KindSLIAbsent, "shop-dev", "api"},
 		{"job", map[string]string{"alertname": "KubeJobFailed", "namespace": "backup", "job_name": "offsite-backup-29930117",
 			"job": "kube-state-metrics", "service": "kps-kube-state-metrics", "pod": "kps-kube-state-metrics-66d5c85f6-ndpkx"}, KindJobFailed, "backup", "offsite-backup"},
+		{"job failures repeated", map[string]string{"alertname": "KubeJobFailuresRepeated", "namespace": "batch", "owner_kind": "CronJob", "owner_name": "report"},
+			KindJobFailed, "batch", "report"},
 		{"crashloop", map[string]string{"alertname": "KubePodCrashLooping", "namespace": "shop", "pod": "api-7d9f8b6c5d-x2x9z", "container": "app"}, KindCrashLoop, "shop", "api"},
 		{"statefulset pod", map[string]string{"alertname": "KubePodNotReady", "namespace": "db", "pod": "pg-0"}, KindPodNotReady, "db", "pg-0"},
 		{"watchdog", map[string]string{"alertname": "Watchdog", "severity": "none"}, "", "", ""},

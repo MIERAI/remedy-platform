@@ -1,0 +1,36 @@
+rule_files: [kube-job-failures-repeated.rules.yaml]
+evaluation_interval: 1m
+tests:
+  # each failed Job is replaced within a minute: three of them in 15 minutes fire; a healthy CronJob does not
+  - interval: 1m
+    input_series:
+      - series: 'kube_job_status_failed{namespace="batch",job_name="report-1"}'
+        values: '0 1 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _'
+      - series: 'kube_job_status_failed{namespace="batch",job_name="report-2"}'
+        values: '_ _ 0 1 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _'
+      - series: 'kube_job_status_failed{namespace="batch",job_name="report-3"}'
+        values: '_ _ _ _ 0 1 _ _ _ _ _ _ _ _ _ _ _ _ _ _'
+      - series: 'kube_job_owner{namespace="batch",job_name="report-1",owner_kind="CronJob",owner_name="report"}'
+        values: '1 1 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _'
+      - series: 'kube_job_owner{namespace="batch",job_name="report-2",owner_kind="CronJob",owner_name="report"}'
+        values: '_ _ 1 1 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _'
+      - series: 'kube_job_owner{namespace="batch",job_name="report-3",owner_kind="CronJob",owner_name="report"}'
+        values: '_ _ _ _ 1 1 _ _ _ _ _ _ _ _ _ _ _ _ _ _'
+      - series: 'kube_job_status_failed{namespace="batch",job_name="ok-1"}'
+        values: '0 0 0 0 0 0 0 0 0 0'
+      - series: 'kube_job_owner{namespace="batch",job_name="ok-1",owner_kind="CronJob",owner_name="ok"}'
+        values: '1 1 1 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: KubeJobFailuresRepeated
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: KubeJobFailuresRepeated
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: batch, owner_kind: CronJob, owner_name: report}
+            exp_annotations:
+              description: '3 Jobs of CronJob batch/report failed in the last 15 minutes (each may have been replaced quickly, so KubeJobFailed stays quiet).'
+              summary: Jobs of one owner fail repeatedly.
+      - eval_time: 25m
+        alertname: KubeJobFailuresRepeated
+        exp_alerts: []

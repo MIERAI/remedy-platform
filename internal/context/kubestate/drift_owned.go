@@ -8,7 +8,8 @@ import (
 	"time"
 )
 
-// Out-of-band writes. The value comparison (drift.go) only sees fields the repository declares, so a field added live
+// Out-of-band writes. Value first: a field the repository declares is compared by value (drift.go) and never
+// attributed to a manager. The value comparison only sees fields the repository declares, so a field added live
 // — a nodeSelector, an affinity, a toleration, an env var, a probe — is invisible to it. managedFields says who wrote
 // each field: a field that matters for behaviour, owned by a manager other than the gitops applier and not by the
 // cluster's own controllers, was changed out of band.
@@ -35,9 +36,10 @@ type managedEntry struct {
 	FieldsV1    json.RawMessage `json:"fieldsV1"`
 }
 
-// DefaultAppliers: field managers of common gitops appliers (kubectl apply, Argo CD, Flux, Helm).
-var DefaultAppliers = []string{"kubectl-client-side-apply", "argocd-controller", "argocd-application-controller",
-	"kustomize-controller", "helm-controller", "helm"}
+// DefaultAppliers: field managers of GitOps controllers (Argo CD, Flux). Not kubectl apply or the helm CLI: that is
+// how a human changes things out of band. An environment that deploys with them names its own (kube_state.appliers).
+var DefaultAppliers = []string{"argocd-controller", "argocd-application-controller", "argocd-server",
+	"kustomize-controller", "helm-controller", "flux", "flux-client-side-apply"}
 
 // DefaultIgnoredManagers: the cluster's own writers.
 var DefaultIgnoredManagers = []string{"kube-controller-manager", "kube-scheduler", "kubelet", "kube-apiserver"}
@@ -143,14 +145,12 @@ func (s *Snapshot) ownedDrift(kind, name string, desired map[string]any, f *Drif
 	}
 	already := strings.Join(f.Diffs, "\n")
 	add := func(e managedEntry, what string, declared bool) {
-		if strings.Contains(already, what+" ") {
-			return // the value comparison reports it
+		if declared || strings.Contains(already, what+" ") {
+			// a declared field is the value comparison's: equal to the repository is never drift, whoever wrote it
+			// (an applier switch, CSA → SSA, moves ownership without changing a value)
+			return
 		}
-		line := fmt.Sprintf("%s set out of band by %s (not in the repository; a re-apply may keep a field it never declared)", what, e.Manager)
-		if declared {
-			line = fmt.Sprintf("%s changed out of band by %s", what, e.Manager)
-		}
-		f.Diffs = append(f.Diffs, line)
+		f.Diffs = append(f.Diffs, fmt.Sprintf("%s set out of band by %s (not in the repository; a re-apply may keep a field it never declared)", what, e.Manager))
 		already += "\n" + what + " "
 		if e.Time != nil && e.Time.After(f.ChangedAt) {
 			f.ChangedAt = *e.Time
@@ -236,4 +236,34 @@ func (s *Snapshot) ownedDrift(kind, name string, desired map[string]any, f *Drif
 			}
 		}
 	}
+}
+
+// AppliersSeen: whether any write to the namespace's workloads / Services came from a configured applier; false with
+// writes present means the appliers are probably misconfigured (every write would look out of band).
+func (s *Snapshot) AppliersSeen() (seen, any bool) {
+	appliers := s.Appliers
+	if appliers == nil {
+		appliers = DefaultAppliers
+	}
+	var metas []meta
+	for _, w := range s.Workloads {
+		metas = append(metas, w.Metadata)
+	}
+	for _, sv := range s.Services {
+		metas = append(metas, sv.Metadata)
+	}
+	for _, m := range metas {
+		for _, e := range m.ManagedFields {
+			if e.Manager == "" {
+				continue
+			}
+			any = true
+			for _, a := range appliers {
+				if e.Manager == a {
+					return true, true
+				}
+			}
+		}
+	}
+	return false, any
 }

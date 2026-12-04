@@ -625,15 +625,19 @@ set-replicas：「gitops already declares 2 replicas」。需要的修法是**�
 - **集群外加上的字段**（2026-12-04，`kubestate/drift_owned.go`）：逐字段比较只看得到仓库写了的字段，集群里加上的 nodeSelector /
   affinity / toleration / 环境变量 / 探针看不到。managedFields 记着每个字段是谁写的：**影响行为的字段**（仓库没写的副本数——经 scale 子资源或编辑手工改成了不是默认 1 的值，比如缩到 0；被 HPA 管的不算；pod 模板的 nodeSelector、
   affinity、tolerations；每个容器的 image、env（按变量）、resources（按数量）、liveness / readiness / startup 探针；仓库里没有的容器；
-  Service 的 selector、仓库里没有的端口）由 gitops 应用者（`kube_state.appliers`，默认 kubectl client-side apply、Argo CD、Flux、
-  Helm）以外的 manager 写过 → 也是漂移，同样可以 resync。不算：status 子资源的写、HPA 管的副本数、
+  Service 的 selector、仓库里没有的端口）由 gitops 应用者（`kube_state.appliers`，默认只有 GitOps 控制器：Argo CD、Flux；用 kubectl apply / helm 命令部署的环境要自己写上，
+  一个都对不上时记警告）以外的 manager 写过 → 也是漂移，同样可以 resync。不算：status 子资源的写、HPA 管的副本数、
   `kube_state.ignore_managers`（默认 kube-controller-manager / scheduler / kubelet / apiserver）、默认值（API server 填的默认值没有 manager）、
   mutating webhook 在应用者自己的请求里加的（记在应用者名下）。已经按值比出来的不重复。注意：重新应用能不能**去掉**一个加上的字段
   取决于应用方式（替换 / 修剪的同步能，三方合并可能保留它从没声明过的字段）——差异里写明了，确认结果说了算。
+- **先比值**：仓库写了的字段只按值比，和仓库一样就不是漂移，不管是谁写的（换应用者、CSA → SSA 只是转移了所有权）；manager 只用在仓库没写的字段上。
+- **调度字段**：pod 模板上仓库根本没写的 nodeSelector / affinity / tolerations，不管是谁写的都算漂移（注入者和部署者用同一个 field manager 时 managedFields 分不出来）；仓库写了的 nodeSelector 按值比。集群自己加的容忍（not-ready / unreachable 的 NoExecute）不算。
 - **最近**：对象最后一次写入（managedFields）在症状开始前 `lookback`（默认 2h）以内——集群外的改动在症状之前不久。早就漂移的列出来但不算原因。
 - 标签：`remedy_k8s_drift`（最近漂移的对象个数）、`…_objects`，正好一个时 `…_kind` / `…_name`；文本（`k8s_state` 文档）：
   「Drift: Deployment api … replicas 0 (desired 2)」+ 怎么读（类别 `config_drift`，修法是重新同步，改仓库没用）。
 - 回放不跑 `kube_state`（API 给的是「现在」），用 fixture 里记下的标签 / 文本。
+
+**和 `bad_deployment` 对账**（2026-12-04，`ai.ReconcileDrift`）：结论是 `bad_deployment`（上线引起的），而漂移检查同时发现这个 workload 在症状前不久被集群外改过（`remedy_k8s_drift_objects` 里有它）——这次「上线」没有经过流水线，仓库是对的，在 git 里回滚什么也不改。结论改成 `config_drift`、修法 = 重新同步这个 workload、不提 git 回滚的止血；理由里写明。规则和 AI 的诊断都经过这一步（在服务器拿到诊断之后）。仓库里的错误上线（这个 workload 没有漂移）仍是 `bad_deployment`。
 
 **修法 `resync`**（gitops 插件，`internal/fixer/gitops/resync.go`）：平台对被观察的系统只读，唯一的写是 PR，所以「重新同步」也是一个
 提交：在这个环境的 kustomization 里加一个**行内的策略合并补丁**，只给那个对象加注解 `remedy.io/resync: <提案 id>`（不加在 pod 模板上：
@@ -675,6 +679,23 @@ Kubernetes 生成名的规则归到 workload（`web` 不会读到 `web-gateway-�
   不开 PR——日志只用来把原因缩小到「凭据」。反例案例：只有日志（没有重启、告警已停）、崩溃但没有认证失败的行。
 - 回放不跑（日志是「现在」的），用 fixture 里记下的标签 / 文档。Loki 等日志后端没有做（同一个接口可以加：只要表达式以 `logs:` 开头、脱敏在来源里做）。
 
+### 6.21 追踪作为证据（2026-12-04，`source/traces`）
+
+**问题**：应用不导出按服务的延迟 / 错误指标时，被调用方的故障（网络延迟、丢包）在指标里只表现为调用方的探测失败，平台定位不到调用方以后。追踪（Jaeger / Tempo）里每一跳都有耗时和错误。
+
+**形状**：和日志一样是一个环境插件，默认关，只读。
+
+- **配置**（`remedy.yaml` 的 `traces:`，没有这一节 = 没有追踪）：`type: jaeger | tempo`、`url`、`timeout`（默认 10s）、`window`（默认 5m：求值时刻之前多久的追踪）、`limit`（每次最多取多少条追踪，默认 200）、`ai`（模型能否查询，默认 true）。认证走 URL / 环境变量，不进仓库。
+- **读法**：Jaeger `GET /api/traces?service=&start=&end=&limit=`（返回 span 和 process）；Tempo `GET /api/search?tags=service.name=…&start=&end=&limit=` 再按 ID `GET /api/traces/<id>`（OTLP JSON）。只 GET；超时、条数、响应大小都有上限。两种后端解析成同一个内部形状：span（服务、父 span、耗时、是否出错：`error=true` 或 `otel.status_code=ERROR` 或 HTTP 状态 ≥ 500）。
+- **表达式**（source `traces`，数值结果，和 PromQL 声明一样的期望 `> 0.5`、`< 0.01`，平台用同一个表达式自己再查一次来复核）：
+  - `traces:<service>:p50|p95|p99` — 这个服务的 server span 耗时（秒）；
+  - `traces:<service>:error_ratio` — 出错的 span 占比；
+  - `traces:<caller>-><callee>:p95|error_ratio|calls` — 一跳：父 span 属于 caller、子 span 属于 callee 的调用；
+  - 服务名只能是 `[a-z0-9._-]`，不接受任意查询语言。
+- **给 AI 的文档 `traces`**（只在有数据时）：症状服务里失败的请求（出错的、最慢的 10%），按跳汇总：每一跳的次数、p95、错误率，按「这一跳占了多少耗时 / 错误」排前 5。没有追踪数据就写「没有数据（不是没有故障的证据）」。
+- **定位**：`traces:a->b:…` 和 `traces:b:…` 都点名 `b`，`dependency_failure` 的依赖检查（§6.19）和证据对象（`EvidenceTarget`）认它。追踪声明和指标声明同等对待（不像日志那样「单独不够」）：是平台自己算出来的聚合，不是应用自己写的文字。
+- **不做**：写任何东西；按追踪内容执行任何指令（span 属性当不可信数据，只取服务名、耗时、状态）；回放（fixture 里没有追踪，回放时这个 source 不存在，声明复核不了 → 和别的不可用 source 一样）。
+- **测试**：Jaeger / Tempo 的假 HTTP 服务（固定 JSON），表达式解析的边界，跳的归属（父子跨服务），错误判定，复核路径（同一个表达式两次结果一致），配置缺省为关。
 ### 6.18 级联：先诊断根因、下游先等、并行诊断（2026-12-04）
 
 一个故障在 namespace 里引起 10–15 个下游告警（每个调用方各自的 SLO 消耗），各开一个事件。按到达顺序一个一个诊断时，根因事件排在后面，每个下游诊断都是一次模型运行，结论最多是「依赖坏了」。三件事，都不丢事件：
