@@ -8,6 +8,19 @@
   not worse: ordered after fresh root candidates (service-level ones last), holds nothing, flagged "pre-existing" in
   the report, and the AI gets an `alert_history` document. A chronic alert that clearly got worse stays a normal
   candidate. ITBench feedback (s58).
+- Drift sees out-of-band additions (`kubestate/drift_owned.go`): behaviour fields (replicas the repository does not
+  declare, set by hand through the scale subresource or an edit — e.g. scaled to 0 — unless an HPA scales the workload;
+  pod-template nodeSelector, affinity,
+  tolerations; per container image, env per variable, resources per quantity, probes; an undeclared container;
+  Service selector and undeclared ports) written by a field manager other than the gitops applier
+  (`kube_state.appliers`; `ignore_managers` for the cluster's own writers) are drift and eligible for resync, also
+  when the repository does not declare them. Not drift: subresource writes (HPA-owned replicas), defaulted fields,
+  webhook additions recorded under the applier. AIOpsLab feedback (a nodeSelector added live was invisible).
+- Category `auth_credential_failure` (L1, report-only): credentials rejected (wrong, expired, rotated user / password /
+  token / certificate). No automatic fix or mitigation — a model's fix for it is ignored and the diagnosis names the
+  human action (check or restore the credentials; the platform never sees secret values). Rule `auth-failure-manual`
+  now concludes it instead of `crash_loop_bad_config`; configuration errors unrelated to credentials stay
+  `crash_loop_bad_config` (negative case `logs-config-error-crash`, AuthPattern test). AIOpsLab feedback.
 - Cascades (design §6.18): open incidents are diagnosed likely-root first (object-state symptoms before pure
   service-level ones, a known dependency before its callers, earlier onset first). `cascade:` (hold on by default):
   a pure service-level incident waits while an open root candidate of the same namespace started within `window`

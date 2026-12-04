@@ -5,7 +5,7 @@
 # 需要 logs 上下文 (kubectl logs, 只读); 没有配置时 $label_remedy_log_auth_failures 不存在, 这条规则不适用。
 schema: rule/v1
 id: auth-failure-manual
-category: crash_loop_bad_config
+category: auth_credential_failure
 when:
   symptom: [crash-loop, pod-not-ready, availability-burn, latency-burn, rollout-stuck]
   target_kind: [k8s-workload]

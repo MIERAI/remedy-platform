@@ -111,6 +111,10 @@ func rootClass(inc port.Incident) int {
 		return 0
 	case serviceKinds[inc.Symptom.Kind] && weak:
 		return 3
+func rootClass(inc port.Incident) int {
+	switch {
+	case rootCandidate(inc):
+		return 0
 	case serviceKinds[inc.Symptom.Kind]:
 		return 2
 	}
@@ -152,6 +156,7 @@ func (s *Server) cascadeView(ctx context.Context) (cascadeView, error) {
 		// a chronic alert that did not get worse holds nothing: it was firing before the cascade started
 		if rootCandidate(inc) && !alerthistory.Weak(inc.Symptom.Target.Labels) && inc.Symptom.Target.Namespace != "" &&
 			len(inc.Tried) == 0 && len(inc.PreviousFixes) == 0 {
+		if rootCandidate(inc) && inc.Symptom.Target.Namespace != "" && len(inc.Tried) == 0 && len(inc.PreviousFixes) == 0 {
 			v.holders = append(v.holders, inc)
 		}
 	}
