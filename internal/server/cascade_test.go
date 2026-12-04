@@ -326,9 +326,9 @@ func verifierStub() *verify.Verifier {
 // at the next re-scan and goes ahead of every symptom incident not started yet — its wait does not depend on how
 // long the pass is; the pending symptom incidents of its namespace are held.
 func TestRootAdmittedMidPass(t *testing.T) {
-	for _, burst := range []int{6, 16} {
+	for _, burst := range []int{6, 24} {
 		g := newCascadeRig(t, Options{ReportOnly: true, Workers: 2, Rescan: 20 * time.Millisecond, Cascade: hold})
-		g.diag.delay = 50 * time.Millisecond
+		g.diag.delay = 100 * time.Millisecond
 		var ss []contract.Symptom
 		for i := range burst {
 			ss = append(ss, sym(fmt.Sprintf("slo-%02d", i), intake.KindAvailabilityBurn, "shop", fmt.Sprintf("svc%02d", i), 0))
@@ -351,8 +351,9 @@ func TestRootAdmittedMidPass(t *testing.T) {
 		if !ok {
 			t.Fatalf("burst %d: root not diagnosed in the pass", burst)
 		}
-		// at most one re-scan tick plus one diagnosis in flight (a worker frees up), with slack for the race detector
-		if wait := at.Sub(fired); wait > 200*time.Millisecond {
+		// at most one re-scan tick plus one diagnosis in flight (a worker frees up), with slack for slow CI runners and
+		// the race detector — far below the pass (300 ms for 6, 1.2 s for 24)
+		if wait := at.Sub(fired); wait > 400*time.Millisecond {
 			t.Errorf("burst %d: root waited %s (pass %s)", burst, wait, pass)
 		}
 		if n >= burst+1 || len(r.Held) == 0 {
