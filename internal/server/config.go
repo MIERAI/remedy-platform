@@ -52,6 +52,10 @@ type Config struct {
 	// Siblings: error / throughput counters of the OTHER workloads of the symptom's namespace (design §6.15,
 	// context/siblings). nil = not looked up.
 	Siblings *SiblingsConfig `yaml:"siblings,omitempty"`
+	// Diagnosis: how many diagnoses run at the same time (cascade.go; default 1).
+	Diagnosis DiagnosisConfig `yaml:"diagnosis,omitempty"`
+	// Cascade: root-first holding of pure service-level incidents (cascade.go, design §6.18; on by default).
+	Cascade CascadeConfig `yaml:"cascade,omitempty"`
 	// Logs: container logs as evidence (design §6.17, source/kubelogs): the target's recent lines as a document and,
 	// for the AI, the read-only source "logs". nil = no logs.
 	Logs *LogsConfig `yaml:"logs,omitempty"`
@@ -250,6 +254,11 @@ type KubeStateConfig struct {
 	Timeout    Duration `yaml:"timeout,omitempty"`  // per API call, default 20s
 	Lookback   Duration `yaml:"lookback,omitempty"` // a Service / NetworkPolicy change this long before the symptom counts as recent (default 2h)
 	Kubectl    string   `yaml:"kubectl,omitempty"`  // the kubectl binary (default: kubectl on PATH)
+	// Appliers: field managers that apply the gitops repository; writes by any other manager (except IgnoreManagers)
+	// to behaviour fields are out-of-band drift (kubestate/drift_owned.go). Default kubestate.DefaultAppliers.
+	Appliers []string `yaml:"appliers,omitempty"`
+	// IgnoreManagers: the cluster's own writers (default kubestate.DefaultIgnoredManagers).
+	IgnoreManagers []string `yaml:"ignore_managers,omitempty"`
 }
 
 type ReviewConfig struct {
@@ -421,6 +430,9 @@ func (c *Config) Path(p string) string {
 
 func (c *Config) check() error {
 	if _, err := i18n.Parse(c.Language); err != nil {
+		return err
+	}
+	if err := c.checkCascade(); err != nil {
 		return err
 	}
 	for n, s := range c.Sources {
@@ -693,6 +705,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	}
 	if ks := c.KubeState; ks != nil {
 		d.Context = append(d.Context, &kubestate.Provider{Lookback: time.Duration(ks.Lookback), Desired: desired,
+			Appliers: ks.Appliers, IgnoreManagers: ks.IgnoreManagers,
 			Get: kubestate.Kubectl{Bin: ks.Kubectl, Kubeconfig: c.Path(ks.Kubeconfig), Context: ks.Context, Timeout: time.Duration(ks.Timeout)}})
 	}
 	if c.Logs != nil {
@@ -744,7 +757,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	}
 	b.closers = append(b.closers, d.Store.Close)
 
-	opts := Options{Interval: time.Duration(c.Interval), ReportOnly: reportOnly}
+	opts := Options{Interval: time.Duration(c.Interval), ReportOnly: reportOnly, Workers: c.Diagnosis.Workers, Cascade: c.Cascade.options()}
 	if a := c.Intake.Alerts; a != nil {
 		opts.Settle = time.Duration(a.Settle)
 	}
