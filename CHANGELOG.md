@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Traces as evidence (design §6.21, `traces:` in remedy.yaml, off by default): a read-only Jaeger or Tempo source.
+  The AI may query and claim `traces:<service>:p50|p95|p99|error_ratio|calls` and one hop
+  `traces:<caller>-><callee>:…`; claims are re-checked by running the same expression at the same time, like PromQL.
+  The document `traces` lists the hops of the symptom service's failing requests (errors, or the slowest 10%).
+  AIOpsLab feedback (network_delay / network_loss: no per-service latency metrics).
 - `proposal.target` is the object the change edits (`propose.ChangedTarget`): a resync of another object (fields
   kind / name — e.g. a drifted Service while the symptom is on its caller) targets that object in the symptom's
   namespace and repository; the proposal id, the PR text and the fixer's target follow it. Every other change keeps the

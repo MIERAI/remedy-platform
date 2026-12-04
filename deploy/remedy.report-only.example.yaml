@@ -52,6 +52,12 @@ ledger:
 # logs:
 #   kubeconfig: /etc/remedy/kubeconfig-readonly
 #   tail: 50                         # 每个容器读最近多少行(重启过的还读上一个实例)
+# 分布式追踪作为证据(design §6.21, 默认关, 只读): Jaeger 或 Tempo 的 HTTP API。AI 可以查询 traces:<服务>:p95 /
+# traces:<调用方>-><被调用方>:error_ratio, 文档 traces 列出失败请求经过的各跳。
+# traces:
+#   type: jaeger                     # jaeger | tempo
+#   url: http://jaeger-query:16686
+#   window: 5m
 # siblings:
 #   source: prometheus
 #   errors: '.+_(errors|failures|failed)_total'

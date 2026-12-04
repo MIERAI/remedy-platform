@@ -20,6 +20,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/source/kubelogs"
 	"github.com/MIERAI/remedy-platform/internal/source/prometheus"
+	"github.com/MIERAI/remedy-platform/internal/source/traces"
 )
 
 // ErrAIQuota: the day's AI diagnoses are used up; the incident is retried on a later pass.
@@ -223,6 +224,10 @@ func (c *Config) BuildAI() (*AIFallback, func() error, error) {
 		allowed[kubelogs.SourceName] = &kubelogs.Source{R: c.logsReader()}
 		sources = append(sources, kubelogs.SourceName)
 	}
+	if t := c.Traces; t != nil && (t.AI == nil || *t.AI) && allowed[traces.SourceName] == nil { // design §6.21
+		allowed[traces.SourceName] = c.tracesSource()
+		sources = append(sources, traces.SourceName)
+	}
 	m, err := ai.NewCommandModel(modelConfig(a.Model, a.Command, a.SystemFlag, a.Timeout, a.Budget))
 	if err != nil {
 		return nil, nil, err
@@ -320,6 +325,9 @@ func AlertDocs(s contract.Symptom) map[string]string {
 	}
 	if r := s.Annotations[kubestate.AnnotationState]; r != "" {
 		docs["k8s_state"] = r
+	}
+	if r := s.Annotations[traces.Annotation]; r != "" {
+		docs["traces"] = r
 	}
 	return docs
 }
