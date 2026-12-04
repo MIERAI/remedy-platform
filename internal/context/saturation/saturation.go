@@ -87,7 +87,7 @@ func (s *Scanner) Scan(ctx context.Context, ns string, at time.Time) ([]Finding,
 	n := strconv.Quote(ns)
 	checks := []struct {
 		name, expr, by string
-		min           float64
+		min            float64
 	}{
 		{"cpu_throttled", `sum by (pod) (rate(container_cpu_cfs_throttled_periods_total{namespace=` + n + `,container!=""}[5m])) / ` +
 			`sum by (pod) (rate(container_cpu_cfs_periods_total{namespace=` + n + `,container!=""}[5m]))`, "pod", cpuT},

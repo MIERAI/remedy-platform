@@ -76,7 +76,9 @@ type ProposeResult struct {
 
 // Deps: the parts of the loop.
 type Deps struct {
-	Scanners  []intake.Scanner
+	Scanners []intake.Scanner
+	// Intake: cheap facts read once when an incident opens, before ordering and holding (alert history, cascade.go).
+	Intake    []port.ContextProvider
 	Context   []port.ContextProvider
 	Diagnoser port.Diagnoser
 	Proposer  Proposer

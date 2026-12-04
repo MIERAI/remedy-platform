@@ -13,6 +13,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/MIERAI/remedy-platform/internal/context/alerthistory"
 	"github.com/MIERAI/remedy-platform/internal/context/alertrule"
 	"github.com/MIERAI/remedy-platform/internal/context/factorymanifest"
 	"github.com/MIERAI/remedy-platform/internal/context/kubestate"
@@ -184,8 +185,19 @@ type AlertsConfig struct {
 	Selector string `yaml:"selector,omitempty"`
 	// Settle: an alert is diagnosed only once it has been firing this long (and still fires): alerts
 	// that clear on their own within minutes cost no diagnosis. Default 0: diagnose at once.
-	Settle               Duration `yaml:"settle,omitempty"`
+	Settle Duration `yaml:"settle,omitempty"`
+	// History: each new alert's firing history (context/alerthistory): chronic, pre-existing alerts are weak root
+	// candidates. On by default; history: {off: true} turns it off.
+	History              *HistoryConfig `yaml:"history,omitempty"`
 	intake.MappingConfig `yaml:",inline"`
+}
+
+// HistoryConfig: intake.alerts.history.
+type HistoryConfig struct {
+	Off     bool     `yaml:"off,omitempty"`
+	Window  Duration `yaml:"window,omitempty"`  // default 6h
+	Chronic float64  `yaml:"chronic,omitempty"` // firing fraction that makes an alert chronic (default 0.5)
+	Step    float64  `yaml:"step,omitempty"`    // "got worse": now ≥ step × its usual value (default 2)
 }
 
 // RecentChangeConfig: where the recent-change context reads kube-state-metrics.
@@ -659,6 +671,13 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		d.Scanners = append(d.Scanners, &intake.Alerts{Q: proms[a.Source], Mapper: mapper, Selector: a.Selector})
 		// what each alert means: its rule expression, for the diagnoser (read-only, cached)
 		d.Context = append(d.Context, alertrule.New(proms[a.Source]))
+		if h := a.History; h == nil || !h.Off {
+			hp := &alerthistory.Provider{Q: proms[a.Source], Rules: proms[a.Source]}
+			if h != nil {
+				hp.Window, hp.Chronic, hp.Step = time.Duration(h.Window), h.Chronic, h.Step
+			}
+			d.Intake = append(d.Intake, hp)
+		}
 	}
 	if p := c.workloadRepos(); p != nil { // lab.go
 		d.Context = append(d.Context, p)
@@ -704,9 +723,10 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 			Window: time.Duration(sb.Window), Baseline: time.Duration(sb.Baseline), Gap: time.Duration(sb.Gap), MaxMetrics: sb.MaxMetrics})
 	}
 	if ks := c.KubeState; ks != nil {
+		get := kubestate.Kubectl{Bin: ks.Kubectl, Kubeconfig: c.Path(ks.Kubeconfig), Context: ks.Context, Timeout: time.Duration(ks.Timeout)}
 		d.Context = append(d.Context, &kubestate.Provider{Lookback: time.Duration(ks.Lookback), Desired: desired,
-			Appliers: ks.Appliers, IgnoreManagers: ks.IgnoreManagers,
-			Get: kubestate.Kubectl{Bin: ks.Kubectl, Kubeconfig: c.Path(ks.Kubeconfig), Context: ks.Context, Timeout: time.Duration(ks.Timeout)}})
+			Appliers: ks.Appliers, IgnoreManagers: ks.IgnoreManagers, Get: get})
+		d.Intake = append(d.Intake, &kubestate.ReadinessProvider{Get: get}) // cascade ordering (cascade.go)
 	}
 	if c.Logs != nil {
 		d.Context = append(d.Context, &kubelogs.Provider{R: c.logsReader(), Lines: c.Logs.Lines})
