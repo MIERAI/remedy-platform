@@ -723,9 +723,10 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 			Window: time.Duration(sb.Window), Baseline: time.Duration(sb.Baseline), Gap: time.Duration(sb.Gap), MaxMetrics: sb.MaxMetrics})
 	}
 	if ks := c.KubeState; ks != nil {
+		get := kubestate.Kubectl{Bin: ks.Kubectl, Kubeconfig: c.Path(ks.Kubeconfig), Context: ks.Context, Timeout: time.Duration(ks.Timeout)}
 		d.Context = append(d.Context, &kubestate.Provider{Lookback: time.Duration(ks.Lookback), Desired: desired,
-			Appliers: ks.Appliers, IgnoreManagers: ks.IgnoreManagers,
-			Get: kubestate.Kubectl{Bin: ks.Kubectl, Kubeconfig: c.Path(ks.Kubeconfig), Context: ks.Context, Timeout: time.Duration(ks.Timeout)}})
+			Appliers: ks.Appliers, IgnoreManagers: ks.IgnoreManagers, Get: get})
+		d.Intake = append(d.Intake, &kubestate.ReadinessProvider{Get: get}) // cascade ordering (cascade.go)
 	}
 	if c.Logs != nil {
 		d.Context = append(d.Context, &kubelogs.Provider{R: c.logsReader(), Lines: c.Logs.Lines})

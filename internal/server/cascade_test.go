@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/context/alerthistory"
+	"github.com/MIERAI/remedy-platform/internal/context/kubestate"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/intake"
 	"github.com/MIERAI/remedy-platform/internal/port"
@@ -341,5 +342,28 @@ func TestCascadeChronicHoldsNothing(t *testing.T) {
 	g.alert.set(chronic(sym("noisy", intake.KindCrashLoop, "shop", "proxy", 0), "0"), sym("slo", intake.KindLatencyBurn, "shop", "web", time.Minute))
 	if r := g.once(t); len(r.Held) != 0 || len(g.diag.diagnosed()) != 2 {
 		t.Fatalf("held %v, diagnosed %v", r.Held, g.diag.diagnosed())
+	}
+}
+
+func readinessOnlySym(id, ns, name string, start time.Duration) contract.Symptom {
+	s := sym(id, intake.KindPodNotReady, ns, name, start)
+	s.Target.Labels = map[string]string{kubestate.LabelReadinessOnly: "1"}
+	return s
+}
+
+// A caller whose pods run but fail readiness (its probe checks the callee) waits behind a callee whose pods cannot
+// run; two readiness-only incidents with no root among them are both diagnosed.
+func TestCascadeReadinessOnlyHeld(t *testing.T) {
+	g := newCascadeRig(t, Options{ReportOnly: true, Cascade: hold})
+	g.alert.set(readinessOnlySym("caller", "shop", "nginx", 0), sym("callee", intake.KindPodNotReady, "shop", "users", time.Minute))
+	r := g.once(t)
+	if got := strings.Join(g.diag.diagnosed(), ","); got != "callee" || len(r.Held) != 1 {
+		t.Fatalf("diagnosed %s, held %v", got, r.Held)
+	}
+	g = newCascadeRig(t, Options{ReportOnly: true, Cascade: hold})
+	g.alert.set(readinessOnlySym("a", "shop", "nginx", 0), readinessOnlySym("b", "shop", "web", 0))
+	g.once(t)
+	if got := g.diag.diagnosed(); len(got) != 2 {
+		t.Fatalf("diagnosed %v", got)
 	}
 }

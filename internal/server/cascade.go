@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/context/alerthistory"
+	"github.com/MIERAI/remedy-platform/internal/context/kubestate"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/intake"
@@ -92,10 +93,19 @@ var serviceKinds = map[string]bool{
 	intake.KindFreshnessBurn: true, intake.KindSLIAbsent: true,
 }
 
+// readinessOnly: a pod-not-ready incident whose pods all run and only fail readiness (intake fact) — it can be the
+// effect of a failing dependency, so it is ordered and held like a service-level symptom.
+func readinessOnly(inc port.Incident) bool {
+	return inc.Symptom.Kind == intake.KindPodNotReady && inc.Symptom.Target.Labels[kubestate.LabelReadinessOnly] == "1"
+}
+
+// holdable: what waits behind an open root candidate.
+func holdable(inc port.Incident) bool { return serviceKinds[inc.Symptom.Kind] || readinessOnly(inc) }
+
 // rootCandidate: an incident whose symptom is an object's state, or whose diagnosis put the cause in another object
 // (a dependency, a drifted object).
 func rootCandidate(inc port.Incident) bool {
-	if stateKinds[inc.Symptom.Kind] {
+	if stateKinds[inc.Symptom.Kind] && !readinessOnly(inc) {
 		return true
 	}
 	d := inc.Diagnosis
@@ -109,9 +119,9 @@ func rootClass(inc port.Incident) int {
 	switch {
 	case rootCandidate(inc) && !weak:
 		return 0
-	case serviceKinds[inc.Symptom.Kind] && weak:
+	case holdable(inc) && weak:
 		return 3
-	case serviceKinds[inc.Symptom.Kind]:
+	case holdable(inc):
 		return 2
 	}
 	return 1
@@ -184,7 +194,7 @@ func (v cascadeView) order(todo []port.Incident) {
 // holder: the open root candidate a pure service-level incident waits for ("" = diagnose it now).
 func (s *Server) holder(v cascadeView, inc port.Incident, now time.Time) string {
 	c := s.o.Cascade
-	if !c.Hold || !serviceKinds[inc.Symptom.Kind] || len(inc.PreviousFixes) > 0 || len(inc.Tried) > 0 {
+	if !c.Hold || !holdable(inc) || len(inc.PreviousFixes) > 0 || len(inc.Tried) > 0 {
 		return ""
 	}
 	ns := inc.Symptom.Target.Namespace
