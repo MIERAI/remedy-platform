@@ -38,7 +38,6 @@ func EvidenceTarget(hyps []contract.Hypothesis, s contract.Symptom) *contract.Ta
 		return nil
 	}
 	for _, t := range objs {
-		t := t
 		return &t
 	}
 	return nil
