@@ -132,6 +132,9 @@ type AIConfig struct {
 	Samples    int      `yaml:"samples"`               // > 1: ai.Vote over that many runs
 	MaxTurns   int      `yaml:"max_turns"`             // default 10
 	MaxQueries int      `yaml:"max_queries"`           // per diagnosis; default 16
+	// RunsDir: write every AI diagnosis run (turns: the model's replies, the queries with their results, the claims
+	// with the platform's re-check) as <dir>/<symptom id>-<time>.json, to trace a miss later. "" = not kept.
+	RunsDir string `yaml:"runs_dir,omitempty"`
 	// MaxQueryLen: longest query the model may send (default 600 chars).
 	MaxQueryLen int `yaml:"max_query_len"`
 	// SeriesText: series (with labels) shown per query result (default 5; 0 = the default).
