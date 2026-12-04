@@ -95,7 +95,8 @@ type opSpec struct {
 // accepted: a FixSpec must name one of these ops with scalar values only.
 var FixOps = map[string]map[string]opSpec{
 	"gitops": { // L1, landed by remedy-fixer-gitops (internal/fixer/gitops: one environment's overlay / values file)
-		"set-resources": {layer: contract.L1Config, fields: set("container", "limits.cpu", "limits.memory", "requests.cpu", "requests.memory"),
+		"set-resources": {layer: contract.L1Config, fields: set("container", "limits.cpu", "limits.memory", "requests.cpu", "requests.memory",
+			"limits.ephemeral-storage", "requests.ephemeral-storage"),
 			// as a mitigation: only a larger memory limit (a leak / a spike gets time; the plugin refuses a decrease)
 			mitigation: true, mitigationFields: set("container", "limits.memory")},
 		"set-probe": {layer: contract.L1Config, fields: set("container", "probe", "path", "port", "initial_delay_seconds",

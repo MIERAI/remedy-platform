@@ -105,7 +105,7 @@ func sane(o map[string]any) error {
 	sort.Strings(names)
 	for _, n := range names {
 		c := byName[n]
-		for _, r := range []string{"cpu", "memory"} {
+		for _, r := range resourceNames {
 			req, rok := size("requests."+r, getPath(c, "resources", "requests", r))
 			lim, lok := size("limits."+r, getPath(c, "resources", "limits", r))
 			if rok && lok && req > lim {
