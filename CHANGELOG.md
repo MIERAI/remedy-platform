@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Rule causes are expanded: a rule's `cause` template ($name, $label_…) went into diagnoses, reports and PR bodies
+  verbatim (seen on drift-resync: "$label_remedy_k8s_drift_kind/$label_remedy_k8s_drift_name …"). It is now rendered
+  with the rule's other templates and linted like them; a test fails on any unexpanded `$label_` / `$name` / `${` in a
+  diagnosis, report or PR title / body of any shipped rule case. kube_state adds `remedy_k8s_drift_diffs` (what differs on
+  the one drifted object). AIOpsLab feedback.
 - `proposal.target` is the object the change edits (`propose.ChangedTarget`): a resync of another object (fields
   kind / name — e.g. a drifted Service while the symptom is on its caller) targets that object in the symptom's
   namespace and repository; the proposal id, the PR text and the fixer's target follow it. Every other change keeps the

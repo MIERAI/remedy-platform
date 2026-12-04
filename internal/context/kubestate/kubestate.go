@@ -61,6 +61,7 @@ const (
 	LabelDriftObjects = "remedy_k8s_drift_objects" // them, <Kind>/<name> "+"-joined ("none")
 	LabelDriftKind    = "remedy_k8s_drift_kind"    // the one recently drifted object's kind ("" unless exactly one)
 	LabelDriftName    = "remedy_k8s_drift_name"    // … and name
+	LabelDriftDiffs   = "remedy_k8s_drift_diffs"   // … and what differs ("; "-joined, at most 200 characters)
 )
 
 // Getter: read-only access to one namespace's objects (`kubectl get <kinds> -o json`).
@@ -1263,9 +1264,10 @@ func (f Facts) Labels() map[string]string {
 			objs = append(objs, d.Kind+"/"+d.Name)
 		}
 		out[LabelDrift], out[LabelDriftObjects] = strconv.Itoa(len(rd)), orNoneJoin(objs)
-		out[LabelDriftKind], out[LabelDriftName] = "", ""
+		out[LabelDriftKind], out[LabelDriftName], out[LabelDriftDiffs] = "", "", ""
 		if len(rd) == 1 {
 			out[LabelDriftKind], out[LabelDriftName] = rd[0].Kind, rd[0].Name
+			out[LabelDriftDiffs] = truncate(strings.Join(rd[0].Diffs, "; "), 200)
 		}
 	}
 	return out
