@@ -208,8 +208,10 @@ func DependencyTarget(hyps []contract.Hypothesis, s contract.Symptom) *contract.
 	return nil
 }
 
-// dependencyCheck: a dependency_failure conclusion must name its dependency through a verified claim; without one
-// it is downgraded to unknown (the symptom's target stays) rather than guessed.
+// dependencyCheck: a dependency_failure conclusion names its dependency through a verified claim — that dependency
+// becomes the target. Without one the target is not guessed: it stays on the symptom and the reason says the
+// dependency was not shown. (Downgrading the category to unknown instead cost correct categories in the replay A/B:
+// the model often shows the failure without naming the callee.)
 func dependencyCheck(d *contract.Diagnosis, s contract.Symptom) {
 	c := d.Conclusion
 	if c == nil || c.Category != "dependency_failure" {
@@ -219,9 +221,6 @@ func dependencyCheck(d *contract.Diagnosis, s contract.Symptom) {
 		d.Target = t
 		return
 	}
-	cc := *c
-	cc.Category, cc.Layer = "unknown", contract.L0NoFix
-	d.Conclusion = &cc
-	d.Fix, d.Mitigation, d.Target = nil, nil, nil
+	d.Target = nil
 	d.Reason = joinReason(d.Reason, i18n.T("ai.dep-unverified"))
 }

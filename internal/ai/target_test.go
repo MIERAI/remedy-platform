@@ -100,14 +100,13 @@ func TestDependencyCheck(t *testing.T) {
 		d := tc.d
 		dependencyCheck(&d, s)
 		got := "unknown"
-		if d.Conclusion.Category == "dependency_failure" {
-			if d.Target == nil {
-				t.Errorf("%s: dependency_failure without a target", tc.name)
-				continue
-			}
+		if d.Conclusion.Category != "dependency_failure" {
+			t.Errorf("%s: category changed to %s", tc.name, d.Conclusion.Category)
+		}
+		if d.Target != nil {
 			got = d.Target.Name
-		} else if d.Target != nil {
-			t.Errorf("%s: downgraded but target %v", tc.name, d.Target)
+		} else if !strings.Contains(d.Reason, "dependency") && !strings.Contains(d.Reason, "依赖") {
+			t.Errorf("%s: no target and no reason", tc.name)
 		}
 		if got != tc.want {
 			t.Errorf("%s: %s, want %s", tc.name, got, tc.want)
