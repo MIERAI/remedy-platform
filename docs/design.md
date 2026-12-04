@@ -627,6 +627,8 @@ set-replicas：「gitops already declares 2 replicas」。需要的修法是**�
   「Drift: Deployment api … replicas 0 (desired 2)」+ 怎么读（类别 `config_drift`，修法是重新同步，改仓库没用）。
 - 回放不跑 `kube_state`（API 给的是「现在」），用 fixture 里记下的标签 / 文本。
 
+**和 `bad_deployment` 对账**（2026-12-04，`ai.ReconcileDrift`）：结论是 `bad_deployment`（上线引起的），而漂移检查同时发现这个 workload 在症状前不久被集群外改过（`remedy_k8s_drift_objects` 里有它）——这次「上线」没有经过流水线，仓库是对的，在 git 里回滚什么也不改。结论改成 `config_drift`、修法 = 重新同步这个 workload、不提 git 回滚的止血；理由里写明。规则和 AI 的诊断都经过这一步（在服务器拿到诊断之后）。仓库里的错误上线（这个 workload 没有漂移）仍是 `bad_deployment`。
+
 **修法 `resync`**（gitops 插件，`internal/fixer/gitops/resync.go`）：平台对被观察的系统只读，唯一的写是 PR，所以「重新同步」也是一个
 提交：在这个环境的 kustomization 里加一个**行内的策略合并补丁**，只给那个对象加注解 `remedy.io/resync: <提案 id>`（不加在 pod 模板上：
 不触发滚动）。合并后自动同步的 gitops 控制器（Argo CD / Flux）同步新的版本，**把这个对象被改掉的字段全部放回仓库声明的值**；手动同步的
