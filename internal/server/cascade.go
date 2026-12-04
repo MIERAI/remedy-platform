@@ -51,6 +51,16 @@ type CascadeConfig struct {
 	HoldTimeout Duration `yaml:"hold_timeout,omitempty"`
 	// ExplainedTimeout: see Cascade.ExplainedTimeout (default 30m).
 	ExplainedTimeout Duration `yaml:"explained_timeout,omitempty"`
+	// BurstScan: the burst scan (burst.go) — on by default with an alerts source; burst_scan: {off: true} turns it off.
+	BurstScan *BurstScanConfig `yaml:"burst_scan,omitempty"`
+}
+
+// BurstScanConfig: cascade.burst_scan.
+type BurstScanConfig struct {
+	Off          bool    `yaml:"off,omitempty"`
+	N            int     `yaml:"n,omitempty"`             // service-level incidents within cascade.window (default 3)
+	CPUThrottled float64 `yaml:"cpu_throttled,omitempty"` // default 0.5
+	MemoryNear   float64 `yaml:"memory_near,omitempty"`   // default 0.9
 }
 
 // DiagnosisConfig: remedy.yaml `diagnosis:`.
@@ -75,6 +85,9 @@ const (
 func (c CascadeConfig) options() Cascade {
 	o := Cascade{Hold: c.Hold == nil || *c.Hold, Window: time.Duration(c.Window), HoldTimeout: time.Duration(c.HoldTimeout),
 		ExplainedTimeout: time.Duration(c.ExplainedTimeout)}
+	if b := c.BurstScan; b != nil {
+		o.BurstN = b.N
+	}
 	if o.Window <= 0 {
 		o.Window = defaultCascadeWindow
 	}

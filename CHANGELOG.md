@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Burst scan (design §6.18, `cascade.burst_scan`, on by default with an alerts source): when ≥ 3 service-level
+  incidents open in a namespace within the cascade window and none of the open incidents is a root candidate (the
+  faulted workload raised no alert, e.g. a database that only throttles), one read-only scan of the namespace's
+  workloads for resource saturation (CPU throttling ≥ 0.5, restarts / OOMKilled in 15m, memory ≥ 0.9 of the limit,
+  unavailable replicas). Each saturated workload becomes a synthetic root-candidate incident (kind
+  `resource-saturation`, source `platform-scan`) with the signals and queries as its evidence (AI document
+  `saturation`); it is ordered first and holds like any root, and is resolved when the scan no longer finds the
+  saturation. A burst with healthy workloads opens nothing. ITBench feedback (s46).
 - Cascades: a held incident whose root concluded without a fix the platform will land (report-only, manual, no-fix)
   no longer waits out the hold timeout — it is explained by the root at once: a platform diagnosis (`by: cascade`)
   with the root's category and target, "pending the root's manual fix", no model call, state no-fix. It is opened

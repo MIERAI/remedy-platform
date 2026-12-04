@@ -18,6 +18,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/context/factorymanifest"
 	"github.com/MIERAI/remedy-platform/internal/context/kubestate"
 	"github.com/MIERAI/remedy-platform/internal/context/recentchange"
+	"github.com/MIERAI/remedy-platform/internal/context/saturation"
 	"github.com/MIERAI/remedy-platform/internal/context/siblings"
 	"github.com/MIERAI/remedy-platform/internal/context/signals"
 	"github.com/MIERAI/remedy-platform/internal/context/workloadspec"
@@ -671,6 +672,12 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		d.Scanners = append(d.Scanners, &intake.Alerts{Q: proms[a.Source], Mapper: mapper, Selector: a.Selector})
 		// what each alert means: its rule expression, for the diagnoser (read-only, cached)
 		d.Context = append(d.Context, alertrule.New(proms[a.Source]))
+		if b := c.Cascade.BurstScan; b == nil || !b.Off { // cascade.go / burst.go
+			d.Saturation = &saturation.Scanner{Q: proms[a.Source]}
+			if b != nil {
+				d.Saturation.CPUThrottled, d.Saturation.MemoryNear = b.CPUThrottled, b.MemoryNear
+			}
+		}
 		if h := a.History; h == nil || !h.Off {
 			hp := &alerthistory.Provider{Q: proms[a.Source], Rules: proms[a.Source]}
 			if h != nil {

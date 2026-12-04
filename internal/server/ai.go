@@ -320,6 +320,9 @@ func AlertDocs(s contract.Symptom) map[string]string {
 	if r := s.Annotations[AnnotationCascadeRoot]; r != "" {
 		docs["cascade_root"] = r
 	}
+	if r := s.Annotations[AnnotationSaturation]; r != "" {
+		docs["saturation"] = r
+	}
 	if r := s.Annotations[alerthistory.Annotation]; r != "" {
 		docs["alert_history"] = r
 	}

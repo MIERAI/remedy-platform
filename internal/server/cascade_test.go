@@ -11,9 +11,11 @@ import (
 
 	"github.com/MIERAI/remedy-platform/internal/context/alerthistory"
 	"github.com/MIERAI/remedy-platform/internal/context/kubestate"
+	"github.com/MIERAI/remedy-platform/internal/context/saturation"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/intake"
 	"github.com/MIERAI/remedy-platform/internal/port"
+	"github.com/MIERAI/remedy-platform/internal/source/prometheus"
 	"github.com/MIERAI/remedy-platform/internal/store"
 	"github.com/MIERAI/remedy-platform/internal/verify"
 )
@@ -560,5 +562,70 @@ func TestCascadePRModeReportOnlyRootExplains(t *testing.T) {
 	g.once(t)
 	if got := strings.Join(g.diag.diagnosed(), ","); got != "users,probe" {
 		t.Fatalf("diagnosed %s", got)
+	}
+}
+
+type satQ struct {
+	mu  sync.Mutex
+	thr float64
+	n   int
+}
+
+func (q *satQ) Vector(_ context.Context, expr string, _ time.Time) ([]prometheus.Sample, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if strings.Contains(expr, "cfs_throttled") {
+		q.n++
+		return []prometheus.Sample{{Labels: map[string]string{"pod": "mongodb-7d9f8c6b5c-x2k4p"}, Value: q.thr}}, nil
+	}
+	return nil, nil
+}
+
+// A burst of service-level incidents with no root among them: the namespace scan finds the throttled database and
+// opens a synthetic root candidate — first in order, holding the burst. Healthy workloads: no synthetic incident.
+func TestBurstScanSyntheticRoot(t *testing.T) {
+	g := newCascadeRig(t, Options{ReportOnly: true, Cascade: hold})
+	q := &satQ{thr: 0.9}
+	g.s.d.Saturation = &saturation.Scanner{Q: q}
+	var ss []contract.Symptom
+	for i := range 4 {
+		ss = append(ss, sym(fmt.Sprintf("slo-%d", i), intake.KindAvailabilityBurn, "hotel", fmt.Sprintf("svc%d", i), time.Duration(i)*time.Second))
+	}
+	g.alert.set(ss...)
+	r := g.once(t)
+	got := g.diag.diagnosed()
+	if len(got) != 1 || !strings.HasPrefix(got[0], "saturation/hotel/mongodb/") || len(r.Held) != 4 {
+		t.Fatalf("diagnosed %v, held %v", got, r.Held)
+	}
+	syn, err := g.store.FindOpenByFingerprint(context.Background(), "saturation/hotel/mongodb")
+	if err != nil || syn == nil || syn.Symptom.Kind != KindSaturation || !strings.Contains(syn.Symptom.Annotations[AnnotationSaturation], "cpu_throttled") {
+		t.Fatalf("synthetic %+v %v", syn, err)
+	}
+	// the saturation stops: the synthetic incident is resolved (like an alert that cleared)
+	q.mu.Lock()
+	q.thr = 0.1
+	q.mu.Unlock()
+	g.alert.set()
+	g.once(t)
+	if inc, _ := g.store.GetIncident(context.Background(), syn.ID); inc == nil || inc.State != StateResolved {
+		t.Fatalf("synthetic after: %+v", inc)
+	}
+
+	// negative: the same burst, all workloads healthy → no synthetic incident, the burst is diagnosed
+	g = newCascadeRig(t, Options{ReportOnly: true, Cascade: hold})
+	g.s.d.Saturation = &saturation.Scanner{Q: &satQ{thr: 0.1}}
+	g.alert.set(ss...)
+	g.once(t)
+	if got := g.diag.diagnosed(); len(got) != 4 {
+		t.Fatalf("healthy: diagnosed %v", got)
+	}
+	// fewer than 3 or a root already open: no scan at all
+	g = newCascadeRig(t, Options{ReportOnly: true, Cascade: hold})
+	q = &satQ{thr: 0.9}
+	g.s.d.Saturation = &saturation.Scanner{Q: q}
+	g.alert.set(append(ss[:2:2], sym("root", intake.KindCrashLoop, "hotel", "db", 0))...)
+	g.once(t)
+	if q.n != 0 {
+		t.Fatalf("scanned %d times", q.n)
 	}
 }
