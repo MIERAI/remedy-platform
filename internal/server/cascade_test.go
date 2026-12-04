@@ -47,6 +47,7 @@ type slowDiag struct {
 	target    map[string]*contract.Target // symptom id → diagnosis target (cause elsewhere)
 	startedAt map[string]time.Time
 	skip      map[string]bool // symptom ids that fail (stay diagnosing)
+	noFix     map[string]bool // symptom ids concluded without a fix
 }
 
 func (d *slowDiag) Diagnose(_ context.Context, s contract.Symptom) (contract.Diagnosis, error) {
@@ -67,7 +68,12 @@ func (d *slowDiag) Diagnose(_ context.Context, s contract.Symptom) (contract.Dia
 	d.mu.Lock()
 	d.running--
 	t := d.target[s.ID]
+	noFix := d.noFix[s.ID]
 	d.mu.Unlock()
+	if noFix {
+		return contract.Diagnosis{Schema: contract.SchemaDiagnosis, Symptom: s.ID, By: "rule", Target: t,
+			Conclusion: &contract.Conclusion{Category: "scheduling_failure", Layer: contract.L1Config, Confidence: 0.9}}, nil
+	}
 	return contract.Diagnosis{Schema: contract.SchemaDiagnosis, Symptom: s.ID, By: "ai", Target: t,
 		Conclusion: &contract.Conclusion{Category: "resource_limit_misconfiguration", Layer: contract.L1Config, Confidence: 0.9},
 		Fix:        &contract.FixSpec{Plugin: "gitops", Op: "set-resources", Fields: map[string]any{"limits.memory": "1Gi"}},
@@ -494,5 +500,36 @@ func TestCascadeTimeoutCarriesRootContext(t *testing.T) {
 	inc := g.state("slo")
 	if inc.Diagnosis == nil || !strings.Contains(inc.Symptom.Annotations[AnnotationCascadeRoot], ri.ID) {
 		t.Fatalf("slo %s: %+v", inc.State, inc.Symptom.Annotations)
+	}
+}
+
+// PR mode, the AIOpsLab assign-node shape: the callee's pods cannot be scheduled (pod-not-ready, concluded without a
+// landable fix → report-only); the caller's probe incident opens 20 s later. It is explained by the root (linked in
+// the store: remedy.held_by / remedy.explained_by, diagnosis by cascade with the root's target) — no model call — and
+// it is diagnosed on its own once the root's alert is gone while its own still fires.
+func TestCascadePRModeReportOnlyRootExplains(t *testing.T) {
+	g := newCascadeRig(t, Options{Cascade: hold})
+	g.diag.noFix = map[string]bool{"users": true}
+	root := sym("users", intake.KindPodNotReady, "social", "user-service", 0)
+	g.alert.set(root)
+	g.once(t)
+	if st := g.state("users").State; st != StateReportOnly {
+		t.Fatalf("root %s", st)
+	}
+	probe := sym("probe", intake.KindProbeFailure, "social", "nginx-thrift", 20*time.Second)
+	g.alert.set(root, probe)
+	g.once(t)
+	inc := g.state("probe")
+	if got := g.diag.diagnosed(); len(got) != 1 || inc.State != StateNoFix || inc.Diagnosis == nil || inc.Diagnosis.By != ByCascade ||
+		inc.Diagnosis.Target == nil || inc.Diagnosis.Target.Name != "user-service" || inc.Symptom.Annotations[AnnotationExplainedBy] == "" {
+		t.Fatalf("diagnosed %v, probe %s %+v %v", got, inc.State, inc.Diagnosis, inc.Symptom.Annotations)
+	}
+	// the root's alert is gone (PR mode: report-only stays report-only), the probe still fails: diagnosed on its own
+	g.alert.set(probe)
+	g.clock.add(time.Minute)
+	g.once(t)
+	g.once(t)
+	if got := strings.Join(g.diag.diagnosed(), ","); got != "users,probe" {
+		t.Fatalf("diagnosed %s", got)
 	}
 }

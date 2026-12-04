@@ -8,7 +8,10 @@
   again and diagnosed on its own when the root closes (or was fixed / mitigated once) while its own alert still
   fires, or when it still fires `cascade.explained_timeout` (default 30m) after it opened (an independent fault is
   not hidden for ever; it then gets the root as context). An incident diagnosed after a hold timeout gets the open root's conclusion as the document `cascade_root`.
-  AIOpsLab feedback (assign_node: the probe incident waited 16 minutes for a report-only root).
+  A report-only root counts in PR mode too (as long as its alert fires): before, only report-only mode let a
+  report-only root hold, so a PR-mode caller was never held. The links are in the stored incident
+  (`symptom.annotations`: `remedy.held_by`, `remedy.explained_by`; diagnosis `by: cascade`). AIOpsLab feedback
+  (assign_node).
 - Continuous admission (design §6.18): a pass's diagnoses are no longer one batch. Workers pull from a root-first
   queue that a re-scan of the alerts rebuilds every `diagnosis.rescan` (default 20s) while diagnoses run: a root
   candidate that fires mid-pass goes ahead of every symptom incident not yet started and holds those of its namespace

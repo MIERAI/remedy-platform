@@ -151,21 +151,30 @@ type cascadeView struct {
 }
 
 // openRootStates: a root candidate in one of these is still being diagnosed or fixed.
+// A report-only root (a conclusion without a landable fix) is open while its alert fires: report-only mode closes
+// such incidents when the alert clears; in PR mode they stay report-only, so the latest scan decides.
 func (s *Server) openRootStates() []string {
-	st := []string{StateOpen, StateDiagnosing, StateDiagnosed, StateProposed, StatePROpen, StateMerged, StateVerifying, StateNoFix}
-	if s.o.ReportOnly {
-		st = append(st, StateReportOnly) // reported, alert still firing (closed when it clears)
-	}
-	return st
+	return []string{StateOpen, StateDiagnosing, StateDiagnosed, StateProposed, StatePROpen, StateMerged, StateVerifying, StateNoFix, StateReportOnly}
 }
 
-func (s *Server) cascadeView(ctx context.Context) (cascadeView, error) {
+// rootOpen: a root candidate in one of openRootStates still counts (a PR-mode report-only one only while it fires).
+func (s *Server) rootOpen(inc port.Incident, sc alertScan) bool {
+	if inc.State != StateReportOnly || s.o.ReportOnly || !fromCompleteScanner(inc.Symptom) {
+		return true
+	}
+	return sc.scanned(s) && sc.active[inc.Symptom.Fingerprint]
+}
+
+func (s *Server) cascadeView(ctx context.Context, sc alertScan) (cascadeView, error) {
 	v := cascadeView{deps: map[string]bool{}, byID: map[string]port.Incident{}}
 	incs, err := s.d.Store.ListByState(ctx, s.openRootStates()...)
 	if err != nil {
 		return v, err
 	}
 	for _, inc := range incs {
+		if !s.rootOpen(inc, sc) {
+			continue
+		}
 		if d := inc.Diagnosis; d != nil && d.Target != nil && d.Target.Name != "" {
 			ns := d.Target.Namespace
 			if ns == "" {

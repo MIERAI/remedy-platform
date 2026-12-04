@@ -86,7 +86,7 @@ func (s *Server) reopenExplained(ctx context.Context, r *Report, now time.Time, 
 		if err != nil {
 			return fmt.Errorf("store: %w", err)
 		}
-		open := h != nil && (h.State == StateReportOnly || h.State == StateNoFix) && len(h.Tried) == 0
+		open := h != nil && (h.State == StateReportOnly || h.State == StateNoFix) && len(h.Tried) == 0 && s.rootOpen(*h, sc)
 		if open && now.Sub(inc.CreatedAt) < s.explainedTimeout() {
 			continue // the root is still open without a fix: still explained
 		}

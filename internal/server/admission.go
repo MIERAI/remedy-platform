@@ -99,7 +99,7 @@ func (s *Server) admit(ctx context.Context, r *Report, now time.Time, sc alertSc
 	if err != nil {
 		return nil, fmt.Errorf("store: %w", err)
 	}
-	view, err := s.cascadeView(ctx)
+	view, err := s.cascadeView(ctx, sc)
 	if err != nil {
 		return nil, fmt.Errorf("store: %w", err)
 	}
