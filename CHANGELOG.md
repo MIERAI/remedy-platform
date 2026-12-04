@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `deploy/alerts/kube-job-failures-repeated.yaml`: alert KubeJobFailuresRepeated — 3 or more distinct Jobs of one owner
+  (a CronJob, or any controller that re-creates Jobs) failed within 15 minutes. KubeJobFailed (`for: 1m`) never fires
+  when each failed Job is replaced within a minute. The kube-prometheus intake preset maps it to the owner (kind
+  job-failed); the zoo applies it. promtool unit test in `deploy/alerts/tests` (`run.sh`, promtool or docker).
+  heldout-v2 (DEV) feedback.
 - Drift sees out-of-band additions (`kubestate/drift_owned.go`): behaviour fields (replicas the repository does not
   declare, set by hand through the scale subresource or an edit — e.g. scaled to 0 — unless an HPA scales the workload;
   pod-template nodeSelector, affinity,
