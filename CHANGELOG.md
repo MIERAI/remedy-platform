@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `ai.runs_dir`: every AI diagnosis run (turns: the model's replies, the queries with their results, the claims with the
+  platform's re-check) is also written as `<dir>/<symptom id>-<time>.json`, so a miss can be traced. The zoo config sets
+  it; replay copies the runs next to each fixture's remedy.log in the results.
 - `eval/ollama-model.py` caps one answer at `OLLAMA_NUM_PREDICT` tokens (default 2048; 0 = no cap) and logs
   `truncated` when Ollama stops on the cap. Without it a model that loops generated until the context was full (11k–26k
   tokens, 5–10 minutes per call), blocking the GPU for everyone. Over 1312 recorded zoo calls the median answer was

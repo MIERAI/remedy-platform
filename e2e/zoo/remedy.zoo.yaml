@@ -40,6 +40,7 @@ ai:
   samples: 1
   max_turns: 10
   max_queries: 16
+  runs_dir: "@STATE@/ai-runs"   # every AI run (turns, queries, claims, re-checks), kept with the results
   sources: [prometheus]
 limits: {prs_per_repo_per_day: 100}
 # 最近变更(design §6.7): 回滚止血要平台自己看到「症状前目标换过镜像」
