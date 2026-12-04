@@ -1,7 +1,7 @@
 {
   "schema": "case/v1",
   "id": "logs-auth-failure-crash",
-  "note": "合成: front 崩溃循环, 最近日志里 12 行认证失败, 15 分钟内重启 5 次 → crash_loop_bad_config, 人工检查凭据。",
+  "note": "合成: front 崩溃循环, 最近日志里 12 行认证失败, 15 分钟内重启 5 次 → auth_credential_failure(只出报告), 人工检查或恢复凭据。",
   "symptom": {
     "schema": "symptom/v1",
     "id": "logs-auth-failure-crash",
@@ -52,7 +52,7 @@
   },
   "expect": {
     "rule": "auth-failure-manual",
-    "category": "crash_loop_bad_config",
+    "category": "auth_credential_failure",
     "layer": "L1"
   }
 }

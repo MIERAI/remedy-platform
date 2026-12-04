@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Category `auth_credential_failure` (L1, report-only): credentials rejected (wrong, expired, rotated user / password /
+  token / certificate). No automatic fix or mitigation — a model's fix for it is ignored and the diagnosis names the
+  human action (check or restore the credentials; the platform never sees secret values). Rule `auth-failure-manual`
+  now concludes it instead of `crash_loop_bad_config`; configuration errors unrelated to credentials stay
+  `crash_loop_bad_config` (negative case `logs-config-error-crash`, AuthPattern test). AIOpsLab feedback.
 - `proposal.target` is the object the change edits (`propose.ChangedTarget`): a resync of another object (fields
   kind / name — e.g. a drifted Service while the symptom is on its caller) targets that object in the symptom's
   namespace and repository; the proposal id, the PR text and the fixer's target follow it. Every other change keeps the
