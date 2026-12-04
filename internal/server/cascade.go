@@ -4,9 +4,10 @@ import (
 	"context"
 	"fmt"
 	"sort"
-	"sync"
 	"time"
 
+	"github.com/MIERAI/remedy-platform/internal/context/alerthistory"
+	"github.com/MIERAI/remedy-platform/internal/context/kubestate"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/intake"
@@ -37,6 +38,9 @@ type Cascade struct {
 	Hold        bool
 	Window      time.Duration // root and held incident start within this of each other (default 15m)
 	HoldTimeout time.Duration // a held incident is diagnosed after this long anyway (default 10m)
+	// ExplainedTimeout: an incident explained by a root without a fix is diagnosed on its own after this long if its
+	// alert still fires (default 30m; explained.go).
+	ExplainedTimeout time.Duration
 }
 
 // CascadeConfig: remedy.yaml `cascade:`.
@@ -44,22 +48,31 @@ type CascadeConfig struct {
 	Hold        *bool    `yaml:"hold,omitempty"` // default true
 	Window      Duration `yaml:"window,omitempty"`
 	HoldTimeout Duration `yaml:"hold_timeout,omitempty"`
+	// ExplainedTimeout: see Cascade.ExplainedTimeout (default 30m).
+	ExplainedTimeout Duration `yaml:"explained_timeout,omitempty"`
 }
 
 // DiagnosisConfig: remedy.yaml `diagnosis:`.
 type DiagnosisConfig struct {
 	// Workers: diagnoses run at the same time (default 1: one after the other).
 	Workers int `yaml:"workers,omitempty"`
+	// Rescan: while diagnoses run (and between passes of serve), re-scan the alerts this often (default 20s).
+	Rescan Duration `yaml:"rescan,omitempty"`
+	// PassMax: one pass admits new work for at most this long (default 30m; `remedy once` is bounded by it).
+	PassMax Duration `yaml:"pass_max,omitempty"`
 }
 
 const (
 	defaultCascadeWindow = 15 * time.Minute
 	defaultHoldTimeout   = 10 * time.Minute
+
+	defaultExplainedTimeout = 30 * time.Minute
 )
 
 // options: the loop's cascade options from the config (hold on by default).
 func (c CascadeConfig) options() Cascade {
-	o := Cascade{Hold: c.Hold == nil || *c.Hold, Window: time.Duration(c.Window), HoldTimeout: time.Duration(c.HoldTimeout)}
+	o := Cascade{Hold: c.Hold == nil || *c.Hold, Window: time.Duration(c.Window), HoldTimeout: time.Duration(c.HoldTimeout),
+		ExplainedTimeout: time.Duration(c.ExplainedTimeout)}
 	if o.Window <= 0 {
 		o.Window = defaultCascadeWindow
 	}
@@ -72,6 +85,9 @@ func (c CascadeConfig) options() Cascade {
 func (c *Config) checkCascade() error {
 	if c.Diagnosis.Workers < 0 || c.Diagnosis.Workers > 16 {
 		return fmt.Errorf("diagnosis.workers: %d (1–16)", c.Diagnosis.Workers)
+	}
+	if c.Diagnosis.Rescan < 0 || c.Diagnosis.PassMax < 0 || (c.Diagnosis.Rescan > 0 && time.Duration(c.Diagnosis.Rescan) < time.Second) {
+		return fmt.Errorf("diagnosis.rescan / pass_max: must not be negative; rescan at least 1s")
 	}
 	if c.Cascade.Window < 0 || c.Cascade.HoldTimeout < 0 {
 		return fmt.Errorf("cascade: window / hold_timeout must not be negative")
@@ -91,21 +107,35 @@ var serviceKinds = map[string]bool{
 	intake.KindFreshnessBurn: true, intake.KindSLIAbsent: true,
 }
 
+// readinessOnly: a pod-not-ready incident whose pods all run and only fail readiness (intake fact) — it can be the
+// effect of a failing dependency, so it is ordered and held like a service-level symptom.
+func readinessOnly(inc port.Incident) bool {
+	return inc.Symptom.Kind == intake.KindPodNotReady && inc.Symptom.Target.Labels[kubestate.LabelReadinessOnly] == "1"
+}
+
+// holdable: what waits behind an open root candidate.
+func holdable(inc port.Incident) bool { return serviceKinds[inc.Symptom.Kind] || readinessOnly(inc) }
+
 // rootCandidate: an incident whose symptom is an object's state, or whose diagnosis put the cause in another object
 // (a dependency, a drifted object).
 func rootCandidate(inc port.Incident) bool {
-	if stateKinds[inc.Symptom.Kind] {
+	if stateKinds[inc.Symptom.Kind] && !readinessOnly(inc) {
 		return true
 	}
 	d := inc.Diagnosis
 	return d != nil && d.Conclusion != nil && (d.Target != nil || d.Conclusion.Category == "config_drift")
 }
 
+// rootClass: 0 root candidate, 1 a chronic root candidate (alert history: fired most of the recent hours and did not
+// get worse) or neither kind, 2 a pure service-level symptom, 3 a chronic one.
 func rootClass(inc port.Incident) int {
+	weak := alerthistory.Weak(inc.Symptom.Target.Labels)
 	switch {
-	case rootCandidate(inc):
+	case rootCandidate(inc) && !weak:
 		return 0
-	case serviceKinds[inc.Symptom.Kind]:
+	case holdable(inc) && weak:
+		return 3
+	case holdable(inc):
 		return 2
 	}
 	return 1
@@ -116,25 +146,35 @@ func objKey(ns, name string) string { return ns + "/" + name }
 // cascadeView: the incidents that matter for ordering and holding, read once per pass.
 type cascadeView struct {
 	holders []port.Incident // open root candidates
+	byID    map[string]port.Incident
 	deps    map[string]bool // ns/name of objects an earlier diagnosis put the cause in
 }
 
 // openRootStates: a root candidate in one of these is still being diagnosed or fixed.
+// A report-only root (a conclusion without a landable fix) is open while its alert fires: report-only mode closes
+// such incidents when the alert clears; in PR mode they stay report-only, so the latest scan decides.
 func (s *Server) openRootStates() []string {
-	st := []string{StateOpen, StateDiagnosing, StateDiagnosed, StateProposed, StatePROpen, StateMerged, StateVerifying, StateNoFix}
-	if s.o.ReportOnly {
-		st = append(st, StateReportOnly) // reported, alert still firing (closed when it clears)
-	}
-	return st
+	return []string{StateOpen, StateDiagnosing, StateDiagnosed, StateProposed, StatePROpen, StateMerged, StateVerifying, StateNoFix, StateReportOnly}
 }
 
-func (s *Server) cascadeView(ctx context.Context) (cascadeView, error) {
-	v := cascadeView{deps: map[string]bool{}}
+// rootOpen: a root candidate in one of openRootStates still counts (a PR-mode report-only one only while it fires).
+func (s *Server) rootOpen(inc port.Incident, sc alertScan) bool {
+	if inc.State != StateReportOnly || s.o.ReportOnly || !fromCompleteScanner(inc.Symptom) {
+		return true
+	}
+	return sc.scanned(s) && sc.active[inc.Symptom.Fingerprint]
+}
+
+func (s *Server) cascadeView(ctx context.Context, sc alertScan) (cascadeView, error) {
+	v := cascadeView{deps: map[string]bool{}, byID: map[string]port.Incident{}}
 	incs, err := s.d.Store.ListByState(ctx, s.openRootStates()...)
 	if err != nil {
 		return v, err
 	}
 	for _, inc := range incs {
+		if !s.rootOpen(inc, sc) {
+			continue
+		}
 		if d := inc.Diagnosis; d != nil && d.Target != nil && d.Target.Name != "" {
 			ns := d.Target.Namespace
 			if ns == "" {
@@ -143,8 +183,11 @@ func (s *Server) cascadeView(ctx context.Context) (cascadeView, error) {
 			v.deps[objKey(ns, d.Target.Name)] = true
 		}
 		// a root that was fixed or mitigated once (Tried) holds nothing any more: what still fires is re-checked
-		if rootCandidate(inc) && inc.Symptom.Target.Namespace != "" && len(inc.Tried) == 0 && len(inc.PreviousFixes) == 0 {
+		// a chronic alert that did not get worse holds nothing: it was firing before the cascade started
+		if rootCandidate(inc) && !alerthistory.Weak(inc.Symptom.Target.Labels) && inc.Symptom.Target.Namespace != "" &&
+			len(inc.Tried) == 0 && len(inc.PreviousFixes) == 0 {
 			v.holders = append(v.holders, inc)
+			v.byID[inc.ID] = inc
 		}
 	}
 	return v, nil
@@ -175,12 +218,20 @@ func (v cascadeView) order(todo []port.Incident) {
 
 // holder: the open root candidate a pure service-level incident waits for ("" = diagnose it now).
 func (s *Server) holder(v cascadeView, inc port.Incident, now time.Time) string {
+	if now.Sub(inc.CreatedAt) >= s.o.Cascade.HoldTimeout {
+		return ""
+	}
+	return s.openRoot(v, inc)
+}
+
+// openRoot: the open root candidate of the incident's namespace and window ("" = none), whatever the hold timeout.
+func (s *Server) openRoot(v cascadeView, inc port.Incident) string {
 	c := s.o.Cascade
-	if !c.Hold || !serviceKinds[inc.Symptom.Kind] || len(inc.PreviousFixes) > 0 || len(inc.Tried) > 0 {
+	if !c.Hold || !holdable(inc) || len(inc.PreviousFixes) > 0 || len(inc.Tried) > 0 {
 		return ""
 	}
 	ns := inc.Symptom.Target.Namespace
-	if ns == "" || now.Sub(inc.CreatedAt) >= c.HoldTimeout {
+	if ns == "" {
 		return ""
 	}
 	best := ""
@@ -211,38 +262,6 @@ func (s *Server) workers() int {
 		return 1
 	}
 	return s.o.Workers
-}
-
-// diagnoseAll: the queue in order, up to workers at a time. Each worker reports into its own Report, merged at the
-// end in queue order; the shared sinks (ledger, reports, fixtures) are serialized by s.sink.
-func (s *Server) diagnoseAll(ctx context.Context, r *Report, queue []port.Incident, now time.Time) {
-	n := min(s.workers(), len(queue))
-	if n <= 1 {
-		for _, inc := range queue {
-			s.diagnose(ctx, r, inc, now)
-		}
-		return
-	}
-	parts := make([]Report, len(queue))
-	next := make(chan int)
-	var wg sync.WaitGroup
-	for range n {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := range next {
-				s.diagnose(ctx, &parts[i], queue[i], now)
-			}
-		}()
-	}
-	for i := range queue {
-		next <- i
-	}
-	close(next)
-	wg.Wait()
-	for _, p := range parts {
-		r.merge(p)
-	}
 }
 
 func (r *Report) merge(p Report) {

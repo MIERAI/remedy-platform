@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- Cascades: a held incident whose root concluded without a fix the platform will land (report-only, manual, no-fix)
+  no longer waits out the hold timeout — it is explained by the root at once: a platform diagnosis (`by: cascade`)
+  with the root's category and target, "pending the root's manual fix", no model call, state no-fix. It is opened
+  again and diagnosed on its own when the root closes (or was fixed / mitigated once) while its own alert still
+  fires, or when it still fires `cascade.explained_timeout` (default 30m) after it opened (an independent fault is
+  not hidden for ever; it then gets the root as context). An incident diagnosed after a hold timeout gets the open root's conclusion as the document `cascade_root`.
+  A report-only root counts in PR mode too (as long as its alert fires): before, only report-only mode let a
+  report-only root hold, so a PR-mode caller was never held. The links are in the stored incident
+  (`symptom.annotations`: `remedy.held_by`, `remedy.explained_by`; diagnosis `by: cascade`). AIOpsLab feedback
+  (assign_node).
+- Continuous admission (design §6.18): a pass's diagnoses are no longer one batch. Workers pull from a root-first
+  queue that a re-scan of the alerts rebuilds every `diagnosis.rescan` (default 20s) while diagnoses run: a root
+  candidate that fires mid-pass goes ahead of every symptom incident not yet started and holds those of its namespace
+  and window; in-flight diagnoses are not cancelled. A pass admits new work for at most `diagnosis.pass_max` (30m;
+  bounds `remedy once`). Between passes `serve` re-scans every `rescan` too and starts the next pass at once when an
+  alert has no open incident. ITBench feedback (s20: the root's not-ready alert waited 16 minutes behind a pass).
+- Cascades: a pod-not-ready incident whose pods all run and only fail readiness (`remedy_k8s_readiness_only`, read at
+  intake with one `kubectl get` when `kube_state` is configured) can be the effect of a failing dependency — it is
+  ordered and held like a service-level symptom; pods that cannot run (Pending, unschedulable, image, crash loop)
+  stay root candidates. AIOpsLab feedback (a caller's probe incident was not held behind the unschedulable callee).
+- Chronic alerts are weak root candidates (`context/alerthistory`, `intake.alerts.history`, on by default): when an
+  alert incident opens, the share of the 6h before its start (minus 15m) in which the same alert fired, and whether
+  the rule's expression for this alert's series is now ≥ 2× its median while firing (step change). Chronic (≥ 0.5) and
+  not worse: ordered after fresh root candidates (service-level ones last), holds nothing, flagged "pre-existing" in
+  the report, and the AI gets an `alert_history` document. A chronic alert that clearly got worse stays a normal
+  candidate. ITBench feedback (s58).
 - Drift sees out-of-band additions (`kubestate/drift_owned.go`): behaviour fields (replicas the repository does not
   declare, set by hand through the scale subresource or an edit — e.g. scaled to 0 — unless an HPA scales the workload;
   pod-template nodeSelector, affinity,
