@@ -663,7 +663,7 @@ Kubernetes 生成名的规则归到 workload（`web` 不会读到 `web-gateway-�
 - **标签**：`remedy_log_seen`、`remedy_log_error_lines`、`remedy_log_auth_failures`（通用的认证失败写法：password authentication failed、
   access denied for user、invalid credentials、401 unauthorized…，不写任何产品名）。
 - **规则 `auth-failure-manual`**（优先级 11）：认证失败的行 ≥ 1，**而且**指标 / 状态上目标在出问题（最近 15 分钟有重启或没就绪的 pod，或触发
-  告警还在响）→ `crash_loop_bad_config` L1，**manual**：人检查凭据（Secret / 配置）和对方的账号是否一致；平台看不到也不改 Secret 的值。只出报告，
+  告警还在响）→ `auth_credential_failure` L1（2026-12-04 起单独的类别；之前归到 `crash_loop_bad_config`），**manual**：人检查凭据（Secret / 配置）和对方的账号是否一致；平台看不到也不改 Secret 的值。只出报告，
   不开 PR——日志只用来把原因缩小到「凭据」。反例案例：只有日志（没有重启、告警已停）、崩溃但没有认证失败的行。
 - 回放不跑（日志是「现在」的），用 fixture 里记下的标签 / 文档。Loki 等日志后端没有做（同一个接口可以加：只要表达式以 `logs:` 开头、脱敏在来源里做）。
 

@@ -23,15 +23,19 @@ var Categories = map[string]CategoryInfo{
 	"resource_limit_misconfiguration": {contract.L1Config, "memory/cpu limit or JVM sizing (-Xmx, MaxRAMPercentage) leaves no headroom; usage is flat, not growing"},
 	"cpu_saturation":                  {contract.L1Config, "CPU pinned at its limit / throttled, latency rises"},
 	"crash_loop_bad_config":           {contract.L1Config, "the process fails at startup because of its configuration (bad flag, missing file, bad env)"},
-	"probe_misconfiguration":          {contract.L1Config, "liveness/readiness probe too strict or wrong, healthy containers killed or kept out of traffic"},
-	"scheduling_failure":              {contract.L1Config, "pod cannot be scheduled (resources, node selector, volume)"},
-	"image_config_error":              {contract.L1Config, "image cannot be pulled (name, tag, registry auth)"},
-	"dependency_failure":              {contract.L0NoFix, "a downstream dependency (DB/API/MQ) refuses, times out or errors"},
-	"db_latency":                      {contract.L0NoFix, "the database is slow"},
-	"db_connection_exhaustion":        {contract.L1Config, "the connection pool is exhausted"},
-	"network_issue":                   {contract.L0NoFix, "connectivity / DNS / mTLS problems"},
-	"disk_pressure":                   {contract.L1Config, "disk or PVC full"},
-	"traffic_spike":                   {contract.L1Config, "a surge of incoming traffic is the main cause"},
+	"auth_credential_failure": {contract.L1Config, "the workload or what it connects to rejects its credentials (wrong, expired or rotated " +
+		"user / password / token / certificate): authentication errors in its logs or responses while it otherwise starts. Not a bad flag, " +
+		"missing file or other bad env (crash_loop_bad_config), not image registry auth (image_config_error). Report-only: a human " +
+		"checks or restores the credentials; there is no automatic fix"},
+	"probe_misconfiguration":   {contract.L1Config, "liveness/readiness probe too strict or wrong, healthy containers killed or kept out of traffic"},
+	"scheduling_failure":       {contract.L1Config, "pod cannot be scheduled (resources, node selector, volume)"},
+	"image_config_error":       {contract.L1Config, "image cannot be pulled (name, tag, registry auth)"},
+	"dependency_failure":       {contract.L0NoFix, "a downstream dependency (DB/API/MQ) refuses, times out or errors"},
+	"db_latency":               {contract.L0NoFix, "the database is slow"},
+	"db_connection_exhaustion": {contract.L1Config, "the connection pool is exhausted"},
+	"network_issue":            {contract.L0NoFix, "connectivity / DNS / mTLS problems"},
+	"disk_pressure":            {contract.L1Config, "disk or PVC full"},
+	"traffic_spike":            {contract.L1Config, "a surge of incoming traffic is the main cause"},
 	"config_drift": {contract.L1Config, "a live object was changed outside gitops (kubectl scale / edit / patch / set image) and no longer matches " +
 		"what the repository declares; the repository is right. Only with a Drift line in k8s_state (the platform compares live and " +
 		"declared state); the platform builds the fix (re-sync to the declared state)"},

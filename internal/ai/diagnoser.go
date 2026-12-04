@@ -295,7 +295,10 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 				case fix != nil:
 					diag.Fix = fix
 				}
-				if rep.Mitigation != nil {
+				if a := ManualAction(conc.Category); a != "" {
+					diag.Fix = nil
+					diag.Reason = joinReason(diag.Reason, i18n.T("ai.manual", conc.Category, a))
+				} else if rep.Mitigation != nil {
 					m, merr := CheckMitigation(*rep.Mitigation, conc.Layer, s)
 					if merr != nil {
 						diag.Reason = joinReason(diag.Reason, i18n.T("ai.mit-dropped")+merr.Error())

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Category `auth_credential_failure` (L1, report-only): credentials rejected (wrong, expired, rotated user / password /
+  token / certificate). No automatic fix or mitigation — a model's fix for it is ignored and the diagnosis names the
+  human action (check or restore the credentials; the platform never sees secret values). Rule `auth-failure-manual`
+  now concludes it instead of `crash_loop_bad_config`; configuration errors unrelated to credentials stay
+  `crash_loop_bad_config` (negative case `logs-config-error-crash`, AuthPattern test). AIOpsLab feedback.
 - Cascades (design §6.18): open incidents are diagnosed likely-root first (object-state symptoms before pure
   service-level ones, a known dependency before its callers, earlier onset first). `cascade:` (hold on by default):
   a pure service-level incident waits while an open root candidate of the same namespace started within `window`
