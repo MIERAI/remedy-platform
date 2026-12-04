@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Continuous admission (design §6.18): a pass's diagnoses are no longer one batch. Workers pull from a root-first
+  queue that a re-scan of the alerts rebuilds every `diagnosis.rescan` (default 20s) while diagnoses run: a root
+  candidate that fires mid-pass goes ahead of every symptom incident not yet started and holds those of its namespace
+  and window; in-flight diagnoses are not cancelled. `diagnosis.pass_max` (30m) is a hard bound on a pass's
+  diagnoses (bounds `remedy once`): no admission after it, and diagnoses still running are cancelled and retried on
+  the next pass. Between passes `serve` re-scans every `rescan` too and starts the next pass at once when an
+  alert has no open incident. ITBench feedback (s20: the root's not-ready alert waited 16 minutes behind a pass).
 - `deploy/alerts/kube-job-failures-repeated.yaml`: alert KubeJobFailuresRepeated — 3 or more distinct Jobs of one owner
   (a CronJob, or any controller that re-creates Jobs) failed within 15 minutes. KubeJobFailed (`for: 1m`) never fires
   when each failed Job is replaced within a minute. The kube-prometheus intake preset maps it to the owner (kind
