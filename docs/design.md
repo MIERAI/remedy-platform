@@ -432,6 +432,8 @@ gitops 的这几个操作不再作为「原始操作」出现在提示词里。�
 
 **回滚恢复整个镜像引用**（2026-12-03，外部基准 ITBench 发现）：一次坏的上线同时换了镜像的仓库和 tag 时，只把 tag 改回去会留着错的仓库，回滚没用。kustomize 的 `images:` 项现在按整个引用（`newName` + `newTag` + `digest`）比较历史、整体恢复；坏版本新加的 `newName` 恢复成 base 的仓库；之前没有 digest 而现在用 digest 固定的 → 拒绝（需要人改）。平台的上线记录只知道 tag：只按 tag 核对，仓库照历史。Helm 的 values 仍只恢复 tag 键（repository 键没做）。
 
+**按 digest 固定的镜像也能回滚**（2026-12-05）：版本 = digest（有 digest 时）否则 tag。只有 `digest`、没有 `newTag` 的 `images:` 项把 digest 恢复成上一个已知正常的值（历史 + 平台记录核对；平台记录里的版本这时是 `@` 后面的 digest，计划阶段接受 tag 或 digest）；workload 自己的 `image:` 写成 `repo@sha256:…` 不影响。Helm：环境的 values 设了 digest 键（`…digest`）就回滚 digest 键，否则 tag 键，否则模板只读一个存整个引用的键（`image: {{ .Values.image }}`）时整体恢复。拒绝：用 digest 固定、平台记录却是 tag（改 tag 不换镜像）；Helm 的键和记录的种类不同（tag / digest）。
+
 **回滚的目标版本**（§6.7 的补充）：窗口里有多个旧镜像时，不再「判断不了」，而是取**最后一个持续健康的版本**：每个镜像在窗口里「至少一个容器就绪」的分钟数（kube-state-metrics 的就绪 × 容器镜像，1 分钟子查询）≥ `recent_change.min_healthy`（默认 10m）的里面，最后一次就绪最晚的那个。镜像名按 Docker Hub 的写法归一（`docker.io/x:1` = `x:1`；动物园里同一个镜像两种写法曾被当成「从 8605363 换到 8605363」）。插件那边：平台选的版本比仓库历史里紧挨着的上一个更早时，只要这个环境的历史里用过它就接受（`HistoryHas`），PR 说明写明「紧挨着的上一个版本不健康」；历史里没有的版本照旧拒绝。
 
 ### 6.9 横向扫描：一个修法确认修好之后，同一范围里有没有同样的缺陷（2026-12-02）

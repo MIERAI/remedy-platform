@@ -263,8 +263,8 @@ func parse(c contract.FixSpec) (*plan, error) {
 		}
 		for _, k := range []string{"from", "to"} {
 			if v, ok := fieldString(c.Fields, k); ok {
-				if !tagRe.MatchString(v) {
-					return nil, refuse("%s = %q 不是合法的镜像 tag", k, v)
+				if !tagRe.MatchString(v) && !digestRe.MatchString(v) { // a tag, or a digest when the image is pinned by digest
+					return nil, refuse("%s = %q 不是合法的镜像 tag 或 digest", k, v)
 				}
 				if k == "from" {
 					p.from = v
