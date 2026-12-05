@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/ai"
+	"github.com/MIERAI/remedy-platform/internal/context/alerthistory"
 	"github.com/MIERAI/remedy-platform/internal/context/alertrule"
 	"github.com/MIERAI/remedy-platform/internal/context/kubestate"
 	"github.com/MIERAI/remedy-platform/internal/context/siblings"
@@ -330,6 +331,15 @@ func AlertDocs(s contract.Symptom) map[string]string {
 	}
 	if r := s.Annotations[kubestate.AnnotationState]; r != "" {
 		docs["k8s_state"] = r
+	}
+	if r := s.Annotations[AnnotationCascadeRoot]; r != "" {
+		docs["cascade_root"] = r
+	}
+	if r := s.Annotations[AnnotationSaturation]; r != "" {
+		docs["saturation"] = r
+	}
+	if r := s.Annotations[alerthistory.Annotation]; r != "" {
+		docs["alert_history"] = r
 	}
 	if r := s.Annotations[traces.Annotation]; r != "" {
 		docs["traces"] = r

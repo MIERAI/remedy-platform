@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Burst scan (design §6.18, `cascade.burst_scan`, on by default with an alerts source): when ≥ 3 service-level
+  incidents open in a namespace within the cascade window and none of the open incidents is a root candidate (the
+  faulted workload raised no alert, e.g. a database that only throttles), one read-only scan of the namespace's
+  workloads for resource saturation (CPU throttling ≥ 0.5, restarts / OOMKilled in 15m, memory ≥ 0.9 of the limit,
+  unavailable replicas). Each saturated workload becomes a synthetic root-candidate incident (kind
+  `resource-saturation`, source `platform-scan`) with the signals and queries as its evidence (AI document
+  `saturation`); it is ordered first and holds like any root, and is resolved when the scan no longer finds the
+  saturation. A burst with healthy workloads opens nothing. ITBench feedback (s46).
+- Cascades: a held incident whose root concluded without a fix the platform will land (report-only, manual, no-fix)
+  no longer waits out the hold timeout — it is explained by the root at once: a platform diagnosis (`by: cascade`)
+  with the root's category and target, "pending the root's manual fix", no model call, state no-fix. It is opened
+  again and diagnosed on its own when the root closes (or was fixed / mitigated once) while its own alert still
+  fires, or when it still fires `cascade.explained_timeout` (default 30m) after it opened (an independent fault is
+  not hidden for ever; it then gets the root as context). An incident diagnosed after a hold timeout gets the open root's conclusion as the document `cascade_root`.
+  A report-only root counts in PR mode too (as long as its alert fires): before, only report-only mode let a
+  report-only root hold, so a PR-mode caller was never held. The links are in the stored incident
+  (`symptom.annotations`: `remedy.held_by`, `remedy.explained_by`; diagnosis `by: cascade`). AIOpsLab feedback
+  (assign_node).
 - Detection for systems without an SLO on every service: `deploy/alerts/service-red.yaml` — per-service RED alerts from
   whichever OpenTelemetry semconv family exists (span metrics `traces_span_metrics_*`, `http_server_request_duration_seconds_*`,
   `rpc_server_duration_milliseconds_*`): error ratio > 5 %, p95 > 2× its median of the hour before, requests below
@@ -31,6 +49,16 @@
   diagnoses (bounds `remedy once`): no admission after it, and diagnoses still running are cancelled and retried on
   the next pass. Between passes `serve` re-scans every `rescan` too and starts the next pass at once when an
   alert has no open incident. ITBench feedback (s20: the root's not-ready alert waited 16 minutes behind a pass).
+- Cascades: a pod-not-ready incident whose pods all run and only fail readiness (`remedy_k8s_readiness_only`, read at
+  intake with one `kubectl get` when `kube_state` is configured) can be the effect of a failing dependency — it is
+  ordered and held like a service-level symptom; pods that cannot run (Pending, unschedulable, image, crash loop)
+  stay root candidates. AIOpsLab feedback (a caller's probe incident was not held behind the unschedulable callee).
+- Chronic alerts are weak root candidates (`context/alerthistory`, `intake.alerts.history`, on by default): when an
+  alert incident opens, the share of the 6h before its start (minus 15m) in which the same alert fired, and whether
+  the rule's expression for this alert's series is now ≥ 2× its median while firing (step change). Chronic (≥ 0.5) and
+  not worse: ordered after fresh root candidates (service-level ones last), holds nothing, flagged "pre-existing" in
+  the report, and the AI gets an `alert_history` document. A chronic alert that clearly got worse stays a normal
+  candidate. ITBench feedback (s58).
 - `deploy/alerts/kube-job-failures-repeated.yaml`: alert KubeJobFailuresRepeated — 3 or more distinct Jobs of one owner
   (a CronJob, or any controller that re-creates Jobs) failed within 15 minutes. KubeJobFailed (`for: 1m`) never fires
   when each failed Job is replaced within a minute. The kube-prometheus intake preset maps it to the owner (kind

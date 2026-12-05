@@ -9,9 +9,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MIERAI/remedy-platform/internal/context/alerthistory"
+	"github.com/MIERAI/remedy-platform/internal/context/kubestate"
+	"github.com/MIERAI/remedy-platform/internal/context/saturation"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/intake"
 	"github.com/MIERAI/remedy-platform/internal/port"
+	"github.com/MIERAI/remedy-platform/internal/source/prometheus"
 	"github.com/MIERAI/remedy-platform/internal/store"
 	"github.com/MIERAI/remedy-platform/internal/verify"
 )
@@ -44,11 +48,17 @@ type slowDiag struct {
 	delay     time.Duration
 	target    map[string]*contract.Target // symptom id → diagnosis target (cause elsewhere)
 	startedAt map[string]time.Time
-	honourCtx bool // the delay ends early when the context does (like a model call)
+	honourCtx bool            // the delay ends early when the context does (like a model call)
+	skip      map[string]bool // symptom ids that fail (stay diagnosing)
+	noFix     map[string]bool // symptom ids concluded without a fix
 }
 
 func (d *slowDiag) Diagnose(ctx context.Context, s contract.Symptom) (contract.Diagnosis, error) {
 	d.mu.Lock()
+	if d.skip[s.ID] {
+		d.mu.Unlock()
+		return contract.Diagnosis{}, fmt.Errorf("model busy")
+	}
 	d.order = append(d.order, s.ID)
 	if d.startedAt == nil {
 		d.startedAt = map[string]time.Time{}
@@ -72,7 +82,12 @@ func (d *slowDiag) Diagnose(ctx context.Context, s contract.Symptom) (contract.D
 	d.mu.Lock()
 	d.running--
 	t := d.target[s.ID]
+	noFix := d.noFix[s.ID]
 	d.mu.Unlock()
+	if noFix {
+		return contract.Diagnosis{Schema: contract.SchemaDiagnosis, Symptom: s.ID, By: "rule", Target: t,
+			Conclusion: &contract.Conclusion{Category: "scheduling_failure", Layer: contract.L1Config, Confidence: 0.9}}, nil
+	}
 	return contract.Diagnosis{Schema: contract.SchemaDiagnosis, Symptom: s.ID, By: "ai", Target: t,
 		Conclusion: &contract.Conclusion{Category: "resource_limit_misconfiguration", Layer: contract.L1Config, Confidence: 0.9},
 		Fix:        &contract.FixSpec{Plugin: "gitops", Op: "set-resources", Fields: map[string]any{"limits.memory": "1Gi"}},
@@ -271,10 +286,16 @@ func TestCascadeIndependentFaultsBothDiagnosed(t *testing.T) {
 	if got := g.diag.diagnosed(); len(got) != 1 {
 		t.Fatalf("held before the timeout: %v", got)
 	}
-	g.clock.add(5 * time.Minute) // hold timeout from the incident's creation
+	g.clock.add(5 * time.Minute) // the root concluded without a fix: the slo is explained by it meanwhile
 	g.once(t)
-	if got := g.diag.diagnosed(); strings.Join(got, ",") != "crash,slo" {
-		t.Fatalf("same namespace, after the timeout: %v", got)
+	if got := g.diag.diagnosed(); len(got) != 1 || g.state("slo").Diagnosis == nil || g.state("slo").Diagnosis.By != ByCascade {
+		t.Fatalf("explained: %v", got)
+	}
+	g.clock.add(25 * time.Minute) // still firing after the explained timeout: diagnosed on its own, with the root as context
+	g.once(t)
+	g.once(t)
+	if got := g.diag.diagnosed(); strings.Join(got, ",") != "crash,slo" || !strings.Contains(g.state("slo").Symptom.Annotations[AnnotationCascadeRoot], "likely root") {
+		t.Fatalf("same namespace, after the explained timeout: %v", got)
 	}
 	// and outside the time window there is no hold at all
 	g = newCascadeRig(t, Options{ReportOnly: true, Cascade: hold})
@@ -392,5 +413,220 @@ func TestPassMaxHard(t *testing.T) {
 	}
 	if st := g.state("slow").State; st != StateDiagnosing {
 		t.Fatalf("state %s", st)
+	}
+}
+
+func chronic(s contract.Symptom, worse string) contract.Symptom {
+	s.Target.Labels = map[string]string{alerthistory.LabelChronic: "1", alerthistory.LabelFiringFrac: "0.85", alerthistory.LabelWorse: worse}
+	return s
+}
+
+// A chronic alert that did not get worse is a weak root: the fresh root goes first, a chronic service-level alert
+// last; a chronic alert that clearly got worse is a root candidate like any other.
+func TestCascadeChronicAlertsWeak(t *testing.T) {
+	g := newCascadeRig(t, Options{ReportOnly: true, Cascade: hold})
+	g.alert.set(
+		chronic(sym("noisy-proxy", intake.KindCrashLoop, "shop", "proxy", -2*time.Hour), "0"),
+		sym("scaled-zero", intake.KindRolloutStuck, "shop", "accounting", time.Minute),
+		chronic(sym("noisy-slo", intake.KindAvailabilityBurn, "shop", "web", -3*time.Hour), "0"),
+		sym("slo", intake.KindAvailabilityBurn, "blog", "web", 0),
+	)
+	g.once(t)
+	// the chronic SLO burn started hours before the window: not held, diagnosed last
+	if got := strings.Join(g.diag.diagnosed(), ","); got != "scaled-zero,noisy-proxy,slo,noisy-slo" {
+		t.Fatalf("order %s", got)
+	}
+	// negative: worse → a root again, first by onset
+	g = newCascadeRig(t, Options{ReportOnly: true})
+	g.alert.set(sym("scaled-zero", intake.KindRolloutStuck, "shop", "accounting", time.Minute),
+		chronic(sym("worse-proxy", intake.KindCrashLoop, "shop", "proxy", 0), "1"))
+	g.once(t)
+	if got := strings.Join(g.diag.diagnosed(), ","); got != "worse-proxy,scaled-zero" {
+		t.Fatalf("order %s", got)
+	}
+}
+
+// A chronic root candidate that did not get worse holds nothing; the same incident fresh does.
+func TestCascadeChronicHoldsNothing(t *testing.T) {
+	g := newCascadeRig(t, Options{ReportOnly: true, Cascade: hold})
+	g.alert.set(chronic(sym("noisy", intake.KindCrashLoop, "shop", "proxy", 0), "0"), sym("slo", intake.KindLatencyBurn, "shop", "web", time.Minute))
+	if r := g.once(t); len(r.Held) != 0 || len(g.diag.diagnosed()) != 2 {
+		t.Fatalf("held %v, diagnosed %v", r.Held, g.diag.diagnosed())
+	}
+}
+
+func readinessOnlySym(id, ns, name string, start time.Duration) contract.Symptom {
+	s := sym(id, intake.KindPodNotReady, ns, name, start)
+	s.Target.Labels = map[string]string{kubestate.LabelReadinessOnly: "1"}
+	return s
+}
+
+// A caller whose pods run but fail readiness (its probe checks the callee) waits behind a callee whose pods cannot
+// run; two readiness-only incidents with no root among them are both diagnosed.
+func TestCascadeReadinessOnlyHeld(t *testing.T) {
+	g := newCascadeRig(t, Options{ReportOnly: true, Cascade: hold})
+	g.alert.set(readinessOnlySym("caller", "shop", "nginx", 0), sym("callee", intake.KindPodNotReady, "shop", "users", time.Minute))
+	r := g.once(t)
+	if got := strings.Join(g.diag.diagnosed(), ","); got != "callee" || len(r.Held) != 1 {
+		t.Fatalf("diagnosed %s, held %v", got, r.Held)
+	}
+	g = newCascadeRig(t, Options{ReportOnly: true, Cascade: hold})
+	g.alert.set(readinessOnlySym("a", "shop", "nginx", 0), readinessOnlySym("b", "shop", "web", 0))
+	g.once(t)
+	if got := g.diag.diagnosed(); len(got) != 2 {
+		t.Fatalf("diagnosed %v", got)
+	}
+}
+
+// A held incident whose root concluded without a fix is explained by the root at once (no model call), and is
+// diagnosed on its own only if its alert outlives the root.
+func TestCascadeExplainedByRoot(t *testing.T) {
+	g := newCascadeRig(t, Options{ReportOnly: true, Cascade: hold})
+	root := sym("root", intake.KindPodNotReady, "shop", "users", 0)
+	slo := sym("slo", intake.KindLatencyBurn, "shop", "nginx", time.Minute)
+	g.alert.set(root, slo)
+	g.once(t) // root diagnosed (report-only), slo held
+	g.clock.add(time.Minute)
+	g.once(t) // root concluded without a fix: slo explained
+	inc := g.state("slo")
+	if got := g.diag.diagnosed(); len(got) != 1 || inc.State != StateNoFix || inc.Diagnosis == nil || inc.Diagnosis.By != ByCascade ||
+		inc.Diagnosis.Target == nil || inc.Diagnosis.Target.Name != "users" || inc.Symptom.Annotations[AnnotationExplainedBy] != g.state("root").ID {
+		t.Fatalf("diagnosed %v, slo %s %+v", got, inc.State, inc.Diagnosis)
+	}
+	// still explained while the root is open
+	g.clock.add(20 * time.Minute)
+	g.once(t)
+	if got := g.diag.diagnosed(); len(got) != 1 {
+		t.Fatalf("diagnosed %v", got)
+	}
+	// the root's alert clears, the slo still burns: opened again and diagnosed on its own
+	g.alert.set(slo)
+	g.once(t) // root closed
+	g.clock.add(time.Minute)
+	g.once(t)
+	if got := strings.Join(g.diag.diagnosed(), ","); got != "root,slo" {
+		t.Fatalf("diagnosed %s", got)
+	}
+}
+
+// A root still without a conclusion: the held incident is diagnosed after the timeout, with the root in its context.
+func TestCascadeTimeoutCarriesRootContext(t *testing.T) {
+	g := newCascadeRig(t, Options{ReportOnly: true, Cascade: hold})
+	root := sym("root", intake.KindPodNotReady, "shop", "users", 0)
+	g.alert.set(root)
+	g.once(t)
+	// the root is open again without a conclusion (e.g. re-diagnosing): fake it
+	ri := g.state("root")
+	ri.State, ri.Diagnosis = StateDiagnosing, nil
+	if err := g.store.PutIncident(context.Background(), ri); err != nil {
+		t.Fatal(err)
+	}
+	g.alert.set(root, sym("slo", intake.KindLatencyBurn, "shop", "nginx", time.Minute))
+	g.diag.mu.Lock()
+	g.diag.order = nil
+	g.diag.mu.Unlock()
+	g.diag.skip = map[string]bool{"root": true}
+	g.once(t) // slo held
+	g.clock.add(11 * time.Minute)
+	g.once(t)
+	inc := g.state("slo")
+	if inc.Diagnosis == nil || !strings.Contains(inc.Symptom.Annotations[AnnotationCascadeRoot], ri.ID) {
+		t.Fatalf("slo %s: %+v", inc.State, inc.Symptom.Annotations)
+	}
+}
+
+// PR mode, the AIOpsLab assign-node shape: the callee's pods cannot be scheduled (pod-not-ready, concluded without a
+// landable fix → report-only); the caller's probe incident opens 20 s later. It is explained by the root (linked in
+// the store: remedy.held_by / remedy.explained_by, diagnosis by cascade with the root's target) — no model call — and
+// it is diagnosed on its own once the root's alert is gone while its own still fires.
+func TestCascadePRModeReportOnlyRootExplains(t *testing.T) {
+	g := newCascadeRig(t, Options{Cascade: hold})
+	g.diag.noFix = map[string]bool{"users": true}
+	root := sym("users", intake.KindPodNotReady, "social", "user-service", 0)
+	g.alert.set(root)
+	g.once(t)
+	if st := g.state("users").State; st != StateReportOnly {
+		t.Fatalf("root %s", st)
+	}
+	probe := sym("probe", intake.KindProbeFailure, "social", "nginx-thrift", 20*time.Second)
+	g.alert.set(root, probe)
+	g.once(t)
+	inc := g.state("probe")
+	if got := g.diag.diagnosed(); len(got) != 1 || inc.State != StateNoFix || inc.Diagnosis == nil || inc.Diagnosis.By != ByCascade ||
+		inc.Diagnosis.Target == nil || inc.Diagnosis.Target.Name != "user-service" || inc.Symptom.Annotations[AnnotationExplainedBy] == "" {
+		t.Fatalf("diagnosed %v, probe %s %+v %v", got, inc.State, inc.Diagnosis, inc.Symptom.Annotations)
+	}
+	// the root's alert is gone (PR mode: report-only stays report-only), the probe still fails: diagnosed on its own
+	g.alert.set(probe)
+	g.clock.add(time.Minute)
+	g.once(t)
+	g.once(t)
+	if got := strings.Join(g.diag.diagnosed(), ","); got != "users,probe" {
+		t.Fatalf("diagnosed %s", got)
+	}
+}
+
+type satQ struct {
+	mu  sync.Mutex
+	thr float64
+	n   int
+}
+
+func (q *satQ) Vector(_ context.Context, expr string, _ time.Time) ([]prometheus.Sample, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if strings.Contains(expr, "cfs_throttled") {
+		q.n++
+		return []prometheus.Sample{{Labels: map[string]string{"pod": "mongodb-7d9f8c6b5c-x2k4p"}, Value: q.thr}}, nil
+	}
+	return nil, nil
+}
+
+// A burst of service-level incidents with no root among them: the namespace scan finds the throttled database and
+// opens a synthetic root candidate — first in order, holding the burst. Healthy workloads: no synthetic incident.
+func TestBurstScanSyntheticRoot(t *testing.T) {
+	g := newCascadeRig(t, Options{ReportOnly: true, Cascade: hold})
+	q := &satQ{thr: 0.9}
+	g.s.d.Saturation = &saturation.Scanner{Q: q}
+	var ss []contract.Symptom
+	for i := range 4 {
+		ss = append(ss, sym(fmt.Sprintf("slo-%d", i), intake.KindAvailabilityBurn, "hotel", fmt.Sprintf("svc%d", i), time.Duration(i)*time.Second))
+	}
+	g.alert.set(ss...)
+	r := g.once(t)
+	got := g.diag.diagnosed()
+	if len(got) != 1 || !strings.HasPrefix(got[0], "saturation/hotel/mongodb/") || len(r.Held) != 4 {
+		t.Fatalf("diagnosed %v, held %v", got, r.Held)
+	}
+	syn, err := g.store.FindOpenByFingerprint(context.Background(), "saturation/hotel/mongodb")
+	if err != nil || syn == nil || syn.Symptom.Kind != KindSaturation || !strings.Contains(syn.Symptom.Annotations[AnnotationSaturation], "cpu_throttled") {
+		t.Fatalf("synthetic %+v %v", syn, err)
+	}
+	// the saturation stops: the synthetic incident is resolved (like an alert that cleared)
+	q.mu.Lock()
+	q.thr = 0.1
+	q.mu.Unlock()
+	g.alert.set()
+	g.once(t)
+	if inc, _ := g.store.GetIncident(context.Background(), syn.ID); inc == nil || inc.State != StateResolved {
+		t.Fatalf("synthetic after: %+v", inc)
+	}
+
+	// negative: the same burst, all workloads healthy → no synthetic incident, the burst is diagnosed
+	g = newCascadeRig(t, Options{ReportOnly: true, Cascade: hold})
+	g.s.d.Saturation = &saturation.Scanner{Q: &satQ{thr: 0.1}}
+	g.alert.set(ss...)
+	g.once(t)
+	if got := g.diag.diagnosed(); len(got) != 4 {
+		t.Fatalf("healthy: diagnosed %v", got)
+	}
+	// fewer than 3 or a root already open: no scan at all
+	g = newCascadeRig(t, Options{ReportOnly: true, Cascade: hold})
+	q = &satQ{thr: 0.9}
+	g.s.d.Saturation = &saturation.Scanner{Q: q}
+	g.alert.set(append(ss[:2:2], sym("root", intake.KindCrashLoop, "hotel", "db", 0))...)
+	g.once(t)
+	if q.n != 0 {
+		t.Fatalf("scanned %d times", q.n)
 	}
 }

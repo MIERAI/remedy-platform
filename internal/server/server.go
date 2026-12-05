@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/ai"
+	"github.com/MIERAI/remedy-platform/internal/context/saturation"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/intake"
@@ -76,7 +77,9 @@ type ProposeResult struct {
 
 // Deps: the parts of the loop.
 type Deps struct {
-	Scanners  []intake.Scanner
+	Scanners []intake.Scanner
+	// Intake: cheap facts read once when an incident opens, before ordering and holding (alert history, cascade.go).
+	Intake    []port.ContextProvider
 	Context   []port.ContextProvider
 	Diagnoser port.Diagnoser
 	Proposer  Proposer
@@ -90,6 +93,8 @@ type Deps struct {
 	Reporter Reporter
 	// Regress: optional; closed incidents become replay fixtures (horizontal.go, design §6.10).
 	Regress Regress
+	// Saturation: optional; the burst scan's namespace scanner (burst.go).
+	Saturation *saturation.Scanner
 	// Horizontal: optional; the horizontal scan after a verified root fix (horizontal.go, design §6.9).
 	Horizontal *Horizontal
 	// ObsGap: optional; which side an absent SLI is wrong on (obsgap.go, design §6.11).
@@ -363,7 +368,9 @@ func (s *Server) act(ctx context.Context, r *Report, now time.Time) error {
 	return nil
 }
 
-func fromCompleteScanner(s contract.Symptom) bool { return s.Source == "prometheus-alerts" }
+func fromCompleteScanner(s contract.Symptom) bool {
+	return s.Source == "prometheus-alerts" || s.Source == SourcePlatformScan // synthetic: re-checked by the burst scan
+}
 
 func (s *Server) maxAttempts() int {
 	switch {
