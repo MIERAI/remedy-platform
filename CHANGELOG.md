@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- AI queries: label values the model guessed are flagged even when the query returns data. An equality matcher (= / !=)
+  whose value never occurs for that label on the metric in the symptom's namespace (last hour) gets "[platform] label
+  value never observed" with the values that do exist (status_code!="STATUS_CODE_OK" where only STATUS_CODE_UNSET /
+  STATUS_CODE_ERROR exist excludes nothing). A claim that holds only through such a matcher does not count.
+- AI query hygiene (design §4.2, `internal/ai/queryfix.go`): unambiguous PromQL slips are repaired before a query or
+  claim runs (a `[range]` inside the `{…}` matchers, `==` in a matcher; the model is told, the repaired expression is
+  what is recorded); a query Prometheus refuses to parse does not use up the budget (at most 6); a query without data
+  is answered, for free, with the label sets that exist for its metrics in the symptom's namespace (series API, last
+  hour) so the model stops guessing labels; when the budget runs out while the last two queries returned data, 2 more
+  are granted (at most 4). heldout-v2 (DEV): "no conclusion" was the top loss (7/19).
 - A change the fixer plugin refuses is explained where people look: in PR mode with `reports:` set (optional there),
   an incident that ends report-only after the proposer gets its Markdown report, whose "why report only" section
   gives the incident's end reason (the refusal) instead of the report-only-mode text, and a refused mitigation reads
