@@ -52,6 +52,9 @@ type replayer struct {
 	label                          string
 	catalog                        []*Scenario
 	deadline                       time.Time // no replay job starts after it (zero = none)
+	inputsOnly                     bool      // -inputs-only: the model is a stub recording its inputs (inputs.go)
+	cassette                       string    // -cassette: an earlier replay's results dir, its replies fed to the stub
+	recordCalls                    bool      // -record-calls: the real model command runs behind a recorder (inputs.go)
 
 	mu     sync.Mutex
 	proms  map[string]string // tsdb id → base URL
@@ -95,6 +98,8 @@ type ReplayReport struct {
 	Results  []ReplayScenario `json:"results"`
 	// Pending: regression fixtures without a trustworthy label: not replayed, not scored.
 	Pending []string `json:"pending,omitempty"`
+	// InputsOnly: the model was a stub (-inputs-only): the scores mean nothing, inputs/ holds what the model would get
+	InputsOnly bool `json:"inputs_only,omitempty"`
 }
 
 type ReplayScenario struct {
@@ -229,7 +234,7 @@ func (rp *replayer) replayScenario(ctx context.Context, s *Scenario, f Fixture, 
 			rr.Errors = append(rr.Errors, fi.ID+": 告警被 intake 规则忽略, 不回放")
 			continue
 		}
-		inc, diff, errs := rp.replayIncident(ctx, f, fi)
+		inc, diff, errs := rp.replayIncident(ctx, f, fi, repeat)
 		rr.Errors = append(rr.Errors, errs...)
 		if inc != nil && len(errs) > 0 {
 			_, e, _ := strings.Cut(errs[len(errs)-1], ": ")
@@ -362,7 +367,7 @@ func firstLine(s string) string {
 }
 
 // replayIncident: one incident in a fresh platform. Returns the incident as the store has it after the passes.
-func (rp *replayer) replayIncident(ctx context.Context, f Fixture, fi FixtureIncident) (*port.Incident, string, []string) {
+func (rp *replayer) replayIncident(ctx context.Context, f Fixture, fi FixtureIncident, repeat int) (*port.Incident, string, []string) {
 	var errs []string
 	dir, err := os.MkdirTemp(rp.replayDir, "run-")
 	if err != nil {
@@ -405,6 +410,32 @@ func (rp *replayer) replayIncident(ctx context.Context, f Fixture, fi FixtureInc
 	cfg, err := rp.renderConfig(dir, ln.Addr().(*net.TCPAddr).Port, f.TSDB != "")
 	if err != nil {
 		return nil, "", []string{err.Error()}
+	}
+	if rp.recordCalls && !rp.inputsOnly {
+		defer func() {
+			if err := keepCalls(filepath.Join(dir, "tee"), rp.out, f.Key(), fi.ID, repeat); err != nil {
+				log.Printf("calls %s/%s #%d: %v", f.Key(), fi.ID, repeat, err)
+			}
+		}()
+	}
+	if rp.inputsOnly {
+		var cas *CassetteUse
+		if rp.cassette != "" {
+			replies, use, err := cassetteFor(rp.cassette, f.Key(), fi.ID, repeat)
+			if err != nil {
+				return nil, "", []string{err.Error()}
+			}
+			cas = use
+			if err := writeJSON(filepath.Join(dir, "cassette.json"), replies); err != nil {
+				return nil, "", []string{err.Error()}
+			}
+		}
+		paths := map[string]string{dir: "$RUN", rp.bin: "$BIN", rp.repo: "$REPO", rp.replayDir: "$REPLAY"}
+		defer func() {
+			if err := recordInputs(filepath.Join(dir, "stub"), rp.out, f.Key(), fi.ID, repeat, paths, cas); err != nil {
+				log.Printf("inputs %s/%s #%d: %v", f.Key(), fi.ID, repeat, err)
+			}
+		}()
 	}
 	sym := pinnedSymptom(fi)
 	sym.Target.Repo = ""
@@ -518,6 +549,19 @@ func (rp *replayer) renderConfig(dir string, port int, tsdb bool) (string, error
 	delete(m, "horizontal_scan") // nothing is verified in a replay
 	delete(m, "kube_state")      // the API answers "now" (the live cluster, not the fixture's time): the recorded labels / text stay
 	delete(m, "logs")            // same: container logs are "now"; the recorded labels / document stay
+	if rp.inputsOnly {
+		if a, ok := m["ai"].(map[string]any); ok {
+			a["command"] = []any{filepath.Join(rp.bin, "zoo-model-stub"), "model-stub", "--dir", filepath.Join(dir, "stub"), "--cassette", filepath.Join(dir, "cassette.json")}
+			delete(a, "system_flag") // the stub reads --system
+		}
+		delete(m, "escalate") // no second model either
+	} else if rp.recordCalls {
+		if a, ok := m["ai"].(map[string]any); ok {
+			if cmd, ok := a["command"].([]any); ok && len(cmd) > 0 {
+				a["command"] = append([]any{filepath.Join(rp.bin, "zoo-model-stub"), "model-tee", "--dir", filepath.Join(dir, "tee"), "--"}, cmd...)
+			}
+		}
+	}
 	if !tsdb {
 		delete(m, "recent_change") // the fixture's recorded record stays; with a TSDB it is looked up again
 		delete(m, "signals")       // same: queries at fixed times relative to the symptom start, answerable only from a TSDB
@@ -761,10 +805,14 @@ func replaySummary(r *ReplayReport) string {
 // replayMain: -make-fixtures / -replay.
 // replayOpts: the regression-fixture options of replayMain.
 type replayOpts struct {
-	deadline   string // replay: no job starts after it (HH:MM / RFC3339)
-	capture    string // capture regression fixtures from this per-run fixture directory (into regression)
-	regression string // the regression fixture directory
-	origin     string // capture: why (free text, e.g. "2f misses #1-#3")
+	deadline    string // replay: no job starts after it (HH:MM / RFC3339)
+	capture     string // capture regression fixtures from this per-run fixture directory (into regression)
+	regression  string // the regression fixture directory
+	origin      string // capture: why (free text, e.g. "2f misses #1-#3")
+	inputsOnly  bool   // replay with a model stub that records the model inputs (inputs.go)
+	recordCalls bool   // replay with the real model, every call recorded in full (<out>/calls)
+	cassette    string // inputs-only: replies from this earlier replay's results directory
+	expect      string // inputs-only: evidence expectations (evidence.go) checked after the replay
 }
 
 func replayMain(r *runner, mkFix string, doReplay bool, fixtures, replayDir, tsdbID, label string, n, jobs, maxPer int, ids []string, ro replayOpts) error {
@@ -878,7 +926,33 @@ func replayMain(r *runner, mkFix string, doReplay bool, fixtures, replayDir, tsd
 		os.Setenv("OLLAMA_URL", "http://127.0.0.1:11434")
 	}
 	rp := &replayer{zoo: r.zoo, repo: r.repo, out: out, replayDir: replayDir, bin: bin, config: r.config, model: r.model, language: r.language, n: n, jobs: jobs,
-		label: label, catalog: catalog, proms: map[string]string{}}
+		label: label, catalog: catalog, proms: map[string]string{}, inputsOnly: ro.inputsOnly, cassette: ro.cassette, recordCalls: ro.recordCalls}
+	var expects []EvidenceExpect
+	if ro.expect != "" {
+		if !rp.inputsOnly {
+			return fmt.Errorf("-expect-evidence needs -inputs-only")
+		}
+		if expects, err = loadExpectations(ro.expect); err != nil {
+			return err
+		}
+	}
+	if rp.recordCalls && !rp.inputsOnly {
+		if err := installStub(bin); err != nil {
+			return err
+		}
+		log.Printf("record-calls: every model call kept in full under %s", filepath.Join(out, "calls"))
+	}
+	if rp.inputsOnly {
+		if err := installStub(bin); err != nil {
+			return err
+		}
+		if rp.cassette != "" {
+			if rp.cassette, err = filepath.Abs(rp.cassette); err != nil {
+				return err
+			}
+		}
+		log.Printf("inputs-only replay: model calls go to a stub (no model)%s", map[bool]string{true: ", replies from " + rp.cassette}[rp.cassette != ""])
+	}
 	if ro.deadline != "" {
 		if rp.deadline, err = parseDeadline(ro.deadline, time.Now()); err != nil {
 			return err
@@ -893,6 +967,7 @@ func replayMain(r *runner, mkFix string, doReplay bool, fixtures, replayDir, tsd
 		return err
 	}
 	rep.Fixtures = fixtures
+	rep.InputsOnly = rp.inputsOnly
 	if err := writeJSON(filepath.Join(out, "replay.json"), rep); err != nil {
 		return err
 	}
@@ -901,6 +976,25 @@ func replayMain(r *runner, mkFix string, doReplay bool, fixtures, replayDir, tsd
 		return err
 	}
 	fmt.Println(sum)
+	if len(expects) > 0 {
+		res := checkEvidence(out, rep, expects)
+		if err := writeJSON(filepath.Join(out, "evidence.json"), res); err != nil {
+			return err
+		}
+		failed := 0
+		for _, r := range res {
+			st := "ok  "
+			if !r.OK {
+				st = "FAIL"
+				failed++
+			}
+			log.Printf("evidence %s %s %s %s %s", st, r.Fixture, orDash(r.Block), r.Why, strings.Join(r.Failures, "; "))
+		}
+		if failed > 0 {
+			return fmt.Errorf("evidence: %d of %d expectations failed", failed, len(res))
+		}
+		log.Printf("evidence: all %d expectations hold", len(res))
+	}
 	return nil
 }
 
