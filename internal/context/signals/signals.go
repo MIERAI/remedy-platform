@@ -174,7 +174,15 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 			pr = later
 		}
 	}
-	labels := make(map[string]string, len(s.Target.Labels)+9)
+	at := s.StartsAt
+	if ev := contract.EvalAt(*s); !ev.IsZero() {
+		at = ev
+	}
+	sh, err := p.Shape(ctx, ns, name, at)
+	if err != nil {
+		return fmt.Errorf("signals: %w", err)
+	}
+	labels := make(map[string]string, len(s.Target.Labels)+12)
 	for k, v := range s.Target.Labels {
 		labels[k] = v
 	}
@@ -188,6 +196,7 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 			labels[k] = strconv.FormatFloat(math.Round(v), 'f', -1, 64)
 		}
 	}
+	sh.labels(labels)
 	s.Target.Labels = labels
 	ann := make(map[string]string, len(s.Annotations)+2)
 	for k, v := range s.Annotations {
@@ -200,6 +209,9 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 	delete(ann, AnnotationProbes)
 	if s.Kind == KindCPUThrottling || l.Notable() {
 		ann[AnnotationLoad] = l.Text(ns, name, s.StartsAt, s.Kind == KindCPUThrottling)
+	}
+	if t := sh.text(); t != "" && sh.notable() { // only a hotspot or a growing backlog is worth a line
+		ann[AnnotationLoad] = strings.TrimLeft(ann[AnnotationLoad]+"\n"+t, "\n")
 	}
 	if pr.LivenessFailed > 0 || pr.ReadinessFailed > 0 {
 		ann[AnnotationProbes] = pr.Text(ns, name, pr.At, or(p.ProbeWindow, DefaultProbeWindow))

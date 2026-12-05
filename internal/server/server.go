@@ -443,6 +443,7 @@ func (s *Server) diagnose(ctx context.Context, r *Report, inc port.Incident, now
 		r.fail(fmt.Errorf("diagnose %s: %w", inc.ID, err)) // stays diagnosing: retried next pass
 		return
 	}
+	ai.ReconcileLoad(&d, sy)  // the load fix follows the shape of the load (hotspot / backlog)
 	ai.ReconcileDrift(&d, sy) // an out-of-band change is not a bad deployment (design §6.16)
 	ai.ResyncRemovals(&d, sy) // undeclared out-of-band fields: removed explicitly, not only re-applied
 	inc.Diagnosis, inc.UpdatedAt = &d, now
