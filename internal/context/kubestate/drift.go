@@ -31,6 +31,9 @@ type DriftFinding struct {
 	ChangedAt  time.Time
 	Recent     bool
 	Missing    bool // desired, but not in the cluster
+	// Undeclared: fields live that the repository does not declare at all ("nodeSelector", "container api env X") —
+	// a re-apply does not remove them under server-side apply (resync adds a replacing sync; verification checks).
+	Undeclared []string
 }
 
 func (d DriftFinding) String() string {
@@ -90,6 +93,8 @@ func (s *Snapshot) workloadDrift(kind, name string, o map[string]any, hpa bool) 
 	}
 	tpl, _ := spec["template"].(map[string]any)
 	pspec, _ := tpl["spec"].(map[string]any)
+	sd, su := undeclaredScheduling(live.Spec.Template.Spec, pspec)
+	f.Diffs, f.Undeclared = append(f.Diffs, sd...), append(f.Undeclared, su...)
 	cs, _ := pspec["containers"].([]any)
 	for _, c := range cs {
 		dc, _ := c.(map[string]any)
@@ -275,4 +280,51 @@ func mapString(m map[string]string) string {
 		parts = append(parts, k+"="+m[k])
 	}
 	return "{" + strings.Join(parts, ",") + "}"
+}
+
+// defaultedToleration: tolerations the cluster adds by itself (DefaultTolerationSeconds: not-ready / unreachable,
+// NoExecute) — never drift.
+func defaultedToleration(t toleration) bool {
+	return t.Effect == "NoExecute" && (t.Key == "node.kubernetes.io/not-ready" || t.Key == "node.kubernetes.io/unreachable")
+}
+
+// undeclaredScheduling: scheduling fields live on the pod template that the repository does not declare at all —
+// drift whoever wrote them (a nodeSelector or toleration added out of band decides where pods may run); a declared
+// nodeSelector is compared by value.
+func undeclaredScheduling(live podSpec, desired map[string]any) (out, fields []string) {
+	if len(live.NodeSelector) > 0 && desired["nodeSelector"] == nil {
+		out = append(out, fmt.Sprintf("nodeSelector %s (not in the repository)", mapString(live.NodeSelector)))
+		fields = append(fields, "nodeSelector")
+	}
+	if d, ok := desired["nodeSelector"].(map[string]any); ok {
+		want := map[string]string{}
+		for k, v := range d {
+			want[k] = fmt.Sprint(v)
+		}
+		if !sameMap(want, live.NodeSelector) {
+			out = append(out, fmt.Sprintf("nodeSelector %s (desired %s)", mapString(live.NodeSelector), mapString(want)))
+		}
+	}
+	if len(live.Affinity) > 0 && desired["affinity"] == nil {
+		keys := make([]string, 0, len(live.Affinity))
+		for k := range live.Affinity {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		out = append(out, fmt.Sprintf("affinity %s (not in the repository)", strings.Join(keys, "+")))
+		fields = append(fields, "affinity")
+	}
+	if desired["tolerations"] == nil {
+		var ts []string
+		for _, t := range live.Tolerations {
+			if !defaultedToleration(t) {
+				ts = append(ts, t.Key+":"+t.Effect)
+			}
+		}
+		if len(ts) > 0 {
+			out = append(out, fmt.Sprintf("tolerations %s (not in the repository)", strings.Join(ts, ", ")))
+			fields = append(fields, "tolerations")
+		}
+	}
+	return out, fields
 }

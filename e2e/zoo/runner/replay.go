@@ -451,6 +451,13 @@ func (rp *replayer) replayIncident(ctx context.Context, f Fixture, fi FixtureInc
 		d := filepath.Join(rp.out, "logs", f.Key())
 		if os.MkdirAll(d, 0o755) == nil {
 			_ = os.WriteFile(filepath.Join(d, fmt.Sprintf("%s-%s.log", fi.ID, filepath.Base(dir))), b, 0o644)
+			// the AI runs (ai.runs_dir in the zoo config): a miss can be traced turn by turn
+			runs, _ := filepath.Glob(filepath.Join(state, "ai-runs", "*.json"))
+			for _, p := range runs {
+				if rb, err := os.ReadFile(p); err == nil {
+					_ = os.WriteFile(filepath.Join(d, fmt.Sprintf("%s-%s-%s", fi.ID, filepath.Base(dir), filepath.Base(p))), rb, 0o644)
+				}
+			}
 		}
 	}
 	diff := ""

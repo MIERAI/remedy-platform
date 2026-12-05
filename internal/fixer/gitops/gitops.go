@@ -192,10 +192,10 @@ func parse(c contract.FixSpec) (*plan, error) {
 			p.settings = append(p.settings, setting{label: k, path: []string{"resources", kind, res}, value: q, size: n, container: true})
 		}
 		if len(p.settings) == 0 {
-			return nil, refuse("set-resources 至少要有 limits.cpu / limits.memory / requests.cpu / requests.memory 之一")
+			return nil, refuse("set-resources 至少要有 limits / requests 的 cpu / memory / ephemeral-storage 之一")
 		}
 		// within the change: a request may not exceed the limit
-		for _, r := range []string{"cpu", "memory"} {
+		for _, r := range resourceNames {
 			req, lim := p.find("requests."+r), p.find("limits."+r)
 			if req != nil && lim != nil && req.size > lim.size {
 				return nil, refuse("requests.%s(%s)大于 limits.%s(%s)", r, req.value, r, lim.value)

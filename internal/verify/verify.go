@@ -60,6 +60,10 @@ type Verifier struct {
 	// store). The regression watch attributes new alerts to this fix only when it was the only change: with several
 	// writers the attribution is a guess (STRATUS' TNR assumes mutual exclusion of writers for the same reason).
 	Concurrent func(ctx context.Context, inc port.Incident, from, to time.Time) ([]string, error)
+	// Remaining: for a resync that had to remove fields set out of band (fields.remove), the ones still live (the
+	// server answers from kube_state). Resolved only when none remain; the alert gone with the fields still there →
+	// mitigated (a server-side-apply sync keeps fields it does not own). nil = not checked.
+	Remaining func(ctx context.Context, inc port.Incident, fields []string) ([]string, error)
 }
 
 // TriggerQuery: the triggering alert of an alert-born symptom, as "is it still firing" (> 0 = firing). Identity:
@@ -236,6 +240,19 @@ func (v *Verifier) Check(ctx context.Context, inc port.Incident) (Decision, erro
 	partial := symptomHeldLong && uHeld && now.Sub(uSince) >= hold && d.Health != nil && !d.Health.OK
 
 	if pass && held && now.Sub(since) >= hold && !since.Add(hold).After(deadline) {
+		remove := removedFields(inc)
+		stateChecked := false
+		if len(remove) > 0 && v.Remaining != nil {
+			still, err := v.Remaining(ctx, inc, remove)
+			if err != nil {
+				return d, fmt.Errorf("verify %s: fields: %w", inc.ID, err) // retried on the next check
+			}
+			if len(still) > 0 {
+				return v.decide(d, inc, contract.OutcomeMitigated, StateMitigated, now,
+					i18n.T("vf.fields-remain", strings.Join(still, ", "))), nil
+			}
+			stateChecked = true
+		}
 		d = v.decide(d, inc, contract.OutcomeResolved, StateResolved, now,
 			i18n.T("vf.resolved", query, spec.Expect, hold, since.Format(time.RFC3339), causeNote(spec, d)))
 		d.Outcome.Verified = []string{contract.VerifiedSymptom}
@@ -247,6 +264,9 @@ func (v *Verifier) Check(ctx context.Context, inc port.Incident) (Decision, erro
 		}
 		if d.Health != nil && d.Health.Checked {
 			d.Outcome.Verified = append(d.Outcome.Verified, contract.VerifiedHealth)
+		}
+		if stateChecked {
+			d.Outcome.Verified = append(d.Outcome.Verified, contract.VerifiedState)
 		}
 		d.Incident.Outcome = d.Outcome
 		return d, nil
@@ -566,4 +586,17 @@ func (v *Verifier) concurrent(ctx context.Context, inc port.Incident, now time.T
 		return nil, nil
 	}
 	return v.Concurrent(ctx, inc, inc.LiveAt.Add(-time.Minute), now)
+}
+
+// removedFields: the fields a resync proposal had to remove (fields.remove, "+"-joined).
+func removedFields(inc port.Incident) []string {
+	p := inc.Proposal
+	if p == nil || p.Change.Op != "resync" {
+		return nil
+	}
+	r, _ := p.Change.Fields["remove"].(string)
+	if r == "" {
+		return nil
+	}
+	return strings.Split(r, "+")
 }
