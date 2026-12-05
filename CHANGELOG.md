@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- kube_state DNS facts beyond dnsPolicy None, for any workload of the namespace (the misconfigured one stays Ready;
+  its caller has the symptom): dnsPolicy Default (node resolver), hostNetwork with ClusterFirst, and custom dnsConfig
+  (nameservers / searches / options such as ndots) on top of the cluster DNS — each with the evidence query
+  `sum by (rcode) (rate(coredns_dns_responses_total[5m]))`.
+- kube_state facts tell why containers terminated: an init container's terminated reason, exit code and a short
+  redacted message; main containers restarted after terminating within the lookback (lastState.terminated: reason,
+  exit code, message summary, folded over pods; Completed/0 and rollout terminations excluded). The model no longer
+  has to spend its queries finding them. The `k8s_state` header names kube_pod_container_status_last_terminated_*.
 - A change the fixer plugin refuses is explained where people look: in PR mode with `reports:` set (optional there),
   an incident that ends report-only after the proposer gets its Markdown report, whose "why report only" section
   gives the incident's end reason (the refusal) instead of the report-only-mode text, and a refused mitigation reads

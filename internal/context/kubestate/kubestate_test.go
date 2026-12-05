@@ -372,3 +372,80 @@ func TestClassify(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+// Why containers terminated reaches the diagnoser: a main container restarted after terminating (reason, exit code,
+// message summary, folded over pods) and an init container that failed (with its message), redacted.
+func TestTerminatedContainers(t *testing.T) {
+	objs := healthy()
+	for _, n := range []string{"api-5d8f9c7b4-ccccc", "api-5d8f9c7b4-ddddd"} {
+		st := find(objs, "Pod", n)["status"].(map[string]any)
+		st["containerStatuses"] = []any{map[string]any{"name": "api", "ready": true, "restartCount": 3,
+			"state": map[string]any{"running": map[string]any{"startedAt": ts(-2 * time.Minute)}},
+			"lastState": map[string]any{"terminated": map[string]any{"exitCode": 137, "reason": "OOMKilled",
+				"message": "heap grew past limit\n  token=s3cr3t-value", "finishedAt": ts(-3 * time.Minute)}}}}
+	}
+	s := enrich(t, &fake{objs: objs}, "availability-burn", "api")
+	txt := s.Annotations[AnnotationState]
+	if !strings.Contains(txt, "container api last terminated: OOMKilled (exit code 137): heap grew past limit") ||
+		!strings.Contains(txt, "2 pod(s) (e.g. api-5d8f9c7b4-ccccc), up to 3 restarts") || strings.Contains(txt, "s3cr3t") ||
+		strings.Count(txt, "last terminated") != 1 {
+		t.Fatalf("text:\n%s", txt)
+	}
+	// init container terminated non-zero: its message is shown too
+	p := find(objs, "Pod", "api-5d8f9c7b4-ddddd")
+	p["spec"].(map[string]any)["initContainers"] = []any{map[string]any{"name": "migrate", "command": []string{"migrate", "up"}}}
+	p["status"] = map[string]any{"phase": "Pending", "conditions": []any{map[string]any{"type": "PodScheduled", "status": "True"},
+		map[string]any{"type": "Initialized", "status": "False"}},
+		"initContainerStatuses": []any{map[string]any{"name": "migrate", "restartCount": 2,
+			"state": map[string]any{"terminated": map[string]any{"exitCode": 2, "reason": "Error", "message": "relation \"orders\" already exists"}}}}}
+	txt = enrich(t, &fake{objs: objs}, "pod-not-ready", "api").Annotations[AnnotationState]
+	if !strings.Contains(txt, `init container migrate exited 2 (Error): relation "orders" already exists, 2 restarts`) {
+		t.Fatalf("text:\n%s", txt)
+	}
+}
+
+// Negative: terminations before the lookback, clean exits (Completed) and terminations without a restart add nothing.
+func TestTerminatedContainersQuiet(t *testing.T) {
+	objs := healthy()
+	set := func(pod string, restarts int, reason string, code int, at time.Duration) {
+		find(objs, "Pod", pod)["status"].(map[string]any)["containerStatuses"] = []any{map[string]any{"name": "api", "ready": true,
+			"restartCount": restarts, "state": map[string]any{"running": map[string]any{"startedAt": ts(-time.Minute)}},
+			"lastState": map[string]any{"terminated": map[string]any{"exitCode": code, "reason": reason, "finishedAt": ts(at)}}}}
+	}
+	set("api-5d8f9c7b4-ccccc", 1, "OOMKilled", 137, -30*time.Hour) // long ago
+	set("api-5d8f9c7b4-ddddd", 1, "Completed", 0, -3*time.Minute)  // clean exit
+	set("web-5d8f9c7b4-aaaaa", 0, "Error", 1, -3*time.Minute)      // no restart
+	if txt := enrich(t, &fake{objs: objs}, "availability-burn", "api").Annotations[AnnotationState]; txt != "" {
+		t.Fatalf("unexpected text:\n%s", txt)
+	}
+}
+
+// A workload with a broken resolver configuration stays Ready; the symptom shows on its caller. Its DNS facts reach
+// the caller's k8s_state document (with the evidence query); the cluster default adds nothing.
+func TestDNSIssueOfAnotherWorkload(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(tpl map[string]any)
+		want string
+	}{
+		{"default policy", func(tpl map[string]any) { tpl["dnsPolicy"] = "Default" }, "dnsPolicy Default: the pods use the node's resolv.conf"},
+		{"host network", func(tpl map[string]any) { tpl["hostNetwork"] = true }, "hostNetwork with dnsPolicy ClusterFirst"},
+		{"custom ndots", func(tpl map[string]any) {
+			tpl["dnsConfig"] = map[string]any{"nameservers": []string{"192.0.2.53"}, "options": []any{map[string]any{"name": "ndots", "value": "0"}}}
+		}, "custom dnsConfig (nameservers [192.0.2.53], option ndots:0)"},
+		{"cluster default", func(tpl map[string]any) { tpl["dnsPolicy"] = "ClusterFirst" }, ""},
+	} {
+		objs := healthy()
+		tc.set(find(objs, "Deployment", "api")["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any))
+		txt := enrich(t, &fake{objs: objs}, "availability-burn", "web").Annotations[AnnotationState] // the caller's symptom
+		if tc.want == "" {
+			if txt != "" {
+				t.Errorf("%s: unexpected text:\n%s", tc.name, txt)
+			}
+			continue
+		}
+		if !strings.Contains(txt, "Deployment api") || !strings.Contains(txt, tc.want) || !strings.Contains(txt, "coredns_dns_responses_total") {
+			t.Errorf("%s: text:\n%s", tc.name, txt)
+		}
+	}
+}

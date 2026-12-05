@@ -270,9 +270,14 @@ type podSpec struct {
 	Containers     []container `json:"containers"`
 	InitContainers []container `json:"initContainers"`
 	DNSPolicy      string      `json:"dnsPolicy"`
+	HostNetwork    bool        `json:"hostNetwork"`
 	DNSConfig      *struct {
 		Nameservers []string `json:"nameservers"`
 		Searches    []string `json:"searches"`
+		Options     []struct {
+			Name  string  `json:"name"`
+			Value *string `json:"value"`
+		} `json:"options"`
 	} `json:"dnsConfig"`
 	NodeSelector map[string]string `json:"nodeSelector"`
 	Affinity     map[string]any    `json:"affinity"`
@@ -302,8 +307,10 @@ type containerState struct {
 		StartedAt time.Time `json:"startedAt"`
 	} `json:"running"`
 	Terminated *struct {
-		ExitCode int    `json:"exitCode"`
-		Reason   string `json:"reason"`
+		ExitCode   int       `json:"exitCode"`
+		Reason     string    `json:"reason"`
+		Message    string    `json:"message"`
+		FinishedAt time.Time `json:"finishedAt"`
 	} `json:"terminated"`
 }
 
@@ -651,12 +658,13 @@ type WorkloadFacts struct {
 	CreateMessage  string
 	Init           []PodIssue
 	Config         []PodIssue
-	DNS            string // dnsPolicy None / custom nameservers, as text
+	Terminated     []string // main containers that restarted after terminating within the lookback, folded over pods
+	DNS            string   // dnsPolicy None / custom nameservers, as text
 	Events         []string
 }
 
 func (w WorkloadFacts) troubled() bool {
-	return len(w.Unschedulable) > 0 || w.CreateFailed != "" || len(w.Init) > 0 || len(w.Config) > 0
+	return len(w.Unschedulable) > 0 || w.CreateFailed != "" || len(w.Init) > 0 || len(w.Config) > 0 || len(w.Terminated) > 0
 }
 
 // HPAFacts: the HPA that scales the target.
@@ -703,7 +711,7 @@ type Facts struct {
 	Since             time.Time
 	Workload          WorkloadFacts
 	HPA               *HPAFacts
-	Others            []WorkloadFacts // other workloads of the namespace whose pods do not run (or use dnsPolicy None)
+	Others            []WorkloadFacts // other workloads of the namespace whose pods do not run, terminated recently, or have a DNS / resolver issue
 	Services          []ServiceFacts
 	NetPols           []NetPolFacts
 	Drift             []DriftFinding // live ≠ gitops desired (DriftChecked: compared at all)
@@ -850,6 +858,38 @@ func (s *Snapshot) workloadFacts(w *Workload, since, now time.Time, events bool)
 	wf := WorkloadFacts{Kind: w.Kind, Name: w.Metadata.Name, Found: true, Desired: w.desired(), Ready: w.Status.ReadyReplicas}
 	pods := s.podsOf(w)
 	podNames := map[string]bool{}
+	type term struct {
+		pods     []string
+		restarts int
+		text     string
+	}
+	terms := map[string]*term{}
+	var termOrder []string
+	for _, p := range pods {
+		// main containers that terminated within the lookback and were restarted: why (reason, exit code, message);
+		// rollout terminations are not restarts (those pods are deleted)
+		for _, cs := range p.Status.ContainerStatuses {
+			t := cs.LastState.Terminated
+			if t == nil || cs.RestartCount == 0 || t.FinishedAt.Before(since) || (t.ExitCode == 0 && t.Reason == "Completed") {
+				continue
+			}
+			k := fmt.Sprintf("%s|%s|%d", cs.Name, t.Reason, t.ExitCode)
+			x := terms[k]
+			if x == nil {
+				x = &term{text: fmt.Sprintf("container %s last terminated: %s (exit code %d)%s", cs.Name, orUnknown(t.Reason), t.ExitCode, termMessage(t.Message))}
+				terms[k] = x
+				termOrder = append(termOrder, k)
+			}
+			x.pods = append(x.pods, p.Metadata.Name)
+			if cs.RestartCount > x.restarts {
+				x.restarts = cs.RestartCount
+			}
+		}
+	}
+	for _, k := range termOrder {
+		x := terms[k]
+		wf.Terminated = append(wf.Terminated, fmt.Sprintf("%s; %d pod(s) (e.g. %s), up to %d restarts", x.text, len(x.pods), x.pods[0], x.restarts))
+	}
 	for _, p := range pods {
 		podNames[p.Metadata.Name] = true
 		if p.Status.Phase == "Pending" {
@@ -896,13 +936,7 @@ func (s *Snapshot) workloadFacts(w *Workload, since, now time.Time, events bool)
 			}
 		}
 	}
-	if sp := w.Spec.Template.Spec; sp.DNSPolicy == "None" {
-		ns := []string{}
-		if sp.DNSConfig != nil {
-			ns = sp.DNSConfig.Nameservers
-		}
-		wf.DNS = fmt.Sprintf("dnsPolicy None: the pods' resolv.conf has only the nameservers of dnsConfig %v (no cluster DNS: Service names resolve only if those servers answer for the cluster domain)", ns)
-	}
+	wf.DNS = dnsIssue(w.Spec.Template.Spec)
 	if events {
 		wf.Events = s.eventsFor(owners, podNames, since)
 	}
@@ -929,14 +963,66 @@ func initIssue(p Pod, now time.Time) string {
 		case cs.State.Waiting != nil && cs.State.Waiting.Reason != "PodInitializing":
 			last := ""
 			if t := cs.LastState.Terminated; t != nil {
-				last = fmt.Sprintf(", last exit code %d (%s)", t.ExitCode, t.Reason)
+				last = fmt.Sprintf(", last exit code %d (%s)%s", t.ExitCode, orUnknown(t.Reason), termMessage(t.Message))
 			}
 			return fmt.Sprintf("init container %s waiting: %s, %d restarts%s%s", cs.Name, cs.State.Waiting.Reason, cs.RestartCount, last, cmd)
 		case cs.State.Terminated != nil && cs.State.Terminated.ExitCode != 0:
-			return fmt.Sprintf("init container %s exited %d (%s), %d restarts%s", cs.Name, cs.State.Terminated.ExitCode, cs.State.Terminated.Reason, cs.RestartCount, cmd)
+			t := cs.State.Terminated
+			return fmt.Sprintf("init container %s exited %d (%s)%s, %d restarts%s", cs.Name, t.ExitCode, orUnknown(t.Reason), termMessage(t.Message), cs.RestartCount, cmd)
 		case cs.State.Running != nil && now.Sub(cs.State.Running.StartedAt) > 2*time.Minute:
 			return fmt.Sprintf("init container %s running for %s without finishing (the main containers wait for it)%s", cs.Name, now.Sub(cs.State.Running.StartedAt).Round(time.Second), cmd)
 		}
+	}
+	return ""
+}
+
+// termMessage: a terminated container's message (its termination log tail), short and redacted, as ": …".
+func termMessage(m string) string {
+	m = strings.Join(strings.Fields(m), " ")
+	if m == "" {
+		return ""
+	}
+	return ": " + truncate(redact(m), 200)
+}
+
+func orUnknown(s string) string {
+	if s == "" {
+		return "no reason"
+	}
+	return s
+}
+
+// dnsIssue: a pod DNS / resolver configuration that can keep the workload from resolving (or reaching) Service names
+// while the workload itself stays Ready — the symptom shows on its callers or on what it calls. "" = cluster default.
+func dnsIssue(sp podSpec) string {
+	const check = " — check: sum by (rcode) (rate(coredns_dns_responses_total[5m])) (NXDOMAIN / SERVFAIL rising), and the workload's own outbound errors"
+	var dc []string
+	ns := []string{}
+	if c := sp.DNSConfig; c != nil {
+		ns = c.Nameservers
+		if len(c.Nameservers) > 0 {
+			dc = append(dc, fmt.Sprintf("nameservers %v", c.Nameservers))
+		}
+		if len(c.Searches) > 0 {
+			dc = append(dc, fmt.Sprintf("searches %v", c.Searches))
+		}
+		for _, o := range c.Options {
+			if o.Value != nil {
+				dc = append(dc, fmt.Sprintf("option %s:%s", o.Name, *o.Value))
+			} else {
+				dc = append(dc, "option "+o.Name)
+			}
+		}
+	}
+	switch {
+	case sp.DNSPolicy == "None":
+		return fmt.Sprintf("dnsPolicy None: the pods' resolv.conf has only the nameservers of dnsConfig %v (no cluster DNS: Service names resolve only if those servers answer for the cluster domain)", ns) + check
+	case sp.DNSPolicy == "Default":
+		return "dnsPolicy Default: the pods use the node's resolv.conf, not the cluster DNS (Service names such as <svc>.<ns>.svc do not resolve)" + check
+	case sp.HostNetwork && (sp.DNSPolicy == "" || sp.DNSPolicy == "ClusterFirst"):
+		return "hostNetwork with dnsPolicy ClusterFirst: the pods fall back to the node's resolver (ClusterFirstWithHostNet is needed for Service names)" + check
+	case len(dc) > 0:
+		return fmt.Sprintf("custom dnsConfig (%s) added to the cluster DNS: extra nameservers / search domains / ndots change how names resolve", strings.Join(dc, ", ")) + check
 	}
 	return ""
 }
@@ -1310,7 +1396,7 @@ func (f Facts) Text() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Kubernetes API state of namespace %s now (read-only `kubectl get`; only what is abnormal is listed; not re-checkable with PromQL — "+
 		"claims must still be queries: use kube-state-metrics for the same facts, e.g. kube_pod_status_unschedulable, kube_pod_status_phase, "+
-		"kube_deployment_status_condition, kube_endpointslice_endpoints, kube_horizontalpodautoscaler_status_current_replicas, kube_pod_init_container_status_*):\n", f.Namespace)
+		"kube_deployment_status_condition, kube_endpointslice_endpoints, kube_horizontalpodautoscaler_status_current_replicas, kube_pod_init_container_status_*, kube_pod_container_status_last_terminated_reason / _exitcode, kube_pod_container_status_restarts_total):\n", f.Namespace)
 	writeWorkload := func(w WorkloadFacts, title string) {
 		if !w.troubled() && w.DNS == "" {
 			return
@@ -1327,6 +1413,9 @@ func (f Facts) Text() string {
 		}
 		for _, u := range w.Config {
 			fmt.Fprintf(&b, "  pod %s cannot start a container: %s\n", u.Pod, u.Detail)
+		}
+		for _, x := range w.Terminated {
+			fmt.Fprintf(&b, "  %s\n", x)
 		}
 		if w.DNS != "" {
 			fmt.Fprintf(&b, "  %s\n", w.DNS)
