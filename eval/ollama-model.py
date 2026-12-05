@@ -4,6 +4,9 @@
 Calls an Ollama /api/chat endpoint (OLLAMA_URL, default http://localhost:11434).
 Usage: ollama-model.py --model qwen3.6:35b [--system TEXT]
 Env: OLLAMA_THINK=1 to enable thinking (default off), OLLAMA_NUM_CTX (default 32768),
+OLLAMA_SEED / OLLAMA_TEMPERATURE: A/B only (default: no seed, temperature 0.2 — unchanged). With a seed and
+temperature 0 the same backend can answer the same prompt identically (to be verified per backend), so two versions
+that send the same input get the same answer.
 OLLAMA_NUM_PREDICT: the most tokens one answer may generate (default 2048; 0 = no cap). Without a cap a model that
 loops keeps generating until the context is full (seen: 11k-21k tokens, 5-10 minutes for one call); a capped answer
 is cut ("truncated" on stderr) and the diagnoser treats it like any malformed reply.
@@ -23,6 +26,10 @@ body = {
     "think": os.environ.get("OLLAMA_THINK") == "1",
     "options": {"num_ctx": int(os.environ.get("OLLAMA_NUM_CTX", "32768")), "temperature": 0.2},
 }
+if os.environ.get("OLLAMA_TEMPERATURE", "") != "":
+    body["options"]["temperature"] = float(os.environ["OLLAMA_TEMPERATURE"])
+if os.environ.get("OLLAMA_SEED", "") != "":
+    body["options"]["seed"] = int(os.environ["OLLAMA_SEED"])
 num_predict = int(os.environ.get("OLLAMA_NUM_PREDICT", "2048"))
 if num_predict > 0:
     body["options"]["num_predict"] = num_predict

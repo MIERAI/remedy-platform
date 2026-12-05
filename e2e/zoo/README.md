@@ -188,6 +188,22 @@ timeout: 25m
   闸门 / 插件 / 终态、是否符合期望、平均用时、AI 调用次数 / tokens / 费用）、`replay.json`、每个事件的 remedy 日志。
 - **测不了**：合并之后的事（上线、确认、重新诊断、`resolved` / `mitigated`）、告警的时机、事件之间的去重。「开 PR」是回放里
   最好的结果；期望 resolved / mitigated 的场景在回放里算「对」= 诊断对 + 开出了期望的那个修法的 PR。
+  Kubernetes API（`kube_state`）和容器日志（`logs`）回放时不重新读：文档里是 live 那时记录下来的文本，改这两个提供者的
+  变更在回放里看不到（用 `-expect-evidence` 先确认事实到得了模型）。
+
+### 不调模型的回放（2026-12-05，A/B 提速用；默认都关）
+
+- `-inputs-only`：模型命令换成桩（runner 自己），记录平台每次要发给模型的完整输入（系统提示词 + 提示词，规范化掉每次运行的
+  nonce 和临时路径）到 `<label>/inputs/<fixture>/<incident>/r<k>.json`（摘要）和 `r<k>-call-NNN.txt`（全文），然后回答
+  give_up。规则直接给出结论的事件不调模型：这时回放结果就是确定的最终结果。一个 fixture 几秒。
+- `-cassette <之前一次回放的结果目录>`：和 `-inputs-only` 一起用；第 k 次重复按那次回放第 k 条记录下来的轨迹回答（优先用
+  `calls/`，没有就用 AI 运行记录里的回复——那里每条回复只留 2000 字符，修复插件拒绝后的那次修订也不在里面，所以这种轨迹会
+  标 `truncated` / `exhausted`）。两个版本喂同样的回复、每一步输入都相同、终态也相同 = 在这条轨迹上行为一致。
+- `-record-calls`：正常回放（真调模型），每次模型调用（系统提示词、提示词、完整回复）记到 `<label>/calls/`；之后别的版本可以
+  用 `-cassette` 精确地走这些轨迹。
+- `-expect-evidence <yaml>`：和 `-inputs-only` 一起用；断言某个 fixture 首轮输入的某一块（`system` / `symptom` /
+  `doc:<名字>` / `tried` / `prompt`）含有 / 匹配 / 不含某些文字，或者规则路径的终态（格式见 `runner/evidence.go`）。有一条
+  不成立就退出码 1。
 
 ## 定期评测（2026-12-03 起：空闲时，不再固定 01:45）
 

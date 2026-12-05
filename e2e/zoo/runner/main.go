@@ -93,6 +93,20 @@ func envOr(k, def string) string {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "model-stub" { // the runner as the platform's model command (-inputs-only)
+		if err := modelStubMain(os.Args[2:], os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "model-tee" { // the runner around the real model command (-record-calls)
+		code, err := modelTeeMain(os.Args[2:], os.Stdin, os.Stdout, os.Stderr)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
+		os.Exit(code)
+	}
 	r := &runner{ns: ns, lane: lanes[0], gitMu: &sync.Mutex{}}
 	flag.StringVar(&r.zoo, "zoo", "e2e/zoo", "the harness directory (scenarios/, remedy.zoo.yaml)")
 	flag.StringVar(&r.work, "work", "", "zoo work dir (kubeconfig, gitops, ledger, bin)")
@@ -123,6 +137,10 @@ func main() {
 	origin := flag.String("origin", "", "capture-regression: where the fixtures come from (free text)")
 	replayDeadline := flag.String("replay-deadline", "", "replay: no replay job starts after this time (HH:MM / RFC3339)")
 	sanity := flag.String("verify-sanity", "", "verifier sanity: over the TSDB copy -tsdb, check that every live root fix of this run directory fails the resolved conditions just before it went live and holds them at the resolved decision; writes <dir>/verify-sanity.md, then exit")
+	inputsOnly := flag.Bool("inputs-only", false, "replay: no model — a stub records every model input (normalized, <out>/<label>/inputs) and gives up, or answers from -cassette")
+	cassette := flag.String("cassette", "", "replay -inputs-only: an earlier replay's results directory; repeat k gets the replies of its k-th recorded AI trajectory")
+	recordCalls := flag.Bool("record-calls", false, "replay: run the model command behind a recorder that keeps every call (system, prompt, full reply) under <out>/<label>/calls — a later -inputs-only -cassette replay of another version can then follow these exact trajectories")
+	expectEv := flag.String("expect-evidence", "", "replay -inputs-only: evidence expectations (YAML, see evidence.go) checked on the recorded first model inputs; exit 1 when one fails")
 	onlyFailing := flag.String("only-failing", "", "run only the scenarios that were not fully right in this earlier run (directory with results.json)")
 	flag.Parse()
 	if r.language != "" {
@@ -150,7 +168,7 @@ func main() {
 		return
 	}
 	if *mkFix != "" || *replay || *capReg != "" {
-		ro := replayOpts{deadline: *replayDeadline, capture: *capReg, regression: *regDir, origin: *origin}
+		ro := replayOpts{deadline: *replayDeadline, capture: *capReg, regression: *regDir, origin: *origin, inputsOnly: *inputsOnly, cassette: *cassette, expect: *expectEv, recordCalls: *recordCalls}
 		if err := replayMain(r, *mkFix, *replay, *fixtures, *replayDir, *tsdbID, *label, *nRep, *jobs, *maxPer, flag.Args(), ro); err != nil {
 			log.Fatal(err)
 		}
