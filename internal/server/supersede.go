@@ -12,13 +12,13 @@ import (
 )
 
 // Object-state fixes outrank symptom fixes (design §6.8). On one object, a fix that undoes what happened to it
-// (rollback, restore-probe, restore-config, resync, revert) is worth more than one that works around the symptom (more
+// (rollback, restore-probe, restore-config, restore-scheduling, resync, revert) is worth more than one that works around the symptom (more
 // memory / CPU / replicas, new probe timings). When such a diagnosis arrives with at least the confidence of an
 // in-flight symptom fix on the same object, the symptom fix is withdrawn: still a PR → a comment says why and the
 // incident ends rejected-by-platform; merged / verifying → it ends not-effective (superseded), so its incident is
 // diagnosed again later. The object's lock is then free for the object-state fix. Seen in ITBench TEST: a rollback
 // waited behind a wrong resource fix.
-var objectStateOps = map[string]bool{"rollback": true, "restore-probe": true, "restore-config": true, "resync": true, "revert": true}
+var objectStateOps = map[string]bool{"rollback": true, "restore-probe": true, "restore-config": true, "restore-scheduling": true, "resync": true, "revert": true}
 var symptomOps = map[string]bool{"set-resources": true, "set-replicas": true, "scale-out": true, "set-probe": true}
 
 func confidence(d *contract.Diagnosis) float64 {

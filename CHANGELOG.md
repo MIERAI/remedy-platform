@@ -13,6 +13,14 @@
   symptom fix (PR open → comment + rejected; merged / verifying → not-effective, re-diagnosed) and is proposed.
   heldout-v3 (#04-type: set-probe where restore-probe was right) / ITBench TEST (a rollback blocked behind a wrong
   resource fix).
+- Restore scheduling constraints: kube_state's template change now also compares the pods' nodeSelector / affinity /
+  tolerations, and `remedy_k8s_sched_restore` = 1 when the release changed the constraint the scheduler's reasons point
+  at (node_selector ↔ nodeSelector / affinity, pod_affinity ↔ affinity, taint ↔ tolerations) and no node-side reason
+  (cordon, resources, volumes, unknown) is present. New rule `scheduling-constraint-restore` (priority 17) and the AI's
+  scheduling_failure (ReconcileObjectFix) propose the new platform op gitops `restore-scheduling`: the constraints from
+  the last different revision of the repository (nodeSelector by key, affinity / tolerations whole; refuses Helm, JSON
+  patches, keys the release added, no history, constraints that never changed). Object-state op for the supersede
+  ranking. Cases: selector changed (restore) / never changed (report only).
 - Detection for systems without an SLO on every service: `deploy/alerts/service-red.yaml` — per-service RED alerts from
   whichever OpenTelemetry semconv family exists (span metrics `traces_span_metrics_*`, `http_server_request_duration_seconds_*`,
   `rpc_server_duration_milliseconds_*`): error ratio > 5 %, p95 > 2× its median of the hour before, requests below

@@ -25,6 +25,18 @@ func TestReconcileObjectFix(t *testing.T) {
 	if !ReconcileObjectFix(&d, sym("env")) || d.Fix == nil || d.Fix.Op != "restore-config" || d.Fix.Fields["container"] != "worker" {
 		t.Fatalf("config: %+v", d.Fix)
 	}
+	// scheduling: only when kube_state says the scheduler's reasons point at the changed constraint
+	sched := func(restore string) contract.Symptom {
+		return contract.Symptom{Target: contract.Target{Labels: map[string]string{labelTplChanged: "node_selector", labelSchedRestore: restore, labelSchedRestoreFields: "node_selector"}}}
+	}
+	d = contract.Diagnosis{Conclusion: &contract.Conclusion{Category: "scheduling_failure", Layer: contract.L1Config}}
+	if !ReconcileObjectFix(&d, sched("1")) || d.Fix == nil || d.Fix.Op != "restore-scheduling" {
+		t.Fatalf("scheduling: %+v", d.Fix)
+	}
+	d = contract.Diagnosis{Conclusion: &contract.Conclusion{Category: "scheduling_failure", Layer: contract.L1Config}}
+	if ReconcileObjectFix(&d, sched("0")) || d.Fix != nil { // node-side reason / constraint not the cause
+		t.Fatalf("scheduling without restore: %+v", d.Fix)
+	}
 	// negatives: no recent release; the release changed something else (image only); another category
 	for _, c := range []struct {
 		d contract.Diagnosis

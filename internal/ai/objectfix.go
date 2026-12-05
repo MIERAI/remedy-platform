@@ -11,6 +11,8 @@ import (
 const (
 	labelTplChanged          = "remedy_k8s_tpl_changed"
 	labelTplChangedContainer = "remedy_k8s_tpl_changed_container"
+	labelSchedRestore        = "remedy_k8s_sched_restore"
+	labelSchedRestoreFields  = "remedy_k8s_sched_restore_fields"
 )
 
 // ReconcileObjectFix (design §6.8): when the workload's newest release changed exactly what the conclusion blames, the
@@ -20,6 +22,8 @@ const (
 //     revision from git history) for the same probe;
 //   - crash_loop_bad_config and the release changed command / args / env → restore-config (platform op: the container's
 //     configuration from the last different revision); an existing model fix is replaced.
+//   - scheduling_failure and the release changed the scheduling constraint the scheduler's reasons point at (kube_state
+//     sched_restore = 1: never for node-side reasons) → restore-scheduling (platform op).
 //
 // Without such a release (or for other categories) nothing changes.
 func ReconcileObjectFix(d *contract.Diagnosis, s contract.Symptom) bool {
@@ -38,6 +42,11 @@ func ReconcileObjectFix(d *contract.Diagnosis, s contract.Symptom) bool {
 	}
 	if c == nil || l[labelTplChanged] == "" || l[labelTplChanged] == "none" {
 		return false
+	}
+	if c.Category == "scheduling_failure" && l[labelSchedRestore] == "1" {
+		d.Fix = &contract.FixSpec{Plugin: "gitops", Op: "restore-scheduling", Fields: map[string]any{}}
+		d.Reason = joinReason(d.Reason, i18n.T("ai.objfix-sched", l[labelSchedRestoreFields]))
+		return true
 	}
 	container := l[labelTplChangedContainer]
 	switch {

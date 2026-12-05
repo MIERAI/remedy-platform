@@ -27,3 +27,38 @@ func TestTemplateChange(t *testing.T) {
 		t.Fatalf("old release: %+v", tc)
 	}
 }
+
+// A release changed the pods' nodeSelector and now they cannot be scheduled for exactly that reason: restorable.
+// Constraints that never changed, or node-side reasons (cordon, resources), are not.
+func TestSchedulingRestorable(t *testing.T) {
+	rs := func(name, at, ns string) string {
+		return `{"kind":"ReplicaSet","metadata":{"name":"` + name + `","creationTimestamp":"` + at + `","ownerReferences":[{"kind":"Deployment","name":"api"}]},
+  "spec":{"template":{"spec":{"nodeSelector":{"pool":"` + ns + `"},"containers":[{"name":"api","image":"a:1"}]}}}}`
+	}
+	parse := func(newNS string) *Snapshot {
+		s, err := Parse([]byte(`{"items":[`+rs("api-a", "2026-12-01T00:00:00Z", "general")+`,`+rs("api-b", "2026-12-05T09:50:00Z", newNS)+`]}`), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	since := time.Date(2026, 12, 5, 8, 0, 0, 0, time.UTC)
+	selector := []PodIssue{{Classes: []string{"node_selector", "taint"}}} // control-plane taint next to the selector
+	tc := parse("gpu").TemplateChange("api", since)
+	if tc == nil || tc.Container != "" || tc.label() != "node_selector" {
+		t.Fatalf("%+v", tc)
+	}
+	if got := SchedulingRestorable(tc, selector); got != "node_selector" {
+		t.Fatalf("restorable: %q", got)
+	}
+	// negative: the constraint never changed (the new ReplicaSet changed nothing scheduling-related)
+	if tc := parse("general").TemplateChange("api", since); tc != nil || SchedulingRestorable(tc, selector) != "" {
+		t.Fatalf("never changed: %+v", tc)
+	}
+	// negative: node-side reasons stay report-only even after a selector change
+	for _, cls := range [][]string{{"node_selector", "node_unschedulable"}, {"insufficient_resources"}, {"taint"}} {
+		if got := SchedulingRestorable(tc, []PodIssue{{Classes: cls}}); got != "" {
+			t.Errorf("%v: restorable %q", cls, got)
+		}
+	}
+}

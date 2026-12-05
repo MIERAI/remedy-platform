@@ -64,8 +64,11 @@ const (
 	LabelDriftKind    = "remedy_k8s_drift_kind"    // the one recently drifted object's kind ("" unless exactly one)
 	LabelDriftName    = "remedy_k8s_drift_name"    // … and name
 	// what the newest ReplicaSet of the target changed, when created in the lookback (tplchange.go)
-	LabelTplChanged          = "remedy_k8s_tpl_changed"           // image+command+args+env+resources+probe subset ("none")
+	LabelTplChanged          = "remedy_k8s_tpl_changed"           // image+command+args+env+resources+probe+node_selector+affinity+tolerations subset ("none")
 	LabelTplChangedContainer = "remedy_k8s_tpl_changed_container" // the container it changed ("" = none)
+	// the release changed a scheduling constraint the scheduler's reasons point at (SchedulingRestorable)
+	LabelSchedRestore       = "remedy_k8s_sched_restore"        // 1 / 0
+	LabelSchedRestoreFields = "remedy_k8s_sched_restore_fields" // node_selector+affinity+tolerations subset ("none")
 	// … and its fields the repository does not declare at all, "+"-joined ("" = none)
 	LabelDriftUndeclared = "remedy_k8s_drift_undeclared"
 	LabelDriftDiffs      = "remedy_k8s_drift_diffs" // … and what differs ("; "-joined, at most 200 characters)
@@ -1307,6 +1310,10 @@ func (f Facts) Labels() map[string]string {
 		out[LabelSvcPortSuspectName] = sus[0]
 	}
 	out[LabelTplChanged], out[LabelTplChangedContainer] = f.TemplateChange.label(), ""
+	out[LabelSchedRestore], out[LabelSchedRestoreFields] = "0", "none"
+	if sf := SchedulingRestorable(f.TemplateChange, f.Workload.Unschedulable); sf != "" {
+		out[LabelSchedRestore], out[LabelSchedRestoreFields] = "1", sf
+	}
 	if f.TemplateChange != nil {
 		out[LabelTplChangedContainer] = f.TemplateChange.Container
 	}

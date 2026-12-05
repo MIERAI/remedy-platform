@@ -1,0 +1,48 @@
+{
+  "schema": "case/v1",
+  "id": "k8s-pending-selector-changed",
+  "note": "合成: 发布把 nodeSelector 改成没有节点匹配的值, 新 pod 因 node_selector 调度不了 → 恢复调度约束 (restore-scheduling)。",
+  "symptom": {
+    "schema": "symptom/v1",
+    "id": "k8s-pending-selector-changed",
+    "fingerprint": "k8s-pending-selector-changed",
+    "kind": "rollout-stuck",
+    "target": {
+      "kind": "k8s-workload",
+      "namespace": "shop-prod",
+      "name": "api",
+      "labels": {
+        "remedy_k8s_seen": "1",
+        "remedy_k8s_pending": "2",
+        "remedy_k8s_unschedulable": "2",
+        "remedy_k8s_unschedulable_known": "1",
+        "remedy_k8s_unschedulable_reasons": "node_selector+taint",
+        "remedy_k8s_create_failed": "none",
+        "remedy_k8s_create_failed_quota": "0",
+        "remedy_k8s_init_blocked": "0",
+        "remedy_k8s_hpa": "none",
+        "remedy_k8s_hpa_max": "",
+        "remedy_k8s_hpa_at_max": "0",
+        "remedy_k8s_svc_misrouted": "0",
+        "remedy_k8s_svc_misrouted_names": "none",
+        "remedy_k8s_tpl_changed": "node_selector",
+        "remedy_k8s_tpl_changed_container": "",
+        "remedy_k8s_sched_restore": "1",
+        "remedy_k8s_sched_restore_fields": "node_selector"
+      }
+    },
+    "source": "case",
+    "starts_at": "2026-12-03T10:00:00Z",
+    "summary": "KubeDeploymentRolloutStuck firing on shop-prod/api",
+    "labels": {
+      "alertname": "KubeDeploymentRolloutStuck",
+      "namespace": "shop-prod"
+    }
+  },
+  "recorded": {},
+  "expect": {
+    "rule": "scheduling-constraint-restore",
+    "category": "scheduling_failure",
+    "layer": "L1"
+  }
+}
