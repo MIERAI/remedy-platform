@@ -550,7 +550,8 @@ replicasets / deployments / statefulsets / services / endpointslices / hpa / net
 |---|---|---|
 | 目标的 Pending pod、调度不了的 pod 和原因类别 | PodScheduled=False / Unschedulable 的 message：`pvc_missing` `pvc_unbound` `volume` `node_selector` `pod_affinity` `insufficient_resources` `taint` `node_unschedulable`，认不出 = `other` | `remedy_k8s_pending` `remedy_k8s_unschedulable` `…_unschedulable_known`（每个都有已知原因 = 1）`…_unschedulable_reasons` |
 | pod 建不出来 | 最新 ReplicaSet 的 ReplicaFailure，没有时最近 10 分钟的 FailedCreate 事件：`quota` / `admission` / `other` | `remedy_k8s_create_failed` `…_create_failed_quota` |
-| init container 崩溃 / 卡住（运行 > 2 分钟没完成） | initContainerStatuses + 命令（去掉像密码的值） | `remedy_k8s_init_blocked` |
+| init container 崩溃 / 卡住（运行 > 2 分钟没完成） | initContainerStatuses：terminated 的 reason、退出码、message 摘要（≤ 200 字，去掉像密码的值）+ 命令 | `remedy_k8s_init_blocked` |
+| 主容器终止后被重启（2026-12-05） | containerStatuses 的 lastState.terminated：`lookback` 之内结束、restartCount > 0、不是 Completed/0；reason、退出码、message 摘要，按 (容器, reason, 退出码) 跨 pod 合并（pod 数、最多重启次数）。上线换掉的 pod 被删、不算重启 | （只在文本里） |
 | 容器因配置起不来 | CreateContainerConfigError 等 | （只在文本里） |
 | HPA 到顶 | 目标的 HPA：current ≥ max，且 desired > max 或 ScalingLimited=TooManyReplicas（min = max 而不需要更多不算） | `remedy_k8s_hpa` `…_hpa_max` `…_hpa_at_max` |
 | Service 指错 | namespace 里每个有 selector 的 Service：selector 选不到 pod 而同名 workload 有 Ready pod（`selector_mismatch`）；targetPort 是 pod 没有的端口名（解析不了，`port_mismatch`）；targetPort 只是和 pod **声明**的端口对不上（没声明的数字端口、端口名 http 指到了另一个名字的端口）而 endpoints Ready → `port_suspect`，**只是信息**（2026-12-03：外部基准 AIOpsLab 的一个 chart 里 targetPort 8080 / 声明 8081，流量正常，原来把它算成指错、每个症状都指向它；声明的容器端口只是文档），要有「流量到不了」的证据才算原因（规则 `service-port-suspect`：同名 workload 收到的请求从 ≥ 0.05/s 塌到 < 10%）；同名 workload 缩到 0 / 没就绪（`backend_*`，不算指错）；**不久前改过**（managedFields 时刻在症状开始前 `lookback`（默认 2h）之内） | `remedy_k8s_svc_misrouted`（不久前改过、指错的个数）`…_names` |
