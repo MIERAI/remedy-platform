@@ -62,3 +62,28 @@ func TestSchedulingRestorable(t *testing.T) {
 		}
 	}
 }
+
+// A release changed an init container's command: the change names the init container (init_command); an init container
+// that never changed gives no change.
+func TestTemplateChangeInitContainer(t *testing.T) {
+	rs := func(name, at, cmd string) string {
+		return `{"kind":"ReplicaSet","metadata":{"name":"` + name + `","creationTimestamp":"` + at + `","ownerReferences":[{"kind":"Deployment","name":"api"}]},
+  "spec":{"template":{"spec":{"initContainers":[{"name":"migrate","image":"m:1","command":["migrate","` + cmd + `"]}],"containers":[{"name":"api","image":"a:1"}],
+  "volumes":[{"name":"cfg","configMap":{"name":"api-cfg"}}]}}}}`
+	}
+	parse := func(newCmd string) *Snapshot {
+		s, err := Parse([]byte(`{"items":[`+rs("api-a", "2026-12-01T00:00:00Z", "up")+`,`+rs("api-b", "2026-12-05T09:50:00Z", newCmd)+`]}`), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	since := time.Date(2026, 12, 5, 8, 0, 0, 0, time.UTC)
+	tc := parse("upp").TemplateChange("api", since)
+	if tc == nil || !tc.InitContainer || tc.Container != "migrate" || tc.label() != "init_command" {
+		t.Fatalf("%+v", tc)
+	}
+	if tc := parse("up").TemplateChange("api", since); tc != nil {
+		t.Fatalf("never changed: %+v", tc)
+	}
+}

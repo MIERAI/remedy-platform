@@ -66,6 +66,7 @@ const (
 	// what the newest ReplicaSet of the target changed, when created in the lookback (tplchange.go)
 	LabelTplChanged          = "remedy_k8s_tpl_changed"           // image+command+args+env+resources+probe+node_selector+affinity+tolerations subset ("none")
 	LabelTplChangedContainer = "remedy_k8s_tpl_changed_container" // the container it changed ("" = none)
+	LabelTplChangedInit      = "remedy_k8s_tpl_changed_init"      // 1 = that container is an init container
 	// the release changed a scheduling constraint the scheduler's reasons point at (SchedulingRestorable)
 	LabelSchedRestore       = "remedy_k8s_sched_restore"        // 1 / 0
 	LabelSchedRestoreFields = "remedy_k8s_sched_restore_fields" // node_selector+affinity+tolerations subset ("none")
@@ -268,8 +269,20 @@ type container struct {
 }
 
 type envVar struct {
-	Name  string `json:"name"`
-	Value string `json:"value"`
+	Name      string         `json:"name"`
+	Value     string         `json:"value"`
+	ValueFrom map[string]any `json:"valueFrom"` // secretKeyRef / configMapKeyRef / fieldRef … (compared, never printed)
+}
+
+// volume: the ConfigMap / Secret a pod volume mounts (template change: which reference changed).
+type volume struct {
+	Name      string `json:"name"`
+	ConfigMap *struct {
+		Name string `json:"name"`
+	} `json:"configMap"`
+	Secret *struct {
+		SecretName string `json:"secretName"`
+	} `json:"secret"`
 }
 
 type probe struct {
@@ -298,6 +311,7 @@ type podSpec struct {
 	NodeSelector map[string]string `json:"nodeSelector"`
 	Affinity     map[string]any    `json:"affinity"`
 	Tolerations  []toleration      `json:"tolerations"`
+	Volumes      []volume          `json:"volumes"`
 }
 
 type toleration struct {
@@ -1314,8 +1328,10 @@ func (f Facts) Labels() map[string]string {
 	if sf := SchedulingRestorable(f.TemplateChange, f.Workload.Unschedulable); sf != "" {
 		out[LabelSchedRestore], out[LabelSchedRestoreFields] = "1", sf
 	}
+	out[LabelTplChangedInit] = "0"
 	if f.TemplateChange != nil {
 		out[LabelTplChangedContainer] = f.TemplateChange.Container
+		out[LabelTplChangedInit] = b01(f.TemplateChange.InitContainer)
 	}
 	if f.DriftChecked {
 		rd := f.RecentDrift()

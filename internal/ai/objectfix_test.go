@@ -25,6 +25,19 @@ func TestReconcileObjectFix(t *testing.T) {
 	if !ReconcileObjectFix(&d, sym("env")) || d.Fix == nil || d.Fix.Op != "restore-config" || d.Fix.Fields["container"] != "worker" {
 		t.Fatalf("config: %+v", d.Fix)
 	}
+	// init container: changed by the release AND the pods stuck initializing → restore-config of that init container
+	initSym := func(blocked string) contract.Symptom {
+		return contract.Symptom{Target: contract.Target{Labels: map[string]string{labelTplChanged: "init_command", labelTplChangedContainer: "migrate",
+			labelTplChangedInit: "1", labelInitBlocked: blocked}}}
+	}
+	d = crash()
+	if !ReconcileObjectFix(&d, initSym("2")) || d.Fix == nil || d.Fix.Op != "restore-config" || d.Fix.Fields["container"] != "migrate" || d.Fix.Fields["init"] != true {
+		t.Fatalf("init: %+v", d.Fix)
+	}
+	d = crash()
+	if ReconcileObjectFix(&d, initSym("0")) || d.Fix != nil { // pods not stuck in Init: not this
+		t.Fatalf("init not blocked: %+v", d.Fix)
+	}
 	// scheduling: only when kube_state says the scheduler's reasons point at the changed constraint
 	sched := func(restore string) contract.Symptom {
 		return contract.Symptom{Target: contract.Target{Labels: map[string]string{labelTplChanged: "node_selector", labelSchedRestore: restore, labelSchedRestoreFields: "node_selector"}}}

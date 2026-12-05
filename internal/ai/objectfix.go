@@ -11,6 +11,8 @@ import (
 const (
 	labelTplChanged          = "remedy_k8s_tpl_changed"
 	labelTplChangedContainer = "remedy_k8s_tpl_changed_container"
+	labelTplChangedInit      = "remedy_k8s_tpl_changed_init"
+	labelInitBlocked         = "remedy_k8s_init_blocked"
 	labelSchedRestore        = "remedy_k8s_sched_restore"
 	labelSchedRestoreFields  = "remedy_k8s_sched_restore_fields"
 )
@@ -49,7 +51,14 @@ func ReconcileObjectFix(d *contract.Diagnosis, s contract.Symptom) bool {
 		return true
 	}
 	container := l[labelTplChangedContainer]
+	initBlocked := l[labelInitBlocked] != "" && l[labelInitBlocked] != "0"
 	switch {
+	// the release changed an init container and the pods are stuck in Init (crash / error): restore that init container
+	case c.Category == "crash_loop_bad_config" && l[labelTplChangedInit] == "1" && initBlocked &&
+		has("init_image", "init_command", "init_args", "init_env"):
+		d.Fix = &contract.FixSpec{Plugin: "gitops", Op: "restore-config", Fields: map[string]any{"container": container, "init": true}}
+		d.Reason = joinReason(d.Reason, i18n.T("ai.objfix-init", container, l[labelTplChanged]))
+		return true
 	case c.Category == "probe_misconfiguration" && has("probe") && d.Fix != nil && d.Fix.Op == "set-probe":
 		probe, _ := d.Fix.Fields["probe"].(string)
 		params := map[string]any{"probe": probe}
@@ -65,7 +74,7 @@ func ReconcileObjectFix(d *contract.Diagnosis, s contract.Symptom) bool {
 		d.Fix = f
 		d.Reason = joinReason(d.Reason, i18n.T("ai.objfix-probe", probe))
 		return true
-	case c.Category == "crash_loop_bad_config" && has("command", "args", "env"):
+	case c.Category == "crash_loop_bad_config" && (has("command", "args", "env") || has("volumes")) && l[labelTplChangedInit] != "1":
 		fields := map[string]any{}
 		if container != "" {
 			fields["container"] = container

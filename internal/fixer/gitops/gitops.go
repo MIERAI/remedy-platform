@@ -96,6 +96,9 @@ type setting struct {
 	// segs: a path through keyed lists (env by name) instead of path; old: the value it replaces (restore-config)
 	segs []seg
 	old  string
+	// initName: the setting is under this init container (initContainers[name=…]); pod: segs start at the pod spec
+	initName string
+	pod      bool
 }
 
 // plan: a validated change.

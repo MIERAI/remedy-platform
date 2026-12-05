@@ -1,6 +1,7 @@
 package kubestate
 
 import (
+	"encoding/json"
 	"reflect"
 	"sort"
 	"strings"
@@ -10,13 +11,16 @@ import (
 // Template change (design §6.8): what the newest ReplicaSet of a Deployment changed against the one before it, when it
 // was created after `since` — the release shortly before the symptom, read from the cluster (works whether or not the
 // change went through gitops). Fields compared per container: image, command, args, env, resources, liveness /
-// readiness / startup probes; for the pod: the scheduling constraints nodeSelector (node_selector), affinity,
-// tolerations. An object-state fix (restore the probe, roll the configuration back) undoes exactly that
+// readiness / startup probes; per init container (fields init_*): image, command, args, env; for the pod: the ConfigMap /
+// Secret references of its volumes (volumes) and the scheduling constraints nodeSelector (node_selector), affinity,
+// tolerations. Container is the main container that changed, else the init container (InitContainer), else "". An object-state fix (restore the probe, roll the configuration back) undoes exactly that
 // change; a symptom fix (more memory, a new probe timing) only works around it.
 type TemplateChange struct {
 	Container string
-	Fields    []string // image | command | args | env | resources | probe | node_selector | affinity | tolerations
-	At        time.Time
+	Fields    []string // image | command | args | env | resources | probe | init_image | init_command | init_args | init_env | volumes | node_selector | affinity | tolerations
+	// InitContainer: Container is an init container (the fields are its init_* ones)
+	InitContainer bool
+	At            time.Time
 }
 
 // TemplateChange of the Deployment called name (nil = no ReplicaSet created after since, or nothing compared changed).
@@ -46,6 +50,9 @@ func (s *Snapshot) TemplateChange(name string, since time.Time) *TemplateChange 
 	}
 	if !reflect.DeepEqual(nonEmpty(cs.Tolerations), nonEmpty(ps.Tolerations)) {
 		pod = append(pod, "tolerations")
+	}
+	if !reflect.DeepEqual(volumeRefs(cs.Volumes), volumeRefs(ps.Volumes)) {
+		pod = append([]string{"volumes"}, pod...)
 	}
 	byName := map[string]container{}
 	for _, c := range prev.Spec.Template.Spec.Containers {
@@ -80,10 +87,56 @@ func (s *Snapshot) TemplateChange(name string, since time.Time) *TemplateChange 
 			return &TemplateChange{Container: c.Name, Fields: append(fields, pod...), At: cur.Metadata.CreationTimestamp}
 		}
 	}
+	// init containers: what runs before the main containers (a broken one keeps the pod in Init:CrashLoopBackOff)
+	prevInit := map[string]container{}
+	for _, c := range ps.InitContainers {
+		prevInit[c.Name] = c
+	}
+	for _, c := range cs.InitContainers {
+		p, ok := prevInit[c.Name]
+		if !ok {
+			continue
+		}
+		var fields []string
+		if c.Image != p.Image {
+			fields = append(fields, "init_image")
+		}
+		if !reflect.DeepEqual(c.Command, p.Command) {
+			fields = append(fields, "init_command")
+		}
+		if !reflect.DeepEqual(c.Args, p.Args) {
+			fields = append(fields, "init_args")
+		}
+		if !reflect.DeepEqual(envMap(c.Env), envMap(p.Env)) {
+			fields = append(fields, "init_env")
+		}
+		if len(fields) > 0 {
+			return &TemplateChange{Container: c.Name, InitContainer: true, Fields: append(fields, pod...), At: cur.Metadata.CreationTimestamp}
+		}
+	}
 	if len(pod) > 0 {
 		return &TemplateChange{Fields: pod, At: cur.Metadata.CreationTimestamp}
 	}
 	return nil
+}
+
+// volumeRefs: volume name → the ConfigMap / Secret it mounts ("" for other kinds).
+func volumeRefs(vs []volume) map[string]string {
+	m := map[string]string{}
+	for _, v := range vs {
+		switch {
+		case v.ConfigMap != nil:
+			m[v.Name] = "configMap:" + v.ConfigMap.Name
+		case v.Secret != nil:
+			m[v.Name] = "secret:" + v.Secret.SecretName
+		default:
+			m[v.Name] = ""
+		}
+	}
+	if len(m) == 0 {
+		return nil
+	}
+	return m
 }
 
 // nonEmpty: nil for an empty map / slice (an absent and an empty field are the same constraint).
@@ -136,6 +189,10 @@ func envMap(e []envVar) map[string]string {
 	m := map[string]string{}
 	for _, v := range e {
 		m[v.Name] = v.Value
+		if v.ValueFrom != nil {
+			b, _ := json.Marshal(v.ValueFrom)
+			m[v.Name] = "valueFrom:" + string(b)
+		}
 	}
 	return m
 }

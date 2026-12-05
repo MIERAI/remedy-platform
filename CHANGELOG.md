@@ -13,6 +13,12 @@
   symptom fix (PR open → comment + rejected; merged / verifying → not-effective, re-diagnosed) and is proposed.
   heldout-v3 (#04-type: set-probe where restore-probe was right) / ITBench TEST (a rollback blocked behind a wrong
   resource fix).
+- Init containers in the object-state fixes: the template change also compares init containers (image, command, args,
+  env: `init_*`, `remedy_k8s_tpl_changed_init`), the pod volumes' ConfigMap / Secret references (`volumes`) and env
+  valueFrom references. crash_loop_bad_config with pods stuck initializing (Init:CrashLoopBackOff / Init:Error) after a
+  release that changed an init container → restore-config with `init: true` restores that init container (command /
+  args / env / image) from the last different revision. restore-config also restores volume ConfigMap / Secret names
+  and env valueFrom references; added / removed volumes and value ↔ valueFrom switches are refused.
 - Restore scheduling constraints: kube_state's template change now also compares the pods' nodeSelector / affinity /
   tolerations, and `remedy_k8s_sched_restore` = 1 when the release changed the constraint the scheduler's reasons point
   at (node_selector ↔ nodeSelector / affinity, pod_affinity ↔ affinity, taint ↔ tolerations) and no node-side reason

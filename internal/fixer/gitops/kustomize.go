@@ -232,10 +232,16 @@ func (w *kustomizeWriter) findPatch() error {
 }
 
 func (w *kustomizeWriter) containerSegs(s setting) []seg {
+	if s.pod {
+		return append(segs("spec", "template", "spec"), s.segs...)
+	}
 	if !s.container {
 		return segs(append([]string{"spec"}, s.path...)...)
 	}
 	out := segs("spec", "template", "spec")
+	if s.initName != "" {
+		return append(append(out, seg{key: "initContainers", name: s.initName}), s.segs...)
+	}
 	out = append(out, seg{key: "containers", name: w.loc.container})
 	if s.segs != nil {
 		return append(out, s.segs...)
