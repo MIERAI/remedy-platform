@@ -95,6 +95,8 @@ type Deps struct {
 	Horizontal *Horizontal
 	// ObsGap: optional; which side an absent SLI is wrong on (obsgap.go, design §6.11).
 	ObsGap *ObsGap
+	// TrafficEntry: optional; the entry of a traffic outage group (trafficgroup.go; nil = entry unknown).
+	TrafficEntry TrafficEntryFinder
 	// MaxAttempts: see DefaultMaxAttempts (0 = default, < 0 = no limit).
 	MaxAttempts int
 	Log         *slog.Logger
@@ -439,8 +441,11 @@ func (s *Server) diagnose(ctx context.Context, r *Report, inc port.Incident, now
 			return
 		}
 	}
-	d, err := s.d.Diagnoser.Diagnose(ctx, sy)
-	if err != nil {
+	var d contract.Diagnosis
+	var err error
+	if groupLeader(inc) == inc.ID { // a traffic outage group: the platform's diagnosis, no model call
+		d = s.trafficGroupDiagnosis(ctx, r, sy)
+	} else if d, err = s.d.Diagnoser.Diagnose(ctx, sy); err != nil {
 		r.fail(fmt.Errorf("diagnose %s: %w", inc.ID, err)) // stays diagnosing: retried next pass
 		return
 	}

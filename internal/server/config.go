@@ -717,6 +717,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 			return nil, err
 		}
 		d.Scanners = append(d.Scanners, &intake.Alerts{Q: proms[a.Source], Mapper: mapper, Selector: a.Selector})
+		d.TrafficEntry = &ServiceGraphEntry{Prom: proms[a.Source]}
 		// what each alert means: its rule expression, for the diagnoser (read-only, cached)
 		d.Context = append(d.Context, alertrule.New(proms[a.Source]))
 	}

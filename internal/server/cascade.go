@@ -36,6 +36,10 @@ type Cascade struct {
 	Hold        bool
 	Window      time.Duration // root and held incident start within this of each other (default 15m)
 	HoldTimeout time.Duration // a held incident is diagnosed after this long anyway (default 10m)
+	// TrafficGroupMin / TrafficGroupWindow: traffic outage groups (trafficgroup.go): at least this many traffic-drop
+	// incidents of a namespace (default 3; < 0 = off) with onsets within this window (default 5m)
+	TrafficGroupMin    int
+	TrafficGroupWindow time.Duration
 }
 
 // CascadeConfig: remedy.yaml `cascade:`.
@@ -43,6 +47,9 @@ type CascadeConfig struct {
 	Hold        *bool    `yaml:"hold,omitempty"` // default true
 	Window      Duration `yaml:"window,omitempty"`
 	HoldTimeout Duration `yaml:"hold_timeout,omitempty"`
+	// traffic outage groups: traffic_group_min traffic-drop incidents (default 3, -1 = off) within traffic_group_window (5m)
+	TrafficGroupMin    int      `yaml:"traffic_group_min,omitempty"`
+	TrafficGroupWindow Duration `yaml:"traffic_group_window,omitempty"`
 }
 
 // DiagnosisConfig: remedy.yaml `diagnosis:`.
@@ -63,7 +70,8 @@ const (
 
 // options: the loop's cascade options from the config (hold on by default).
 func (c CascadeConfig) options() Cascade {
-	o := Cascade{Hold: c.Hold == nil || *c.Hold, Window: time.Duration(c.Window), HoldTimeout: time.Duration(c.HoldTimeout)}
+	o := Cascade{Hold: c.Hold == nil || *c.Hold, Window: time.Duration(c.Window), HoldTimeout: time.Duration(c.HoldTimeout),
+		TrafficGroupMin: c.TrafficGroupMin, TrafficGroupWindow: time.Duration(c.TrafficGroupWindow)}
 	if o.Window <= 0 {
 		o.Window = defaultCascadeWindow
 	}
@@ -79,6 +87,9 @@ func (c *Config) checkCascade() error {
 	}
 	if c.Diagnosis.Rescan < 0 || c.Diagnosis.PassMax < 0 || (c.Diagnosis.Rescan > 0 && time.Duration(c.Diagnosis.Rescan) < time.Second) {
 		return fmt.Errorf("diagnosis.rescan / pass_max: must not be negative; rescan at least 1s")
+	}
+	if c.Cascade.TrafficGroupMin == 1 || c.Cascade.TrafficGroupMin < -1 || c.Cascade.TrafficGroupWindow < 0 {
+		return fmt.Errorf("cascade.traffic_group_min: ≥ 2, or -1 = off; traffic_group_window not negative")
 	}
 	if c.Cascade.Window < 0 || c.Cascade.HoldTimeout < 0 {
 		return fmt.Errorf("cascade: window / hold_timeout must not be negative")
@@ -101,7 +112,7 @@ var serviceKinds = map[string]bool{
 // rootCandidate: an incident whose symptom is an object's state, or whose diagnosis put the cause in another object
 // (a dependency, a drifted object).
 func rootCandidate(inc port.Incident) bool {
-	if stateKinds[inc.Symptom.Kind] {
+	if stateKinds[inc.Symptom.Kind] || groupLeader(inc) == inc.ID { // a traffic outage group's leader too
 		return true
 	}
 	d := inc.Diagnosis
@@ -183,6 +194,14 @@ func (v cascadeView) order(todo []port.Incident) {
 // holder: the open root candidate a pure service-level incident waits for ("" = diagnose it now).
 func (s *Server) holder(v cascadeView, inc port.Incident, now time.Time) string {
 	c := s.o.Cascade
+	if l := groupLeader(inc); l != "" && l != inc.ID { // a traffic outage group's member: behind its leader, no timeout
+		for _, h := range v.holders {
+			if h.ID == l {
+				return l
+			}
+		}
+		return "" // the group ended while this one still fires: diagnosed on its own
+	}
 	if !c.Hold || !serviceKinds[inc.Symptom.Kind] || len(inc.PreviousFixes) > 0 || len(inc.Tried) > 0 {
 		return ""
 	}

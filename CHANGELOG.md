@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Traffic outage groups (design §6.18): at least `cascade.traffic_group_min` (3; -1 = off) traffic-drop incidents of one
+  namespace with onsets within `cascade.traffic_group_window` (5m) form one group, diagnosed once by the platform as an
+  upstream / entry traffic interruption (`traffic-outage-group`, no_traffic L0, no model call). Its target is the entry
+  when the OTel service graph (`traces_service_graph_request_total`) names exactly one member that calls others and is
+  called by none, else "entry unknown". The other members wait behind it without the hold timeout and close with it;
+  later drops of the window join. A lone traffic drop from the alert scan waits 1 minute for others. Two coincident
+  drops, other namespaces or onsets beyond the window are not grouped.
 - A change the fixer plugin refuses is explained where people look: in PR mode with `reports:` set (optional there),
   an incident that ends report-only after the proposer gets its Markdown report, whose "why report only" section
   gives the incident's end reason (the refusal) instead of the report-only-mode text, and a refused mitigation reads
