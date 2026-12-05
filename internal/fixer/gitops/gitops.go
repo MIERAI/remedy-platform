@@ -47,12 +47,15 @@ const MaxScaleOut = 10
 
 // Ops: the supported change ops (capabilities).
 func Ops() []string {
-	return []string{OpSetResources, OpSetProbe, OpSetReplicas, OpRollback, OpScaleOut, OpRevert, OpResync, OpRestoreProbe}
+	return []string{OpSetResources, OpSetProbe, OpSetReplicas, OpRollback, OpScaleOut, OpRevert, OpResync, OpRestoreProbe, OpRestoreConfig, OpRestoreScheduling}
 }
 
 // PlatformOps: ops only the platform itself proposes from its own facts (never a model's choice): revert (regression
-// watch), resync (drift check).
-func PlatformOps() []string { return []string{OpRevert, OpResync} }
+// watch), resync (drift check), restore-config (a recent configuration change of a crash-looping container), restore-scheduling (a recent
+// scheduling-constraint change the scheduler's reasons point at).
+func PlatformOps() []string {
+	return []string{OpRevert, OpResync, OpRestoreConfig, OpRestoreScheduling}
+}
 
 // Handle answers one plugin/v1 request.
 func Handle(req contract.PluginRequest) contract.PluginResponse {
@@ -90,6 +93,12 @@ type setting struct {
 	value     string // YAML scalar text
 	size      int64  // resources: millicores / bytes (0 otherwise)
 	container bool
+	// segs: a path through keyed lists (env by name) instead of path; old: the value it replaces (restore-config)
+	segs []seg
+	old  string
+	// initName: the setting is under this init container (initContainers[name=…]); pod: segs start at the pod spec
+	initName string
+	pod      bool
 }
 
 // plan: a validated change.
@@ -364,6 +373,12 @@ func Apply(workdir string, target contract.Target, change contract.FixSpec) ([]s
 	}
 	if change.Op == OpRestoreProbe {
 		return restoreProbe(workdir, target, change)
+	}
+	if change.Op == OpRestoreConfig {
+		return restoreConfig(workdir, target, change)
+	}
+	if change.Op == OpRestoreScheduling {
+		return restoreScheduling(workdir, target, change)
 	}
 	p, err := parse(change)
 	if err != nil {

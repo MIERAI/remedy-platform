@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- Object-state fixes (design §6.8): kube_state reads what the target's newest ReplicaSet changed against the one before
+  when it was created in the lookback (`remedy_k8s_tpl_changed`: image / command / args / env / resources / probe).
+  `ai.ReconcileObjectFix` (rule and AI diagnoses): probe_misconfiguration with a set-probe fix after a release that
+  changed a probe → restore-probe (last different revision from git); crash_loop_bad_config after a release that
+  changed command / args / env → new platform op gitops `restore-config` (command, args, env values of the container
+  from the last different revision; refuses Helm, JSON patches, an env variable the release added, no history).
+  On one object an object-state fix (rollback, restore-probe, restore-config, resync, revert) outranks a symptom fix
+  (set-resources / set-replicas / scale-out / set-probe): with at least its confidence it withdraws the in-flight
+  symptom fix (PR open → comment + rejected; merged / verifying → not-effective, re-diagnosed) and is proposed.
+  heldout-v3 (#04-type: set-probe where restore-probe was right) / ITBench TEST (a rollback blocked behind a wrong
+  resource fix).
+- Init containers in the object-state fixes: the template change also compares init containers (image, command, args,
+  env: `init_*`, `remedy_k8s_tpl_changed_init`), the pod volumes' ConfigMap / Secret references (`volumes`) and env
+  valueFrom references. crash_loop_bad_config with pods stuck initializing (Init:CrashLoopBackOff / Init:Error) after a
+  release that changed an init container → restore-config with `init: true` restores that init container (command /
+  args / env / image) from the last different revision. restore-config also restores volume ConfigMap / Secret names
+  and env valueFrom references; added / removed volumes and value ↔ valueFrom switches are refused.
+- Restore scheduling constraints: kube_state's template change now also compares the pods' nodeSelector / affinity /
+  tolerations, and `remedy_k8s_sched_restore` = 1 when the release changed the constraint the scheduler's reasons point
+  at (node_selector ↔ nodeSelector / affinity, pod_affinity ↔ affinity, taint ↔ tolerations) and no node-side reason
+  (cordon, resources, volumes, unknown) is present. New rule `scheduling-constraint-restore` (priority 17) and the AI's
+  scheduling_failure (ReconcileObjectFix) propose the new platform op gitops `restore-scheduling`: the constraints from
+  the last different revision of the repository (nodeSelector by key, affinity / tolerations whole; refuses Helm, JSON
+  patches, keys the release added, no history, constraints that never changed). Object-state op for the supersede
+  ranking. Cases: selector changed (restore) / never changed (report only).
 - A change the fixer plugin refuses is explained where people look: in PR mode with `reports:` set (optional there),
   an incident that ends report-only after the proposer gets its Markdown report, whose "why report only" section
   gives the incident's end reason (the refusal) instead of the report-only-mode text, and a refused mitigation reads

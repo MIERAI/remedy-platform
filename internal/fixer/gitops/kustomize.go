@@ -106,6 +106,10 @@ func (w *kustomizeWriter) write() (*result, error) {
 
 	var changes []string
 	for _, s := range p.settings {
+		if s.segs != nil { // restore-config: the difference was computed against the history
+			changes = append(changes, changeText(s, s.old))
+			continue
+		}
 		if old := getPath(current, s.path...); old != s.value {
 			changes = append(changes, changeText(s, old))
 		}
@@ -123,6 +127,11 @@ func (w *kustomizeWriter) write() (*result, error) {
 		}
 	}
 	if w.patchJSON {
+		for _, s := range p.settings {
+			if s.segs != nil {
+				return nil, refuse("%s/%s 用 JSON patch(自定义资源);按名字改 env 需要人改", l.kind, l.name)
+			}
+		}
 		err = w.writeJSON(pd, current)
 	} else {
 		err = w.writeSMP(pd)
@@ -223,11 +232,20 @@ func (w *kustomizeWriter) findPatch() error {
 }
 
 func (w *kustomizeWriter) containerSegs(s setting) []seg {
+	if s.pod {
+		return append(segs("spec", "template", "spec"), s.segs...)
+	}
 	if !s.container {
 		return segs(append([]string{"spec"}, s.path...)...)
 	}
 	out := segs("spec", "template", "spec")
+	if s.initName != "" {
+		return append(append(out, seg{key: "initContainers", name: s.initName}), s.segs...)
+	}
 	out = append(out, seg{key: "containers", name: w.loc.container})
+	if s.segs != nil {
+		return append(out, s.segs...)
+	}
 	return append(out, segs(s.path...)...)
 }
 

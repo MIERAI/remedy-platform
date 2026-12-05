@@ -1,0 +1,36 @@
+# 发布改了调度约束、pod 因此调度不了 (design §6.8): 目标最新的 ReplicaSet 比上一个改了 nodeSelector / affinity / tolerations
+# (发布在症状前的 lookback 之内), 而调度器给的原因正对着这个约束 (node_selector ↔ nodeSelector / 节点亲和,
+# pod_affinity ↔ affinity, taint ↔ tolerations), 并且没有节点那边的原因 (节点被封锁、资源不够、卷、认不出)。
+# 事实来源: 上下文插件 kube_state (ReplicaSet 的前后差异 + PodScheduled=False 的 message; 判断在 SchedulingRestorable)。
+# 修法: 平台操作 restore-scheduling —— 把调度约束恢复成 gitops 仓库历史里上一个不同的版本 (和 restore-config 同一类,
+# 撤回那次发布, 不猜新值); 仓库历史里约束没变过 / 是新加的键 → 修复插件拒绝, 交给人。
+# 不命中: 约束没改过 (pod-unschedulable 只出报告)、节点的问题 (同上)、没配 kube_state。
+schema: rule/v1
+id: scheduling-constraint-restore
+category: scheduling_failure
+when:
+  symptom: [pod-not-ready, rollout-stuck]
+  target_kind: [k8s-workload]
+evidence:
+  # 目标里 PodScheduled=False / Unschedulable 的 pod 数
+  - name: unschedulable
+    source: literal
+    query: '$label_remedy_k8s_unschedulable'
+  # 1 = 最近的发布改了调度约束, 而且调度器的原因正对着它、没有节点那边的原因
+  - name: restorable
+    source: literal
+    query: '$label_remedy_k8s_sched_restore'
+match: unschedulable >= 1 && restorable == 1
+cause: "最近一次发布改了 pod 的调度约束($label_remedy_k8s_sched_restore_fields), 调度器正因为这个约束放不下 pod($label_remedy_k8s_unschedulable_reasons)"
+layer: L1
+priority: 17
+fix:
+  plugin: gitops
+  op: restore-scheduling
+# 修好 = 目标没有调度不了的 pod
+verify:
+  source: prometheus
+  query: 'sum(kube_pod_status_unschedulable{namespace="$namespace",pod=~"$name-.*"}) or vector(0)'
+  expect: '== 0'
+  within: 30m
+  hold: 10m

@@ -63,6 +63,13 @@ const (
 	LabelDriftObjects = "remedy_k8s_drift_objects" // them, <Kind>/<name> "+"-joined ("none")
 	LabelDriftKind    = "remedy_k8s_drift_kind"    // the one recently drifted object's kind ("" unless exactly one)
 	LabelDriftName    = "remedy_k8s_drift_name"    // … and name
+	// what the newest ReplicaSet of the target changed, when created in the lookback (tplchange.go)
+	LabelTplChanged          = "remedy_k8s_tpl_changed"           // image+command+args+env+resources+probe+node_selector+affinity+tolerations subset ("none")
+	LabelTplChangedContainer = "remedy_k8s_tpl_changed_container" // the container it changed ("" = none)
+	LabelTplChangedInit      = "remedy_k8s_tpl_changed_init"      // 1 = that container is an init container
+	// the release changed a scheduling constraint the scheduler's reasons point at (SchedulingRestorable)
+	LabelSchedRestore       = "remedy_k8s_sched_restore"        // 1 / 0
+	LabelSchedRestoreFields = "remedy_k8s_sched_restore_fields" // node_selector+affinity+tolerations subset ("none")
 	// … and its fields the repository does not declare at all, "+"-joined ("" = none)
 	LabelDriftUndeclared = "remedy_k8s_drift_undeclared"
 	LabelDriftDiffs      = "remedy_k8s_drift_diffs" // … and what differs ("; "-joined, at most 200 characters)
@@ -251,12 +258,31 @@ type container struct {
 	Command   []string        `json:"command"`
 	Args      []string        `json:"args"`
 	Ports     []containerPort `json:"ports"`
+	Env       []envVar        `json:"env"`
 	Resources struct {
 		Limits   map[string]string `json:"limits"`
 		Requests map[string]string `json:"requests"`
 	} `json:"resources"`
 	LivenessProbe  *probe `json:"livenessProbe"`
 	ReadinessProbe *probe `json:"readinessProbe"`
+	StartupProbe   *probe `json:"startupProbe"`
+}
+
+type envVar struct {
+	Name      string         `json:"name"`
+	Value     string         `json:"value"`
+	ValueFrom map[string]any `json:"valueFrom"` // secretKeyRef / configMapKeyRef / fieldRef … (compared, never printed)
+}
+
+// volume: the ConfigMap / Secret a pod volume mounts (template change: which reference changed).
+type volume struct {
+	Name      string `json:"name"`
+	ConfigMap *struct {
+		Name string `json:"name"`
+	} `json:"configMap"`
+	Secret *struct {
+		SecretName string `json:"secretName"`
+	} `json:"secret"`
 }
 
 type probe struct {
@@ -264,6 +290,14 @@ type probe struct {
 		Path string `json:"path"`
 		Port any    `json:"port"`
 	} `json:"httpGet"`
+	Exec *struct {
+		Command []string `json:"command"`
+	} `json:"exec"`
+	TCPSocket           any `json:"tcpSocket"`
+	InitialDelaySeconds int `json:"initialDelaySeconds"`
+	PeriodSeconds       int `json:"periodSeconds"`
+	TimeoutSeconds      int `json:"timeoutSeconds"`
+	FailureThreshold    int `json:"failureThreshold"`
 }
 
 type podSpec struct {
@@ -277,6 +311,7 @@ type podSpec struct {
 	NodeSelector map[string]string `json:"nodeSelector"`
 	Affinity     map[string]any    `json:"affinity"`
 	Tolerations  []toleration      `json:"tolerations"`
+	Volumes      []volume          `json:"volumes"`
 }
 
 type toleration struct {
@@ -438,6 +473,9 @@ type ReplicaSet struct {
 	Metadata meta `json:"metadata"`
 	Spec     struct {
 		Replicas *int `json:"replicas"`
+		Template struct {
+			Spec podSpec `json:"spec"`
+		} `json:"template"`
 	} `json:"spec"`
 	Status struct {
 		Conditions []condition `json:"conditions"`
@@ -702,6 +740,7 @@ type Facts struct {
 	Namespace, Target string
 	Since             time.Time
 	Workload          WorkloadFacts
+	TemplateChange    *TemplateChange // the target's newest ReplicaSet vs the one before, if created in the lookback
 	HPA               *HPAFacts
 	Others            []WorkloadFacts // other workloads of the namespace whose pods do not run (or use dnsPolicy None)
 	Services          []ServiceFacts
@@ -843,6 +882,9 @@ func (s *Snapshot) Analyze(namespace, target string, since, now time.Time) Facts
 	}
 	f.Services = s.services(since)
 	f.NetPols = s.netpols(since)
+	if w != nil && w.Kind == "Deployment" {
+		f.TemplateChange = s.TemplateChange(w.Metadata.Name, since)
+	}
 	return f
 }
 
@@ -1280,6 +1322,16 @@ func (f Facts) Labels() map[string]string {
 	out[LabelSvcPortSuspect], out[LabelSvcPortSuspectName] = strconv.Itoa(len(sus)), "none"
 	if len(sus) == 1 {
 		out[LabelSvcPortSuspectName] = sus[0]
+	}
+	out[LabelTplChanged], out[LabelTplChangedContainer] = f.TemplateChange.label(), ""
+	out[LabelSchedRestore], out[LabelSchedRestoreFields] = "0", "none"
+	if sf := SchedulingRestorable(f.TemplateChange, f.Workload.Unschedulable); sf != "" {
+		out[LabelSchedRestore], out[LabelSchedRestoreFields] = "1", sf
+	}
+	out[LabelTplChangedInit] = "0"
+	if f.TemplateChange != nil {
+		out[LabelTplChangedContainer] = f.TemplateChange.Container
+		out[LabelTplChangedInit] = b01(f.TemplateChange.InitContainer)
 	}
 	if f.DriftChecked {
 		rd := f.RecentDrift()
