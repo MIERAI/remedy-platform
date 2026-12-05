@@ -148,3 +148,79 @@ func (st *runState) labelHint(ctx context.Context, source, expr string, at time.
 var durRe = regexp.MustCompile(`^[0-9]+[smhdwy]$`)
 
 func isDuration(s string) bool { return durRe.MatchString(s) }
+
+var (
+	selectorRe = regexp.MustCompile(`([a-zA-Z_:][a-zA-Z0-9_:]*)\s*\{([^}]*)\}`)
+	matcherRe  = regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_]*)\s*(=~|!~|!=|=)\s*"([^"]*)"`)
+)
+
+// unseenValues: equality matchers (= / !=) of expr whose value never occurs for that label on the selector's metric in
+// the symptom's namespace in the last hour, with the values that do — a guessed value (status_code!="STATUS_CODE_OK"
+// where only STATUS_CODE_UNSET / STATUS_CODE_ERROR exist selects everything; = selects nothing). Asked for every
+// query, with or without data: a query can return data and still rest on a guessed value. "" = none or unknown
+// (value list truncated, series limit reached, no lister).
+func (st *runState) unseenValues(ctx context.Context, source, expr string, at time.Time) string {
+	src, ok := st.d.Sources.Get(source)
+	if !ok || !isPromQL(expr) {
+		return ""
+	}
+	ll, ok := src.(labelLister)
+	if !ok {
+		return ""
+	}
+	var notes []string
+	asked := 0
+	for _, sm := range selectorRe.FindAllStringSubmatch(expr, -1) {
+		name := sm[1]
+		if promqlWords[name] {
+			continue
+		}
+		type m struct{ label, op, value string }
+		var ms []m
+		for _, x := range matcherRe.FindAllStringSubmatch(sm[2], -1) {
+			if (x[2] == "=" || x[2] == "!=") && x[1] != "namespace" && x[3] != "" {
+				ms = append(ms, m{x[1], x[2], x[3]})
+			}
+		}
+		if len(ms) == 0 || asked >= hintMetrics {
+			continue
+		}
+		asked++
+		sel := name
+		if ns := st.s.Target.Namespace; ns != "" {
+			sel = fmt.Sprintf(`%s{namespace=%q}`, name, ns)
+		}
+		sets, n, err := ll.LabelSets(ctx, sel, at, time.Hour, 500, 12)
+		if err != nil || n == 0 || n >= 500 {
+			continue
+		}
+		for _, x := range ms {
+			vals := sets[x.label]
+			complete, seen := true, false
+			for _, v := range vals {
+				if strings.HasPrefix(v, "… ") {
+					complete = false
+				}
+				if v == x.value {
+					seen = true
+				}
+			}
+			if seen || !complete {
+				continue
+			}
+			what := "selects nothing"
+			if x.op == "!=" {
+				what = "excludes nothing"
+			}
+			if len(vals) == 0 {
+				notes = append(notes, fmt.Sprintf("%s has no label %s here (%s%s%q %s)", name, x.label, x.label, x.op, x.value, what))
+			} else {
+				notes = append(notes, fmt.Sprintf("%s%s%q on %s %s: the values of %s seen here are [%s]", x.label, x.op, x.value, name, what, x.label, strings.Join(vals, ",")))
+			}
+		}
+	}
+	if len(notes) == 0 {
+		return ""
+	}
+	return "\n  [platform] label value never observed — " + truncate(strings.Join(notes, "; "), 700)
+}

@@ -106,3 +106,34 @@ func TestNoBonusWithoutData(t *testing.T) {
 		t.Fatalf("asked %v", p.asked)
 	}
 }
+
+func conclude(expr string) string {
+	return `{"action":"conclude","hypotheses":[{"statement":"s","claims":[{"source":"prometheus","expr":"` + strings.ReplaceAll(expr, `"`, `\"`) +
+		`","expect":"> 0"}]}],"conclusion":{"hypothesis":0,"cause":"c","category":"cpu_saturation","confidence":0.8}}`
+}
+
+// A query WITH data can still rest on a guessed label value: != a value that never occurs excludes nothing. The model
+// is told the values that exist; a claim that holds only through such a matcher does not count. Observed values pass.
+func TestUnseenLabelValues(t *testing.T) {
+	p := &promFake{}
+	m := scripted(q(`sum(rate(http_requests_total{code!="500"}[5m]))`, `sum(rate(http_requests_total{code="503"}[5m]))`),
+		conclude(`sum(rate(http_requests_total{code!="404"}[5m]))`), conclude(`sum(rate(http_requests_total{code="503"}[5m]))`))
+	d, s := promDiag(m, p)
+	r, err := d.Run(context.Background(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(m.prompts, "\n")
+	if !strings.Contains(all, `code!="500" on http_requests_total excludes nothing: the values of code seen here are [200,503]`) {
+		t.Errorf("no hint for the data query:\n%s", all)
+	}
+	if strings.Contains(all, `code="503" on`) {
+		t.Errorf("hint for an observed value")
+	}
+	if len(r.RecheckFailures) != 1 || !strings.Contains(r.RecheckFailures[0].Note, `code!="404"`) {
+		t.Fatalf("recheck failures %+v", r.RecheckFailures)
+	}
+	if r.Diagnosis.Conclusion == nil {
+		t.Fatalf("the claim on an observed value should be accepted: %+v", r.Diagnosis)
+	}
+}

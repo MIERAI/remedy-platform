@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- AI queries: label values the model guessed are flagged even when the query returns data. An equality matcher (= / !=)
+  whose value never occurs for that label on the metric in the symptom's namespace (last hour) gets "[platform] label
+  value never observed" with the values that do exist (status_code!="STATUS_CODE_OK" where only STATUS_CODE_UNSET /
+  STATUS_CODE_ERROR exist excludes nothing). A claim that holds only through such a matcher does not count.
 - AI query hygiene (design §4.2, `internal/ai/queryfix.go`): unambiguous PromQL slips are repaired before a query or
   claim runs (a `[range]` inside the `{…}` matchers, `==` in a matcher; the model is told, the repaired expression is
   what is recorded); a query Prometheus refuses to parse does not use up the budget (at most 6); a query without data
