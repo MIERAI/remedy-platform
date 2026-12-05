@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Caller → callee attribution (supersedes #22): kube_state reads the Services the target is configured to call (host
+  names in env `*_HOST|_ADDR|_URL|_ENDPOINT|_SERVICE…` values and args) and whether each exists and has a Ready endpoint
+  (`remedy_k8s_dep_broken*`, `remedy_k8s_dep_missing`, a `Dependency:` line in k8s_state). Rule `dependency-service-broken`:
+  exactly one such Service missing / without endpoints while the caller's alert fires → dependency_failure (L0, report)
+  with that Service as `diagnosis.target`. A dependency_failure that no verified claim names takes the target from that
+  fact; a healthy dependency never becomes the target. The k8s_state guidance names "callee Ready but the caller's calls
+  to it fail" as the dependency's behaviour, to be claimed and named. Plus #22's evidence target and its consistency
+  check (fixes on the caller dropped when the evidence is about another workload). AIOpsLab / ITBench feedback.
 - Detection for systems without an SLO on every service: `deploy/alerts/service-red.yaml` — per-service RED alerts from
   whichever OpenTelemetry semconv family exists (span metrics `traces_span_metrics_*`, `http_server_request_duration_seconds_*`,
   `rpc_server_duration_milliseconds_*`): error ratio > 5 %, p95 > 2× its median of the hour before, requests below
@@ -83,6 +91,14 @@
   `hold_timeout` (10m from creation) releases it to a normal diagnosis. `diagnosis.workers` (default 1): concurrent
   diagnoses; the steps after a diagnosis (ledger, reports, fixtures) are serialized, each diagnosis's model calls are
   attributed through its own context, and proposals keep a per-object lock (one change in flight per object).
+- AI diagnoses record where the evidence puts the fault (`ai.EvidenceTarget`): when no accepted claim is about the
+  incident's subject and the claims' queries name exactly one other workload (PromQL pod / deployment / statefulset /
+  daemonset matchers, `logs:<ns>/<workload>`), `diagnosis.target` is that workload — a caller's SLO incident diagnosed
+  with the callee's category now points at the callee. Consistency check: a fix or mitigation that would change the
+  subject is then dropped (report only, with the reason); a resync of the other object stays. `dependency_failure`
+  must name its dependency through a verified claim that shows it failing (its errors / latency / readiness, or
+  failing calls to it seen from the caller): the dependency becomes `diagnosis.target`; without such a claim the
+  target is not guessed (it stays on the symptom; the reason says so). The live prompt asks for that claim. AIOpsLab feedback.
 - `proposal.target` is the object the change edits (`propose.ChangedTarget`): a resync of another object (fields
   kind / name — e.g. a drifted Service while the symptom is on its caller) targets that object in the symptom's
   namespace and repository; the proposal id, the PR text and the fixer's target follow it. Every other change keeps the

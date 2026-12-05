@@ -1,0 +1,24 @@
+# 调用方依赖的 Service 不在了 / 没有就绪的 endpoint: 目标的容器(env / args)里配置要调用的 Service 在集群里不存在, 或者存在但
+# 没有一个 Ready 的 endpoint (kube_state 的依赖检查), 而目标的告警还在响。原因在被调用方 (它的 Service 被删 / 改名, 或它的
+# pod 都没起来), 不在症状所在的调用方: dependency_failure, 原因所在的对象记为那个 Service。只出报告 —— 被调用方的修法要看它
+# 为什么没了 (gitops 里还声明着的话漂移检查 / drift-resync 会先命中, 优先级更高)。正好一个依赖坏掉时才命中。
+schema: rule/v1
+id: dependency-service-broken
+category: dependency_failure
+when:
+  symptom: [availability-burn, latency-burn, probe-failure, pod-not-ready, crash-loop, traffic-drop, custom]
+  target_kind: [k8s-workload]
+evidence:
+  # 目标配置要调用、但不存在或没有就绪 endpoint 的 Service 个数 (kube_state)
+  - name: broken
+    source: literal
+    query: '$label_remedy_k8s_dep_broken'
+  # 诊断时告警还在响
+  - name: still_firing
+    source: prometheus
+    query: 'max(ALERTS{alertname="$label_alertname",alertstate="firing",namespace="$namespace"}) or vector(0)'
+match: broken == 1 && still_firing >= 1
+cause: "$name 配置要调用的 Service $label_remedy_k8s_dep_broken_name 不存在或没有就绪的 endpoint, $name 对它的调用失败"
+layer: L0
+target: {kind: Service, name: $label_remedy_k8s_dep_broken_name}
+priority: 8

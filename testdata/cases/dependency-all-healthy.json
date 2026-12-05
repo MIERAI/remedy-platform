@@ -1,0 +1,52 @@
+{
+  "schema": "case/v1",
+  "id": "dependency-all-healthy",
+  "note": "合成(反例): frontend 自己出错, 它配置要调用的 Service 都存在且有就绪的 endpoint → 不命中 (原因不移到健康的被调用方)。",
+  "symptom": {
+    "schema": "symptom/v1",
+    "id": "dependency-all-healthy",
+    "fingerprint": "dependency-all-healthy",
+    "kind": "availability-burn",
+    "target": {
+      "kind": "k8s-workload",
+      "namespace": "shop-prod",
+      "name": "frontend",
+      "labels": {
+        "remedy_k8s_seen": "1",
+        "remedy_k8s_pending": "0",
+        "remedy_k8s_unschedulable": "0",
+        "remedy_k8s_unschedulable_known": "0",
+        "remedy_k8s_unschedulable_reasons": "none",
+        "remedy_k8s_create_failed": "none",
+        "remedy_k8s_create_failed_quota": "0",
+        "remedy_k8s_init_blocked": "0",
+        "remedy_k8s_hpa": "none",
+        "remedy_k8s_hpa_max": "",
+        "remedy_k8s_hpa_at_max": "0",
+        "remedy_k8s_svc_misrouted": "0",
+        "remedy_k8s_svc_misrouted_names": "none",
+        "remedy_k8s_dep_broken": "0",
+        "remedy_k8s_dep_broken_names": "none",
+        "remedy_k8s_dep_broken_name": "none",
+        "remedy_k8s_dep_missing": "none"
+      }
+    },
+    "source": "case",
+    "starts_at": "2026-12-03T10:00:00Z",
+    "summary": "KubePodCrashLooping firing on shop-prod/front",
+    "labels": {
+      "alertname": "ErrorBudgetBurn",
+      "namespace": "shop-prod"
+    }
+  },
+  "recorded": {
+    "still_firing": {
+      "source": "prometheus",
+      "query": "",
+      "value": 1
+    }
+  },
+  "expect": {
+    "no_match": true
+  }
+}

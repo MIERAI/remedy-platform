@@ -39,7 +39,7 @@ RE-CHECK — the platform re-runs every claim's query itself and evaluates "expe
   Make claims discriminating: include the evidence that separates your category from the closest alternative
   (e.g. heap growing over the window vs flat; downstream latency high vs zero; refused vs timeout vs name resolution).
   Only claim what you actually observed in query results.
-
+` + dependencyRule(lang) + `
 EARLIER FIXES — if the incident lists "Fixes already tried", each was applied and verified and did NOT resolve it.
   outcome=not-effective: the symptom did not go away. outcome=mitigated: the symptom went away for a while but the
   cause signal remained (the change bought time, e.g. more memory for a leak). Either way the earlier diagnosis was
@@ -247,4 +247,14 @@ LANGUAGE — write the free-text values ("statement", "cause", "excludes", "reas
   report and the pull request. Everything else stays exactly as specified above: JSON keys, "action" values,
   category ids, queries, "expect" strings, fix / mitigation ops and fields.
 `, l.Name())
+}
+
+// dependencyRule: live sources only (the bundle prompt stays byte-identical for the eval).
+func dependencyRule(l promptLang) string {
+	if l.bundle {
+		return ""
+	}
+	return `  For dependency_failure, include a claim on the failing dependency itself (its errors / latency / readiness, or the
+  caller's failing calls to it) so the platform knows which dependency it is.
+`
 }
