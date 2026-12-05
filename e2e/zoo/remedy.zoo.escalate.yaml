@@ -31,7 +31,7 @@ intake:
     dedupe: kind
     # 发压的 loadgen(namespace zoo-load: users / spike)不是被测系统: 它被限流不是故障, 不当诊断目标
     rules: [{match: {namespace: zoo-load}, ignore: true}]
-    presets: [ignore-meta, slo-platform, kube-prometheus]
+    presets: [ignore-meta, slo-platform, kube-prometheus, service-red]
     default_kind: custom
 ai:
   model: "@MODEL@"   # ZOO_MODEL (the runner renders it; default qwen3:8b)
@@ -40,6 +40,7 @@ ai:
   samples: 1
   max_turns: 10
   max_queries: 16
+  runs_dir: "@STATE@/ai-runs"   # every AI run (turns, queries, claims, re-checks), kept with the results
   sources: [prometheus]
   # 升级: qwen 没有结论 / 复核失败 / unknown / 置信度低时, 交给 claude-sonnet-5-5(claude CLI)。zoo 的数据是合成的,
   # 发给云端模型没问题(cloud_ok)。
@@ -64,7 +65,7 @@ signals: {source: prometheus}
 siblings: {source: prometheus}
 # Kubernetes API 的只读事实(design §6.14): Pending 的原因、建不出来的 pod、init container、Service 指错、HPA 到顶、
 # NetworkPolicy / DNS 的提示 —— 规则 pod-unschedulable / pod-create-quota / service-misrouted / traffic-spike-hpa-max, AI 的文档 k8s_state
-kube_state: {kubeconfig: "@W@/kubeconfig"}
+kube_state: {kubeconfig: "@W@/kubeconfig", appliers: [kubectl-client-side-apply]} # the zoo deploys with kubectl apply -k
 # 容器日志(design §6.17, 只读 kubectl logs): 目标最近的日志行(脱敏)作为文档 logs(只在重启 / 等待 / 有错误行时给), AI 可以
 # 查询来源 logs; 日志的声明单独永远不够(要有指标 / Kubernetes 的声明)。规则 auth-failure-manual 读认证失败的行数
 logs: {kubeconfig: "@W@/kubeconfig"}

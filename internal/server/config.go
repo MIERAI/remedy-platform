@@ -5,6 +5,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -33,6 +35,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/scan"
 	"github.com/MIERAI/remedy-platform/internal/source/kubelogs"
 	"github.com/MIERAI/remedy-platform/internal/source/prometheus"
+	"github.com/MIERAI/remedy-platform/internal/source/traces"
 	"github.com/MIERAI/remedy-platform/internal/verify"
 )
 
@@ -59,6 +62,8 @@ type Config struct {
 	// Logs: container logs as evidence (design §6.17, source/kubelogs): the target's recent lines as a document and,
 	// for the AI, the read-only source "logs". nil = no logs.
 	Logs *LogsConfig `yaml:"logs,omitempty"`
+	// Traces: distributed traces as evidence (design §6.21, source/traces): Jaeger or Tempo, read-only. nil = off.
+	Traces *TracesConfig `yaml:"traces,omitempty"`
 	// KubeState: read-only Kubernetes API facts about the target and its namespace (Pending pods and why, pods that
 	// cannot be created, init containers, Services that route nowhere, HPA at max, NetworkPolicy / DNS hints; design
 	// §6.14, context/kubestate). nil = not looked up (the rules on these facts never match).
@@ -127,6 +132,9 @@ type AIConfig struct {
 	Samples    int      `yaml:"samples"`               // > 1: ai.Vote over that many runs
 	MaxTurns   int      `yaml:"max_turns"`             // default 10
 	MaxQueries int      `yaml:"max_queries"`           // per diagnosis; default 16
+	// RunsDir: write every AI diagnosis run (turns: the model's replies, the queries with their results, the claims
+	// with the platform's re-check) as <dir>/<symptom id>-<time>.json, to trace a miss later. "" = not kept.
+	RunsDir string `yaml:"runs_dir,omitempty"`
 	// MaxQueryLen: longest query the model may send (default 600 chars).
 	MaxQueryLen int `yaml:"max_query_len"`
 	// SeriesText: series (with labels) shown per query result (default 5; 0 = the default).
@@ -236,6 +244,52 @@ type LogsConfig struct {
 	AI *bool `yaml:"ai,omitempty"`
 }
 
+// TracesConfig: remedy.yaml `traces:`.
+type TracesConfig struct {
+	Type    string   `yaml:"type"` // jaeger | tempo
+	URL     string   `yaml:"url"`
+	Timeout Duration `yaml:"timeout,omitempty"` // per request, default 10s
+	Window  Duration `yaml:"window,omitempty"`  // traces this long before the evaluation time (default 5m)
+	Limit   int      `yaml:"limit,omitempty"`   // traces per query (default 200)
+	// AI: the model may query traces (source "traces"). Default true.
+	AI *bool `yaml:"ai,omitempty"`
+}
+
+// tracesSource: the configured trace source (nil = none).
+func (c *Config) tracesSource() *traces.Source {
+	t := c.Traces
+	if t == nil {
+		return nil
+	}
+	to := time.Duration(t.Timeout)
+	if to <= 0 {
+		to = 10 * time.Second
+	}
+	hc := &http.Client{Timeout: to}
+	var b traces.Backend = &traces.Jaeger{URL: t.URL, Client: hc}
+	if t.Type == "tempo" {
+		b = &traces.Tempo{URL: t.URL, Client: hc}
+	}
+	return &traces.Source{B: b, Window: time.Duration(t.Window), Limit: t.Limit}
+}
+
+func (c *Config) checkTraces() error {
+	t := c.Traces
+	if t == nil {
+		return nil
+	}
+	if t.Type != "jaeger" && t.Type != "tempo" {
+		return fmt.Errorf("traces.type %q (jaeger | tempo)", t.Type)
+	}
+	if u, err := url.Parse(t.URL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("traces.url must be an http(s) URL")
+	}
+	if t.Limit < 0 || t.Limit > 2000 {
+		return fmt.Errorf("traces.limit %d (0–2000)", t.Limit)
+	}
+	return nil
+}
+
 // logsReader: one reader per process (the context provider and the AI source share its short cache).
 func (c *Config) logsReader() *kubelogs.Reader {
 	if c.logs == nil && c.Logs != nil {
@@ -255,7 +309,9 @@ type KubeStateConfig struct {
 	Lookback   Duration `yaml:"lookback,omitempty"` // a Service / NetworkPolicy change this long before the symptom counts as recent (default 2h)
 	Kubectl    string   `yaml:"kubectl,omitempty"`  // the kubectl binary (default: kubectl on PATH)
 	// Appliers: field managers that apply the gitops repository; writes by any other manager (except IgnoreManagers)
-	// to behaviour fields are out-of-band drift (kubestate/drift_owned.go). Default kubestate.DefaultAppliers.
+	// to fields the repository does not declare are out-of-band drift (kubestate/drift_owned.go). Default
+	// kubestate.DefaultAppliers: GitOps controllers only (Argo CD, Flux) — an environment that deploys with kubectl apply
+	// or the helm CLI names that manager here (a warning is logged when no write comes from a configured applier).
 	Appliers []string `yaml:"appliers,omitempty"`
 	// IgnoreManagers: the cluster's own writers (default kubestate.DefaultIgnoredManagers).
 	IgnoreManagers []string `yaml:"ignore_managers,omitempty"`
@@ -430,6 +486,9 @@ func (c *Config) Path(p string) string {
 
 func (c *Config) check() error {
 	if _, err := i18n.Parse(c.Language); err != nil {
+		return err
+	}
+	if err := c.checkTraces(); err != nil {
 		return err
 	}
 	if err := c.checkCascade(); err != nil {
@@ -664,6 +723,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		d.Context = append(d.Context, p)
 	}
 	var desired func(context.Context, contract.Symptom) ([]map[string]any, error) // the drift check's desired state
+	var ksProv *kubestate.Provider
 	if c.WorkloadSpec {
 		if w.Forge == nil {
 			return nil, fmt.Errorf("workload_spec needs a forge (checkout of the gitops repo)")
@@ -704,12 +764,16 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 			Window: time.Duration(sb.Window), Baseline: time.Duration(sb.Baseline), Gap: time.Duration(sb.Gap), MaxMetrics: sb.MaxMetrics})
 	}
 	if ks := c.KubeState; ks != nil {
-		d.Context = append(d.Context, &kubestate.Provider{Lookback: time.Duration(ks.Lookback), Desired: desired,
+		ksProv = &kubestate.Provider{Lookback: time.Duration(ks.Lookback), Desired: desired,
 			Appliers: ks.Appliers, IgnoreManagers: ks.IgnoreManagers,
-			Get: kubestate.Kubectl{Bin: ks.Kubectl, Kubeconfig: c.Path(ks.Kubeconfig), Context: ks.Context, Timeout: time.Duration(ks.Timeout)}})
+			Get: kubestate.Kubectl{Bin: ks.Kubectl, Kubeconfig: c.Path(ks.Kubeconfig), Context: ks.Context, Timeout: time.Duration(ks.Timeout)}}
+		d.Context = append(d.Context, ksProv)
 	}
 	if c.Logs != nil {
 		d.Context = append(d.Context, &kubelogs.Provider{R: c.logsReader(), Lines: c.Logs.Lines})
+	}
+	if ts := c.tracesSource(); ts != nil { // design §6.21
+		d.Context = append(d.Context, &traces.Provider{S: ts})
 	}
 	if r := c.Intake.Review; r != nil {
 		if fm == nil {
@@ -757,7 +821,8 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	}
 	b.closers = append(b.closers, d.Store.Close)
 
-	opts := Options{Interval: time.Duration(c.Interval), ReportOnly: reportOnly, Workers: c.Diagnosis.Workers, Cascade: c.Cascade.options()}
+	opts := Options{Interval: time.Duration(c.Interval), ReportOnly: reportOnly, Workers: c.Diagnosis.Workers, Cascade: c.Cascade.options(),
+		Rescan: time.Duration(c.Diagnosis.Rescan), PassMax: time.Duration(c.Diagnosis.PassMax)}
 	if a := c.Intake.Alerts; a != nil {
 		opts.Settle = time.Duration(a.Settle)
 	}
@@ -787,6 +852,9 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		d.Verifier = &verify.Verifier{Sources: srcs, Hold: hold, HoldOverride: time.Duration(c.Verify.Hold), WithinOverride: time.Duration(c.Verify.Within),
 			Trigger: c.Verify.Trigger}
 		d.Verifier.Regression = c.Verify.RegressionOn()
+		if ksProv != nil && ksProv.Desired != nil { // a resync that had to remove fields: are they gone? (design §6.16)
+			d.Verifier.Remaining = remainingFields(ksProv)
+		}
 		if c.Verify.HealthOn() {
 			d.Verifier.Health = &verify.Health{Window: time.Duration(c.Verify.HealthWindow)}
 		}
@@ -863,4 +931,28 @@ func ruleEngine(c *Config, srcs port.Sources) (*diagnose.Engine, error) {
 		return nil, err
 	}
 	return &diagnose.Engine{Rules: set, Sources: srcs}, nil
+}
+
+// remainingFields: verify.Verifier.Remaining over kube_state — the fields of the resynced object still live and
+// undeclared, among those the resync had to remove.
+func remainingFields(p *kubestate.Provider) func(context.Context, port.Incident, []string) ([]string, error) {
+	return func(ctx context.Context, inc port.Incident, fields []string) ([]string, error) {
+		kind, _ := inc.Proposal.Change.Fields["kind"].(string)
+		name, _ := inc.Proposal.Change.Fields["name"].(string)
+		live, err := p.Undeclared(ctx, inc.Symptom, kind, name)
+		if err != nil {
+			return nil, err
+		}
+		set := map[string]bool{}
+		for _, f := range live {
+			set[f] = true
+		}
+		var still []string
+		for _, f := range fields {
+			if set[f] {
+				still = append(still, f)
+			}
+		}
+		return still, nil
+	}
 }

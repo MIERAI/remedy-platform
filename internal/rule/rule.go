@@ -259,6 +259,9 @@ func Compile(r contract.Rule) (*Compiled, error) {
 	if err := CheckTemplate(r.Manual); err != nil {
 		bad("manual: %v", err)
 	}
+	if err := CheckTemplate(r.Cause); err != nil {
+		bad("cause: %v", err)
+	}
 	if t := r.Target; t != nil {
 		if t.Kind == "" || t.Name == "" {
 			bad("target: kind and name are required")

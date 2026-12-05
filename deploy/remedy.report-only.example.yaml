@@ -18,7 +18,7 @@ intake:
     source: prometheus
     rules:                            # the instance's own rules come first (ignore / remap)
       - {match: {namespace: "other-team-.*"}, ignore: true}
-    presets: [ignore-meta, slo-platform, kube-prometheus]   # internal/intake/presets.go
+    presets: [ignore-meta, slo-platform, kube-prometheus]   # internal/intake/presets.go; + service-red with deploy/alerts/service-red.yaml / consumer-lag.yaml (per-service RED from OTel metrics, Kafka consumer lag)
 ai:
   model: qwen3:8b                     # pinned id: any Ollama model you have pulled (larger = better diagnoses)
   command: [python3, /app/eval/ollama-model.py]   # plain-text model command (OLLAMA_URL from the environment); omit for the claude CLI
@@ -52,6 +52,12 @@ ledger:
 # logs:
 #   kubeconfig: /etc/remedy/kubeconfig-readonly
 #   tail: 50                         # 每个容器读最近多少行(重启过的还读上一个实例)
+# 分布式追踪作为证据(design §6.21, 默认关, 只读): Jaeger 或 Tempo 的 HTTP API。AI 可以查询 traces:<服务>:p95 /
+# traces:<调用方>-><被调用方>:error_ratio, 文档 traces 列出失败请求经过的各跳。
+# traces:
+#   type: jaeger                     # jaeger | tempo
+#   url: http://jaeger-query:16686
+#   window: 5m
 # 级联(design §6.18): 一个故障让下游各自报 SLO 告警。先诊断像根因的(对象状态: crash loop / not ready / rollout /
 # job / target down, 已知的依赖), 同一 namespace、时间窗内有未结束的根因候选时, 纯服务级的事件(SLO 消耗 / SLI 缺失)先等;
 # 等的期间告警消失 → 记为「随根因恢复」关闭, 不调用模型; 根因结束或超时 → 照常诊断。默认开。
@@ -62,6 +68,8 @@ ledger:
 # 同时进行的诊断数(默认 1 = 一个接一个)。同一个对象同时只有一个修法在途(PR / 上线 / 确认)。
 # diagnosis:
 #   workers: 1
+#   rescan: 20s                      # 诊断进行中(和 serve 的两轮之间)多久重新扫一次告警: 半路响起的根因插到队首
+#   pass_max: 30m                    # 一轮诊断最多多久(硬上限, remedy once 也是): 到时还在跑的诊断取消, 下一轮重来
 # siblings:
 #   source: prometheus
 #   errors: '.+_(errors|failures|failed)_total'

@@ -9,6 +9,67 @@
   `remedy_backlog_growing`) turns a CPU set-resources fix into set-replicas (the suggested count, else twice the
   current) with category traffic_spike. The load document mentions either only when it holds. heldout-v2 (DEV)
   feedback.
+- Detection for systems without an SLO on every service: `deploy/alerts/service-red.yaml` — per-service RED alerts from
+  whichever OpenTelemetry semconv family exists (span metrics `traces_span_metrics_*`, `http_server_request_duration_seconds_*`,
+  `rpc_server_duration_milliseconds_*`): error ratio > 5 %, p95 > 2× its median of the hour before, requests below
+  20 % of usual or gone (traffic disappeared); `deploy/alerts/consumer-lag.yaml` — a Kafka consumer group whose lag keeps
+  growing or whose consumption stopped (kafka-exporter or OTel kafkametrics names). Intake preset `service-red` maps
+  them (new kinds `traffic-drop`, `consumer-lag`, service-level for the cascade hold). promtool tests include steady
+  services that raise nothing; the zoo applies the rules and the preset. AIOpsLab TEST: 11 of 12 astronomy fault
+  families raised no incident.
+- `ai.runs_dir`: every AI diagnosis run (turns: the model's replies, the queries with their results, the claims with the
+  platform's re-check) is also written as `<dir>/<symptom id>-<time>.json`, so a miss can be traced. The zoo config sets
+  it; replay copies the runs next to each fixture's remedy.log in the results.
+- `eval/ollama-model.py` caps one answer at `OLLAMA_NUM_PREDICT` tokens (default 2048; 0 = no cap) and logs
+  `truncated` when Ollama stops on the cap. Without it a model that loops generated until the context was full (11k–26k
+  tokens, 5–10 minutes per call), blocking the GPU for everyone. Over 1312 recorded zoo calls the median answer was
+  147 tokens, p99 1249. No repeat penalty (not shown to leave normal answers unchanged).
+- Resync removes fields set out of band explicitly: a server-side-apply sync (Argo CD / Flux) keeps fields another
+  manager owns, so re-applying left an undeclared nodeSelector in place. kube_state records the drifted object's
+  undeclared fields (`remedy_k8s_drift_undeclared`); a resync of that object gets `fields.remove`, and the gitops plugin
+  then also marks the object for a replacing sync (`REMEDY_GITOPS_REPLACE_ANNOTATION`, default Argo CD's
+  `argocd.argoproj.io/sync-options: Replace=true`). Verification checks those fields are gone from the live object
+  (re-read through kube_state); the alert gone with the fields still there is mitigated, not resolved; when they are
+  gone `outcome.verified` includes `k8s_state`. AIOpsLab feedback (assign_node re-run).
+- Continuous admission (design §6.18): a pass's diagnoses are no longer one batch. Workers pull from a root-first
+  queue that a re-scan of the alerts rebuilds every `diagnosis.rescan` (default 20s) while diagnoses run: a root
+  candidate that fires mid-pass goes ahead of every symptom incident not yet started and holds those of its namespace
+  and window; in-flight diagnoses are not cancelled. `diagnosis.pass_max` (30m) is a hard bound on a pass's
+  diagnoses (bounds `remedy once`): no admission after it, and diagnoses still running are cancelled and retried on
+  the next pass. Between passes `serve` re-scans every `rescan` too and starts the next pass at once when an
+  alert has no open incident. ITBench feedback (s20: the root's not-ready alert waited 16 minutes behind a pass).
+- `deploy/alerts/kube-job-failures-repeated.yaml`: alert KubeJobFailuresRepeated — 3 or more distinct Jobs of one owner
+  (a CronJob, or any controller that re-creates Jobs) failed within 15 minutes. KubeJobFailed (`for: 1m`) never fires
+  when each failed Job is replaced within a minute. The kube-prometheus intake preset maps it to the owner (kind
+  job-failed); the zoo applies it. promtool unit test in `deploy/alerts/tests` (`run.sh`, promtool or docker).
+  heldout-v2 (DEV) feedback.
+- gitops `set-resources`: `limits.ephemeral-storage` / `requests.ephemeral-storage` (4Mi … 1Ti), also in the AI
+  template. The one-step growth bound is max(10 × the current value, a floor of 100m CPU / 128Mi memory / 1Gi
+  ephemeral storage), so a starved limit (5m CPU → 90m) can be fixed; the absolute ceilings stay. heldout-v2 (DEV)
+  feedback.
+- Traces as evidence (design §6.21, `traces:` in remedy.yaml, off by default): a read-only Jaeger or Tempo source.
+  The AI may query and claim `traces:<service>:p50|p95|p99|error_ratio|calls` and one hop
+  `traces:<caller>-><callee>:…`; claims are re-checked by running the same expression at the same time, like PromQL.
+  The document `traces` lists the hops of the symptom service's failing requests (errors, or the slowest 10%).
+  AIOpsLab feedback (network_delay / network_loss: no per-service latency metrics).
+- An out-of-band change is not a bad deployment (`ai.ReconcileDrift`, rule and AI diagnoses alike): a
+  `bad_deployment` conclusion about a workload the drift check found changed out of band shortly before becomes
+  `config_drift` with the resync of that workload and no git rollback mitigation (the change did not come through the
+  pipeline; rolling back git changes nothing). A bad deploy that is in git stays `bad_deployment`. The drift finding
+  already reaches the AI through `k8s_state`. AIOpsLab feedback.
+- Drift: scheduling fields on a workload's pod template that the repository does not declare at all (nodeSelector,
+  affinity, tolerations) are drift whoever wrote them — also when an out-of-band writer shares the deployer's field
+  manager; a declared nodeSelector is compared by value. The tolerations the cluster defaults (not-ready /
+  unreachable, NoExecute) are not drift. Value first: a declared field equal to the repository is never drift
+  whoever wrote it (an applier switch, CSA → SSA, moves ownership only); managers only matter for undeclared fields.
+  `kube_state.appliers` defaults to GitOps controllers only (Argo CD, Flux) — no longer kubectl client-side apply or
+  the helm CLI, which is how humans change things out of band; a warning is logged when no write in a namespace comes
+  from a configured applier. The zoo names its applier. AIOpsLab feedback (assign_to_non_existent_node).
+- Rule causes are expanded: a rule's `cause` template ($name, $label_…) went into diagnoses, reports and PR bodies
+  verbatim (seen on drift-resync: "$label_remedy_k8s_drift_kind/$label_remedy_k8s_drift_name …"). It is now rendered
+  with the rule's other templates and linted like them; a test fails on any unexpanded `$label_` / `$name` / `${` in a
+  diagnosis, report or PR title / body of any shipped rule case. kube_state adds `remedy_k8s_drift_diffs` (what differs on
+  the one drifted object). AIOpsLab feedback.
 - Drift sees out-of-band additions (`kubestate/drift_owned.go`): behaviour fields (replicas the repository does not
   declare, set by hand through the scale subresource or an edit — e.g. scaled to 0 — unless an HPA scales the workload;
   pod-template nodeSelector, affinity,

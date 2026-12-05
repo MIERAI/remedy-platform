@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"sort"
-	"sync"
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
@@ -50,6 +49,11 @@ type CascadeConfig struct {
 type DiagnosisConfig struct {
 	// Workers: diagnoses run at the same time (default 1: one after the other).
 	Workers int `yaml:"workers,omitempty"`
+	// Rescan: while diagnoses run (and between passes of serve), re-scan the alerts this often (default 20s).
+	Rescan Duration `yaml:"rescan,omitempty"`
+	// PassMax: one pass diagnoses for at most this long (default 30m; a hard bound, also for `remedy once`): running
+	// diagnoses are cancelled then and retried on the next pass.
+	PassMax Duration `yaml:"pass_max,omitempty"`
 }
 
 const (
@@ -73,6 +77,9 @@ func (c *Config) checkCascade() error {
 	if c.Diagnosis.Workers < 0 || c.Diagnosis.Workers > 16 {
 		return fmt.Errorf("diagnosis.workers: %d (1–16)", c.Diagnosis.Workers)
 	}
+	if c.Diagnosis.Rescan < 0 || c.Diagnosis.PassMax < 0 || (c.Diagnosis.Rescan > 0 && time.Duration(c.Diagnosis.Rescan) < time.Second) {
+		return fmt.Errorf("diagnosis.rescan / pass_max: must not be negative; rescan at least 1s")
+	}
 	if c.Cascade.Window < 0 || c.Cascade.HoldTimeout < 0 {
 		return fmt.Errorf("cascade: window / hold_timeout must not be negative")
 	}
@@ -88,7 +95,7 @@ var stateKinds = map[string]bool{
 // serviceKinds: pure service-level symptoms — what a cascade adds downstream; only these are ever held.
 var serviceKinds = map[string]bool{
 	intake.KindLatencyBurn: true, intake.KindAvailabilityBurn: true, intake.KindProbeFailure: true,
-	intake.KindFreshnessBurn: true, intake.KindSLIAbsent: true,
+	intake.KindFreshnessBurn: true, intake.KindSLIAbsent: true, intake.KindTrafficDrop: true, intake.KindConsumerLag: true,
 }
 
 // rootCandidate: an incident whose symptom is an object's state, or whose diagnosis put the cause in another object
@@ -211,38 +218,6 @@ func (s *Server) workers() int {
 		return 1
 	}
 	return s.o.Workers
-}
-
-// diagnoseAll: the queue in order, up to workers at a time. Each worker reports into its own Report, merged at the
-// end in queue order; the shared sinks (ledger, reports, fixtures) are serialized by s.sink.
-func (s *Server) diagnoseAll(ctx context.Context, r *Report, queue []port.Incident, now time.Time) {
-	n := min(s.workers(), len(queue))
-	if n <= 1 {
-		for _, inc := range queue {
-			s.diagnose(ctx, r, inc, now)
-		}
-		return
-	}
-	parts := make([]Report, len(queue))
-	next := make(chan int)
-	var wg sync.WaitGroup
-	for range n {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := range next {
-				s.diagnose(ctx, &parts[i], queue[i], now)
-			}
-		}()
-	}
-	for i := range queue {
-		next <- i
-	}
-	close(next)
-	wg.Wait()
-	for _, p := range parts {
-		r.merge(p)
-	}
 }
 
 func (r *Report) merge(p Report) {
