@@ -95,7 +95,7 @@ var stateKinds = map[string]bool{
 // serviceKinds: pure service-level symptoms — what a cascade adds downstream; only these are ever held.
 var serviceKinds = map[string]bool{
 	intake.KindLatencyBurn: true, intake.KindAvailabilityBurn: true, intake.KindProbeFailure: true,
-	intake.KindFreshnessBurn: true, intake.KindSLIAbsent: true,
+	intake.KindFreshnessBurn: true, intake.KindSLIAbsent: true, intake.KindTrafficDrop: true, intake.KindConsumerLag: true,
 }
 
 // rootCandidate: an incident whose symptom is an object's state, or whose diagnosis put the cause in another object

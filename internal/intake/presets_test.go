@@ -9,7 +9,7 @@ import (
 func TestPresets(t *testing.T) {
 	m, err := NewMapper(MappingConfig{
 		Rules:   []AlertRule{{Match: map[string]string{"namespace": "other-team-.*"}, Ignore: true}},
-		Presets: []string{"ignore-meta", "slo-platform", "kube-prometheus"},
+		Presets: []string{"ignore-meta", "slo-platform", "kube-prometheus", "service-red"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -37,6 +37,9 @@ func TestPresets(t *testing.T) {
 			"job": "kube-state-metrics", "service": "kps-kube-state-metrics", "pod": "kps-kube-state-metrics-66d5c85f6-ndpkx"}, KindJobFailed, "backup", "offsite-backup"},
 		{"job failures repeated", map[string]string{"alertname": "KubeJobFailuresRepeated", "namespace": "batch", "owner_kind": "CronJob", "owner_name": "report"},
 			KindJobFailed, "batch", "report"},
+		{"red errors", map[string]string{"alertname": "RemedyServiceErrorRatio", "service": "ad", "namespace": "astro"}, KindAvailabilityBurn, "astro", "ad"},
+		{"red traffic", map[string]string{"alertname": "RemedyServiceTrafficDrop", "service": "checkout", "namespace": "astro"}, KindTrafficDrop, "astro", "checkout"},
+		{"consumer lag", map[string]string{"alertname": "RemedyConsumerLagGrowing", "consumergroup": "accounting", "namespace": "astro"}, KindConsumerLag, "astro", "accounting"},
 		{"crashloop", map[string]string{"alertname": "KubePodCrashLooping", "namespace": "shop", "pod": "api-7d9f8b6c5d-x2x9z", "container": "app"}, KindCrashLoop, "shop", "api"},
 		{"statefulset pod", map[string]string{"alertname": "KubePodNotReady", "namespace": "db", "pod": "pg-0"}, KindPodNotReady, "db", "pg-0"},
 		{"watchdog", map[string]string{"alertname": "Watchdog", "severity": "none"}, "", "", ""},
