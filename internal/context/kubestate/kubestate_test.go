@@ -419,3 +419,33 @@ func TestTerminatedContainersQuiet(t *testing.T) {
 		t.Fatalf("unexpected text:\n%s", txt)
 	}
 }
+
+// A workload with a broken resolver configuration stays Ready; the symptom shows on its caller. Its DNS facts reach
+// the caller's k8s_state document (with the evidence query); the cluster default adds nothing.
+func TestDNSIssueOfAnotherWorkload(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(tpl map[string]any)
+		want string
+	}{
+		{"default policy", func(tpl map[string]any) { tpl["dnsPolicy"] = "Default" }, "dnsPolicy Default: the pods use the node's resolv.conf"},
+		{"host network", func(tpl map[string]any) { tpl["hostNetwork"] = true }, "hostNetwork with dnsPolicy ClusterFirst"},
+		{"custom ndots", func(tpl map[string]any) {
+			tpl["dnsConfig"] = map[string]any{"nameservers": []string{"192.0.2.53"}, "options": []any{map[string]any{"name": "ndots", "value": "0"}}}
+		}, "custom dnsConfig (nameservers [192.0.2.53], option ndots:0)"},
+		{"cluster default", func(tpl map[string]any) { tpl["dnsPolicy"] = "ClusterFirst" }, ""},
+	} {
+		objs := healthy()
+		tc.set(find(objs, "Deployment", "api")["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any))
+		txt := enrich(t, &fake{objs: objs}, "availability-burn", "web").Annotations[AnnotationState] // the caller's symptom
+		if tc.want == "" {
+			if txt != "" {
+				t.Errorf("%s: unexpected text:\n%s", tc.name, txt)
+			}
+			continue
+		}
+		if !strings.Contains(txt, "Deployment api") || !strings.Contains(txt, tc.want) || !strings.Contains(txt, "coredns_dns_responses_total") {
+			t.Errorf("%s: text:\n%s", tc.name, txt)
+		}
+	}
+}

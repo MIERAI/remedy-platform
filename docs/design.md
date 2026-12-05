@@ -556,7 +556,7 @@ replicasets / deployments / statefulsets / services / endpointslices / hpa / net
 | HPA 到顶 | 目标的 HPA：current ≥ max，且 desired > max 或 ScalingLimited=TooManyReplicas（min = max 而不需要更多不算） | `remedy_k8s_hpa` `…_hpa_max` `…_hpa_at_max` |
 | Service 指错 | namespace 里每个有 selector 的 Service：selector 选不到 pod 而同名 workload 有 Ready pod（`selector_mismatch`）；targetPort 是 pod 没有的端口名（解析不了，`port_mismatch`）；targetPort 只是和 pod **声明**的端口对不上（没声明的数字端口、端口名 http 指到了另一个名字的端口）而 endpoints Ready → `port_suspect`，**只是信息**（2026-12-03：外部基准 AIOpsLab 的一个 chart 里 targetPort 8080 / 声明 8081，流量正常，原来把它算成指错、每个症状都指向它；声明的容器端口只是文档），要有「流量到不了」的证据才算原因（规则 `service-port-suspect`：同名 workload 收到的请求从 ≥ 0.05/s 塌到 < 10%）；同名 workload 缩到 0 / 没就绪（`backend_*`，不算指错）；**不久前改过**（managedFields 时刻在症状开始前 `lookback`（默认 2h）之内） | `remedy_k8s_svc_misrouted`（不久前改过、指错的个数）`…_names` |
 | NetworkPolicy | 不久前改过的：选中哪些 workload、ingress 还允许谁、本 namespace 里哪些 workload 进不去 | （只在文本里） |
-| DNS | 目标 / 其他 workload 的 dnsPolicy None + dnsConfig 的 nameserver | （只在文本里） |
+| DNS / 解析配置 | 目标 / 同一 namespace 里**任何** workload：dnsPolicy None（只有 dnsConfig 的 nameserver）、dnsPolicy Default（用节点的 resolv.conf，Service 名解析不了）、hostNetwork + ClusterFirst（要 ClusterFirstWithHostNet）、ClusterFirst 上加的 dnsConfig（nameservers / searches / options 如 ndots）（2026-12-05：出问题的 workload 自己 Ready，症状在调用方）；每条附证据查询 `sum by (rcode) (rate(coredns_dns_responses_total[5m]))` | （只在文本里） |
 
 **文档只在有异常时给**（文档 `k8s_state`）：健康的 namespace 不加任何文字（§6.13 的教训：和症状无关的文档让 qwen 在 db-down
 上跑偏）。其他 workload 的问题也列（调用方的症状，原因常在被调用方：PVC 缺失的是 postgres，告警在 web）。文本最后一段写

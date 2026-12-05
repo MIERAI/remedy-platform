@@ -270,9 +270,14 @@ type podSpec struct {
 	Containers     []container `json:"containers"`
 	InitContainers []container `json:"initContainers"`
 	DNSPolicy      string      `json:"dnsPolicy"`
+	HostNetwork    bool        `json:"hostNetwork"`
 	DNSConfig      *struct {
 		Nameservers []string `json:"nameservers"`
 		Searches    []string `json:"searches"`
+		Options     []struct {
+			Name  string  `json:"name"`
+			Value *string `json:"value"`
+		} `json:"options"`
 	} `json:"dnsConfig"`
 	NodeSelector map[string]string `json:"nodeSelector"`
 	Affinity     map[string]any    `json:"affinity"`
@@ -706,7 +711,7 @@ type Facts struct {
 	Since             time.Time
 	Workload          WorkloadFacts
 	HPA               *HPAFacts
-	Others            []WorkloadFacts // other workloads of the namespace whose pods do not run (or use dnsPolicy None)
+	Others            []WorkloadFacts // other workloads of the namespace whose pods do not run, terminated recently, or have a DNS / resolver issue
 	Services          []ServiceFacts
 	NetPols           []NetPolFacts
 	Drift             []DriftFinding // live ≠ gitops desired (DriftChecked: compared at all)
@@ -931,13 +936,7 @@ func (s *Snapshot) workloadFacts(w *Workload, since, now time.Time, events bool)
 			}
 		}
 	}
-	if sp := w.Spec.Template.Spec; sp.DNSPolicy == "None" {
-		ns := []string{}
-		if sp.DNSConfig != nil {
-			ns = sp.DNSConfig.Nameservers
-		}
-		wf.DNS = fmt.Sprintf("dnsPolicy None: the pods' resolv.conf has only the nameservers of dnsConfig %v (no cluster DNS: Service names resolve only if those servers answer for the cluster domain)", ns)
-	}
+	wf.DNS = dnsIssue(w.Spec.Template.Spec)
 	if events {
 		wf.Events = s.eventsFor(owners, podNames, since)
 	}
@@ -991,6 +990,41 @@ func orUnknown(s string) string {
 		return "no reason"
 	}
 	return s
+}
+
+// dnsIssue: a pod DNS / resolver configuration that can keep the workload from resolving (or reaching) Service names
+// while the workload itself stays Ready — the symptom shows on its callers or on what it calls. "" = cluster default.
+func dnsIssue(sp podSpec) string {
+	const check = " — check: sum by (rcode) (rate(coredns_dns_responses_total[5m])) (NXDOMAIN / SERVFAIL rising), and the workload's own outbound errors"
+	var dc []string
+	ns := []string{}
+	if c := sp.DNSConfig; c != nil {
+		ns = c.Nameservers
+		if len(c.Nameservers) > 0 {
+			dc = append(dc, fmt.Sprintf("nameservers %v", c.Nameservers))
+		}
+		if len(c.Searches) > 0 {
+			dc = append(dc, fmt.Sprintf("searches %v", c.Searches))
+		}
+		for _, o := range c.Options {
+			if o.Value != nil {
+				dc = append(dc, fmt.Sprintf("option %s:%s", o.Name, *o.Value))
+			} else {
+				dc = append(dc, "option "+o.Name)
+			}
+		}
+	}
+	switch {
+	case sp.DNSPolicy == "None":
+		return fmt.Sprintf("dnsPolicy None: the pods' resolv.conf has only the nameservers of dnsConfig %v (no cluster DNS: Service names resolve only if those servers answer for the cluster domain)", ns) + check
+	case sp.DNSPolicy == "Default":
+		return "dnsPolicy Default: the pods use the node's resolv.conf, not the cluster DNS (Service names such as <svc>.<ns>.svc do not resolve)" + check
+	case sp.HostNetwork && (sp.DNSPolicy == "" || sp.DNSPolicy == "ClusterFirst"):
+		return "hostNetwork with dnsPolicy ClusterFirst: the pods fall back to the node's resolver (ClusterFirstWithHostNet is needed for Service names)" + check
+	case len(dc) > 0:
+		return fmt.Sprintf("custom dnsConfig (%s) added to the cluster DNS: extra nameservers / search domains / ndots change how names resolve", strings.Join(dc, ", ")) + check
+	}
+	return ""
 }
 
 var podSuffix = regexp.MustCompile(`-[a-z0-9]{8,10}-[a-z0-9]{5}\b|-[a-z0-9]{5}\b`)
