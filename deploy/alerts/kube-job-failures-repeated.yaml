@@ -1,0 +1,29 @@
+# An alert kube-prometheus does not have: Jobs of one owner (a CronJob, or any controller that re-creates Jobs) that
+# fail again and again. KubeJobFailed needs one failed Job to exist for `for: 1m`; when the owner replaces each failed
+# Job within a minute (concurrencyPolicy Replace, a short failedJobsHistoryLimit, an operator) it never fires. Generic
+# Kubernetes semantics (kube-state-metrics): count the distinct Jobs of the owner that were failed at any moment in the
+# last 15 minutes; 3 or more fires. The owner's Jobs are joined through kube_job_owner; Jobs without an owner are
+# covered by KubeJobFailed. remedy's kube-prometheus intake preset maps it to the owner (kind job-failed).
+# Apply it next to kube-prometheus-stack's rules (PrometheusRule; adjust the namespace / labels to your operator's
+# ruleSelector).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: kube-job-failures-repeated
+  namespace: monitoring
+spec:
+  groups:
+    - name: kube-job-failures-repeated
+      rules:
+        - alert: KubeJobFailuresRepeated
+          expr: |-
+            count by (namespace, owner_kind, owner_name) (
+              (max by (namespace, job_name) (max_over_time(kube_job_status_failed[15m])) > 0)
+              * on (namespace, job_name) group_left (owner_kind, owner_name)
+              max by (namespace, job_name, owner_kind, owner_name) (max_over_time(kube_job_owner{owner_kind!="<none>",owner_name!="<none>"}[15m]))
+            ) >= 3
+          for: 1m
+          labels: {severity: warning}
+          annotations:
+            description: '{{ $value }} Jobs of {{ $labels.owner_kind }} {{ $labels.namespace }}/{{ $labels.owner_name }} failed in the last 15 minutes (each may have been replaced quickly, so KubeJobFailed stays quiet).'
+            summary: Jobs of one owner fail repeatedly.

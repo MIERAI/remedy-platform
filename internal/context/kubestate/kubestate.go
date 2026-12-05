@@ -24,11 +24,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os/exec"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
@@ -66,6 +68,9 @@ const (
 	LabelCrashLoop = "remedy_k8s_crashloop" // 1 = a container waits in CrashLoopBackOff, or one that terminated in that window restarted ≥ 3 times
 	LabelRecovered = "remedy_k8s_recovered" // 1 = every desired pod is Ready now and no container waits
 	LabelLastExit  = "remedy_k8s_last_exit" // exit code of the latest termination in the window ("" = none)
+	// … and its fields the repository does not declare at all, "+"-joined ("" = none)
+	LabelDriftUndeclared = "remedy_k8s_drift_undeclared"
+	LabelDriftDiffs      = "remedy_k8s_drift_diffs" // … and what differs ("; "-joined, at most 200 characters)
 )
 
 // Getter: read-only access to one namespace's objects (`kubectl get <kinds> -o json`).
@@ -128,8 +133,11 @@ type Provider struct {
 	Get Getter
 	// Desired: the namespace's objects as the gitops repository declares them (rendered); nil = no drift check.
 	Desired  func(ctx context.Context, s contract.Symptom) ([]map[string]any, error)
-	Lookback time.Duration    // "changed shortly before the symptom": this long before its start (default 2h)
-	Now      func() time.Time // tests
+	Lookback time.Duration // "changed shortly before the symptom": this long before its start (default 2h)
+	// Appliers / IgnoreManagers: see Snapshot (nil = defaults).
+	Appliers, IgnoreManagers []string
+	warned                   sync.Map         // namespaces warned about (AppliersSeen)
+	Now                      func() time.Time // tests
 }
 
 // DefaultLookback: how far before the symptom a Service / NetworkPolicy change counts as recent.
@@ -176,8 +184,15 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 	if !s.StartsAt.IsZero() {
 		f.Disruption = snap.Disruption(name, s.StartsAt.Add(-10*time.Minute))
 	}
+	snap.Appliers, snap.Ignore = p.Appliers, p.IgnoreManagers
 	if p.Desired != nil {
 		if desired, err := p.Desired(ctx, *s); err == nil && len(desired) > 0 {
+			if seen, any := snap.AppliersSeen(); any && !seen {
+				if _, done := p.warned.LoadOrStore(ns, true); !done {
+					slog.Warn("kube_state: no write in this namespace comes from a configured applier (kube_state.appliers); "+
+						"fields the repository does not declare will all look out of band", "namespace", ns, "appliers", snap.Appliers)
+				}
+			}
 			f.Drift, f.DriftChecked = snap.Drift(desired, since), true
 		}
 	}
@@ -212,9 +227,7 @@ type meta struct {
 		Kind string `json:"kind"`
 		Name string `json:"name"`
 	} `json:"ownerReferences"`
-	ManagedFields []struct {
-		Time *time.Time `json:"time"`
-	} `json:"managedFields"`
+	ManagedFields []managedEntry `json:"managedFields"`
 }
 
 // changedAt: the last write to the object (managedFields), else its creation.
@@ -270,6 +283,15 @@ type podSpec struct {
 		Searches    []string `json:"searches"`
 	} `json:"dnsConfig"`
 	NodeSelector map[string]string `json:"nodeSelector"`
+	Affinity     map[string]any    `json:"affinity"`
+	Tolerations  []toleration      `json:"tolerations"`
+}
+
+type toleration struct {
+	Key      string `json:"key"`
+	Operator string `json:"operator"`
+	Value    string `json:"value"`
+	Effect   string `json:"effect"`
 }
 
 type condition struct {
@@ -540,6 +562,9 @@ type Snapshot struct {
 	NetPols     []NetworkPolicy
 	PVCs        []PVC
 	Events      []Event
+	// Appliers: field managers that apply the gitops repository (default DefaultAppliers); Ignore: managers whose
+	// writes are never out-of-band changes (default DefaultIgnoredManagers). drift_owned.go.
+	Appliers, Ignore []string
 }
 
 // Parse reads `kubectl get … -o json` output (a List, or a single object) of the kinds in Kinds, and the events.
@@ -1277,9 +1302,12 @@ func (f Facts) Labels() map[string]string {
 			objs = append(objs, d.Kind+"/"+d.Name)
 		}
 		out[LabelDrift], out[LabelDriftObjects] = strconv.Itoa(len(rd)), orNoneJoin(objs)
-		out[LabelDriftKind], out[LabelDriftName] = "", ""
+		out[LabelDriftKind], out[LabelDriftName], out[LabelDriftDiffs] = "", "", ""
+		out[LabelDriftUndeclared] = ""
 		if len(rd) == 1 {
 			out[LabelDriftKind], out[LabelDriftName] = rd[0].Kind, rd[0].Name
+			out[LabelDriftDiffs] = truncate(strings.Join(rd[0].Diffs, "; "), 200)
+			out[LabelDriftUndeclared] = strings.Join(rd[0].Undeclared, "+")
 		}
 	}
 	return out
@@ -1403,4 +1431,32 @@ func orNoneJoin(xs []string) string {
 		return "none"
 	}
 	return strings.Join(xs, "+")
+}
+
+// Undeclared: the fields of kind/name that are live and not declared by the repository right now (the re-check after a
+// resync that had to remove fields set out of band). Needs Desired.
+func (p *Provider) Undeclared(ctx context.Context, s contract.Symptom, kind, name string) ([]string, error) {
+	ns := s.Target.Namespace
+	if p.Desired == nil || !dnsRe.MatchString(ns) {
+		return nil, fmt.Errorf("kubestate: no desired state to compare with")
+	}
+	objs, err := p.Get.Get(ctx, ns, Kinds...)
+	if err != nil {
+		return nil, fmt.Errorf("kubestate: %w", err)
+	}
+	snap, err := Parse(objs, nil)
+	if err != nil {
+		return nil, fmt.Errorf("kubestate: %w", err)
+	}
+	snap.Appliers, snap.Ignore = p.Appliers, p.IgnoreManagers
+	desired, err := p.Desired(ctx, s)
+	if err != nil {
+		return nil, fmt.Errorf("kubestate: desired: %w", err)
+	}
+	for _, f := range snap.Drift(desired, time.Time{}) {
+		if f.Kind == kind && f.Name == name {
+			return f.Undeclared, nil
+		}
+	}
+	return nil, nil
 }

@@ -2,8 +2,12 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -20,6 +24,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/source/kubelogs"
 	"github.com/MIERAI/remedy-platform/internal/source/prometheus"
+	"github.com/MIERAI/remedy-platform/internal/source/traces"
 )
 
 // ErrAIQuota: the day's AI diagnoses are used up; the incident is retried on a later pass.
@@ -33,7 +38,9 @@ type AIFallback struct {
 	MaxPerDay int
 	// BudgetPerDay: USD of all models per UTC day (0 = none).
 	BudgetPerDay float64
-	Now          func() time.Time
+	// RunsDir: every run is also written there as JSON (ai.runs_dir; "" = not kept).
+	RunsDir string
+	Now     func() time.Time
 	// Usage: the day's calls across processes (store + ledger); nil = this process only.
 	Usage UsageCounter
 
@@ -120,14 +127,12 @@ func (f *AIFallback) Diagnose(ctx context.Context, s contract.Symptom) (contract
 	f.used++
 	f.mu.Unlock()
 
-	n0 := nCalls(f.D.Model)
-	e0 := 0
+	ctx, recorded := ai.WithCallRecord(ctx) // this diagnosis's calls only (diagnoses may run concurrently)
 	var primary ai.Runner = f.D
 	if f.Samples > 1 {
 		primary = &ai.Vote{D: f.D, K: f.Samples}
 	}
 	if f.Escalate != nil {
-		e0 = nCalls(f.Escalate.Model)
 		primary = &ai.Escalator{Primary: primary, PrimaryModel: f.D.Model.ID(), Escalate: f.Escalate,
 			Policy: f.EscalatePolicy, Admit: f.admitEscalation}
 	}
@@ -135,10 +140,7 @@ func (f *AIFallback) Diagnose(ctx context.Context, s contract.Symptom) (contract
 	if run == nil {
 		return contract.Diagnosis{}, err
 	}
-	calls := markStarts(callsSince(f.D.Model, n0, "diagnose"))
-	if f.Escalate != nil {
-		calls = append(calls, markStarts(callsSince(f.Escalate.Model, e0, "escalate"))...)
-	}
+	calls := splitCalls(recorded(), f.D.Model.ID(), f.Escalate)
 	run.Diagnosis.Cost = contract.CostOf(calls)
 	f.mu.Lock()
 	if f.runs == nil {
@@ -149,6 +151,7 @@ func (f *AIFallback) Diagnose(ctx context.Context, s contract.Symptom) (contract
 	}
 	f.runs[s.ID] = run
 	f.mu.Unlock()
+	f.keep(s, run, now())
 	return run.Diagnosis, err
 }
 
@@ -223,6 +226,10 @@ func (c *Config) BuildAI() (*AIFallback, func() error, error) {
 		allowed[kubelogs.SourceName] = &kubelogs.Source{R: c.logsReader()}
 		sources = append(sources, kubelogs.SourceName)
 	}
+	if t := c.Traces; t != nil && (t.AI == nil || *t.AI) && allowed[traces.SourceName] == nil { // design §6.21
+		allowed[traces.SourceName] = c.tracesSource()
+		sources = append(sources, traces.SourceName)
+	}
 	m, err := ai.NewCommandModel(modelConfig(a.Model, a.Command, a.SystemFlag, a.Timeout, a.Budget))
 	if err != nil {
 		return nil, nil, err
@@ -231,7 +238,10 @@ func (c *Config) BuildAI() (*AIFallback, func() error, error) {
 		Model: m, Sources: allowed, Allowed: append([]string(nil), sources...), Docs: AlertDocs,
 		MaxTurns: a.MaxTurns, MaxQueries: a.MaxQueries, MaxExprLen: a.maxQueryLen(),
 	}
-	fb := &AIFallback{D: d, Samples: a.Samples, MaxPerDay: a.MaxPerDay, BudgetPerDay: a.BudgetPerDay}
+	fb := &AIFallback{D: d, Samples: a.Samples, MaxPerDay: a.MaxPerDay, BudgetPerDay: a.BudgetPerDay, RunsDir: c.Path(a.RunsDir)}
+	if a.RunsDir == "" {
+		fb.RunsDir = ""
+	}
 	if e := a.Escalate; e != nil {
 		em, err := ai.NewCommandModel(modelConfig(e.Model, e.Command, e.SystemFlag, e.Timeout, e.Budget))
 		if err != nil {
@@ -321,6 +331,9 @@ func AlertDocs(s contract.Symptom) map[string]string {
 	if r := s.Annotations[kubestate.AnnotationState]; r != "" {
 		docs["k8s_state"] = r
 	}
+	if r := s.Annotations[traces.Annotation]; r != "" {
+		docs["traces"] = r
+	}
 	return docs
 }
 
@@ -334,4 +347,35 @@ func (f *AIFallback) Revise(ctx context.Context, s contract.Symptom, d contract.
 	n0 := nCalls(dg.Model)
 	fix, m, err := dg.Revise(ctx, s, d, track, refusal)
 	return fix, m, contract.CostOf(callsSince(dg.Model, n0, "revise")), err
+}
+
+// splitCalls: a diagnosis's recorded calls as "diagnose" and "escalate" (by the escalation model's id; the same id
+// for both models counts everything as diagnose), the first of each marked as a start.
+func splitCalls(all []contract.AICall, primary string, esc *ai.Diagnoser) []contract.AICall {
+	var d, e []contract.AICall
+	for _, c := range all {
+		if esc != nil && c.Model == esc.Model.ID() && c.Model != primary {
+			c.Purpose = "escalate"
+			e = append(e, c)
+			continue
+		}
+		c.Purpose = "diagnose"
+		d = append(d, c)
+	}
+	return append(markStarts(d), markStarts(e)...)
+}
+
+var runFileRe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+
+// keep writes the run to RunsDir (best effort: a failure to keep it never fails the diagnosis).
+func (f *AIFallback) keep(s contract.Symptom, run *ai.Run, at time.Time) {
+	if f.RunsDir == "" || run == nil {
+		return
+	}
+	b, err := json.MarshalIndent(run, "", " ")
+	if err != nil || os.MkdirAll(f.RunsDir, 0o755) != nil {
+		return
+	}
+	name := runFileRe.ReplaceAllString(s.ID, "_") + "-" + at.UTC().Format("20060102T150405.000") + ".json"
+	_ = os.WriteFile(filepath.Join(f.RunsDir, name), b, 0o644)
 }

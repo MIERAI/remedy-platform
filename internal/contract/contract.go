@@ -371,6 +371,7 @@ const (
 	VerifiedTrigger = "trigger"         // the triggering alert stopped
 	VerifiedCause   = "cause"           // the cause signal (VerifySpec.Cause)
 	VerifiedHealth  = "workload_health" // the workload had no other symptom (verify.workload_health)
+	VerifiedState   = "k8s_state"       // the fields a resync had to remove are gone from the live object
 )
 
 // LedgerKey: the outcome's identity in the experience library — the incident, plus ".mitigation" for the

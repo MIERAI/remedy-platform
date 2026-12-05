@@ -54,3 +54,41 @@ func TestResync(t *testing.T) {
 		}
 	}
 }
+
+// A resync that must remove fields set out of band marks the object for a replacing sync (configurable annotation):
+// a server-side-apply sync alone keeps fields another manager owns.
+func TestResyncRemoveMarksReplace(t *testing.T) {
+	if kustomizeBin() == nil {
+		t.Skip("no kustomize / kubectl")
+	}
+	wd := workdir(t)
+	tg := target("storefront-prod", "web")
+	fs := fields("kind", "Deployment", "name", "api")
+	fs["remove"] = "nodeSelector+tolerations"
+	_, sum, err := Apply(wd, tg, contract.FixSpec{Plugin: "gitops", Op: OpResync, Fields: fs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(wd, "storefront/overlays/prod/kustomization.yaml"))
+	if !strings.Contains(string(b), `argocd.argoproj.io/sync-options: "Replace=true"`) || !strings.Contains(sum, "nodeSelector, tolerations") {
+		t.Fatalf("%s\n%s", sum, b)
+	}
+	out := build(t, filepath.Join(wd, "storefront/overlays/prod"))
+	if !strings.Contains(out, "argocd.argoproj.io/sync-options: Replace=true") {
+		t.Fatalf("not rendered:\n%s", out)
+	}
+	// another environment's applier
+	t.Setenv(EnvReplaceAnnotation, "example.com/replace: enabled")
+	wd = workdir(t)
+	if _, _, err := Apply(wd, tg, contract.FixSpec{Plugin: "gitops", Op: OpResync, Fields: fs}); err != nil {
+		t.Fatal(err)
+	}
+	b, _ = os.ReadFile(filepath.Join(wd, "storefront/overlays/prod/kustomization.yaml"))
+	if !strings.Contains(string(b), `example.com/replace: "enabled"`) {
+		t.Fatalf("%s", b)
+	}
+	t.Setenv(EnvReplaceAnnotation, "bad key: x")
+	if _, _, err := Apply(workdir(t), tg, contract.FixSpec{Plugin: "gitops", Op: OpResync, Fields: fs}); err == nil {
+		t.Fatal("bad annotation accepted")
+	}
+}

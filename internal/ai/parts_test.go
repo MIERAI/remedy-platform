@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"os"
@@ -156,7 +157,7 @@ func TestVocabulary(t *testing.T) {
 			}
 		}
 	}
-	if len(Categories) != 27 {
+	if len(Categories) != 28 {
 		t.Errorf("vocabulary size %d", len(Categories))
 	}
 }
@@ -216,6 +217,31 @@ func TestFmtNumIsCopyableIntoExpect(t *testing.T) {
 		v := c.in
 		if ok, err := EvalExpect("== "+fmtNum(c.in), port.Result{Value: &v}); c.in == math.Trunc(c.in) && (err != nil || !ok) {
 			t.Errorf("== %s against %v: ok=%v err=%v", fmtNum(c.in), c.in, ok, err)
+		}
+	}
+}
+
+// auth_credential_failure is report-only: the model's fix and mitigation are ignored, the diagnosis names the human
+// action. crash_loop_bad_config (a config error unrelated to credentials) keeps its normal fix path.
+func TestManualCategory(t *testing.T) {
+	raw := json.RawMessage(`{"plugin":"gitops","op":"rollback","fields":{}}`)
+	auth := &contract.Conclusion{Category: "auth_credential_failure", Layer: contract.L1Config}
+	if f, err := FixFromReply(raw, auth); f != nil || err != nil {
+		t.Fatalf("manual category got a fix: %v %v", f, err)
+	}
+	if ManualAction("auth_credential_failure") == "" || PlatformMitigation(auth, contract.Symptom{}) != nil {
+		t.Fatal("auth_credential_failure: no manual action / a platform mitigation")
+	}
+	cfg := &contract.Conclusion{Category: "crash_loop_bad_config", Layer: contract.L1Config}
+	if ManualAction(cfg.Category) != "" || ManualCategories[cfg.Category] {
+		t.Fatal("crash_loop_bad_config became manual")
+	}
+	if f, err := FixFromReply(raw, cfg); f == nil && err == nil { // goes through the allowlist as before
+		t.Fatal("crash_loop_bad_config: the model's fix was swallowed")
+	}
+	for _, w := range []string{"crash_loop_bad_config", "image_config_error"} { // the description tells them apart
+		if !strings.Contains(Categories["auth_credential_failure"].Desc, w) {
+			t.Errorf("auth_credential_failure description lacks %s", w)
 		}
 	}
 }

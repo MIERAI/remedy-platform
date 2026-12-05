@@ -72,12 +72,14 @@ var Templates = map[string]Template{
 	"set-probe": {Name: "set-probe", Plugin: "gitops", Op: "set-probe", Params: probeParams(),
 		Desc: "change fields of one probe (only the fields given; compare with workload_spec)"},
 	"set-resources": {Name: "set-resources", Plugin: "gitops", Op: "set-resources", Params: map[string]param{
-		"container":       {kind: "string", desc: "container name (default: the only one)"},
-		"limits.memory":   {kind: "quantity-mem", desc: "e.g. 128Mi"},
-		"requests.memory": {kind: "quantity-mem"},
-		"limits.cpu":      {kind: "quantity-cpu", desc: "e.g. 500m or 1"},
-		"requests.cpu":    {kind: "quantity-cpu"},
-	}, Desc: "set container resources (the plugin refuses more than 10x the current value in one step)"},
+		"container":                  {kind: "string", desc: "container name (default: the only one)"},
+		"limits.memory":              {kind: "quantity-mem", desc: "e.g. 128Mi"},
+		"requests.memory":            {kind: "quantity-mem"},
+		"limits.cpu":                 {kind: "quantity-cpu", desc: "e.g. 500m or 1"},
+		"requests.cpu":               {kind: "quantity-cpu"},
+		"limits.ephemeral-storage":   {kind: "quantity-mem", desc: "e.g. 2Gi (evictions for local disk use)"},
+		"requests.ephemeral-storage": {kind: "quantity-mem"},
+	}, Desc: "set container resources (the plugin refuses more than max(10x the current value, 100m CPU / 128Mi memory / 1Gi ephemeral storage) in one step)"},
 	"set-cpu": {Name: "set-cpu", Plugin: "gitops", Op: "set-resources", Params: map[string]param{
 		"container":    {kind: "string"},
 		"limits.cpu":   {kind: "quantity-cpu", desc: "e.g. 500m or 1"},
@@ -106,6 +108,21 @@ var MitigationTemplates = map[string]string{
 	"image_config_error": "rollback",
 }
 
+// ManualCategories: categories without any automatic fix or mitigation — the change is a human's. The model's fix /
+// mitigation for them is ignored and the diagnosis says what a human does (ManualAction).
+var ManualCategories = map[string]bool{
+	"auth_credential_failure": true,
+}
+
+// ManualAction: the human action of a manual category ("" = not manual).
+func ManualAction(category string) string {
+	switch category {
+	case "auth_credential_failure":
+		return i18n.T("manual.auth-credential")
+	}
+	return ""
+}
+
 // HasTemplates: the category's fix is chosen from templates.
 func HasTemplates(category string) bool { return len(FixTemplates[category]) > 0 }
 
@@ -132,6 +149,9 @@ func FixFromReply(raw json.RawMessage, c *contract.Conclusion) (*contract.FixSpe
 	var fc fixChoice
 	if err := json.Unmarshal(raw, &fc); err != nil {
 		return nil, fmt.Errorf("fix is not an object: %v", err)
+	}
+	if ManualCategories[c.Category] {
+		return nil, nil // no automatic fix (the diagnosis carries the manual action)
 	}
 	if !HasTemplates(c.Category) {
 		if fc.Template != "" {
@@ -383,7 +403,7 @@ func ReviseTurnPrompt(c *contract.Conclusion, track string, change contract.FixS
 // own facts allow it (MitigationTemplates; a rollback needs the recent-change record). nil = none.
 func PlatformMitigation(c *contract.Conclusion, s contract.Symptom) *contract.Mitigation {
 	op := MitigationTemplates[c.Category]
-	if op == "" || c.Layer == contract.L0NoFix {
+	if op == "" || c.Layer == contract.L0NoFix || ManualCategories[c.Category] {
 		return nil
 	}
 	m, err := CheckMitigation(contract.FixSpec{Plugin: "gitops", Op: op, Fields: map[string]any{}}, c.Layer, s)
