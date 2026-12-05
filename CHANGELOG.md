@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A change the fixer plugin refuses is explained where people look: in PR mode with `reports:` set (optional there),
+  an incident that ends report-only after the proposer gets its Markdown report, whose "why report only" section
+  gives the incident's end reason (the refusal) instead of the report-only-mode text, and a refused mitigation reads
+  "the fixer plugin refused this mitigation, no PR: <reason>" instead of "mitigation gate closed". The incident record
+  (outcome note, ledger) carries the refusal reason (now covered by a test).
 - gitops rollback of images pinned by digest: a kustomize `images:` entry with only `digest` (no `newTag`) goes back to
   the previous known-good digest (repository history, checked against the platform's record, whose versions are then
   digests); a workload `image:` written `repo@sha256:…` works the same. Helm: a values digest key the environment sets,
