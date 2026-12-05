@@ -1,17 +1,18 @@
 rule_files: [consumer-lag.rules.yaml]
 evaluation_interval: 1m
 tests:
-  # accounting's lag grows from 10 to 2000 after minute 80 while its consumption stops; fraud-detection is steady
+  # accounting's lag grows from 10 to 500 at minute 80 and 1510 at minute 89 (steps: the asserted value must not depend on
+  # how the 30 s recording group aligns with the 1 m alert group) while its consumption stops; fraud-detection is steady
   - interval: 1m
     input_series:
       - series: 'kafka_consumergroup_lag{consumergroup="accounting",topic="orders",k8s_namespace_name="astro"}'
-        values: '10x79 10+100x20'
+        values: '10x79 500x8 1510x22'
       - series: 'kafka_consumergroup_current_offset{consumergroup="accounting",topic="orders",k8s_namespace_name="astro"}'
-        values: '0+60x79 4740x20'
+        values: '0+60x79 4740x30'
       - series: 'kafka_consumer_group_lag{group="fraud-detection",topic="orders",k8s_namespace_name="astro"}'
-        values: '5x100'
+        values: '5x110'
       - series: 'kafka_consumer_group_offset{group="fraud-detection",topic="orders",k8s_namespace_name="astro"}'
-        values: '0+60x100'
+        values: '0+60x110'
     alert_rule_test:
       - eval_time: 78m
         alertname: RemedyConsumerLagGrowing
@@ -23,10 +24,41 @@ tests:
             exp_annotations:
               summary: Consumer group lag keeps growing.
               description: 'Consumer group accounting: lag 1510, at least twice what it was 10 minutes ago.'
-      - eval_time: 95m
+      - eval_time: 105m
         alertname: RemedyConsumerThroughputDrop
         exp_alerts:
           - exp_labels: {severity: warning, consumergroup: accounting, namespace: astro}
             exp_annotations:
               summary: Consumer group stopped consuming.
               description: 'Consumer group accounting consumes far less than in the hour before.'
+  # Java client metrics only (no exporter): the consumer process reports records-lag-max and records consumed
+  - interval: 1m
+    input_series:
+      - series: 'kafka_consumer_fetch_manager_metrics_records_lag_max{job="astro/accounting",client_id="consumer-1",k8s_namespace_name="astro"}'
+        values: '10x79 500x8 1510x22'
+      - series: 'kafka_consumer_fetch_manager_metrics_records_consumed_total{job="astro/accounting",client_id="consumer-1",k8s_namespace_name="astro"}'
+        values: '0+60x79 4740x30'
+    alert_rule_test:
+      - eval_time: 95m
+        alertname: RemedyConsumerLagGrowing
+        exp_alerts:
+          - exp_labels: {severity: warning, consumergroup: accounting, namespace: astro}
+            exp_annotations:
+              summary: Consumer group lag keeps growing.
+              description: 'Consumer group accounting: lag 1510, at least twice what it was 10 minutes ago.'
+      - eval_time: 105m
+        alertname: RemedyConsumerThroughputDrop
+        exp_alerts:
+          - exp_labels: {severity: warning, consumergroup: accounting, namespace: astro}
+            exp_annotations:
+              summary: Consumer group stopped consuming.
+              description: 'Consumer group accounting consumes far less than in the hour before.'
+  # fresh consumer (30 minutes of history) that stops: no usual level yet, no throughput alert
+  - interval: 1m
+    input_series:
+      - series: 'kafka_consumergroup_current_offset{consumergroup="shipping",topic="orders",k8s_namespace_name="astro"}'
+        values: '0+60x30 1800x30'
+    alert_rule_test:
+      - eval_time: 58m
+        alertname: RemedyConsumerThroughputDrop
+        exp_alerts: []

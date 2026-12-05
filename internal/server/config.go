@@ -96,7 +96,8 @@ type Config struct {
 	// fixer plugins and the forge are never built or called (no PR, no comment) — the safe start;
 	// "pr" = the full loop (branches + PRs in the configured repos, never merged by remedy).
 	Mode string `yaml:"mode"`
-	// Reports: directory for the per-incident Markdown reports (required in report-only mode).
+	// Reports: directory for the per-incident Markdown reports (required in report-only mode; in PR mode optional:
+	// a report for each incident that ends report-only after the proposer, e.g. a change the fixer plugin refused).
 	Reports string `yaml:"reports"`
 	// Language of every generated text (reports, PR titles / bodies, issue drafts, runbook drafts, reasons):
 	// zh (default), ja or en. Model prose stays as the model wrote it; the AI prompt asks for this language
@@ -835,6 +836,9 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	} else {
 		if d.Forge, err = w.Forge(c); err != nil {
 			return fail(fmt.Errorf("forge: %w", err))
+		}
+		if c.Reports != "" {
+			d.Reporter = &MarkdownReporter{Dir: c.Path(c.Reports)}
 		}
 		if d.Proposer, err = w.Proposer(c, d.Store, d.Forge, srcs); err != nil {
 			return fail(fmt.Errorf("proposer: %w", err))

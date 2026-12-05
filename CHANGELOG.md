@@ -21,6 +21,28 @@
   the last different revision of the repository (nodeSelector by key, affinity / tolerations whole; refuses Helm, JSON
   patches, keys the release added, no history, constraints that never changed). Object-state op for the supersede
   ranking. Cases: selector changed (restore) / never changed (report only).
+- A change the fixer plugin refuses is explained where people look: in PR mode with `reports:` set (optional there),
+  an incident that ends report-only after the proposer gets its Markdown report, whose "why report only" section
+  gives the incident's end reason (the refusal) instead of the report-only-mode text, and a refused mitigation reads
+  "the fixer plugin refused this mitigation, no PR: <reason>" instead of "mitigation gate closed". The incident record
+  (outcome note, ledger) carries the refusal reason (now covered by a test).
+- gitops rollback of images pinned by digest: a kustomize `images:` entry with only `digest` (no `newTag`) goes back to
+  the previous known-good digest (repository history, checked against the platform's record, whose versions are then
+  digests); a workload `image:` written `repo@sha256:…` works the same. Helm: a values digest key the environment sets,
+  else the tag key, else one key holding the whole reference (`repo@sha256:…` / `repo:tag`). Refused: digest-pinned
+  with a tag record (changing the tag would not change the image), a Helm key of the other kind. The plan accepts a
+  digest for `from` / `to`. History-derived summaries show `repo@digest` instead of the internal `name|tag|digest`.
+- Service RED / consumer alerts hardened from a live check (a demo's background noise fired them): telemetry and
+  infrastructure services (collector, flagd, jaeger, prometheus, grafana, opensearch, loki, tempo) are excluded by default
+  (one `service!~` regex to edit); `RemedyServiceErrorRatio` needs ≥ 0.2 req/s AND ≥ 10 errors in 5 min; latency,
+  traffic-drop and consumer-throughput alerts stay silent until the series is ~75 min old (warm-up) and hold 10 min;
+  a traffic drop of more than half of a namespace's services at once (load generator stopped) raises no per-service
+  alert. Consumer lag / consumption also from Java Kafka client metrics (`kafka_consumer_records_lag_max`,
+  `kafka_consumer_records_consumed_total`, JMX-exporter `kafka_consumer_fetch_manager_metrics_*` names); one of the
+  three exporter families must be deployed. Error alerts need server-side error status: a fault answered with success
+  codes (gRPC 0, no error spans) does not show. New promtool cases: low-traffic service with background 5xx,
+  collector / flagd errors, a fresh system without history, a namespace-wide drop, Java-client-only lag; the lag test
+  no longer depends on rule-group alignment (it flaked).
 - Detection for systems without an SLO on every service: `deploy/alerts/service-red.yaml` — per-service RED alerts from
   whichever OpenTelemetry semconv family exists (span metrics `traces_span_metrics_*`, `http_server_request_duration_seconds_*`,
   `rpc_server_duration_milliseconds_*`): error ratio > 5 %, p95 > 2× its median of the hour before, requests below

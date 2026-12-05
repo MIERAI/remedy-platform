@@ -7,9 +7,15 @@
 #   RPC server     rpc_server_duration_milliseconds_count / _bucket  (error = rpc_grpc_status_code != 0)
 # The service is service_name (else the last path segment of job), the namespace k8s_namespace_name (else namespace).
 # Alerts (remedy's intake preset "service-red" maps them; kinds in parentheses):
-#   RemedyServiceErrorRatio   errors / requests > 5 % with ≥ 0.05 req/s, 3m           (availability-burn)
-#   RemedyServiceLatencyHigh  p95 > 2 × its median of the hour before (and > 100 ms), 5m (latency-burn)
-#   RemedyServiceTrafficDrop  requests < 20 % of the median of the hour before, or gone, after ≥ 0.1 req/s (traffic-drop)
+#   RemedyServiceErrorRatio   errors / requests > 5 % with ≥ 0.2 req/s AND ≥ 10 errors in 5 min, 5m   (availability-burn)
+#   RemedyServiceLatencyHigh  p95 > 2 × its median of the hour before (and > 100 ms), 10m            (latency-burn)
+#   RemedyServiceTrafficDrop  requests < 20 % of the median of the hour before, or gone, after ≥ 0.1 req/s, 10m;
+#                             not when more than half of the namespace's services dropped at once     (traffic-drop)
+# Latency / TrafficDrop stay silent until the series has ~1 h of history (warm-up: the series is at least 75 minutes old —
+# the hour of baseline plus its 15 minutes offset) — a fresh system has no usual level. Telemetry / infrastructure services (collector, flagd,
+# jaeger, prometheus, grafana, opensearch, loki, tempo) are excluded: edit the service!~ regex in the three alerts.
+# Error alerts need error status on the server side (span status ERROR / HTTP 5xx / non-OK gRPC code): a fault that
+# answers with success codes, or that only the caller sees, does not show here.
 # Apply next to kube-prometheus-stack's rules (adjust the namespace / labels to your operator's ruleSelector).
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
@@ -77,12 +83,16 @@ spec:
               "namespace", "$1", "k8s_namespace_name", "(.+)"), "family", "rpc", "", ""))) / 1000
     - name: service-red
       rules:
+        # EXCLUDE (edit here; the same regex in all three alerts): telemetry / infrastructure components, not business
+        # services — the collector answers its own OTLP clients with 5xx when ITS backends are down, flagd serves flags.
         - alert: RemedyServiceErrorRatio
           expr: |-
             max by (service, namespace) (
-              (remedy:service_errors:rate5m / remedy:service_requests:rate5m > 0.05)
-              and on (service, namespace, family) (remedy:service_requests:rate5m >= 0.05))
-          for: 3m
+              (remedy:service_errors:rate5m{service!~"otelcol.*|otel-?collector.*|.*-collector|flagd.*|jaeger.*|prometheus.*|grafana.*|opensearch.*|loki.*|tempo.*"}
+                / remedy:service_requests:rate5m > 0.05)
+              and on (service, namespace, family) (remedy:service_requests:rate5m >= 0.2)
+              and on (service, namespace, family) (remedy:service_errors:rate5m * 300 >= 10))
+          for: 5m
           labels: {severity: warning}
           annotations:
             summary: Service answers with errors.
@@ -90,23 +100,37 @@ spec:
         - alert: RemedyServiceLatencyHigh
           expr: |-
             max by (service, namespace) (
-              (remedy:service_latency_p95:5m > 2 * quantile_over_time(0.5, remedy:service_latency_p95:5m[1h] offset 15m))
-              and on (service, namespace, family) (remedy:service_latency_p95:5m > 0.1))
-          for: 5m
+              (remedy:service_latency_p95:5m{service!~"otelcol.*|otel-?collector.*|.*-collector|flagd.*|jaeger.*|prometheus.*|grafana.*|opensearch.*|loki.*|tempo.*"}
+                > 2 * quantile_over_time(0.5, remedy:service_latency_p95:5m[1h] offset 15m))
+              and on (service, namespace, family) (remedy:service_latency_p95:5m > 0.1)
+              and on (service, namespace, family) ((time() - min_over_time(timestamp(remedy:service_latency_p95:5m)[2h:1m])) >= 4500))
+          for: 10m
           labels: {severity: warning}
           annotations:
             summary: Service latency is far above its usual level.
             description: '{{ $labels.namespace }}/{{ $labels.service }}: p95 {{ $value | humanizeDuration }}, more than twice its median p95 of the hour before.'
         - alert: RemedyServiceTrafficDrop
           expr: |-
-            max by (service, namespace) (
-              (remedy:service_requests:rate5m < 0.2 * quantile_over_time(0.5, remedy:service_requests:rate5m[1h] offset 15m))
-              and on (service, namespace, family) (quantile_over_time(0.5, remedy:service_requests:rate5m[1h] offset 15m) >= 0.1))
-            or
-            max by (service, namespace) (
-              (quantile_over_time(0.5, remedy:service_requests:rate5m[1h] offset 15m) >= 0.1)
-              unless on (service, namespace, family) remedy:service_requests:rate5m)
-          for: 5m
+            (
+              max by (service, namespace) (
+                (remedy:service_requests:rate5m{service!~"otelcol.*|otel-?collector.*|.*-collector|flagd.*|jaeger.*|prometheus.*|grafana.*|opensearch.*|loki.*|tempo.*"}
+                  < 0.2 * quantile_over_time(0.5, remedy:service_requests:rate5m[1h] offset 15m))
+                and on (service, namespace, family) (quantile_over_time(0.5, remedy:service_requests:rate5m[1h] offset 15m) >= 0.1)
+                and on (service, namespace, family) ((time() - min_over_time(timestamp(remedy:service_requests:rate5m)[2h:1m])) >= 4500))
+              or
+              max by (service, namespace) (
+                (quantile_over_time(0.5, remedy:service_requests:rate5m{service!~"otelcol.*|otel-?collector.*|.*-collector|flagd.*|jaeger.*|prometheus.*|grafana.*|opensearch.*|loki.*|tempo.*"}[1h] offset 15m) >= 0.1)
+                and on (service, namespace, family) ((time() - min_over_time(timestamp(remedy:service_requests:rate5m)[2h:1m])) >= 4500)
+                unless on (service, namespace, family) remedy:service_requests:rate5m)
+            )
+            # not when more than half of the namespace's services dropped or vanished at once (load generator / node trouble, not one service)
+            unless on (namespace) (
+              count by (namespace) (
+                (quantile_over_time(0.5, remedy:service_requests:rate5m[1h] offset 15m) >= 0.1)
+                unless on (service, namespace, family)
+                  (remedy:service_requests:rate5m >= 0.2 * quantile_over_time(0.5, remedy:service_requests:rate5m[1h] offset 15m)))
+                > 0.5 * count by (namespace) (quantile_over_time(0.5, remedy:service_requests:rate5m[1h] offset 15m) >= 0.1))
+          for: 10m
           labels: {severity: warning}
           annotations:
             summary: Service traffic dropped or disappeared.
