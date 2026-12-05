@@ -16,7 +16,7 @@
   - 自建故障动物园（k3d 上的小型网店，注入故障）及其录下来的回放题；
   - 自制盲测集 heldout-v2 / v3（出题者和改进者是两个不同的代理，改进者看不到题）；
   - 公开基准 AIOpsLab（hotel / social / astronomy-shop）和 ITBench（otel-demo）。
-- **设备**：一台 Windows 台式机（RTX 3060 12GB）、一台 Mac（M4 Pro 24GB）、一台 MacBook（M2 8GB）。
+- **设备**：三台个人电脑：一台带 12GB 消费级显卡的台式机，两台 Apple Silicon 笔记本（24GB 和 8GB 内存）。
 
 ## 1. 先说结论
 
