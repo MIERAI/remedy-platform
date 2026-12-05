@@ -123,3 +123,63 @@ func (f Facts) dependencyText() string {
 	}
 	return b.String()
 }
+
+// logNamed: the host names the target's connection-error log lines name (kubelogs, "+"-joined: name or name.namespace),
+// matched to this namespace's Services, else workloads — a name that matches nothing here (another namespace, an
+// external host) is dropped, so no log text reaches the diagnoser. Kind is in From ("Service" / "<workload kind>").
+func (s *Snapshot) logNamed(hosts, namespace, target string) []Dependency {
+	var out []Dependency
+	seen := map[string]bool{}
+	for _, h := range strings.Split(hosts, "+") {
+		name, ns, _ := strings.Cut(h, ".")
+		if name == "" || name == target || seen[name] || (ns != "" && ns != namespace) {
+			continue
+		}
+		d := Dependency{Service: name, Namespace: namespace}
+		for _, sv := range s.Services {
+			if sv.Metadata.Name == name {
+				d.Exists, d.From = true, "Service"
+			}
+		}
+		if !d.Exists {
+			for _, w := range s.Workloads {
+				if w.Metadata.Name == name {
+					d.From = w.Kind
+				}
+			}
+			if d.From == "" {
+				continue
+			}
+		}
+		for _, sl := range s.Slices {
+			if sl.Metadata.Labels["kubernetes.io/service-name"] != name {
+				continue
+			}
+			for _, e := range sl.Endpoints {
+				if e.Conditions.Ready == nil || *e.Conditions.Ready {
+					d.ReadyEndpoints++
+				}
+			}
+		}
+		seen[name] = true
+		out = append(out, d)
+	}
+	return out
+}
+
+// logNamedText: the log-named dependency candidates with the queries that check them.
+func (f Facts) logNamedText() string {
+	var b strings.Builder
+	for _, d := range f.LogNamed {
+		state := fmt.Sprintf("Service %s exists with %d Ready endpoint(s)", d.Service, d.ReadyEndpoints)
+		if d.From != "Service" {
+			state = fmt.Sprintf("no Service %s; %s %s exists (a caller cannot reach a workload without a Service)", d.Service, d.From, d.Service)
+		}
+		fmt.Fprintf(&b, "Log-named dependency candidate: connection errors in %s's recent logs name %s — %s. Check: "+
+			"sum(kube_endpointslice_endpoints{namespace=%q,endpointslice=~%q,ready=\"true\"}) (Ready endpoints); "+
+			"remedy:service_errors:rate5m{namespace=%q,service=%q} / remedy:service_requests:rate5m{namespace=%q,service=%q} and "+
+			"remedy:service_latency_p95:5m{namespace=%q,service=%q} (its error ratio / latency, where the RED rules run); a candidate, not a cause.\n",
+			f.Target, d.Service, state, d.Namespace, d.Service+"-.*", d.Namespace, d.Service, d.Namespace, d.Service, d.Namespace, d.Service)
+	}
+	return b.String()
+}

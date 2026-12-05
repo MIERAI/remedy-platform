@@ -711,6 +711,8 @@ AI 把调用方的症状事件诊断成被调用方的类别时（调用方的 S
 
 **`dependency_failure` 必须说出是哪个依赖**：结论是 `dependency_failure` 时，被采纳、经过复核而且成立的声明里要有一条**说明那个依赖在出错**——它自己的错误率 / 延迟 / 超时（`>` 的期望）、不可用 / 没就绪（`== 0` / `<` 的期望），或者调用方看到的对它的失败调用（destination / upstream / peer / server / target 之类的标签）；pod / deployment / service / job / app 标签都算点名（监控组件自己的 job 不算）。正好点到一个症状对象以外的依赖 → `diagnosis.target` = 它；否则 target 不猜，留在症状对象上，理由里写明（最初设计是降为 `unknown`，回放 A/B 里这会把模型说对了类别、只是没点名依赖的情况算错，所以改成只不定位）；实时的提示词要求给出这条声明。说依赖「正常」的声明、没成立的声明、只关于调用方自己的声明都不能把 target 移到被调用方。
 
+**日志点名的依赖候选**（2026-12-05）：目标最近的日志里，连接错误的行（connection refused / reset、couldn't connect、dial tcp、no such host、i/o timeout …）点名的主机——只取主机名（`name` 或 `name.namespace`，去掉 `.svc…`；IP、localhost、带更多点的外部主机不要）——在调用模型之前由 kube_state 和**这个 namespace** 的 Service（没有就看 workload）对上。对上的列成「日志点名的依赖候选」，和配置里的依赖事实放在一起，附可以核实的查询：Service 的就绪端点（`kube_endpointslice_endpoints`）、它的错误率 / p95（RED 记录规则在跑时）。对不上的名字（别的 namespace、外部主机、不存在）丢掉——日志原文和不认识的名字都不经过这一步到模型（日志不可信；文字仍按原有方式脱敏）。kubelogs 的上下文因此排在 kube_state 之前。
+
 ## 7. 架构
 
 ```

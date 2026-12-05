@@ -68,6 +68,9 @@ const (
 	LabelDepBrokenNames = "remedy_k8s_dep_broken_names" // their names, "+"-joined ("none")
 	LabelDepBrokenName  = "remedy_k8s_dep_broken_name"  // the one broken dependency ("none" unless exactly one)
 	LabelDepMissing     = "remedy_k8s_dep_missing"      // those whose Service does not exist, "+"-joined ("none")
+	LabelLogDeps        = "remedy_k8s_log_deps"         // Services / workloads the target's connection-error logs name ("none")
+	// the host names kubelogs extracted (kubelogs.LabelConnHosts; not imported: the context packages stay independent)
+	labelLogConnHosts = "remedy_log_conn_hosts"
 	// … and its fields the repository does not declare at all, "+"-joined ("" = none)
 	LabelDriftUndeclared = "remedy_k8s_drift_undeclared"
 	LabelDriftDiffs      = "remedy_k8s_drift_diffs" // … and what differs ("; "-joined, at most 200 characters)
@@ -181,6 +184,7 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 		return fmt.Errorf("kubestate: %w", err)
 	}
 	f := snap.Analyze(ns, name, since, now)
+	f.LogNamed = snap.logNamed(s.Target.Labels[labelLogConnHosts], ns, name)
 	snap.Appliers, snap.Ignore = p.Appliers, p.IgnoreManagers
 	if p.Desired != nil {
 		if desired, err := p.Desired(ctx, *s); err == nil && len(desired) > 0 {
@@ -714,6 +718,7 @@ type Facts struct {
 	Since             time.Time
 	Workload          WorkloadFacts
 	Dependencies      []Dependency // Services the target's containers name (env / args), and how they are (dependencies.go)
+	LogNamed          []Dependency // Services / workloads of the namespace the target's connection-error log lines name (dependencies.go)
 	HPA               *HPAFacts
 	Others            []WorkloadFacts // other workloads of the namespace whose pods do not run (or use dnsPolicy None)
 	Services          []ServiceFacts
@@ -1304,6 +1309,11 @@ func (f Facts) Labels() map[string]string {
 		}
 	}
 	out[LabelDepBroken], out[LabelDepBrokenNames], out[LabelDepMissing] = strconv.Itoa(len(broken)), orNoneJoin(broken), orNoneJoin(missing)
+	var logged []string
+	for _, d := range f.LogNamed {
+		logged = append(logged, d.Service)
+	}
+	out[LabelLogDeps] = orNoneJoin(logged)
 	out[LabelDepBrokenName] = "none"
 	if len(broken) == 1 {
 		out[LabelDepBrokenName] = broken[0]
@@ -1329,7 +1339,7 @@ func (f Facts) Labels() map[string]string {
 // Notable: anything abnormal to tell the diagnoser.
 func (f Facts) Notable() bool {
 	return f.Workload.troubled() || f.Workload.DNS != "" || f.HPA.AtMax() || len(f.Others) > 0 || len(f.Services) > 0 || len(f.NetPols) > 0 ||
-		len(f.RecentDrift()) > 0 || len(f.brokenDependencies()) > 0
+		len(f.RecentDrift()) > 0 || len(f.brokenDependencies()) > 0 || len(f.LogNamed) > 0
 }
 
 // Text: the abnormal facts for the AI (document k8s_state).
@@ -1405,6 +1415,7 @@ func (f Facts) Text() string {
 		"with that Service. A dependency that IS Ready while the target's calls to it fail (its logs or client metrics name it) points at " +
 		"the dependency's behaviour, not its availability: claim the failing calls to it and name it.\n")
 	b.WriteString(f.dependencyText())
+	b.WriteString(f.logNamedText())
 	return b.String()
 }
 

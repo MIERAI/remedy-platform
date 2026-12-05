@@ -763,14 +763,15 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		d.Context = append(d.Context, &siblings.Provider{Src: proms[sb.Source], Errors: sb.Errors, Throughput: sb.Throughput, Exclude: sb.Exclude,
 			Window: time.Duration(sb.Window), Baseline: time.Duration(sb.Baseline), Gap: time.Duration(sb.Gap), MaxMetrics: sb.MaxMetrics})
 	}
+	// logs before kube_state: kube_state matches the host names connection-error log lines name (kubelogs.LabelConnHosts)
+	if c.Logs != nil {
+		d.Context = append(d.Context, &kubelogs.Provider{R: c.logsReader(), Lines: c.Logs.Lines})
+	}
 	if ks := c.KubeState; ks != nil {
 		ksProv = &kubestate.Provider{Lookback: time.Duration(ks.Lookback), Desired: desired,
 			Appliers: ks.Appliers, IgnoreManagers: ks.IgnoreManagers,
 			Get: kubestate.Kubectl{Bin: ks.Kubectl, Kubeconfig: c.Path(ks.Kubeconfig), Context: ks.Context, Timeout: time.Duration(ks.Timeout)}}
 		d.Context = append(d.Context, ksProv)
-	}
-	if c.Logs != nil {
-		d.Context = append(d.Context, &kubelogs.Provider{R: c.logsReader(), Lines: c.Logs.Lines})
 	}
 	if ts := c.tracesSource(); ts != nil { // design §6.21
 		d.Context = append(d.Context, &traces.Provider{S: ts})
