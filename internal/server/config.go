@@ -208,8 +208,9 @@ type RecentChangeConfig struct {
 // SignalsConfig: where the signals context reads the request rate and the kubelet probe results.
 type SignalsConfig struct {
 	Source string `yaml:"source"` // a prometheus source
-	// Requests: the request-rate query of a workload; $selector = namespace + the workload's pods, $window = Window.
-	// Default sum(rate(http_requests_total{$selector}[$window])).
+	// Requests: the request-rate query of a workload; $selector = namespace + the workload's pods, $service = the
+	// workload name (OTel service_name), $window = Window. Default: the first of signals.DefaultRequestCandidates with
+	// data (http_requests_total, then the OTel HTTP server histogram, span metrics, RPC server).
 	Requests    string   `yaml:"requests,omitempty"`
 	Window      Duration `yaml:"window,omitempty"`       // default 5m
 	Baseline    Duration `yaml:"baseline,omitempty"`     // default 1h: the window whose busiest minute is "usual"

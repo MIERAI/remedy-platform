@@ -53,6 +53,9 @@ func (s *Source) QueryLanguage() string {
     age = time() - it); scrape targets: up{namespace="<ns>"} == 0; nodes: kube_node_status_condition{status="true",condition=~"MemoryPressure|DiskPressure"} == 1
   Requests (metric names depend on the application; discover them first):
     error ratio  sum(rate(http_requests_total{namespace="<ns>",code=~"5.."}[5m])) / sum(rate(http_requests_total{namespace="<ns>"}[5m]))
+    OpenTelemetry names: http_server_request_duration_seconds_count{http_response_status_code}, span metrics
+                 traces_span_metrics_calls_total{service_name,span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"},
+                 rpc_server_duration_milliseconds_count{service_name,rpc_grpc_status_code}
     p99 latency  histogram_quantile(0.99, sum by (le) (rate(<histogram>_bucket{namespace="<ns>"}[5m])))  (seconds)
   Alerts: if the incident has an "alert_rule" document, its expr is exactly what fired — start from it: run the
   expr (or its parts) yourself. absent(<selector>) / "metric absent" alerts: the selector matches no series. Find
