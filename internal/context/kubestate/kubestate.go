@@ -63,6 +63,9 @@ const (
 	LabelDriftObjects = "remedy_k8s_drift_objects" // them, <Kind>/<name> "+"-joined ("none")
 	LabelDriftKind    = "remedy_k8s_drift_kind"    // the one recently drifted object's kind ("" unless exactly one)
 	LabelDriftName    = "remedy_k8s_drift_name"    // … and name
+	// what the newest ReplicaSet of the target changed, when created in the lookback (tplchange.go)
+	LabelTplChanged          = "remedy_k8s_tpl_changed"           // image+command+args+env+resources+probe subset ("none")
+	LabelTplChangedContainer = "remedy_k8s_tpl_changed_container" // the container it changed ("" = none)
 	// … and its fields the repository does not declare at all, "+"-joined ("" = none)
 	LabelDriftUndeclared = "remedy_k8s_drift_undeclared"
 	LabelDriftDiffs      = "remedy_k8s_drift_diffs" // … and what differs ("; "-joined, at most 200 characters)
@@ -251,12 +254,19 @@ type container struct {
 	Command   []string        `json:"command"`
 	Args      []string        `json:"args"`
 	Ports     []containerPort `json:"ports"`
+	Env       []envVar        `json:"env"`
 	Resources struct {
 		Limits   map[string]string `json:"limits"`
 		Requests map[string]string `json:"requests"`
 	} `json:"resources"`
 	LivenessProbe  *probe `json:"livenessProbe"`
 	ReadinessProbe *probe `json:"readinessProbe"`
+	StartupProbe   *probe `json:"startupProbe"`
+}
+
+type envVar struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
 }
 
 type probe struct {
@@ -264,6 +274,14 @@ type probe struct {
 		Path string `json:"path"`
 		Port any    `json:"port"`
 	} `json:"httpGet"`
+	Exec *struct {
+		Command []string `json:"command"`
+	} `json:"exec"`
+	TCPSocket           any `json:"tcpSocket"`
+	InitialDelaySeconds int `json:"initialDelaySeconds"`
+	PeriodSeconds       int `json:"periodSeconds"`
+	TimeoutSeconds      int `json:"timeoutSeconds"`
+	FailureThreshold    int `json:"failureThreshold"`
 }
 
 type podSpec struct {
@@ -438,6 +456,9 @@ type ReplicaSet struct {
 	Metadata meta `json:"metadata"`
 	Spec     struct {
 		Replicas *int `json:"replicas"`
+		Template struct {
+			Spec podSpec `json:"spec"`
+		} `json:"template"`
 	} `json:"spec"`
 	Status struct {
 		Conditions []condition `json:"conditions"`
@@ -702,6 +723,7 @@ type Facts struct {
 	Namespace, Target string
 	Since             time.Time
 	Workload          WorkloadFacts
+	TemplateChange    *TemplateChange // the target's newest ReplicaSet vs the one before, if created in the lookback
 	HPA               *HPAFacts
 	Others            []WorkloadFacts // other workloads of the namespace whose pods do not run (or use dnsPolicy None)
 	Services          []ServiceFacts
@@ -843,6 +865,9 @@ func (s *Snapshot) Analyze(namespace, target string, since, now time.Time) Facts
 	}
 	f.Services = s.services(since)
 	f.NetPols = s.netpols(since)
+	if w != nil && w.Kind == "Deployment" {
+		f.TemplateChange = s.TemplateChange(w.Metadata.Name, since)
+	}
 	return f
 }
 
@@ -1280,6 +1305,10 @@ func (f Facts) Labels() map[string]string {
 	out[LabelSvcPortSuspect], out[LabelSvcPortSuspectName] = strconv.Itoa(len(sus)), "none"
 	if len(sus) == 1 {
 		out[LabelSvcPortSuspectName] = sus[0]
+	}
+	out[LabelTplChanged], out[LabelTplChangedContainer] = f.TemplateChange.label(), ""
+	if f.TemplateChange != nil {
+		out[LabelTplChangedContainer] = f.TemplateChange.Container
 	}
 	if f.DriftChecked {
 		rd := f.RecentDrift()

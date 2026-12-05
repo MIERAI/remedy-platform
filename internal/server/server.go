@@ -310,8 +310,10 @@ func (s *Server) act(ctx context.Context, r *Report, now time.Time) error {
 	}
 	for _, inc := range todo {
 		if other := locks.busy(inc); other != "" {
-			r.Held = append(r.Held, inc.ID+" ⏸ "+other) // another fix on the same object is in flight: next pass
-			continue
+			if !s.supersede(ctx, r, inc, other, locks, now) {
+				r.Held = append(r.Held, inc.ID+" ⏸ "+other) // another fix on the same object is in flight: next pass
+				continue
+			}
 		}
 		s.propose(ctx, r, inc, now)
 		if got, err := s.d.Store.GetIncident(ctx, inc.ID); err == nil && got != nil {
@@ -443,8 +445,9 @@ func (s *Server) diagnose(ctx context.Context, r *Report, inc port.Incident, now
 		r.fail(fmt.Errorf("diagnose %s: %w", inc.ID, err)) // stays diagnosing: retried next pass
 		return
 	}
-	ai.ReconcileDrift(&d, sy) // an out-of-band change is not a bad deployment (design §6.16)
-	ai.ResyncRemovals(&d, sy) // undeclared out-of-band fields: removed explicitly, not only re-applied
+	ai.ReconcileDrift(&d, sy)     // an out-of-band change is not a bad deployment (design §6.16)
+	ai.ResyncRemovals(&d, sy)     // undeclared out-of-band fields: removed explicitly, not only re-applied
+	ai.ReconcileObjectFix(&d, sy) // undo the release that changed what the conclusion blames (restore-probe / restore-config)
 	inc.Diagnosis, inc.UpdatedAt = &d, now
 	inc.Cost = inc.Cost.Add(d.Cost)
 	s.sink.Lock() // the rest writes the ledger, reports and gap incidents: one diagnosis at a time

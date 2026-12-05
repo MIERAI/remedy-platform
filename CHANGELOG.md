@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Object-state fixes (design §6.8): kube_state reads what the target's newest ReplicaSet changed against the one before
+  when it was created in the lookback (`remedy_k8s_tpl_changed`: image / command / args / env / resources / probe).
+  `ai.ReconcileObjectFix` (rule and AI diagnoses): probe_misconfiguration with a set-probe fix after a release that
+  changed a probe → restore-probe (last different revision from git); crash_loop_bad_config after a release that
+  changed command / args / env → new platform op gitops `restore-config` (command, args, env values of the container
+  from the last different revision; refuses Helm, JSON patches, an env variable the release added, no history).
+  On one object an object-state fix (rollback, restore-probe, restore-config, resync, revert) outranks a symptom fix
+  (set-resources / set-replicas / scale-out / set-probe): with at least its confidence it withdraws the in-flight
+  symptom fix (PR open → comment + rejected; merged / verifying → not-effective, re-diagnosed) and is proposed.
+  heldout-v3 (#04-type: set-probe where restore-probe was right) / ITBench TEST (a rollback blocked behind a wrong
+  resource fix).
 - Detection for systems without an SLO on every service: `deploy/alerts/service-red.yaml` — per-service RED alerts from
   whichever OpenTelemetry semconv family exists (span metrics `traces_span_metrics_*`, `http_server_request_duration_seconds_*`,
   `rpc_server_duration_milliseconds_*`): error ratio > 5 %, p95 > 2× its median of the hour before, requests below

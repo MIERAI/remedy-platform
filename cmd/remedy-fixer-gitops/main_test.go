@@ -24,7 +24,7 @@ func TestRun(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, out.String())
 	}
 	var resp contract.PluginResponse
-	if err := json.Unmarshal(out.Bytes(), &resp); err != nil || !resp.OK || strings.Join(resp.Ops, ",") != "set-resources,set-probe,set-replicas,rollback,scale-out,revert,resync,restore-probe" {
+	if err := json.Unmarshal(out.Bytes(), &resp); err != nil || !resp.OK || strings.Join(resp.Ops, ",") != "set-resources,set-probe,set-replicas,rollback,scale-out,revert,resync,restore-probe,restore-config" {
 		t.Fatalf("%+v %v", resp, err)
 	}
 	out.Reset()

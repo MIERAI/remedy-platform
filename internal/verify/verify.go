@@ -411,6 +411,11 @@ func EndMitigation(inc port.Incident, o *contract.Outcome, now time.Time) port.I
 	return inc
 }
 
+// Reopen: reopen for callers outside the verifier (a fix withdrawn by the server, design §6.8).
+func Reopen(inc port.Incident, o *contract.Outcome, now time.Time) port.Incident {
+	return reopen(inc, o, now)
+}
+
 // reopen: back to diagnosing, remembering the fix that did not work and what was observed. A
 // mitigation that did not restore service reopens too: the evidence it rested on (e.g. "the symptom
 // started right after the rollout") did not hold up, so the diagnosis is redone.
