@@ -31,7 +31,7 @@ intake:
     dedupe: kind
     # 发压的 loadgen(namespace zoo-load: users / spike)不是被测系统: 它被限流不是故障, 不当诊断目标
     rules: [{match: {namespace: zoo-load}, ignore: true}]
-    presets: [ignore-meta, slo-platform, kube-prometheus]
+    presets: [ignore-meta, slo-platform, kube-prometheus, service-red]
     default_kind: custom
 ai:
   model: "@MODEL@"   # ZOO_MODEL (the runner renders it; default qwen3:8b)
@@ -40,6 +40,7 @@ ai:
   samples: 1
   max_turns: 10
   max_queries: 16
+  runs_dir: "@STATE@/ai-runs"   # every AI run (turns, queries, claims, re-checks), kept with the results
   sources: [prometheus]
 limits: {prs_per_repo_per_day: 100}
 # 最近变更(design §6.7): 回滚止血要平台自己看到「症状前目标换过镜像」

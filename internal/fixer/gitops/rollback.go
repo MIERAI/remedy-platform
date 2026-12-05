@@ -8,7 +8,13 @@ package gitops
 //   - kustomize: the overlay's `images:` entry whose name is the container's image (base image without
 //     tag); its newName / newTag / digest. No entry in this overlay → refused (the version is set in the base or
 //     elsewhere, which other environments share).
-//   - Helm: the values key the template's `image:` line reads for the tag (…tag), in values-<env>.yaml.
+//   - Helm: the values key the template's `image:` line reads for the version, in values-<env>.yaml: the digest
+//     key (…digest) when the environment sets one, else the tag key (…tag), else one key holding the whole
+//     reference (`image: {{ .Values.image }}` with repo:tag / repo@sha256:…).
+//
+// The version is the tag, or the digest when the image is pinned by digest (an `images:` entry with only `digest`,
+// a values digest, a repo@sha256:… reference): the digest goes back to the previous known-good one. The platform's
+// record (fields from / to) then holds digests too (the part after @ of the running image).
 //
 // "Previous" comes from the gitops repository's own history of that file (git log of the checkout):
 // the newest earlier value that differs from the current one. The platform's record (fields to / from,
@@ -109,8 +115,15 @@ func (w *rollbackWriter) kustomize() (*rollbackResult, error) {
 		return nil, err
 	}
 	was, back := parseRef(fromRef), parseRef(toRef)
-	if record { // the platform's record knows the tag only: the rest stays
-		back.name, back.digest = was.name, was.digest
+	if record { // the platform's record knows only the version (a tag or a digest): the rest stays
+		switch {
+		case digestRe.MatchString(toRef):
+			back = imageRef{name: was.name, tag: was.tag, digest: toRef}
+		case was.digest != "":
+			return nil, refuse("%s 的 %s 用 digest 固定, 平台记录的版本 %s 是 tag: 改 tag 不会换镜像, 回滚需要人改", kustRel, repo, toRef)
+		default:
+			back.name, back.digest = was.name, was.digest
+		}
 	}
 	if back.digest == "" && was.digest != "" {
 		return nil, refuse("%s 的 %s 现在用 digest 固定, 之前的版本没有 digest: 回滚需要人改", kustRel, repo)
@@ -164,6 +177,49 @@ func parseRef(s string) imageRef {
 	return imageRef{p[0], p[1], p[2]}
 }
 
+// version: what identifies the running image — the digest when pinned by digest, else the tag. The platform's record
+// (recentchange: the part after @, else after :) is compared with it.
+func version(v string) string {
+	r := parseRef(v)
+	if r.digest != "" {
+		return r.digest
+	}
+	return r.tag
+}
+
+// showRef: a stored version (tag, digest or name|tag|digest) for people.
+func showRef(v string) string {
+	if !strings.Contains(v, "|") {
+		return v
+	}
+	return strings.TrimPrefix(parseRef(v).display(""), "@")
+}
+
+// splitImage: an image reference repo[:tag][@digest] as an imageRef (name = repo).
+func splitImage(s string) imageRef {
+	var r imageRef
+	if i := strings.Index(s, "@"); i >= 0 {
+		s, r.digest = s[:i], s[i+1:]
+	}
+	if i := strings.LastIndex(s, ":"); i > strings.LastIndex(s, "/") {
+		s, r.tag = s[:i], s[i+1:]
+	}
+	r.name = s
+	return r
+}
+
+// reference: the imageRef as repo[:tag][@digest].
+func (r imageRef) reference() string {
+	out := r.name
+	if r.tag != "" {
+		out += ":" + r.tag
+	}
+	if r.digest != "" {
+		out += "@" + r.digest
+	}
+	return out
+}
+
 // display: repo:tag / repo@digest for the summary; the tag alone when the repository is the base's.
 func (r imageRef) display(base string) string {
 	out := r.tag
@@ -179,7 +235,10 @@ func (r imageRef) display(base string) string {
 	return out
 }
 
-var tagKeyRe = regexp.MustCompile(`(?i)(^|\.)tag$`)
+var (
+	tagKeyRe    = regexp.MustCompile(`(?i)(^|\.)tag$`)
+	digestKeyRe = regexp.MustCompile(`(?i)(^|\.)digest$`)
+)
 
 func (w *rollbackWriter) helm() (*rollbackResult, error) {
 	l, p := w.loc, w.plan
@@ -207,51 +266,96 @@ func (w *rollbackWriter) helm() (*rollbackResult, error) {
 	if t.containers[0] != "" {
 		l.container = t.containers[0]
 	}
-	var keys []string
-	for _, k := range imageValuesKeys(t.lines) {
-		if tagKeyRe.MatchString(k) {
-			keys = append(keys, k)
-		}
-	}
-	if len(keys) != 1 {
-		return nil, refuse("%s 的 image 行没有读一个 values 的 tag 键(找到 %d 个);回滚需要人改", t.file, len(keys))
-	}
-	key := strings.Split(keys[0], ".")
 	vd, err := loadDoc(filepath.Join(w.root, l.valuesFile))
 	if err != nil {
 		return nil, err
 	}
-	cur := getPath(toAny(vd.root), key...)
+	vals := toAny(vd.root)
+	keyPath := func(k string) []string { return strings.Split(k, ".") }
+	var tags, digests, all []string
+	for _, k := range imageValuesKeys(t.lines) {
+		all = append(all, k)
+		switch {
+		case tagKeyRe.MatchString(k):
+			tags = append(tags, k)
+		case digestKeyRe.MatchString(k):
+			digests = append(digests, k)
+		}
+	}
+	// the key that carries the version: a digest this environment sets (pinned by digest), else the tag, else one key
+	// holding the whole reference (repo:tag / repo@sha256:…)
+	kind, k := "", ""
+	switch {
+	case len(digests) == 1 && getPath(vals, keyPath(digests[0])...) != "":
+		kind, k = "digest", digests[0]
+	case len(tags) == 1:
+		kind, k = "tag", tags[0]
+	case len(tags) == 0 && len(digests) == 0 && len(all) == 1 && strings.ContainsAny(getPath(vals, keyPath(all[0])...), ":@/"):
+		kind, k = "ref", all[0]
+	default:
+		return nil, refuse("%s 的 image 行没有读一个 values 的 tag / digest 键(tag %d 个, digest %d 个);回滚需要人改", t.file, len(tags), len(digests))
+	}
+	key := keyPath(k)
+	cur := getPath(vals, key...)
 	if cur == "" {
-		return nil, refuse("%s 没有设置 %s(版本来自 chart 的默认值,所有环境共用);不回滚", l.valuesFile, keys[0])
+		return nil, refuse("%s 没有设置 %s(版本来自 chart 的默认值,所有环境共用);不回滚", l.valuesFile, k)
+	}
+	enc := func(v string) string { // the stored form: the value itself, or name|tag|digest for a whole reference
+		if kind == "ref" && v != "" {
+			return splitImage(v).String()
+		}
+		return v
 	}
 	extract := func(b []byte) string {
 		var m any
 		if yaml.Unmarshal(b, &m) != nil {
 			return ""
 		}
-		return getPath(m, key...)
+		return enc(getPath(m, key...))
 	}
-	from, to, source, _, err := w.versions(l.valuesFile, cur, extract)
+	fromV, toV, source, record, err := w.versions(l.valuesFile, enc(cur), extract)
 	if err != nil {
 		return nil, err
 	}
 	if err := p.fileOK(l.valuesFile); err != nil {
 		return nil, err
 	}
-	var sg []seg
-	for _, k := range key {
-		sg = append(sg, seg{key: k})
+	isDigest := digestRe.MatchString(version(toV))
+	if record && kind != "ref" && isDigest != (kind == "digest") {
+		return nil, refuse("平台记录的版本 %s 和 %s 的 %s 不是同一种(tag / digest);回滚需要人改", toV, l.valuesFile, k)
 	}
-	if _, _, err := vd.set(sg, quoteTag(to), p.note()); err != nil {
+	val, from, to := toV, fromV, toV
+	if kind == "ref" {
+		was, back := parseRef(fromV), parseRef(toV)
+		if record { // the record knows only the version
+			back = was
+			if isDigest {
+				back.digest = toV
+			} else if was.digest != "" {
+				return nil, refuse("%s 的 %s 用 digest 固定, 平台记录的版本 %s 是 tag: 回滚需要人改", l.valuesFile, k, toV)
+			} else {
+				back.tag = toV
+			}
+		}
+		val, from, to = back.reference(), was.reference(), back.reference()
+	}
+	var sg []seg
+	for _, x := range key {
+		sg = append(sg, seg{key: x})
+	}
+	if _, _, err := vd.set(sg, quoteTag(val), p.note()); err != nil {
 		return nil, err
 	}
 	if err := vd.save(); err != nil {
 		return nil, err
 	}
+	if kind == "ref" {
+		return &rollbackResult{result: result{files: []string{l.valuesFile}, where: l.valuesFile}, container: l.container,
+			image: parseRef(fromV).name, from: from, to: to, source: source}, nil
+	}
 	repo := getPath(toAny(vd.root), append(key[:len(key)-1:len(key)-1], "repository")...)
 	if repo == "" {
-		repo = keys[0]
+		repo = k
 	}
 	return &rollbackResult{result: result{files: []string{l.valuesFile}, where: l.valuesFile}, container: l.container, image: repo, from: from, to: to, source: source}, nil
 }
@@ -287,26 +391,25 @@ func (w *rollbackWriter) versions(file, cur string, extract func([]byte) string)
 	if cur == "" {
 		return "", "", "", false, refuse("%s 里没有当前的镜像 tag", file)
 	}
-	tagOf := func(v string) string { return parseRef(v).tag }
-	if p.from != "" && p.from != tagOf(cur) {
-		return "", "", "", false, refuse("平台记录的出问题的版本是 %s,但 %s 里现在是 %s:可能已经有人改过,不回滚", p.from, file, cur)
+	if p.from != "" && p.from != version(cur) {
+		return "", "", "", false, refuse("平台记录的出问题的版本是 %s,但 %s 里现在是 %s:可能已经有人改过,不回滚", p.from, file, showRef(cur))
 	}
 	prev, err := History(w.root, file, cur, extract)
 	if err != nil {
 		return "", "", "", false, err
 	}
 	switch {
-	case prev.Value != "" && p.to != "" && tagOf(prev.Value) != p.to:
+	case prev.Value != "" && p.to != "" && version(prev.Value) != p.to:
 		// the platform picked an older revision (the last one that ran healthy; several releases in a row): fine
 		// when this environment ran it before according to the repository too
-		if at, by, ok := HistoryHas(w.root, file, p.to, func(b []byte) string { return tagOf(extract(b)) }); ok {
+		if at, by, ok := HistoryHas(w.root, file, p.to, func(b []byte) string { return version(extract(b)) }); ok {
 			return cur, p.to, i18n.T("gx.rb.from-record",
-				p.to, prev.Value, at.UTC().Format("2006-01-02 15:04 UTC"), short(by)), true, nil
+				p.to, showRef(prev.Value), at.UTC().Format("2006-01-02 15:04 UTC"), short(by)), true, nil
 		}
-		return "", "", "", false, refuse(i18n.T("gx.rb.mismatch"), cur, prev.Value, p.to)
+		return "", "", "", false, refuse(i18n.T("gx.rb.mismatch"), showRef(cur), showRef(prev.Value), p.to)
 	case prev.Value != "":
 		src := i18n.T("gx.rb.from-git",
-			prev.Value, prev.ChangedAt.UTC().Format("2006-01-02 15:04 UTC"), short(prev.ChangedBy), cur, file)
+			showRef(prev.Value), prev.ChangedAt.UTC().Format("2006-01-02 15:04 UTC"), short(prev.ChangedBy), showRef(cur), file)
 		if p.to != "" {
 			src += i18n.T("gx.rb.agrees")
 		}

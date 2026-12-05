@@ -457,6 +457,8 @@ func (st *runState) runQueries(ctx context.Context, turn int, qs []queryReq, max
 			st.recent = append(st.recent, hasData(res))
 			if !hasData(res) {
 				body += st.labelHint(ctx, q.Source, q.Expr, when)
+			} else {
+				body += st.unseenValues(ctx, q.Source, q.Expr, when) // data, but maybe from a guessed label value
 			}
 		}
 		fmt.Fprintf(&sb, "  %s %s%s →\n", q.Source, oneLine(q.Expr), atNote(q.At))
@@ -692,9 +694,14 @@ func (st *runState) evaluate(ctx context.Context, rep reply, attempt int) ([]con
 				case eerr != nil:
 					claim.Note = eerr.Error()
 				case !ok:
-					claim.Note = fmt.Sprintf("does not hold: got %s%s", got, explainMiss(c.Expect, res))
+					claim.Note = fmt.Sprintf("does not hold: got %s%s", got, explainMiss(c.Expect, res)) + st.unseenValues(ctx, c.Source, q, when)
 				default:
-					claim.Holds = true
+					if u := st.unseenValues(ctx, c.Source, q, when); u != "" {
+						// it "holds" only because a matcher names a value that never occurs: not evidence
+						claim.Note = "does not count: " + strings.TrimPrefix(u, "\n  [platform] ")
+					} else {
+						claim.Holds = true
+					}
 				}
 			}
 			if claim.Holds && !strings.HasPrefix(c.Expr, "logs:") {

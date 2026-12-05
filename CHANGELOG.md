@@ -2,12 +2,53 @@
 
 ## Unreleased
 
+- AI queries: label values the model guessed are flagged even when the query returns data. An equality matcher (= / !=)
+  whose value never occurs for that label on the metric in the symptom's namespace (last hour) gets "[platform] label
+  value never observed" with the values that do exist (status_code!="STATUS_CODE_OK" where only STATUS_CODE_UNSET /
+  STATUS_CODE_ERROR exist excludes nothing). A claim that holds only through such a matcher does not count.
 - AI query hygiene (design §4.2, `internal/ai/queryfix.go`): unambiguous PromQL slips are repaired before a query or
   claim runs (a `[range]` inside the `{…}` matchers, `==` in a matcher; the model is told, the repaired expression is
   what is recorded); a query Prometheus refuses to parse does not use up the budget (at most 6); a query without data
   is answered, for free, with the label sets that exist for its metrics in the symptom's namespace (series API, last
   hour) so the model stops guessing labels; when the budget runs out while the last two queries returned data, 2 more
   are granted (at most 4). heldout-v2 (DEV): "no conclusion" was the top loss (7/19).
+- A change the fixer plugin refuses is explained where people look: in PR mode with `reports:` set (optional there),
+  an incident that ends report-only after the proposer gets its Markdown report, whose "why report only" section
+  gives the incident's end reason (the refusal) instead of the report-only-mode text, and a refused mitigation reads
+  "the fixer plugin refused this mitigation, no PR: <reason>" instead of "mitigation gate closed". The incident record
+  (outcome note, ledger) carries the refusal reason (now covered by a test).
+- gitops rollback of images pinned by digest: a kustomize `images:` entry with only `digest` (no `newTag`) goes back to
+  the previous known-good digest (repository history, checked against the platform's record, whose versions are then
+  digests); a workload `image:` written `repo@sha256:…` works the same. Helm: a values digest key the environment sets,
+  else the tag key, else one key holding the whole reference (`repo@sha256:…` / `repo:tag`). Refused: digest-pinned
+  with a tag record (changing the tag would not change the image), a Helm key of the other kind. The plan accepts a
+  digest for `from` / `to`. History-derived summaries show `repo@digest` instead of the internal `name|tag|digest`.
+- Service RED / consumer alerts hardened from a live check (a demo's background noise fired them): telemetry and
+  infrastructure services (collector, flagd, jaeger, prometheus, grafana, opensearch, loki, tempo) are excluded by default
+  (one `service!~` regex to edit); `RemedyServiceErrorRatio` needs ≥ 0.2 req/s AND ≥ 10 errors in 5 min; latency,
+  traffic-drop and consumer-throughput alerts stay silent until the series is ~75 min old (warm-up) and hold 10 min;
+  a traffic drop of more than half of a namespace's services at once (load generator stopped) raises no per-service
+  alert. Consumer lag / consumption also from Java Kafka client metrics (`kafka_consumer_records_lag_max`,
+  `kafka_consumer_records_consumed_total`, JMX-exporter `kafka_consumer_fetch_manager_metrics_*` names); one of the
+  three exporter families must be deployed. Error alerts need server-side error status: a fault answered with success
+  codes (gRPC 0, no error spans) does not show. New promtool cases: low-traffic service with background 5xx,
+  collector / flagd errors, a fresh system without history, a namespace-wide drop, Java-client-only lag; the lag test
+  no longer depends on rule-group alignment (it flaked).
+- Detection for systems without an SLO on every service: `deploy/alerts/service-red.yaml` — per-service RED alerts from
+  whichever OpenTelemetry semconv family exists (span metrics `traces_span_metrics_*`, `http_server_request_duration_seconds_*`,
+  `rpc_server_duration_milliseconds_*`): error ratio > 5 %, p95 > 2× its median of the hour before, requests below
+  20 % of usual or gone (traffic disappeared); `deploy/alerts/consumer-lag.yaml` — a Kafka consumer group whose lag keeps
+  growing or whose consumption stopped (kafka-exporter or OTel kafkametrics names). Intake preset `service-red` maps
+  them (new kinds `traffic-drop`, `consumer-lag`, service-level for the cascade hold). promtool tests include steady
+  services that raise nothing; the zoo applies the rules and the preset. AIOpsLab TEST: 11 of 12 astronomy fault
+  families raised no incident.
+- `ai.runs_dir`: every AI diagnosis run (turns: the model's replies, the queries with their results, the claims with the
+  platform's re-check) is also written as `<dir>/<symptom id>-<time>.json`, so a miss can be traced. The zoo config sets
+  it; replay copies the runs next to each fixture's remedy.log in the results.
+- `eval/ollama-model.py` caps one answer at `OLLAMA_NUM_PREDICT` tokens (default 2048; 0 = no cap) and logs
+  `truncated` when Ollama stops on the cap. Without it a model that loops generated until the context was full (11k–26k
+  tokens, 5–10 minutes per call), blocking the GPU for everyone. Over 1312 recorded zoo calls the median answer was
+  147 tokens, p99 1249. No repeat penalty (not shown to leave normal answers unchanged).
 - Resync removes fields set out of band explicitly: a server-side-apply sync (Argo CD / Flux) keeps fields another
   manager owns, so re-applying left an undeclared nodeSelector in place. kube_state records the drifted object's
   undeclared fields (`remedy_k8s_drift_undeclared`); a resync of that object gets `fields.remove`, and the gitops plugin

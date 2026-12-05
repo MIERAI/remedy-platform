@@ -1,0 +1,124 @@
+rule_files: [service-red.rules.yaml]
+evaluation_interval: 1m
+tests:
+  # span metrics: ad fails 30 % of its server spans from minute 80, cart stays healthy; checkout's traffic stops at
+  # minute 80 (series gone); recommendation's p95 jumps from 50 ms to 400 ms at minute 80
+  - interval: 1m
+    input_series:
+      - series: 'traces_span_metrics_calls_total{service_name="ad",k8s_namespace_name="astro",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_UNSET"}'
+        values: '0+60x79 4800+42x30'
+      - series: 'traces_span_metrics_calls_total{service_name="ad",k8s_namespace_name="astro",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}'
+        values: '0x79 0+18x30'
+      - series: 'traces_span_metrics_calls_total{service_name="cart",k8s_namespace_name="astro",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_UNSET"}'
+        values: '0+60x110'
+      - series: 'traces_span_metrics_calls_total{service_name="checkout",k8s_namespace_name="astro",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_UNSET"}'
+        values: '0+30x79'
+      - series: 'remedy:service_latency_p95:5m{service="recommendation",namespace="astro",family="span"}'
+        values: '0.05x79 0.4x30'
+      - series: 'remedy:service_latency_p95:5m{service="cart",namespace="astro",family="span"}'
+        values: '0.05x110'
+    alert_rule_test:
+      - eval_time: 78m
+        alertname: RemedyServiceErrorRatio
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: RemedyServiceErrorRatio
+        exp_alerts:
+          - exp_labels: {severity: warning, service: ad, namespace: astro}
+            exp_annotations:
+              summary: Service answers with errors.
+              description: 'astro/ad: 30% of its server requests fail.'
+      - eval_time: 95m
+        alertname: RemedyServiceLatencyHigh
+        exp_alerts:
+          - exp_labels: {severity: warning, service: recommendation, namespace: astro}
+            exp_annotations:
+              summary: Service latency is far above its usual level.
+              description: 'astro/recommendation: p95 400ms, more than twice its median p95 of the hour before.'
+      - eval_time: 105m
+        alertname: RemedyServiceTrafficDrop
+        exp_alerts:
+          - exp_labels: {severity: warning, service: checkout, namespace: astro}
+            exp_annotations:
+              summary: Service traffic dropped or disappeared.
+              description: 'astro/checkout receives far fewer server requests than in the hour before (or none).'
+  # negative: steady services (HTTP and RPC families) raise nothing
+  - interval: 1m
+    input_series:
+      - series: 'http_server_request_duration_seconds_count{job="astro/frontend",http_response_status_code="200"}'
+        values: '0+120x100'
+      - series: 'http_server_request_duration_seconds_count{job="astro/frontend",http_response_status_code="500"}'
+        values: '0+1x100'
+      - series: 'rpc_server_duration_milliseconds_count{service_name="currency",rpc_grpc_status_code="0"}'
+        values: '0+90x100'
+    alert_rule_test:
+      - eval_time: 95m
+        alertname: RemedyServiceErrorRatio
+        exp_alerts: []
+      - eval_time: 95m
+        alertname: RemedyServiceTrafficDrop
+        exp_alerts: []
+      - eval_time: 95m
+        alertname: RemedyServiceLatencyHigh
+        exp_alerts: []
+  # low-traffic services with background 5xx: 0.05 req/s at 20 % errors, and 0.3 req/s with one 5xx a minute
+  # (5.5 % but only 5 errors in 5 min) — neither is an incident
+  - interval: 1m
+    input_series:
+      - series: 'http_server_request_duration_seconds_count{job="astro/email",http_response_status_code="200"}'
+        values: '0+2.4x100'
+      - series: 'http_server_request_duration_seconds_count{job="astro/email",http_response_status_code="500"}'
+        values: '0+0.6x100'
+      - series: 'http_server_request_duration_seconds_count{job="astro/quote",http_response_status_code="200"}'
+        values: '0+17x100'
+      - series: 'http_server_request_duration_seconds_count{job="astro/quote",http_response_status_code="503"}'
+        values: '0+1x100'
+    alert_rule_test:
+      - eval_time: 95m
+        alertname: RemedyServiceErrorRatio
+        exp_alerts: []
+  # telemetry: the collector answers its OTLP clients with 5xx (its backend is down) — excluded by default
+  - interval: 1m
+    input_series:
+      - series: 'http_server_request_duration_seconds_count{job="astro/otel-collector",http_response_status_code="200"}'
+        values: '0+60x100'
+      - series: 'http_server_request_duration_seconds_count{job="astro/otel-collector",http_response_status_code="503"}'
+        values: '0+60x100'
+      - series: 'rpc_server_duration_milliseconds_count{service_name="flagd",rpc_grpc_status_code="14"}'
+        values: '0+60x100'
+    alert_rule_test:
+      - eval_time: 95m
+        alertname: RemedyServiceErrorRatio
+        exp_alerts: []
+  # fresh system (30 minutes of history): latency jumps and traffic stops at minute 25 — no usual level yet, silent
+  - interval: 1m
+    input_series:
+      - series: 'remedy:service_latency_p95:5m{service="recommendation",namespace="astro",family="span"}'
+        values: '0.05x24 0.4x35'
+      - series: 'rpc_server_duration_milliseconds_count{service_name="currency",rpc_grpc_status_code="0"}'
+        values: '0+60x24 1440x35'
+      - series: 'rpc_server_duration_milliseconds_count{service_name="cart",rpc_grpc_status_code="0"}'
+        values: '0+60x60'
+      - series: 'rpc_server_duration_milliseconds_count{service_name="ad",rpc_grpc_status_code="0"}'
+        values: '0+60x60'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: RemedyServiceLatencyHigh
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: RemedyServiceTrafficDrop
+        exp_alerts: []
+  # namespace-wide drop: the load generator stops, all three services of the namespace go quiet together — no
+  # per-service alert (but a single service going quiet in a busy namespace still alerts, see the first case)
+  - interval: 1m
+    input_series:
+      - series: 'traces_span_metrics_calls_total{service_name="frontend",k8s_namespace_name="shop",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_UNSET"}'
+        values: '0+60x79 4740x30'
+      - series: 'traces_span_metrics_calls_total{service_name="cart",k8s_namespace_name="shop",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_UNSET"}'
+        values: '0+60x79 4740x30'
+      - series: 'traces_span_metrics_calls_total{service_name="checkout",k8s_namespace_name="shop",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_UNSET"}'
+        values: '0+30x79'
+    alert_rule_test:
+      - eval_time: 105m
+        alertname: RemedyServiceTrafficDrop
+        exp_alerts: []

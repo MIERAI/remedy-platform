@@ -18,7 +18,7 @@ intake:
     source: prometheus
     rules:                            # the instance's own rules come first (ignore / remap)
       - {match: {namespace: "other-team-.*"}, ignore: true}
-    presets: [ignore-meta, slo-platform, kube-prometheus]   # internal/intake/presets.go
+    presets: [ignore-meta, slo-platform, kube-prometheus]   # internal/intake/presets.go; + service-red with deploy/alerts/service-red.yaml / consumer-lag.yaml (per-service RED from OTel metrics, Kafka consumer lag)
 ai:
   model: qwen3:8b                     # pinned id: any Ollama model you have pulled (larger = better diagnoses)
   command: [python3, /app/eval/ollama-model.py]   # plain-text model command (OLLAMA_URL from the environment); omit for the claude CLI
