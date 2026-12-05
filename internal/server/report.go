@@ -79,7 +79,13 @@ func (m *MarkdownReporter) Closed(_ context.Context, inc port.Incident, at time.
 	return err
 }
 
-// RenderReport: the report of one incident in report-only mode.
+// refusedByPlugin: whether a report-only reason is a fixer plugin's refusal (server.propose writes those).
+func refusedByPlugin(reason string) bool {
+	return strings.HasPrefix(reason, i18n.T("srv.plugin-refused")) || strings.HasPrefix(reason, i18n.T("srv.plugin-refused-again"))
+}
+
+// RenderReport: the report of one incident — report-only mode, or (PR mode with reports) an incident that ended
+// report-only on the way.
 func RenderReport(inc port.Incident, run *ai.Run) string {
 	var b strings.Builder
 	s := inc.Symptom
@@ -228,7 +234,12 @@ func RenderReport(inc port.Incident, run *ai.Run) string {
 	}
 
 	b.WriteString(i18n.T("rep.h.why-report"))
-	b.WriteString(i18n.T("rep.why-report"))
+	if o := inc.Outcome; o != nil && o.Note != "" && !strings.HasPrefix(o.Note, i18n.T("srv.report-only-mode")) {
+		// PR mode: the incident ended report-only on the way (a change the fixer plugin refused, no landable fix …)
+		b.WriteString(i18n.T("rep.end-note", o.Note))
+	} else {
+		b.WriteString(i18n.T("rep.why-report"))
+	}
 	if d != nil && d.Reason != "" {
 		b.WriteString(i18n.T("rep.diag-note", d.Reason))
 	}
@@ -376,6 +387,8 @@ func writeMitigation(b *strings.Builder, d *contract.Diagnosis) {
 	switch {
 	case d.Conclusion == nil || d.Conclusion.Layer == contract.L0NoFix:
 		b.WriteString(i18n.T("rep.mit.never"))
+	case m.ReportOnly && refusedByPlugin(m.Reason):
+		b.WriteString(i18n.T("rep.mit.refused", m.Reason))
 	case m.ReportOnly:
 		b.WriteString(i18n.T("rep.mit.gate.closed", orDash(m.Reason)))
 	default:

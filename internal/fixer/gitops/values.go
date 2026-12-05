@@ -65,7 +65,8 @@ var (
 	memRe      = regexp.MustCompile(`^([0-9]+)(Ki|Mi|Gi|Ti|k|M|G|T)?$`)
 	pathRe     = regexp.MustCompile(`^/[A-Za-z0-9._~/%-]{0,200}$`)
 	portNameRe = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,13}[a-z0-9])?$`)
-	tagRe      = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`) // OCI image tag
+	tagRe      = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)              // OCI image tag
+	digestRe   = regexp.MustCompile(`^[a-z0-9]+(?:[.+_-][a-z0-9]+)*:[a-fA-F0-9]{32,}$`) // OCI digest (sha256:…)
 )
 
 // milliCPU parses a CPU quantity (500m, 1, 0.5) into millicores.
