@@ -41,7 +41,10 @@ var Categories = map[string]CategoryInfo{
 		"declared state); the platform builds the fix (re-sync to the declared state)"},
 	"bad_deployment":                    {contract.L3Code, "a deployment introduced the fault (needs rollback / code fix)"},
 	"graceful_termination_not_incident": {contract.L0NoFix, "normal termination (e.g. exit 143 SIGTERM), not a fault"},
-	"unknown":                           {contract.L0NoFix, "evidence does not support any category"},
+	"transient_pod_disruption": {contract.L0NoFix, "pods were replaced or containers killed once (not exit 143), and the workload " +
+		"recovered by itself without any change: every pod Ready again, no container waiting, no repeated restarts. Self-resolved; " +
+		"check for an external disruption (eviction, node event, chaos). Not a crash loop (restarts keep coming, CrashLoopBackOff)"},
+	"unknown": {contract.L0NoFix, "evidence does not support any category"},
 	// missing data (a report-only run, 2026-12-01: absent(http_requests_total{route=...}) alerts)
 	"no_traffic": {contract.L0NoFix, "the target receives no requests, so request-based SLIs have no data; not a fault of the target " +
 		"(a labeled counter appears only after its first request, and disappears on restart until the next one). Tell it by: up == 1 and the " +
