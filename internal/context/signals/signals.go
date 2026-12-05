@@ -64,6 +64,18 @@ const (
 	AnnotationProbes = "remedy.probes"
 )
 
+// DefaultRequestCandidates: the request-rate families tried in order when Requests is not set — the first that has data
+// for the target at the symptom start (or in the baseline window) is used: the Prometheus client convention, then the
+// OpenTelemetry semantic conventions (HTTP server duration histogram, the collector's span metrics for SERVER spans,
+// RPC server). $selector = namespace + the workload's pods; $service = the workload name as OTel service_name.
+var DefaultRequestCandidates = []string{
+	DefaultRequests,
+	`sum(rate(http_server_request_duration_seconds_count{$selector}[$window]))`,
+	`sum(rate(traces_span_metrics_calls_total{service_name="$service",span_kind="SPAN_KIND_SERVER"}[$window]))`,
+	`sum(rate(http_server_request_duration_seconds_count{service_name="$service"}[$window]))`,
+	`sum(rate(rpc_server_duration_milliseconds_count{service_name="$service"}[$window]))`,
+}
+
 // Defaults.
 const (
 	DefaultRequests    = `sum(rate(http_requests_total{$selector}[$window]))`
@@ -86,7 +98,7 @@ type Vectorer interface {
 // Provider: see the package doc. Zero values mean the defaults.
 type Provider struct {
 	Src         Vectorer
-	Requests    string        // query template: $selector (namespace + the workload's pods), $window
+	Requests    string        // query template: $selector (namespace + the workload's pods), $service, $window ("" = DefaultRequestCandidates)
 	Window      time.Duration // rate window of the request query
 	Baseline    time.Duration // length of the baseline window
 	Gap         time.Duration // the baseline window ends this long before the symptom start
@@ -133,14 +145,45 @@ type Probes struct {
 	Query        string
 }
 
-// Queries: the request-rate and baseline queries for a target (exported for tests and docs).
+// Queries: the request-rate and baseline queries for a target with the configured template (Requests, else the first
+// default candidate; exported for tests and docs).
 func (p *Provider) Queries(ns, name string) (rate, baseline, now string) {
+	return p.queriesFor(or(p.Requests, DefaultRequests), ns, name)
+}
+
+func (p *Provider) queriesFor(tpl, ns, name string) (rate, baseline, now string) {
 	sel := recentchange.Selector(ns, name)
-	tpl := or(p.Requests, DefaultRequests)
-	rate = strings.NewReplacer("$selector", sel, "$window", promDuration(or(p.Window, DefaultWindow))).Replace(tpl)
+	r := func(window string) string {
+		return strings.NewReplacer("$selector", sel, "$service", name, "$window", window).Replace(tpl)
+	}
+	rate = r(promDuration(or(p.Window, DefaultWindow)))
 	baseline = fmt.Sprintf("quantile_over_time(0.5, (%s)[%s:1m])", rate, promDuration(or(p.Baseline, DefaultBaseline)))
-	now = fmt.Sprintf("max_over_time((%s)[3m:30s])", strings.NewReplacer("$selector", sel, "$window", "1m").Replace(tpl))
+	now = fmt.Sprintf("max_over_time((%s)[3m:30s])", r("1m"))
 	return rate, baseline, now
+}
+
+// requestTemplate: the configured template, or the first default candidate with data for the target (at the start or
+// in the baseline window); the first candidate when none has data (the text then says there was no data).
+func (p *Provider) requestTemplate(ctx context.Context, ns, name string, at, baselineTo time.Time) (string, error) {
+	if p.Requests != "" {
+		return p.Requests, nil
+	}
+	for _, tpl := range DefaultRequestCandidates {
+		qr, qb, _ := p.queriesFor(tpl, ns, name)
+		v, err := p.scalar(ctx, qr, at)
+		if err != nil {
+			return "", err
+		}
+		if v != nil {
+			return tpl, nil
+		}
+		if b, err := p.scalar(ctx, qb, baselineTo); err != nil {
+			return "", err
+		} else if b != nil {
+			return tpl, nil
+		}
+	}
+	return DefaultRequestCandidates[0], nil
 }
 
 func promDuration(d time.Duration) string {
@@ -210,10 +253,14 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 
 // Load runs the request-rate queries for one target.
 func (p *Provider) Load(ctx context.Context, ns, name string, at time.Time) (Load, error) {
-	qr, qb, qn := p.Queries(ns, name)
-	l := Load{RateQuery: qr, BaselineQuery: qb, NowQuery: qn, BaselineTo: at.Add(-or(p.Gap, DefaultGap))}
+	baselineTo := at.Add(-or(p.Gap, DefaultGap))
+	tpl, err := p.requestTemplate(ctx, ns, name, at, baselineTo)
+	if err != nil {
+		return Load{}, err
+	}
+	qr, qb, qn := p.queriesFor(tpl, ns, name)
+	l := Load{RateQuery: qr, BaselineQuery: qb, NowQuery: qn, BaselineTo: baselineTo}
 	l.BaselineFrom = l.BaselineTo.Add(-or(p.Baseline, DefaultBaseline))
-	var err error
 	if l.Rate, err = p.scalar(ctx, qr, at); err != nil {
 		return l, err
 	}

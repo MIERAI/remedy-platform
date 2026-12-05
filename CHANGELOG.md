@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- signals: the request rate no longer assumes `http_requests_total`. Without `signals.requests` the first family with
+  data for the target is used — `http_requests_total`, then the OpenTelemetry HTTP server histogram, the collector's span
+  metrics (SERVER spans, `service_name`), RPC server (`signals.DefaultRequestCandidates`; `$service` in templates).
+  The query help for the AI lists the OTel names. AIOpsLab TEST (loadgenerator_flood_homepage: the traffic signal
+  never saw the OTel demo's requests).
 - Detection for systems without an SLO on every service: `deploy/alerts/service-red.yaml` — per-service RED alerts from
   whichever OpenTelemetry semconv family exists (span metrics `traces_span_metrics_*`, `http_server_request_duration_seconds_*`,
   `rpc_server_duration_milliseconds_*`): error ratio > 5 %, p95 > 2× its median of the hour before, requests below
