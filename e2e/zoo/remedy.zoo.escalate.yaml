@@ -31,7 +31,7 @@ intake:
     dedupe: kind
     # 发压的 loadgen(namespace zoo-load: users / spike)不是被测系统: 它被限流不是故障, 不当诊断目标
     rules: [{match: {namespace: zoo-load}, ignore: true}]
-    presets: [ignore-meta, slo-platform, kube-prometheus]
+    presets: [ignore-meta, slo-platform, kube-prometheus, service-red]
     default_kind: custom
 ai:
   model: "@MODEL@"   # ZOO_MODEL (the runner renders it; default qwen3:8b)

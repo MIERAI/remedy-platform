@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Detection for systems without an SLO on every service: `deploy/alerts/service-red.yaml` — per-service RED alerts from
+  whichever OpenTelemetry semconv family exists (span metrics `traces_span_metrics_*`, `http_server_request_duration_seconds_*`,
+  `rpc_server_duration_milliseconds_*`): error ratio > 5 %, p95 > 2× its median of the hour before, requests below
+  20 % of usual or gone (traffic disappeared); `deploy/alerts/consumer-lag.yaml` — a Kafka consumer group whose lag keeps
+  growing or whose consumption stopped (kafka-exporter or OTel kafkametrics names). Intake preset `service-red` maps
+  them (new kinds `traffic-drop`, `consumer-lag`, service-level for the cascade hold). promtool tests include steady
+  services that raise nothing; the zoo applies the rules and the preset. AIOpsLab TEST: 11 of 12 astronomy fault
+  families raised no incident.
 - `ai.runs_dir`: every AI diagnosis run (turns: the model's replies, the queries with their results, the claims with the
   platform's re-check) is also written as `<dir>/<symptom id>-<time>.json`, so a miss can be traced. The zoo config sets
   it; replay copies the runs next to each fixture's remedy.log in the results.

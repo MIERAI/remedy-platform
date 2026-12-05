@@ -17,7 +17,9 @@ const (
 	KindVolumeFilling    = "volume-filling"
 	KindTargetDown       = "target-down"
 	KindNode             = "node"
-	KindMonitoring       = "monitoring" // the monitoring stack itself (Prometheus, Alertmanager, exporters)
+	KindMonitoring       = "monitoring"   // the monitoring stack itself (Prometheus, Alertmanager, exporters)
+	KindTrafficDrop      = "traffic-drop" // a service's requests (or a consumer's consumption) dropped far below usual, or stopped
+	KindConsumerLag      = "consumer-lag" // an async consumer's backlog keeps growing
 )
 
 // podName: a Deployment's pod name (<deployment>-<replicaset hash>-<pod hash>) → the Deployment.
@@ -45,6 +47,15 @@ var Presets = map[string][]AlertRule{
 		{Alert: "ErrorBudgetBurn", Match: map[string]string{"sli": ".*latency.*"}, Kind: KindLatencyBurn},
 		{Alert: "ErrorBudgetBurn", Kind: KindAvailabilityBurn},
 	},
+	// deploy/alerts/service-red.yaml + consumer-lag.yaml: per-service RED alerts from OTel semconv metrics and Kafka
+	// consumer-group alerts. The target is the service (service label) / the consumer group.
+	"service-red": {
+		{Alert: "RemedyServiceErrorRatio", Kind: KindAvailabilityBurn, Target: serviceLabels("service")},
+		{Alert: "RemedyServiceLatencyHigh", Kind: KindLatencyBurn, Target: serviceLabels("service")},
+		{Alert: "RemedyServiceTrafficDrop", Kind: KindTrafficDrop, Target: serviceLabels("service")},
+		{Alert: "RemedyConsumerLagGrowing", Kind: KindConsumerLag, Target: serviceLabels("consumergroup")},
+		{Alert: "RemedyConsumerThroughputDrop", Kind: KindTrafficDrop, Target: serviceLabels("consumergroup")},
+	},
 	// kube-prometheus default alerts about workloads. The target comes from the label naming the
 	// object (pod, deployment, job_name, ...), not from service/job/pod of the exporter that was scraped.
 	"kube-prometheus": {
@@ -63,6 +74,10 @@ var Presets = map[string][]AlertRule{
 		{Alert: "Node.*|KubeNode.*|Kubelet.*", Kind: KindNode, Target: &TargetLabels{Name: []string{"node", "instance"}}},
 		{Alert: "Prometheus.*|Alertmanager.*|KubeStateMetrics.*|ConfigReloader.*", Kind: KindMonitoring, Target: objectLabels("service", "job")},
 	},
+}
+
+func serviceLabels(name ...string) *TargetLabels {
+	return &TargetLabels{Namespace: []string{"namespace"}, Name: name}
 }
 
 func objectLabels(name ...string) *TargetLabels {
