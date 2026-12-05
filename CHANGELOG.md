@@ -7,6 +7,12 @@
   gives the incident's end reason (the refusal) instead of the report-only-mode text, and a refused mitigation reads
   "the fixer plugin refused this mitigation, no PR: <reason>" instead of "mitigation gate closed". The incident record
   (outcome note, ledger) carries the refusal reason (now covered by a test).
+- gitops rollback of images pinned by digest: a kustomize `images:` entry with only `digest` (no `newTag`) goes back to
+  the previous known-good digest (repository history, checked against the platform's record, whose versions are then
+  digests); a workload `image:` written `repo@sha256:…` works the same. Helm: a values digest key the environment sets,
+  else the tag key, else one key holding the whole reference (`repo@sha256:…` / `repo:tag`). Refused: digest-pinned
+  with a tag record (changing the tag would not change the image), a Helm key of the other kind. The plan accepts a
+  digest for `from` / `to`. History-derived summaries show `repo@digest` instead of the internal `name|tag|digest`.
 - Service RED / consumer alerts hardened from a live check (a demo's background noise fired them): telemetry and
   infrastructure services (collector, flagd, jaeger, prometheus, grafana, opensearch, loki, tempo) are excluded by default
   (one `service!~` regex to edit); `RemedyServiceErrorRatio` needs ≥ 0.2 req/s AND ≥ 10 errors in 5 min; latency,
