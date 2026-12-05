@@ -654,9 +654,8 @@ type WorkloadFacts struct {
 	Init           []PodIssue
 	Config         []PodIssue
 	Terminated     []string // main containers that restarted after terminating within the lookback, folded over pods
-
-	DNS    string // dnsPolicy None / custom nameservers, as text
-	Events []string
+	DNS            string   // dnsPolicy None / custom nameservers, as text
+	Events         []string
 }
 
 func (w WorkloadFacts) troubled() bool {
