@@ -1349,6 +1349,8 @@ var rules = map[string]entry{
 		"The design doc says concurrent contention (bucketing), but in 14 days writes never concentrated on a few keys: the bucketing is needless complexity"},
 	"traffic-spike-scale-out.cause": {"", "リクエスト量が平常の 3 倍以上で、今のレプリカの CPU が飽和している: 原因はトラフィックの急増で、必要なのはレプリカを増やすこと(1 つの Pod の CPU 上限を上げることではない)",
 		"Requests are more than 3x the usual and the CPU of the current replicas is saturated: the cause is a traffic spike and more replicas are needed (not a higher CPU limit per pod)"},
+	"dependency-service-broken.cause": {"", "$name が呼び出すよう設定された Service $label_remedy_k8s_dep_broken_name が存在しないか Ready な endpoint がなく、$name からの呼び出しが失敗している",
+		"Service $label_remedy_k8s_dep_broken_name, which $name is configured to call, does not exist or has no Ready endpoint, so $name's calls to it fail"},
 	"auth-failure-manual.cause": {"", "$name が依存先に接続できない: ログに認証失敗の行が $label_remedy_log_auth_failures 行あり(認証情報が合っていない)、同時にメトリクス / 状態でも問題が出ている",
 		"$name cannot reach its dependency: its logs have $label_remedy_log_auth_failures authentication-failure lines (wrong credentials), and metrics / state show it failing"},
 	"auth-failure-manual.manual": {"", "$name が使う認証情報(Secret / 設定のユーザー名・パスワード・トークン)と接続先のアカウントが一致しているか確認する。プラットフォームは Secret の値を見ないし変えない",
