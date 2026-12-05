@@ -63,6 +63,11 @@ const (
 	LabelDriftObjects = "remedy_k8s_drift_objects" // them, <Kind>/<name> "+"-joined ("none")
 	LabelDriftKind    = "remedy_k8s_drift_kind"    // the one recently drifted object's kind ("" unless exactly one)
 	LabelDriftName    = "remedy_k8s_drift_name"    // … and name
+	// Services the target names (env / args) that are missing or have no Ready endpoint (dependencies.go)
+	LabelDepBroken      = "remedy_k8s_dep_broken"       // how many
+	LabelDepBrokenNames = "remedy_k8s_dep_broken_names" // their names, "+"-joined ("none")
+	LabelDepBrokenName  = "remedy_k8s_dep_broken_name"  // the one broken dependency ("none" unless exactly one)
+	LabelDepMissing     = "remedy_k8s_dep_missing"      // those whose Service does not exist, "+"-joined ("none")
 	// … and its fields the repository does not declare at all, "+"-joined ("" = none)
 	LabelDriftUndeclared = "remedy_k8s_drift_undeclared"
 	LabelDriftDiffs      = "remedy_k8s_drift_diffs" // … and what differs ("; "-joined, at most 200 characters)
@@ -251,12 +256,18 @@ type container struct {
 	Command   []string        `json:"command"`
 	Args      []string        `json:"args"`
 	Ports     []containerPort `json:"ports"`
+	Env       []envVar        `json:"env"`
 	Resources struct {
 		Limits   map[string]string `json:"limits"`
 		Requests map[string]string `json:"requests"`
 	} `json:"resources"`
 	LivenessProbe  *probe `json:"livenessProbe"`
 	ReadinessProbe *probe `json:"readinessProbe"`
+}
+
+type envVar struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
 }
 
 type probe struct {
@@ -702,6 +713,7 @@ type Facts struct {
 	Namespace, Target string
 	Since             time.Time
 	Workload          WorkloadFacts
+	Dependencies      []Dependency // Services the target's containers name (env / args), and how they are (dependencies.go)
 	HPA               *HPAFacts
 	Others            []WorkloadFacts // other workloads of the namespace whose pods do not run (or use dnsPolicy None)
 	Services          []ServiceFacts
@@ -843,6 +855,9 @@ func (s *Snapshot) Analyze(namespace, target string, since, now time.Time) Facts
 	}
 	f.Services = s.services(since)
 	f.NetPols = s.netpols(since)
+	if w != nil {
+		f.Dependencies = s.dependencies(w, namespace)
+	}
 	return f
 }
 
@@ -1281,6 +1296,18 @@ func (f Facts) Labels() map[string]string {
 	if len(sus) == 1 {
 		out[LabelSvcPortSuspectName] = sus[0]
 	}
+	var broken, missing []string
+	for _, d := range f.brokenDependencies() {
+		broken = append(broken, d.Service)
+		if !d.Exists {
+			missing = append(missing, d.Service)
+		}
+	}
+	out[LabelDepBroken], out[LabelDepBrokenNames], out[LabelDepMissing] = strconv.Itoa(len(broken)), orNoneJoin(broken), orNoneJoin(missing)
+	out[LabelDepBrokenName] = "none"
+	if len(broken) == 1 {
+		out[LabelDepBrokenName] = broken[0]
+	}
 	if f.DriftChecked {
 		rd := f.RecentDrift()
 		var objs []string
@@ -1302,7 +1329,7 @@ func (f Facts) Labels() map[string]string {
 // Notable: anything abnormal to tell the diagnoser.
 func (f Facts) Notable() bool {
 	return f.Workload.troubled() || f.Workload.DNS != "" || f.HPA.AtMax() || len(f.Others) > 0 || len(f.Services) > 0 || len(f.NetPols) > 0 ||
-		len(f.RecentDrift()) > 0
+		len(f.RecentDrift()) > 0 || len(f.brokenDependencies()) > 0
 }
 
 // Text: the abnormal facts for the AI (document k8s_state).
@@ -1373,7 +1400,11 @@ func (f Facts) Text() string {
 		"reaching its dependency is network_issue. An init container that crashes or hangs keeps the pod from starting: read its command — " +
 		"waiting for a dependency points at that dependency, a bad command / configuration is crash_loop_bad_config. A drift is a live object " +
 		"changed outside gitops (kubectl scale / edit / patch) that no longer matches what the repository declares — category config_drift: " +
-		"the fix restores the declared state (resync); changing the repository would not help, it already says the right thing.\n")
+		"the fix restores the declared state (resync); changing the repository would not help, it already says the right thing. " +
+		"A Dependency line names a Service the target is configured to call that is missing or has no Ready endpoint: dependency_failure " +
+		"with that Service. A dependency that IS Ready while the target's calls to it fail (its logs or client metrics name it) points at " +
+		"the dependency's behaviour, not its availability: claim the failing calls to it and name it.\n")
+	b.WriteString(f.dependencyText())
 	return b.String()
 }
 

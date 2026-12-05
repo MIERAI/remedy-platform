@@ -221,6 +221,11 @@ func dependencyCheck(d *contract.Diagnosis, s contract.Symptom) {
 		d.Target = t
 		return
 	}
+	// a platform fact: exactly one Service the target is configured to call is missing / has no endpoint (kube_state)
+	if n := s.Target.Labels["remedy_k8s_dep_broken_name"]; n != "" && n != "none" {
+		d.Target = &contract.Target{Kind: "Service", Name: n, Namespace: s.Target.Namespace}
+		return
+	}
 	d.Target = nil
 	d.Reason = joinReason(d.Reason, i18n.T("ai.dep-unverified"))
 }

@@ -119,3 +119,19 @@ func TestDependencyCheck(t *testing.T) {
 		t.Fatal("touched")
 	}
 }
+
+// The kube_state fact names the broken dependency when no claim does; a healthy-dependency fact does not move the target.
+func TestDependencyCheckKubeFact(t *testing.T) {
+	d := contract.Diagnosis{Conclusion: &contract.Conclusion{Category: "dependency_failure"}}
+	s := contract.Symptom{Target: contract.Target{Namespace: "shop", Name: "frontend", Labels: map[string]string{"remedy_k8s_dep_broken_name": "users"}}}
+	dependencyCheck(&d, s)
+	if d.Target == nil || d.Target.Name != "users" || d.Target.Kind != "Service" {
+		t.Fatalf("%+v", d.Target)
+	}
+	d = contract.Diagnosis{Conclusion: &contract.Conclusion{Category: "dependency_failure"}}
+	s.Target.Labels["remedy_k8s_dep_broken_name"] = "none"
+	dependencyCheck(&d, s)
+	if d.Target != nil {
+		t.Fatalf("target moved without a fact: %+v", d.Target)
+	}
+}

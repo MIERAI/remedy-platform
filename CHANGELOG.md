@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Caller → callee attribution (supersedes #22): kube_state reads the Services the target is configured to call (host
+  names in env `*_HOST|_ADDR|_URL|_ENDPOINT|_SERVICE…` values and args) and whether each exists and has a Ready endpoint
+  (`remedy_k8s_dep_broken*`, `remedy_k8s_dep_missing`, a `Dependency:` line in k8s_state). Rule `dependency-service-broken`:
+  exactly one such Service missing / without endpoints while the caller's alert fires → dependency_failure (L0, report)
+  with that Service as `diagnosis.target`. A dependency_failure that no verified claim names takes the target from that
+  fact; a healthy dependency never becomes the target. The k8s_state guidance names "callee Ready but the caller's calls
+  to it fail" as the dependency's behaviour, to be claimed and named. Plus #22's evidence target and its consistency
+  check (fixes on the caller dropped when the evidence is about another workload). AIOpsLab / ITBench feedback.
 - Detection for systems without an SLO on every service: `deploy/alerts/service-red.yaml` — per-service RED alerts from
   whichever OpenTelemetry semconv family exists (span metrics `traces_span_metrics_*`, `http_server_request_duration_seconds_*`,
   `rpc_server_duration_milliseconds_*`): error ratio > 5 %, p95 > 2× its median of the hour before, requests below
