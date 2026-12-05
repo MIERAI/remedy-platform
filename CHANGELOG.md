@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A change the fixer plugin refuses is explained where people look: in PR mode with `reports:` set (optional there),
+  an incident that ends report-only after the proposer gets its Markdown report, whose "why report only" section
+  gives the incident's end reason (the refusal) instead of the report-only-mode text, and a refused mitigation reads
+  "the fixer plugin refused this mitigation, no PR: <reason>" instead of "mitigation gate closed". The incident record
+  (outcome note, ledger) carries the refusal reason (now covered by a test).
 - Service RED / consumer alerts hardened from a live check (a demo's background noise fired them): telemetry and
   infrastructure services (collector, flagd, jaeger, prometheus, grafana, opensearch, loki, tempo) are excluded by default
   (one `service!~` regex to edit); `RemedyServiceErrorRatio` needs ≥ 0.2 req/s AND ≥ 10 errors in 5 min; latency,

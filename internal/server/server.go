@@ -86,7 +86,8 @@ type Deps struct {
 	Verifier  *verify.Verifier
 	// Reviser: optional; one revision of a change the fixer plugin refused (AI diagnoses only).
 	Reviser Reviser
-	// Reporter: report-only mode writes one human-readable report per diagnosed incident.
+	// Reporter: report-only mode writes one human-readable report per diagnosed incident; PR mode (optional, config
+	// reports:) one per incident that ends report-only in the proposer (refused change, no landable fix).
 	Reporter Reporter
 	// Regress: optional; closed incidents become replay fixtures (horizontal.go, design §6.10).
 	Regress Regress
@@ -487,6 +488,20 @@ func (s *Server) diagnose(ctx context.Context, r *Report, inc port.Incident, now
 	}
 }
 
+// endReport: PR mode with a reporter (config reports:) — the human-readable report of an incident that ended
+// report-only in the proposer (a refused change, no landable fix): what was diagnosed, which change was given up and
+// why. Report-only mode writes its reports in reportOnly.
+func (s *Server) endReport(ctx context.Context, r *Report, inc port.Incident) {
+	if s.d.Reporter == nil || s.o.ReportOnly {
+		return
+	}
+	if p, err := s.d.Reporter.Report(ctx, inc); err != nil {
+		r.fail(fmt.Errorf("report %s: %w", inc.ID, err))
+	} else {
+		r.Reports = append(r.Reports, p)
+	}
+}
+
 // reportOnly ends a diagnosed incident in report-only mode: state report-only, outcome report-only
 // (ledger), and the human-readable report. Whatever the diagnosis would have led to is only described.
 func (s *Server) reportOnly(ctx context.Context, r *Report, inc port.Incident, now time.Time) {
@@ -552,6 +567,7 @@ func (s *Server) propose(ctx context.Context, r *Report, inc port.Incident, now 
 			inc.Outcome = &o
 			if s.put(ctx, r, inc) {
 				s.record(ctx, r, o)
+				s.endReport(ctx, r, inc)
 			}
 			return
 		}
@@ -572,6 +588,7 @@ func (s *Server) propose(ctx context.Context, r *Report, inc port.Incident, now 
 		inc.Outcome = &o
 		if s.put(ctx, r, inc) {
 			s.record(ctx, r, o)
+			s.endReport(ctx, r, inc)
 		}
 	case res.PR != nil:
 		inc.PR, inc.State = res.PR, StatePROpen
