@@ -157,7 +157,7 @@ func TestVocabulary(t *testing.T) {
 			}
 		}
 	}
-	if len(Categories) != 28 {
+	if len(Categories) != 27 {
 		t.Errorf("vocabulary size %d", len(Categories))
 	}
 }
