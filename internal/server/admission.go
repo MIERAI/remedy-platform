@@ -95,11 +95,15 @@ func (s *Server) admit(ctx context.Context, r *Report, now time.Time, sc alertSc
 	if err != nil {
 		return nil, fmt.Errorf("store: %w", err)
 	}
-	view.order(todo) // likely roots first
+	waiting := s.groupTraffic(ctx, r, &view, todo, now) // traffic outage groups (trafficgroup.go)
+	view.order(todo)                                    // likely roots first
 	var queue []port.Incident
 	for _, inc := range todo {
 		if skip[inc.ID] {
 			continue
+		}
+		if waiting[inc.ID] {
+			continue // a fresh traffic drop: maybe part of an outage whose other drops have not fired yet
 		}
 		if fromCompleteScanner(inc.Symptom) && len(inc.PreviousFixes) == 0 && len(inc.Tried) == 0 {
 			if sc.scanned(s) && !sc.active[inc.Symptom.Fingerprint] {
