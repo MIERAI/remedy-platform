@@ -128,3 +128,22 @@ func TestAuthPatternConfigErrors(t *testing.T) {
 		}
 	}
 }
+
+// Connection-error lines name their dependency: only the host name leaves this package (name or name.namespace);
+// IPs, localhost, external hosts and lines that are not connection errors give nothing.
+func TestConnHosts(t *testing.T) {
+	lines := []string{
+		`2026/12/05 10:00:01 dial tcp catalog:8080: connect: connection refused`,
+		`ERROR couldn't connect to users.shop.svc.cluster.local:5432 password=hunter2`,
+		`lookup redis on 10.96.0.10:53: no such host`,
+		`connection refused 10.0.0.7:80`,
+		`dial tcp api.example.com:443: i/o timeout`,
+		`failed to connect to localhost:6379`,
+		`GET /products 200 to client`,
+		`dial tcp catalog:8080: connect: connection refused`,
+	}
+	got := strings.Join(ConnHosts(lines, 5), "+")
+	if got != "catalog+users.shop+redis" {
+		t.Fatalf("hosts %q", got)
+	}
+}

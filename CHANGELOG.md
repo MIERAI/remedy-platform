@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Log-named dependency candidates: host names in the target's connection-error log lines (connection refused / reset,
+  couldn't connect, dial tcp, no such host, i/o timeout …) — names only, `name` or `name.namespace` — are matched by
+  kube_state to this namespace's Services (else workloads) before the model is called, and listed next to the
+  dependency facts with check queries (Ready endpoints, the Service's error ratio / p95). Unmatched names (another
+  namespace, external hosts, unknown) are dropped; no log text goes through this path. The logs context now runs
+  before kube_state. Label `remedy_k8s_log_deps`.
 - Caller → callee attribution (supersedes #22): kube_state reads the Services the target is configured to call (host
   names in env `*_HOST|_ADDR|_URL|_ENDPOINT|_SERVICE…` values and args) and whether each exists and has a Ready endpoint
   (`remedy_k8s_dep_broken*`, `remedy_k8s_dep_missing`, a `Dependency:` line in k8s_state). Rule `dependency-service-broken`:

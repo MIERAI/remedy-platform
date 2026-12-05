@@ -19,7 +19,11 @@ const (
 	LabelSeen         = "remedy_log_seen"          // 1 = the target's logs were read
 	LabelAuthFailures = "remedy_log_auth_failures" // lines of the target's recent logs matching AuthPattern
 	LabelErrorLines   = "remedy_log_error_lines"   // lines matching ErrorPattern
-	Annotation        = "remedy.logs"
+	// LabelConnHosts: in-cluster-looking host names (name or name.namespace) that connection-error lines of the target
+	// name, "+"-joined, at most 5 ("" = none). Names only — never log text; kube_state matches them to the namespace's
+	// Services / workloads (an unmatched name is never shown).
+	LabelConnHosts = "remedy_log_conn_hosts"
+	Annotation     = "remedy.logs"
 )
 
 // AuthPattern: authentication failures as clients and servers commonly log them (databases, HTTP, brokers) —
@@ -28,6 +32,45 @@ const (
 var AuthPattern = regexp.MustCompile(`(?i)(password authentication failed|authentication failed|auth(entication)? error|` +
 	`access denied for user|invalid (username|user name|user) or password|invalid credentials|bad credentials|wrong password|` +
 	`login failed|401 unauthorized|status(=| )401\b|not authorized|unauthenticated)`)
+
+// ConnPattern: a connection error (refused / reset / timeout / unknown host / cannot connect) — the lines host names are
+// taken from.
+var ConnPattern = regexp.MustCompile(`(?i)(connection refused|connection reset|couldn'?t connect|could not connect|failed to connect|` +
+	`unable to connect|cannot connect|can't connect|no such host|i/o timeout|dial (tcp|udp)|connect: |getaddrinfo|name or service not known|` +
+	`temporary failure in name resolution|server misbehaving)`)
+
+// connHostRe: the host right after the usual wording ("dial tcp catalog:8080", "connect to users.shop:5432",
+// "lookup redis on 10.0.0.10:53", "connection refused catalog:80", "host=postgres").
+var connHostRe = regexp.MustCompile(`(?i)(?:dial (?:tcp|udp)4?6?|connect(?:ing)? to|connection (?:refused|reset)(?: by)?|lookup|host[=:]\s*|server|to)\s+["'\[]?([a-z0-9][a-z0-9.-]{0,252})["'\]]?(?::([0-9]{1,5}))?`)
+var connNameRe = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)?$`)
+
+// ConnHosts: the in-cluster-looking host names connection-error lines name — name or name.namespace (".svc…" stripped);
+// IPs, localhost and names with more dots (external hosts) are left out. Order of first appearance, at most max.
+func ConnHosts(lines []string, max int) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, l := range lines {
+		if !ConnPattern.MatchString(l) {
+			continue
+		}
+		for _, m := range connHostRe.FindAllStringSubmatch(l, -1) {
+			h := strings.ToLower(strings.TrimRight(m[1], "."))
+			h = strings.TrimSuffix(strings.TrimSuffix(h, ".cluster.local"), ".svc")
+			if !connNameRe.MatchString(h) || h == "localhost" || regexp.MustCompile(`^[0-9.]+$`).MatchString(h) || seen[h] {
+				continue
+			}
+			if !strings.Contains(h, ".") && m[2] == "" && !regexp.MustCompile(`(?i)dial|lookup|connect(ing)? to|host[=:]`).MatchString(m[0]) {
+				continue // a bare word after "to" / "server" without a port is no host
+			}
+			seen[h] = true
+			out = append(out, h)
+			if len(out) >= max {
+				return out
+			}
+		}
+	}
+	return out
+}
 
 // ErrorPattern: lines that look like errors (what makes the document worth showing when nothing restarted).
 var ErrorPattern = regexp.MustCompile(`(?i)(\berror\b|\bfatal\b|\bpanic\b|exception|\bfailed\b|level=(error|fatal)|"level":"(error|fatal)")`)
@@ -128,7 +171,9 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 		return fmt.Errorf("logs: %w", err)
 	}
 	auth, errs, troubled := 0, 0, false
+	var all []string
 	for _, c := range cs {
+		all = append(all, c.Lines...)
 		if c.Restarts > 0 || c.Waiting != "" {
 			troubled = true
 		}
@@ -146,6 +191,7 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 		labels[k] = v
 	}
 	labels[LabelSeen], labels[LabelAuthFailures], labels[LabelErrorLines] = "1", strconv.Itoa(auth), strconv.Itoa(errs)
+	labels[LabelConnHosts] = strings.Join(ConnHosts(all, 5), "+")
 	s.Target.Labels = labels
 	ann := make(map[string]string, len(s.Annotations)+1)
 	for k, v := range s.Annotations {
