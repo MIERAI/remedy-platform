@@ -113,7 +113,10 @@ log "remedy $(git -C "$SRC" log -1 --format='%h %s')"
 # prerequisites: the cluster, both lanes, the model
 k3d cluster list 2>/dev/null | grep -q '^remedy-zoo ' || { log "not ready: no k3d cluster remedy-zoo (zoo.sh up); next check retries"; exit 0; }
 KUBECONFIG=$W/kubeconfig kubectl get ns storefront-zoob >/dev/null 2>&1 || log "lane zoob missing: zoo.sh lanes will add it"
-curl -sf -m 10 "$OLLAMA_URL/api/tags" | grep -qF "\"$ZOO_MODEL\"" || { log "not ready: Ollama ($OLLAMA_URL) not reachable or no $ZOO_MODEL; next check retries"; exit 0; }
+case "${ZOO_MODEL_BACKEND:-ollama}" in
+  openai) [ -n "${OPENAI_URL:-}" ] && curl -sf -m 10 "${OPENAI_URL%/}/health" >/dev/null || { log "not ready: OpenAI-compatible server (OPENAI_URL) not reachable; next check retries"; exit 0; } ;;
+  *) curl -sf -m 10 "$OLLAMA_URL/api/tags" | grep -qF "\"$ZOO_MODEL\"" || { log "not ready: Ollama ($OLLAMA_URL) not reachable or no $ZOO_MODEL; next check retries"; exit 0; } ;;
+esac
 
 plan=("run-1:main")
 plan+=("regression:replay")

@@ -1,5 +1,5 @@
 # remedy.yaml of the fault zoo (the runner renders @W@ = zoo work dir, @REPO@ = this checkout, @NS@ = the lane's namespace, @STATE@ = the
-# scenario's own state dir, @PROM@ = the Prometheus port-forward, @MODEL@ = $ZOO_MODEL). PR mode against the zoo's local gitops repo.
+# scenario's own state dir, @PROM@ = the Prometheus port-forward, @MODEL@ = $ZOO_MODEL, @ADAPTER@ = the model command file of ZOO_MODEL_BACKEND). PR mode against the zoo's local gitops repo.
 #
 # LAB ONLY: `lab: true` + `gate.lab_bypass` let AI conclusions (L0/L1/L2) through the accuracy gate without labeled
 # samples (internal/server/lab.go). Everything this config touches is the zoo's own: the k3d cluster remedy-zoo, the
@@ -35,7 +35,7 @@ intake:
     default_kind: custom
 ai:
   model: "@MODEL@"   # ZOO_MODEL (the runner renders it; default qwen3:8b)
-  command: [python3, "@REPO@/eval/ollama-model.py"]   # OLLAMA_URL from the runner's environment
+  command: [python3, "@REPO@/eval/@ADAPTER@"]   # ZOO_MODEL_BACKEND: ollama (default, eval/ollama-model.py, OLLAMA_URL) | openai (eval/openai-model.py, OPENAI_URL); from the runner's environment
   timeout: 15m
   samples: 1
   max_turns: 10
