@@ -29,6 +29,11 @@ func TestTaxonomyExpect(t *testing.T) {
 		t.Errorf("names: %v %q", err, out.String())
 	}
 	out.Reset()
+	if err := runTaxonomy(nil, &out, []string{"legacy"}); err != nil || !strings.Contains(out.String(), "config_regression\tstartup_config\tcrash_loop_bad_config\n") ||
+		strings.Contains(out.String(), "config_regression\tcode\t") || strings.Contains(out.String(), "runtime_config_value\t") {
+		t.Errorf("legacy: %v %q", err, out.String())
+	}
+	out.Reset()
 	if err := runTaxonomy(nil, &out, []string{"axes"}); err != nil || !strings.Contains(out.String(), "bad_deployment\tcode\tgitops_change\n") {
 		t.Errorf("axes: %v %q", err, out.String())
 	}

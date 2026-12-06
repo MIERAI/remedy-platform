@@ -218,7 +218,7 @@ type Conclusion struct {
 	// Where / Origin (1.2, optional): the two axes of the cause — where the fault is (startup_config,
 	// runtime_config, resources, probe, …) and how it got there (gitops_change, out_of_band, external, no_change,
 	// unknown); internal/decide lists the values. Category stays required: a consumer that only knows 1.1 keeps
-	// working, and the category of a two-axis conclusion maps to a 1.1 category (decide.LegacyName).
+	// working, and the category of a two-axis conclusion maps to a 1.1 category (decide.LegacyNameFor, by its where).
 	Where  string `json:"where,omitempty"`
 	Origin string `json:"origin,omitempty"`
 }
