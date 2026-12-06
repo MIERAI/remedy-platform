@@ -346,10 +346,15 @@ func (r *runner) dbProblems(ctx context.Context) []string {
 	base, err := os.ReadFile(r.dbBaselinePath())
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		if err := os.MkdirAll(filepath.Dir(r.dbBaselinePath()), 0o755); err == nil {
-			err = os.WriteFile(r.dbBaselinePath(), []byte(fp), 0o644)
+		werr := os.MkdirAll(filepath.Dir(r.dbBaselinePath()), 0o755)
+		if werr == nil {
+			werr = os.WriteFile(r.dbBaselinePath(), []byte(fp), 0o644)
 		}
-		log.Printf("gate: database baseline recorded (%s): %v", r.dbBaselinePath(), err)
+		if werr != nil {
+			ps = append(ps, "database baseline: "+werr.Error())
+		} else {
+			log.Printf("gate: database baseline recorded (%s)", r.dbBaselinePath())
+		}
 	case err != nil:
 		ps = append(ps, "database baseline: "+err.Error())
 	case string(base) != fp:

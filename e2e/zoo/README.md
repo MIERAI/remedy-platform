@@ -62,6 +62,7 @@ AI 的 gitops 修法会在 propose 报 `target has no repo`。这一条不是实
 export REMEDY_ZOO_DIR=~/remedy-zoo           # 工作目录（默认 ~/remedy-zoo；不要放 $TMPDIR / 会话临时目录，会被清掉）
 e2e/zoo/zoo.sh up                             # 约 5 分钟：集群 + 监控 + Chaos Mesh + storefront + 流量
 e2e/zoo/zoo.sh status                         # pod、正在响的告警
+e2e/zoo/zoo.sh check                          # 干净门槛（不复位、不拿锁）：数据库和基线比、未声明对象、firing / pending 告警
 e2e/zoo/zoo.sh run                            # 全部场景（按文件名顺序），约 2.5–3.5 小时
 e2e/zoo/zoo.sh run probe-wrong-path db-down   # 只跑这几个
 e2e/zoo/zoo.sh lanes                          # 加第二个 lane(storefront-zoob), 之后 ZOO_LANES=2 zoo.sh run 两个场景同时跑
@@ -90,10 +91,21 @@ e2e/zoo/zoo.sh down                           # 删集群 + 本次 up 加的 doc
 
 ## 一个场景怎么跑
 
-1. **复位**：gitops 仓库 `storefront/` 回到 `baseline`（一个新提交）、删掉 Chaos 对象 / 故障 ConfigMap / Job / spike、apply、
-   换掉有重启记录的 pod、换掉启动之后它读的 Secret / ConfigMap 又被改过的 pod（env 只在启动时读：集群外改坏的 Secret 被
-   apply 改回之后，老 pod 仍然拿着坏值），然后等到这个 namespace 连续两次没有告警（4 分钟还在响 → 所有 workload 重启一次；
-   最多 12 分钟，不安静 → 场景记为无效）。最后一个场景之后每个 lane 都复位。
+1. **复位**（`clean.go`）：重建，不逐项撤销。gitops 仓库 `storefront/` 回到 `baseline`（一个新提交）；删掉 Chaos 对象 / spike；
+   **数据库从空卷重建**（挂 PVC 的 workload 缩到 0、删 PVC、apply 建新的空卷：initdb + 应用自己的 migration 就是种子——
+   sequence、约束、触发器、`ALTER SYSTEM` 参数、角色设置、会话和锁都跟着旧卷一起没了）；apply；**删掉 overlay 没声明的对象**
+   （namespace 里所有可列出的类型，没有 owner 且不在 `kubectl kustomize` 的结果里的：Job、CronJob、Chaos Mesh 的 Schedule、
+   ResourceQuota、LimitRange、裸 pod……按「声明 vs 实际」判断，不按题目名），以及**复位之前就存在的所有 Job**（含声明的
+   CronJob 用旧模板起的）；终止剩下的数据库会话；所有其他 workload 重启（新连接池、新日志）；换掉有重启记录的 pod、换掉
+   启动之后它读的 Secret / ConfigMap 又被改过的 pod；然后等到这个 namespace 连续两次没有 firing **也没有 pending** 的告警
+   （4 分钟还有 → 所有 workload 重启一次；最多 12 分钟）。最后一个场景之后每个 lane 都复位。
+   **干净门槛**（注入之前）：数据库指纹和基线一致（`pg_dump --schema-only` + 非默认参数 + `pg_file_settings` + 角色 / 库级
+   设置 + 角色与连接上限；基线 = 这个 storefront 构建第一次重建后的指纹，存 `$W/db-baseline/<tag>.txt`）、每个 sequence
+   用掉不到一半（按列类型的上限算）、没有长事务 / idle in transaction / 锁等待 / prepared transaction、没有未声明对象、
+   没有 firing / pending 告警、宿主机内存和磁盘够（`ZOO_MIN_FREE_MEM` 百分比默认 10、`ZOO_MIN_FREE_DISK` GiB 默认 5；
+   不够先等，最多 `ZOO_RESOURCE_WAIT` 默认 30m）。不干净 → 再复位一次；仍不干净 → 场景记为无效（`unclean: …`），
+   每次复位和门槛的结果写在场景目录的 `clean.json`。`ZOO_SET=reset-check` 是检查复位本身的一对场景（前一题故意留下
+   用尽的 sequence、多余的约束和拉不到镜像的 Job，后一题的证据里不能有它们）。
 2. **注入**：`inject.steps`。
 3. **循环**（每 20 秒）：记录告警；到了 `heal.after` 执行恢复步骤；`remedy once`（每个场景一个新的 state 目录）；
    事件进入 `pr-open` → runner 存下 PR（正文 + diff）、合并、apply main、等 rollout（扮演审查人 + Argo CD）。

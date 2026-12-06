@@ -13,6 +13,7 @@
 #   zoo.sh lanes              add the second lane (namespace storefront-zoob, overlay zoob with its own base, SLO
 #                             rules, load) for parallel runs: ZOO_LANES=2 zoo.sh run (idempotent)
 #   zoo.sh status             pods, firing alerts
+#   zoo.sh check              the clean gate on lane zoo as it is now (no reset): database vs baseline, leftover objects, alerts
 #   zoo.sh stop               k3d cluster stop: frees CPU / memory, keeps images, config and Prometheus data (daytime)
 #   zoo.sh start              k3d cluster start, wait until ready, reset to baseline (`run` starts it by itself)
 #   zoo.sh down               delete the cluster and the docker images `up` added (the work dir is kept): only when
@@ -248,6 +249,13 @@ cmd_start() {
   log "started and reset to baseline"
 }
 
+cmd_check() {
+  exists && running || { log "cluster not running"; exit 1; }
+  (umask 077; k3d kubeconfig get "$CLUSTER" > "$W/kubeconfig")
+  # no lock and no build into $W/bin (a run may be using those binaries): go run from this checkout
+  (cd "$REPO" && go run ./e2e/zoo/runner -check -zoo "$ZOO" -work "$W" -repo "$REPO" -tag "$(tag)" -prom-port "$((PROM_PORT + 7))") >&2
+}
+
 cmd_run() {
   exists || { log "no cluster: $0 up first"; exit 1; }
   running || cmd_start
@@ -361,11 +369,12 @@ case "${1:-}" in
   up) cmd_up ;;
   run) shift; cmd_run "$@" ;;
   status) cmd_status ;;
+  check) cmd_check ;;
   lanes) cmd_lanes ;;
   replay) shift; cmd_replay "$@" ;;
   regress) shift; cmd_regress "$@" ;;
   stop) cmd_stop ;;
   start) cmd_start ;;
   down) cmd_down ;;
-  *) sed -n '2,17p' "$0"; exit 2 ;;
+  *) sed -n '2,18p' "$0"; exit 2 ;;
 esac

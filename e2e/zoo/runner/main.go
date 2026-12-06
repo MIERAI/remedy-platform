@@ -104,6 +104,7 @@ func main() {
 	flag.StringVar(&r.language, "language", os.Getenv("ZOO_LANGUAGE"), "output language of remedy and the summaries: zh (default), ja, en (@LANG@ in the config; default $ZOO_LANGUAGE)")
 	flag.DurationVar(&r.pass, "pass", 20*time.Second, "pause between remedy passes")
 	resetOnly := flag.Bool("reset", false, "only reset the zoo to its baseline (zoo.sh start), then exit")
+	checkOnly := flag.Bool("check", false, "only run the clean gate on lane zoo as it is (no reset; exit 1 when not clean), then exit")
 	cmp := flag.String("compare", "", "write a stability table of the run directories given as arguments to this file, then exit")
 	mkFix := flag.String("make-fixtures", "", "replay: make fixtures from this live run directory (into -fixtures), then exit")
 	replay := flag.Bool("replay", false, "replay: re-run the post-alert pipeline from the fixtures in -fixtures (scenario ids as arguments filter), then exit")
@@ -170,6 +171,23 @@ func main() {
 			log.Fatal(err)
 		}
 		*p = a
+	}
+	if *checkOnly {
+		log.SetFlags(log.Ltime)
+		if cur, err := r.kubectl(context.Background(), "config", "current-context"); err != nil || cur != wantContext {
+			log.Fatalf("KUBECONFIG must point at the zoo cluster (%s), got %q %v", wantContext, cur, err)
+		}
+		defer r.stopPF()
+		ps := r.gate(context.Background(), time.Time{})
+		for _, p := range ps {
+			log.Printf("gate: %s", p)
+		}
+		if len(ps) > 0 {
+			r.stopPF()
+			os.Exit(1)
+		}
+		log.Printf("gate: clean")
+		return
 	}
 	if *resetOnly {
 		log.SetFlags(log.Ltime)
