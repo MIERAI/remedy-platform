@@ -25,6 +25,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
@@ -229,7 +230,7 @@ func (rp *replayer) replayScenario(ctx context.Context, s *Scenario, f Fixture, 
 			rr.Errors = append(rr.Errors, fi.ID+": 告警被 intake 规则忽略, 不回放")
 			continue
 		}
-		inc, diff, errs := rp.replayIncident(ctx, f, fi)
+		inc, diff, errs := rp.replayIncident(ctx, s, f, fi)
 		rr.Errors = append(rr.Errors, errs...)
 		if inc != nil && len(errs) > 0 {
 			_, e, _ := strings.Cut(errs[len(errs)-1], ": ")
@@ -362,7 +363,7 @@ func firstLine(s string) string {
 }
 
 // replayIncident: one incident in a fresh platform. Returns the incident as the store has it after the passes.
-func (rp *replayer) replayIncident(ctx context.Context, f Fixture, fi FixtureIncident) (*port.Incident, string, []string) {
+func (rp *replayer) replayIncident(ctx context.Context, s *Scenario, f Fixture, fi FixtureIncident) (*port.Incident, string, []string) {
 	var errs []string
 	dir, err := os.MkdirTemp(rp.replayDir, "run-")
 	if err != nil {
@@ -377,14 +378,29 @@ func (rp *replayer) replayIncident(ctx context.Context, f Fixture, fi FixtureInc
 			return nil, "", []string{err.Error()}
 		}
 	}
-	if err := writeTree(gitops, f.Gitops); err != nil {
-		return nil, "", []string{err.Error()}
-	}
 	_ = os.WriteFile(filepath.Join(ledger, "README.md"), []byte("# replay ledger\n"), 0o644)
+	commits := gitopsHistory(f.Gitops, s, f.Storefront)
+	if commits == nil {
+		commits = []treeCommit{{"replay fixture " + f.Key(), f.Gitops}}
+	}
 	for _, d := range []string{gitops, ledger} {
-		for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"add", "-A"}, {"commit", "-qm", "replay fixture " + f.Key()}} {
-			if _, err := gitOut(ctx, d, append([]string{"-c", "user.name=zoo replay", "-c", "user.email=zoo@localhost"}, args...)...); err != nil {
-				return nil, "", []string{"git: " + err.Error()}
+		hist := commits
+		if d == ledger {
+			hist = []treeCommit{{"replay fixture " + f.Key(), nil}}
+		}
+		if _, err := gitOut(ctx, d, "init", "-q", "-b", "main"); err != nil {
+			return nil, "", []string{"git: " + err.Error()}
+		}
+		for _, c := range hist {
+			if c.tree != nil {
+				if err := writeTree(d, c.tree); err != nil {
+					return nil, "", []string{err.Error()}
+				}
+			}
+			for _, args := range [][]string{{"add", "-A"}, {"commit", "-qm", c.msg}} {
+				if _, err := gitOut(ctx, d, append([]string{"-c", "user.name=zoo replay", "-c", "user.email=zoo@localhost"}, args...)...); err != nil {
+					return nil, "", []string{"git: " + err.Error()}
+				}
 			}
 		}
 	}
@@ -982,4 +998,78 @@ func pinnedSymptom(fi FixtureIncident) contract.Symptom {
 	ann[contract.AnnotationEvalAt] = evalAt(fi).UTC().Format(time.RFC3339)
 	sy.Annotations = ann
 	return sy
+}
+
+// treeCommit: one commit of the replay's gitops repository.
+type treeCommit struct {
+	msg  string
+	tree map[string]string
+}
+
+// gitopsHistory: the fixture's gitops tree as the zoo's history had it — the baseline (the scenario's git steps
+// undone), then one commit per git step with its message — so a revert of the change that brought the fault in
+// (gitops revert-change) replays as it ran live. nil when the scenario made no git change or its steps do not undo
+// to exactly the fixture's tree (the tree is then replayed as one commit, as before). Fixtures are lane zoo.
+func gitopsHistory(tree map[string]string, s *Scenario, tag string) []treeCommit {
+	if s == nil {
+		return nil
+	}
+	var steps []*GitStep
+	for _, st := range s.Inject.Steps {
+		if st.Git != nil {
+			steps = append(steps, st.Git)
+		}
+	}
+	if len(steps) == 0 || len(tree) == 0 {
+		return nil
+	}
+	sub := strings.NewReplacer("@TAG@", tag, "@NS@", "storefront-zoo")
+	copyTree := func(t map[string]string) map[string]string {
+		c := make(map[string]string, len(t))
+		for k, v := range t {
+			c[k] = v
+		}
+		return c
+	}
+	// apply / undo one step on t; false when a replacement does not occur exactly once
+	edit := func(t map[string]string, g *GitStep, undo bool) bool {
+		text, ok := t[g.File]
+		if !ok {
+			return false
+		}
+		rs := g.Replace
+		for i := range rs {
+			r := rs[i]
+			from, to := sub.Replace(r.Old), sub.Replace(r.New)
+			if undo {
+				r = rs[len(rs)-1-i]
+				from, to = sub.Replace(r.New), sub.Replace(r.Old)
+			}
+			if strings.Count(text, from) != 1 {
+				return false
+			}
+			text = strings.Replace(text, from, to, 1)
+		}
+		t[g.File] = text
+		return true
+	}
+	base := copyTree(tree)
+	for i := len(steps) - 1; i >= 0; i-- {
+		if !edit(base, steps[i], true) {
+			return nil
+		}
+	}
+	out := []treeCommit{{"zoo baseline: storefront " + tag, base}}
+	cur := base
+	for _, g := range steps {
+		cur = copyTree(cur)
+		if !edit(cur, g, false) {
+			return nil
+		}
+		out = append(out, treeCommit{sub.Replace(g.Message), cur})
+	}
+	if !reflect.DeepEqual(cur, tree) {
+		return nil
+	}
+	return out
 }

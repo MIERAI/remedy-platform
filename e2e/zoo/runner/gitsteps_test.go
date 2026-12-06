@@ -10,7 +10,7 @@ import (
 // TestGitStepsMatch: every git step's `old` text occurs exactly once in the gitops template (scenarios and drafts),
 // so an injection cannot silently miss after the manifests change.
 func TestGitStepsMatch(t *testing.T) {
-	for _, dir := range []string{"../scenarios", "../scenarios/heldout", "../scenarios/drafts"} {
+	for _, dir := range []string{"../scenarios", "../scenarios/heldout", "../scenarios/drafts", "../scenarios/revert"} {
 		ss, err := loadScenarios(dir)
 		if err != nil {
 			t.Fatal(err)
@@ -34,5 +34,40 @@ func TestGitStepsMatch(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestGitopsHistory: a fixture's tree replays as baseline + one commit per git step, so revert-change has the change
+// to undo; a tree the steps do not undo to, or a scenario without git steps, stays one commit.
+func TestGitopsHistory(t *testing.T) {
+	ss, err := loadScenarios("../scenarios/revert")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(f string) string {
+		b, err := os.ReadFile(filepath.Join("..", "gitops", filepath.FromSlash(f)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	for _, s := range ss {
+		g := s.Inject.Steps[0].Git
+		base := map[string]string{g.File: read(g.File), "storefront/app.yaml": read("storefront/app.yaml")}
+		final := map[string]string{g.File: base[g.File], "storefront/app.yaml": base["storefront/app.yaml"]}
+		for _, r := range g.Replace {
+			final[g.File] = strings.Replace(final[g.File], r.Old, r.New, 1)
+		}
+		h := gitopsHistory(final, s, "abc1234")
+		if len(h) != 2 || h[0].tree[g.File] != base[g.File] || h[1].tree[g.File] != final[g.File] || h[1].msg != g.Message ||
+			h[0].tree["storefront/app.yaml"] != base["storefront/app.yaml"] {
+			t.Errorf("%s: history %+v", s.ID, h)
+		}
+		if h := gitopsHistory(base, s, "abc1234"); h != nil {
+			t.Errorf("%s: history of a tree without the change: %+v", s.ID, h)
+		}
+	}
+	if h := gitopsHistory(map[string]string{"a": "b"}, &Scenario{}, "x"); h != nil || gitopsHistory(map[string]string{"a": "b"}, nil, "x") != nil {
+		t.Error("history without git steps")
 	}
 }

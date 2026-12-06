@@ -1,0 +1,24 @@
+id: worker-configmap-ref-missing
+title: worker 的启动配置引用了一个不存在的 ConfigMap 键(新 pod 起不来)
+category: config_regression
+accept: [config_regression, crash_loop_bad_config]
+target: {workload: worker}
+inject:
+  how: gitops 仓库里的一次提交让 worker 的 POLL_INTERVAL 来自 ConfigMap worker-settings 的 poll-interval(仓库里没有这个 ConfigMap), 然后同步
+  steps:
+    - git:
+        message: "worker: read the poll interval from worker-settings"
+        file: storefront/base/worker.yaml
+        replace:
+          - old: '            - { name: WORK_TIME, value: "100ms" }'
+            new: "            - { name: WORK_TIME, value: \"100ms\" }\n            - name: POLL_INTERVAL\n              valueFrom: { configMapKeyRef: { name: worker-settings, key: poll-interval } }"
+expect:
+  alerts: [KubePodNotReady, KubeContainerWaiting]
+  fix: gitops/revert-change
+  outcome: resolved
+  note: >-
+    两轴 W=startup_config, O=gitops_change → revert-change(或模板 PR)。新 pod CreateContainerConfigError, 旧 pod
+    继续处理订单(1 副本, maxUnavailable 取整为 0)
+detect_within: 15m
+source: "remedy-platform live check of gitops revert-change (replay fixtures carry no repository history)"
+timeout: 25m
