@@ -15,6 +15,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/MIERAI/remedy-platform/internal/context/activity"
 	"github.com/MIERAI/remedy-platform/internal/context/alertrule"
 	"github.com/MIERAI/remedy-platform/internal/context/dbstate"
 	"github.com/MIERAI/remedy-platform/internal/context/factorymanifest"
@@ -57,6 +58,9 @@ type Config struct {
 	// DBState: database internals (locks, long transactions, sequences, constraints / triggers) from postgres-exporter
 	// metrics. nil = not looked up.
 	DBState *DBStateConfig `yaml:"db_state,omitempty"`
+	// Activity: the target's own work (request / failure rate, error and throughput counters, backlog gauges) against
+	// its usual level (context/activity). nil = not looked up.
+	Activity *ActivityConfig `yaml:"activity,omitempty"`
 	// Siblings: error / throughput counters of the OTHER workloads of the symptom's namespace (design §6.15,
 	// context/siblings). nil = not looked up.
 	Siblings *SiblingsConfig `yaml:"siblings,omitempty"`
@@ -236,6 +240,19 @@ type DBStateConfig struct {
 	Window   Duration `yaml:"window,omitempty"`   // default 10m: rollbacks / deadlocks are counted over this window
 	// SeqLow: a sequence with less than this share of its range left is reported (default 0.2).
 	SeqLow float64 `yaml:"seq_low,omitempty"`
+}
+
+// ActivityConfig: where and how the activity context finds the target's own work metrics (by convention, see
+// context/activity).
+type ActivityConfig struct {
+	Source     string   `yaml:"source"`               // a prometheus source
+	Errors     string   `yaml:"errors,omitempty"`     // regex over counter names (default activity.DefaultErrors)
+	Throughput string   `yaml:"throughput,omitempty"` // default activity.DefaultThroughput
+	Lag        string   `yaml:"lag,omitempty"`        // backlog gauges, default activity.DefaultLag
+	Exclude    string   `yaml:"exclude,omitempty"`    // names never looked at (default: infrastructure)
+	Baseline   Duration `yaml:"baseline,omitempty"`   // default 1h
+	Gap        Duration `yaml:"gap,omitempty"`        // default 15m
+	MaxMetrics int      `yaml:"max_metrics,omitempty"`
 }
 
 // SiblingsConfig: where and how the siblings context finds other workloads' error and throughput counters.
@@ -558,6 +575,19 @@ func (c *Config) check() error {
 			return fmt.Errorf("db_state.selector must use $namespace")
 		}
 	}
+	if ac := c.Activity; ac != nil {
+		if _, ok := c.Sources[ac.Source]; !ok {
+			return fmt.Errorf("activity.source %q is not a source", ac.Source)
+		}
+		if ac.Baseline < 0 || ac.Gap < 0 || ac.MaxMetrics < 0 {
+			return fmt.Errorf("activity: negative duration or max_metrics")
+		}
+		for _, pat := range []string{ac.Errors, ac.Throughput, ac.Lag, ac.Exclude} {
+			if _, err := regexp.Compile(pat); err != nil {
+				return fmt.Errorf("activity: %w", err)
+			}
+		}
+	}
 	if sb := c.Siblings; sb != nil {
 		if _, ok := c.Sources[sb.Source]; !ok {
 			return fmt.Errorf("siblings.source %q is not a source", sb.Source)
@@ -797,6 +827,10 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	if db := c.DBState; db != nil {
 		d.Context = append(d.Context, &dbstate.Provider{Src: proms[db.Source], Selector: db.Selector,
 			Baseline: time.Duration(db.Baseline), Window: time.Duration(db.Window), SeqLow: db.SeqLow})
+	}
+	if ac := c.Activity; ac != nil {
+		d.Context = append(d.Context, &activity.Provider{Src: proms[ac.Source], Errors: ac.Errors, Throughput: ac.Throughput, Lag: ac.Lag,
+			Exclude: ac.Exclude, Baseline: time.Duration(ac.Baseline), Gap: time.Duration(ac.Gap), MaxMetrics: ac.MaxMetrics})
 	}
 	if sb := c.Siblings; sb != nil {
 		d.Context = append(d.Context, &siblings.Provider{Src: proms[sb.Source], Errors: sb.Errors, Throughput: sb.Throughput, Exclude: sb.Exclude,

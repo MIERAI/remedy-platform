@@ -39,6 +39,12 @@ ai:
   #   min_confidence: 0.5
 ledger:
   repo: /var/lib/remedy/ledger        # local git data repo: outcome/v1 report-only per incident (no forge PR)
+# 目标自己的工作(请求 / 失败率、*_errors_total / *_timeouts_total 这类约定名的计数器、处理量、队列积压, 相对平时): Pod 健康但
+# 工作做不动 / 出错时, 模型看不到的那一块。指标族靠约定名发现(spanmetrics / http / rpc + 名称模式), 不认识任何应用; 文档
+# workload_activity 只在有异常时给; 标签 remedy_work_* 总是写("" = 没找到指标)。
+# activity:
+#   source: prometheus
+#   errors: '.+_(errors?|failures?|timeouts?)_total'   # 可选: 覆盖默认名称模式
 # runbook:                            # `remedy runbook --config remedy.yaml`: drafts from repeated incidents (design §6.12)
 #   dir: docs/runbooks                # default: the described workload's OWN repository, this directory
 #   repos:                            # app = namespace without -dev/-staging/-prod…; first match wins
