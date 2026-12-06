@@ -16,6 +16,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/MIERAI/remedy-platform/internal/context/alertrule"
+	"github.com/MIERAI/remedy-platform/internal/context/dbstate"
 	"github.com/MIERAI/remedy-platform/internal/context/factorymanifest"
 	"github.com/MIERAI/remedy-platform/internal/context/kubestate"
 	"github.com/MIERAI/remedy-platform/internal/context/recentchange"
@@ -53,6 +54,9 @@ type Config struct {
 	// Signals: request rate vs its baseline and kubelet probe results of the target (design §6.13, context/
 	// signals). nil = not looked up (the traffic-spike / liveness-path rules then never match).
 	Signals *SignalsConfig `yaml:"signals,omitempty"`
+	// DBState: database internals (locks, long transactions, sequences, constraints / triggers) from postgres-exporter
+	// metrics. nil = not looked up.
+	DBState *DBStateConfig `yaml:"db_state,omitempty"`
 	// Siblings: error / throughput counters of the OTHER workloads of the symptom's namespace (design §6.15,
 	// context/siblings). nil = not looked up.
 	Siblings *SiblingsConfig `yaml:"siblings,omitempty"`
@@ -220,6 +224,18 @@ type SignalsConfig struct {
 	Baseline    Duration `yaml:"baseline,omitempty"`     // default 1h: the window whose busiest minute is "usual"
 	Gap         Duration `yaml:"gap,omitempty"`          // default 15m: the baseline ends this long before the symptom
 	ProbeWindow Duration `yaml:"probe_window,omitempty"` // default 10m
+}
+
+// DBStateConfig: where the db_state context reads the postgres-exporter metrics (deploy/postgres-exporter-queries.yaml).
+type DBStateConfig struct {
+	Source string `yaml:"source"` // a prometheus source
+	// Selector: label matchers of the exporter's series; $namespace = the symptom target's namespace. Default
+	// namespace="$namespace".
+	Selector string   `yaml:"selector,omitempty"`
+	Baseline Duration `yaml:"baseline,omitempty"` // default 2h: constraints / triggers are compared with this long before
+	Window   Duration `yaml:"window,omitempty"`   // default 10m: rollbacks / deadlocks are counted over this window
+	// SeqLow: a sequence with less than this share of its range left is reported (default 0.2).
+	SeqLow float64 `yaml:"seq_low,omitempty"`
 }
 
 // SiblingsConfig: where and how the siblings context finds other workloads' error and throughput counters.
@@ -531,6 +547,17 @@ func (c *Config) check() error {
 			return fmt.Errorf("signals.requests must use $selector (the target's pods)")
 		}
 	}
+	if db := c.DBState; db != nil {
+		if _, ok := c.Sources[db.Source]; !ok {
+			return fmt.Errorf("db_state.source %q is not a source", db.Source)
+		}
+		if db.Baseline < 0 || db.Window < 0 || db.SeqLow < 0 || db.SeqLow > 1 {
+			return fmt.Errorf("db_state: negative duration or seq_low outside 0..1")
+		}
+		if db.Selector != "" && !strings.Contains(db.Selector, "$namespace") {
+			return fmt.Errorf("db_state.selector must use $namespace")
+		}
+	}
 	if sb := c.Siblings; sb != nil {
 		if _, ok := c.Sources[sb.Source]; !ok {
 			return fmt.Errorf("siblings.source %q is not a source", sb.Source)
@@ -766,6 +793,10 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	if sg := c.Signals; sg != nil {
 		d.Context = append(d.Context, &signals.Provider{Src: proms[sg.Source], Requests: sg.Requests, Window: time.Duration(sg.Window),
 			Baseline: time.Duration(sg.Baseline), Gap: time.Duration(sg.Gap), ProbeWindow: time.Duration(sg.ProbeWindow)})
+	}
+	if db := c.DBState; db != nil {
+		d.Context = append(d.Context, &dbstate.Provider{Src: proms[db.Source], Selector: db.Selector,
+			Baseline: time.Duration(db.Baseline), Window: time.Duration(db.Window), SeqLow: db.SeqLow})
 	}
 	if sb := c.Siblings; sb != nil {
 		d.Context = append(d.Context, &siblings.Provider{Src: proms[sb.Source], Errors: sb.Errors, Throughput: sb.Throughput, Exclude: sb.Exclude,

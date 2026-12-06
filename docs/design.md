@@ -583,6 +583,8 @@ replicasets / deployments / statefulsets / services / endpointslices / hpa / net
 **不过拟合**：规则和文本只按 Kubernetes 的语义写（调度器的 message 格式、ReplicaFailure、Service 的 selector / targetPort 解析、
 HPA 的条件），离线案例是合成的 `k8s-*`（命中 / 反例各有），留出集的场景和 fixture 不进回归集合。
 
+**db_state（2026-12-07，`internal/context/dbstate`）**：数据库内部事实，来源是 postgres-exporter 的指标（只读 PromQL，走现有 prometheus source；平台不直连数据库，事实是 metric，所以「日志不能单独成立」天然满足，模型也能把同一条 PromQL 写成声明复核）。自定义查询在 `deploy/postgres-exporter-queries.yaml`（`remedy_pg_lock_wait_seconds` / `remedy_pg_long_tx_seconds` / `remedy_pg_sequence_remaining_ratio` / `remedy_pg_constraint_info` / `remedy_pg_trigger_info`，SQL 里已把引号字面量换成 `?`、截 120 字符），另用默认的 `pg_stat_activity_max_tx_duration`、`pg_stat_database_xact_rollback` / `_deadlocks`。约束 / 触发器的基线差异 = `现在 unless 现在 offset 基线`（新增）和反过来（消失）；基线时刻没有序列（exporter 当时没跑）→ 标签留空，不把「全部」当新增。读取时刻 = 评估时刻（晚于症状开始时）或症状开始，同一症状固定，回放的 TSDB 有这些指标就得到同一结果。文档 `db_state` 只在有异常时给（有锁等待 / 长事务 / idle in transaction ≥ 60s / sequence 余量 < 20% / 约束触发器有增减 / 死锁）；每段最多 5 行，整段约 350 token。标签 `remedy_db_seen` `…_lock_waiters` `…_lock_wait_max_secs` `…_long_tx` `…_idle_in_tx_secs` `…_seq_min_remaining` `…_seq_low` `…_constraints_added/_removed` `…_triggers_added/_removed` `…_rollbacks` `…_deadlocks`（空 = 没有数据）。限制：PostgreSQL 没有「约束违反」计数器，只能给回滚事务数（约束违反在其中）。没有 exporter 时每个症状只多一次查询。
+
 ### 6.15 同一 namespace 里其他 workload 的错误 / 处理量（2026-12-03）
 
 共用的依赖（数据库、队列、网络）出事时，告警常常只响在一个 workload 上，而事实在别的 workload 的计数器里。12-03 的 A/B：

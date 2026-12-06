@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **db_state context: database internals from postgres-exporter metrics** (`internal/context/dbstate`, config
+  `db_state: {source, selector?, baseline?, window?, seq_low?}`). The platform never connects to the database: through an
+  existing prometheus source it reads who waits for a lock and what holds it, transactions open for more than 30 s and
+  the oldest "idle in transaction" session, sequences with less than 20% of their range left, constraints and triggers
+  that appeared or disappeared since a baseline (default 2h; no baseline series = unknown, never "all new"), and
+  rolled-back transactions / deadlocks in a window. The AI gets them as document `db_state` (only when something is
+  abnormal; at most 5 rows per section, query texts cut to 120 characters, quoted literals replaced, credentials
+  redacted); target labels `remedy_db_*` are always set (empty = no exporter data). The series come from the
+  exporter's stock collectors plus the new `deploy/postgres-exporter-queries.yaml`. **Needs a postgres-exporter**
+  with that query file next to the database; without one the provider does nothing (one query per symptom).
+
 - **`config_regression` maps to a 1.1 category by its `where`** (`decide.LegacyNameFor`): startup_config and
   runtime_config → `crash_loop_bad_config`, resources → `resource_limit_misconfiguration`, probe →
   `probe_misconfiguration`, scheduling → `scheduling_failure`, image → `image_config_error`; any other where stays
