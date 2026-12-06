@@ -204,10 +204,6 @@ func gaugeQuery(name, metric string) string {
 	return fmt.Sprintf(`sum by (workload, namespace) (%s)`, ofTarget(metric, name))
 }
 
-func discoveryQuery(name string, names []string, ex string) string {
-	return fmt.Sprintf(`group by (__name__) (%s)`, ofTarget(fmt.Sprintf(`{__name__=~%q,__name__!~%q}`, strings.Join(names, "|"), ex), name))
-}
-
 func promDuration(d time.Duration) string {
 	if d%time.Hour == 0 {
 		return strconv.Itoa(int(d/time.Hour)) + "h"
