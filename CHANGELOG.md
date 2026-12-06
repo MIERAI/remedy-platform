@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **`eval/openai-model.py`: a model command for OpenAI-compatible servers** (llama.cpp's `llama-server`, vLLM, LM
+  Studio). The twin of `ollama-model.py`: the same arguments, temperature 0.2, answer cap (`OPENAI_MAX_TOKENS`, default
+  2048) and `tokens prompt=N out=M secs=S [truncated]` line on stderr; thinking off by default
+  (`chat_template_kwargs.enable_thinking=false`). `reasoning_content` in a reply is ignored. Lets the zoo and the eval
+  measure a model that Ollama cannot run (for example one that needs `--n-cpu-moe` offload tuning).
+
 - **Protocol repair: a where value in the category field.** When the model writes a where value (e.g.
   `runtime_config`) as its category, the platform takes the category that where stands for (the table
   `config_regression` is scored by: startup/runtime config, resources, probe, scheduling, image) instead of
