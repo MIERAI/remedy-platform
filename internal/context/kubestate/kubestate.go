@@ -10,6 +10,8 @@
 //     Warning events;
 //   - whether the namespace's Services route anywhere: a selector that matches no pod (while the workload of the same
 //     name has Ready pods), a targetPort that is not the pods' port of that name, no ready endpoints;
+//   - objects the repository does not declare (a hand-made copy, a leftover Job / CronJob; stray.go), when a desired
+//     state is known;
 //   - an HPA that owns the target's replica count and is at its maxReplicas;
 //   - cheap network hints: NetworkPolicies changed shortly before the symptom (which workloads they isolate, who may
 //     still reach them), pods with dnsPolicy None.
@@ -70,6 +72,10 @@ const (
 	// … and its fields the repository does not declare at all, "+"-joined ("" = none)
 	LabelDriftUndeclared = "remedy_k8s_drift_undeclared"
 	LabelDriftDiffs      = "remedy_k8s_drift_diffs" // … and what differs ("; "-joined, at most 200 characters)
+	// undeclared objects (stray.go; only with a desired state): live, owned by nobody, written by no gitops applier,
+	// not in the repository. Not part of the drift labels: there is nothing to resync a stray to.
+	LabelStray        = "remedy_k8s_stray"         // such objects created shortly before the symptom
+	LabelStrayObjects = "remedy_k8s_stray_objects" // them, <Kind>/<name> "+"-joined, at most 5 ("none")
 )
 
 // Getter: read-only access to one namespace's objects (`kubectl get <kinds> -o json`).
@@ -144,7 +150,8 @@ const DefaultLookback = 2 * time.Hour
 
 // Kinds read per namespace (one call), and the events (a second call, Warnings only).
 var Kinds = []string{"pods", "replicasets", "deployments", "statefulsets", "services", "endpointslices.discovery.k8s.io",
-	"horizontalpodautoscalers.autoscaling", "networkpolicies.networking.k8s.io", "persistentvolumeclaims"}
+	"horizontalpodautoscalers.autoscaling", "networkpolicies.networking.k8s.io", "persistentvolumeclaims",
+	"jobs.batch", "cronjobs.batch"}
 
 var dnsRe = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$`)
 
@@ -190,6 +197,7 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 				}
 			}
 			f.Drift, f.DriftChecked = snap.Drift(desired, since), true
+			f.Strays = snap.Strays(desired, since)
 		}
 	}
 	labels := make(map[string]string, len(s.Target.Labels)+14)
@@ -557,6 +565,7 @@ type Snapshot struct {
 	HPAs        []HPA
 	NetPols     []NetworkPolicy
 	PVCs        []PVC
+	Batches     []Batch // Jobs and CronJobs
 	Events      []Event
 	// Appliers: field managers that apply the gitops repository (default DefaultAppliers); Ignore: managers whose
 	// writes are never out-of-band changes (default DefaultIgnoredManagers). drift_owned.go.
@@ -610,6 +619,11 @@ func Parse(objs, events []byte) (*Snapshot, error) {
 			var x NetworkPolicy
 			err = json.Unmarshal(raw, &x)
 			s.NetPols = append(s.NetPols, x)
+		case "Job", "CronJob":
+			var x Batch
+			err = json.Unmarshal(raw, &x)
+			x.Kind = k.Kind
+			s.Batches = append(s.Batches, x)
 		case "PersistentVolumeClaim":
 			var x PVC
 			err = json.Unmarshal(raw, &x)
@@ -716,6 +730,7 @@ type Facts struct {
 	NetPols           []NetPolFacts
 	Drift             []DriftFinding // live ≠ gitops desired (DriftChecked: compared at all)
 	DriftChecked      bool
+	Strays            []StrayFinding // live objects the repository does not declare (stray.go; only with a desired state)
 }
 
 // RecentDrift: drifted objects changed after Since.
@@ -1304,6 +1319,14 @@ func (f Facts) Labels() map[string]string {
 		out[LabelDrift], out[LabelDriftObjects] = strconv.Itoa(len(rd)), orNoneJoin(objs)
 		out[LabelDriftKind], out[LabelDriftName], out[LabelDriftDiffs] = "", "", ""
 		out[LabelDriftUndeclared] = ""
+		rs := f.RecentStrays()
+		var so []string
+		for i, x := range rs {
+			if i < strayMax {
+				so = append(so, x.String())
+			}
+		}
+		out[LabelStray], out[LabelStrayObjects] = strconv.Itoa(len(rs)), orNoneJoin(so)
 		if len(rd) == 1 {
 			out[LabelDriftKind], out[LabelDriftName] = rd[0].Kind, rd[0].Name
 			out[LabelDriftDiffs] = truncate(strings.Join(rd[0].Diffs, "; "), 200)
@@ -1314,7 +1337,9 @@ func (f Facts) Labels() map[string]string {
 }
 
 // Notable: anything abnormal to tell the diagnoser.
-func (f Facts) Notable() bool {
+func (f Facts) Notable() bool { return f.notableWithoutStrays() || len(f.RecentStrays()) > 0 }
+
+func (f Facts) notableWithoutStrays() bool {
 	return f.Workload.troubled() || f.Workload.DNS != "" || f.HPA.AtMax() || len(f.Others) > 0 || len(f.Services) > 0 || len(f.NetPols) > 0 ||
 		len(f.RecentDrift()) > 0
 }
@@ -1387,7 +1412,12 @@ func (f Facts) Text() string {
 		fmt.Fprintf(&b, "Drift: %s %s differs from the gitops repository's desired state (an out-of-band change%s): %s\n",
 			d.Kind, d.Name, when, strings.Join(d.Diffs, "; "))
 	}
-	b.WriteString("How to read it: a pod that is scheduled but blocked (ContainerCreating with FailedMount: a ConfigMap / Secret / PVC the pod " +
+	for _, l := range f.strayLines(f.notableWithoutStrays()) {
+		b.WriteString(l + "\n")
+	}
+	b.WriteString("How to read it: an object listed as Stray exists in the cluster but is not declared by the repository (made by hand or left " +
+		"behind): judge whether what it runs explains the symptom (CPU, memory, connections, locks, restarts); deleting it is a human action. " +
+		"A pod that is scheduled but blocked (ContainerCreating with FailedMount: a ConfigMap / Secret / PVC the pod " +
 		"references is missing; ErrImagePull / ImagePullBackOff: the image cannot be pulled) is stuck on its own configuration, not on a dependency — " +
 		"the event message names the object. An unschedulable pod's scheduler message names the cause (PVC missing, node selector / affinity, " +
 		"insufficient resources, taints) — category scheduling_failure; pods that cannot be created because of a ResourceQuota are " +
