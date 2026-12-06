@@ -166,6 +166,16 @@ const (
 	LabelChangeImage     = "remedy_change_image"        // "1" when the image changed, else "0" (for rule matches)
 	// AnnotationRecentChange: the same as text for the AI diagnoser (document recent_change).
 	AnnotationRecentChange = "remedy.recent_change"
+	// Repository commits (workloadspec, from the gitops repo's history): the newest commit committed at or before the
+	// symptom start that changed how the target renders; absent = the repository was not looked at.
+	LabelRepoCommit        = "remedy_repo_commit"              // 12-hex short hash, or "none" (no such commit found)
+	LabelRepoCommitLead    = "remedy_repo_commit_lead_seconds" // symptom start − commit time, whole seconds (≥ 0)
+	LabelRepoCommitSubject = "remedy_repo_commit_subject"      // the commit's subject line
+	LabelRepoCommitFiles   = "remedy_repo_commit_files"        // files it changed, comma-separated
+	// LabelChangeGitops (recentchange, from the labels above and its own rollout finding): "1" = a commit changed the
+	// target, a rollout followed it and both lie within the lookback before the symptom; "0" = the repository was looked
+	// at and that does not hold; absent = no repository fact.
+	LabelChangeGitops = "remedy_change_gitops"
 )
 
 // AnnotationTried: symptom annotation carrying JSON []PreviousFix when an incident is re-diagnosed.

@@ -16,6 +16,9 @@ func TestFactsOf(t *testing.T) {
 		{map[string]string{contract.LabelChange: "restart", labelDrift: "1"}, Facts{Rollout: true, Drift: true}},
 		{map[string]string{contract.LabelChange: "none", labelDrift: "0"}, Facts{}},
 		{map[string]string{labelDrift: "2"}, Facts{Drift: true}},
+		{map[string]string{contract.LabelChange: "restart", contract.LabelChangeGitops: "1"}, Facts{Rollout: true, Repo: RepoYes}},
+		{map[string]string{contract.LabelChangeGitops: "0"}, Facts{Repo: RepoNo}},
+		{map[string]string{contract.LabelChangeGitops: ""}, Facts{}},
 	} {
 		if got := FactsOf(c.l); got != c.want {
 			t.Errorf("FactsOf(%v) = %+v, want %+v", c.l, got, c.want)
@@ -25,6 +28,9 @@ func TestFactsOf(t *testing.T) {
 
 func TestResolve(t *testing.T) {
 	roll, drift, none := Facts{Rollout: true}, Facts{Drift: true}, Facts{}
+	repoYes := Facts{Rollout: true, Repo: RepoYes}
+	repoNo := Facts{Rollout: true, Repo: RepoNo}
+	repoNoDrift := Facts{Rollout: true, Drift: true, Repo: RepoNo}
 	for _, c := range []struct {
 		cat, w, o string
 		f         Facts
@@ -42,6 +48,17 @@ func TestResolve(t *testing.T) {
 		{"stray_object", "", "", none, Axes{StrayObject, OutOfBand}, false},
 		{"traffic_spike", "", "", none, Axes{Capacity, External}, false},
 		{"unknown", "", "no_change", none, Axes{"", NoChange}, false},
+		// the repository shows the change: the platform's origin, whatever the model said
+		{"crash_loop_bad_config", "startup_config", "out_of_band", repoYes, Axes{StartupConfig, GitopsChange}, true},
+		{"crash_loop_bad_config", "startup_config", "no_change", repoYes, Axes{StartupConfig, GitopsChange}, true},
+		{"runtime_config_value", "", "", repoYes, Axes{RuntimeConfig, GitopsChange}, false},
+		{"crash_loop_bad_config", "startup_config", "gitops_change", repoYes, Axes{StartupConfig, GitopsChange}, false},
+		{"recovered", "", "no_change", repoYes, Axes{NotAFault, NoChange}, false}, // not a fault: no origin to set
+		// the repository was looked at and shows no such change: the model cannot raise it to gitops_change
+		{"crash_loop_bad_config", "startup_config", "gitops_change", repoNo, Axes{StartupConfig, UnknownO}, true},
+		{"config_regression", "runtime_config", "", repoNo, Axes{RuntimeConfig, UnknownO}, true}, // category implies it
+		{"config_drift", "probe", "out_of_band", repoNoDrift, Axes{Probe, OutOfBand}, false},     // other origins still the model's
+		{"crash_loop_bad_config", "startup_config", "no_change", repoNo, Axes{StartupConfig, NoChange}, false},
 	} {
 		got, note := Resolve(c.cat, c.w, c.o, c.f)
 		if got != c.want || (note != "") != c.note {

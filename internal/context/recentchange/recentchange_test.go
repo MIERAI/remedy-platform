@@ -235,3 +235,38 @@ func TestPreviousNeverHealthy(t *testing.T) {
 		t.Fatalf("%+v %v", c, err)
 	}
 }
+
+// GitopsFact: a repository commit counts only when it changed the target, lies within the lookback before the
+// symptom and a rollout followed it; otherwise "0"; no repository labels → no fact.
+func TestGitopsFact(t *testing.T) {
+	lb := 2 * time.Hour
+	repo := func(commit, lead string) map[string]string {
+		return map[string]string{contract.LabelRepoCommit: commit, contract.LabelRepoCommitLead: lead,
+			contract.LabelRepoCommitSubject: "worker: fail fast", contract.LabelRepoCommitFiles: "storefront/base/worker.yaml"}
+	}
+	restart := Change{Kind: "restart", Lead: 3 * time.Minute}
+	for _, c := range []struct {
+		name   string
+		labels map[string]string
+		ch     Change
+		want   string
+	}{
+		{"commit then rollout", repo("abcdef123456", "240"), restart, "1"},
+		{"image change after the commit", repo("abcdef123456", "240"), Change{Kind: "image", Lead: time.Minute}, "1"},
+		{"rollout a few seconds before the commit time (clock skew)", repo("abcdef123456", "170"), restart, "1"},
+		{"no rollout", repo("abcdef123456", "240"), Change{Kind: "none"}, "0"},
+		{"rollout long before the commit", repo("abcdef123456", "60"), restart, "0"},
+		{"rollout after the symptom", repo("abcdef123456", "240"), Change{Kind: "restart", Lead: -time.Minute}, "0"},
+		{"commit outside the lookback", repo("abcdef123456", "9000"), Change{Kind: "restart", Lead: 8000 * time.Second}, "0"},
+		{"history shows no change", repo("none", ""), restart, "0"},
+		{"repository not looked at", map[string]string{}, restart, ""},
+	} {
+		got, line := GitopsFact(c.labels, c.ch, lb)
+		if got != c.want || (got != "") != (line != "") {
+			t.Errorf("%s: %q %q, want %q", c.name, got, line, c.want)
+		}
+		if got == "1" && !strings.Contains(line, "abcdef123456") {
+			t.Errorf("%s: line %q", c.name, line)
+		}
+	}
+}

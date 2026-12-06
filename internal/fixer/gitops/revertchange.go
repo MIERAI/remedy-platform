@@ -9,7 +9,9 @@ import (
 	"reflect"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
@@ -22,8 +24,10 @@ import (
 // reverted with `git revert --no-commit` (a faithful undo of that commit) only when:
 //   - the commit touches files under the application's directory only, and is not a change the platform wrote
 //     itself (a `# remedy:` line; a platform fix is undone by revert, from the regression watch);
-//   - in this environment it changes the target workload and no other rendered object;
-//   - the revert applies cleanly and the environment then renders the workload exactly as before the commit.
+//   - in this environment it changes the target workload and, besides it, only ConfigMaps the workload references
+//     (never a Secret, nothing else);
+//   - the revert applies cleanly and the environment then renders the workload (and those ConfigMaps) exactly as
+//     before the commit.
 //
 // Otherwise refused: the report then tells a human which change to undo.
 const OpRevertChange = "revert-change"
@@ -33,6 +37,156 @@ var remedyLineRe = regexp.MustCompile(`(?m)^\+.*# remedy(:.*)?$`)
 
 // maxChangeRevisions: how many commits of the application's directory are rendered at most.
 const maxChangeRevisions = 30
+
+// history: the application directory's git history in a working copy, rendered per revision.
+type history struct {
+	ctx     context.Context
+	workdir string
+	loc     *location
+}
+
+func (h history) git(args ...string) (string, error) {
+	cmd := exec.CommandContext(h.ctx, "git", append([]string{"-c", "core.hooksPath=/dev/null", "-C", h.workdir}, args...)...)
+	cmd.Env = append(cmd.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	var errb bytes.Buffer
+	cmd.Stderr = &errb
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("git %s: %v: %s", args[0], err, strings.TrimSpace(errb.String()))
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// render: the environment's objects at a revision ("" = the working tree).
+func (h history) render(rev string) ([]map[string]any, error) {
+	if rev == "" {
+		objs, _, err := renderEnv(h.workdir, h.loc)
+		return objs, err
+	}
+	tmp, err := os.MkdirTemp("", "remedy-revert-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmp)
+	cmd := exec.CommandContext(h.ctx, "git", "-c", "core.hooksPath=/dev/null", "-C", h.workdir, "archive", "--format=tar", rev, "--", h.loc.app.Dir)
+	arch, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("git archive %.12s: %v", rev, err)
+	}
+	x := exec.CommandContext(h.ctx, "tar", "-x", "-C", tmp)
+	x.Stdin = bytes.NewReader(arch)
+	if err := x.Run(); err != nil {
+		return nil, err
+	}
+	objs, _, err := renderEnv(tmp, h.loc)
+	return objs, err
+}
+
+// commits: the application directory's commits, newest first, with their commit times (at most n).
+func (h history) commits(n int) ([]string, []time.Time, error) {
+	out, err := h.git("log", "--format=%H %ct", "-n", fmt.Sprint(n), "--", h.loc.app.Dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	var hs []string
+	var ts []time.Time
+	for _, l := range strings.Split(out, "\n") {
+		f := strings.Fields(l)
+		if len(f) != 2 {
+			continue
+		}
+		sec, err := strconv.ParseInt(f[1], 10, 64)
+		if err != nil {
+			continue
+		}
+		hs, ts = append(hs, f[0]), append(ts, time.Unix(sec, 0).UTC())
+	}
+	return hs, ts, nil
+}
+
+// newestChange: walking commits newest first from cur (the target as rendered at the newest point), the newest commit
+// after which the target renders differently from the revision before it, and the render before it. dirty: the very
+// first commit already differs from cur (uncommitted changes in the working tree).
+func (h history) newestChange(commits []string, cur map[string]any) (culprit string, before []map[string]any, dirty bool) {
+	newer := ""
+	for _, c := range commits {
+		objs, err := h.render(c)
+		if err != nil {
+			newer = c // that revision does not render: it cannot be compared, look further back
+			continue
+		}
+		if o := pick(objs, h.loc); !reflect.DeepEqual(o, cur) {
+			if newer == "" {
+				return "", nil, true
+			}
+			return newer, objs, false
+		}
+		newer = c
+	}
+	return "", nil, false
+}
+
+// RepoChange: the repository commit that last changed how a workload renders.
+type RepoChange struct {
+	Commit  string    // full hash
+	Subject string    // first line of the message
+	At      time.Time // commit time
+	Files   []string  // files the commit changed
+}
+
+// RecentChange: the newest commit of the workload's application, committed at or before until, after which the
+// workload renders differently from the revision before it (the change that could have brought a fault in before
+// the symptom). ok false: none among the last commits before until. An error when the layout does not know the
+// workload, a revision cannot be rendered at the start, or the history is shallow and shows no change.
+func RecentChange(workdir, namespace, name string, until time.Time) (RepoChange, bool, error) {
+	loc, err := resolve(workdir, namespace, name)
+	if err != nil {
+		return RepoChange{}, false, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*renderTimeout)
+	defer cancel()
+	h := history{ctx: ctx, workdir: workdir, loc: loc}
+	all, times, err := h.commits(4 * maxChangeRevisions)
+	if err != nil {
+		return RepoChange{}, false, err
+	}
+	var commits []string
+	var at []time.Time
+	for i, c := range all {
+		if !times[i].After(until) && len(commits) <= maxChangeRevisions {
+			commits, at = append(commits, c), append(at, times[i])
+		}
+	}
+	if len(commits) == 0 {
+		return RepoChange{}, false, nil
+	}
+	objs, err := h.render(commits[0])
+	if err != nil {
+		return RepoChange{}, false, err
+	}
+	cur := pick(objs, loc)
+	if cur == nil {
+		return RepoChange{}, false, refuse("渲染结果里没有 workload %s", name)
+	}
+	culprit, _, _ := h.newestChange(commits, cur)
+	if culprit == "" {
+		if sh, _ := h.git("rev-parse", "--is-shallow-repository"); sh == "true" {
+			return RepoChange{}, false, refuse("浅克隆, 看不到以前的样子")
+		}
+		return RepoChange{}, false, nil
+	}
+	rc := RepoChange{Commit: culprit}
+	for i, c := range commits {
+		if c == culprit {
+			rc.At = at[i]
+		}
+	}
+	rc.Subject, _ = h.git("log", "-1", "--format=%s", culprit)
+	if files, err := h.git("show", "--format=", "--name-only", culprit); err == nil {
+		rc.Files = strings.Fields(files)
+	}
+	return rc, true, nil
+}
 
 func revertChange(workdir string, target contract.Target, c contract.FixSpec) ([]string, string, error) {
 	for k := range c.Fields {
@@ -49,41 +203,8 @@ func revertChange(workdir string, target contract.Target, c contract.FixSpec) ([
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*renderTimeout)
 	defer cancel()
-	git := func(args ...string) (string, error) {
-		cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.hooksPath=/dev/null", "-C", workdir}, args...)...)
-		cmd.Env = append(cmd.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
-		var errb bytes.Buffer
-		cmd.Stderr = &errb
-		out, err := cmd.Output()
-		if err != nil {
-			return "", fmt.Errorf("git %s: %v: %s", args[0], err, strings.TrimSpace(errb.String()))
-		}
-		return strings.TrimSpace(string(out)), nil
-	}
-	// render(rev): the environment's objects at a revision ("" = the working tree)
-	render := func(rev string) ([]map[string]any, error) {
-		if rev == "" {
-			objs, _, err := renderEnv(workdir, loc)
-			return objs, err
-		}
-		tmp, err := os.MkdirTemp("", "remedy-revert-")
-		if err != nil {
-			return nil, err
-		}
-		defer os.RemoveAll(tmp)
-		cmd := exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "-C", workdir, "archive", "--format=tar", rev, "--", loc.app.Dir)
-		arch, err := cmd.Output()
-		if err != nil {
-			return nil, fmt.Errorf("git archive %.12s: %v", rev, err)
-		}
-		x := exec.CommandContext(ctx, "tar", "-x", "-C", tmp)
-		x.Stdin = bytes.NewReader(arch)
-		if err := x.Run(); err != nil {
-			return nil, err
-		}
-		objs, _, err := renderEnv(tmp, loc)
-		return objs, err
-	}
+	h := history{ctx: ctx, workdir: workdir, loc: loc}
+	git, render := h.git, h.render
 	now, err := render("")
 	if err != nil {
 		return nil, "", refuse("渲染现在的环境失败: %v", err)
@@ -92,27 +213,13 @@ func revertChange(workdir string, target contract.Target, c contract.FixSpec) ([
 	if cur == nil {
 		return nil, "", refuse("渲染结果里没有 workload %s", target.Name)
 	}
-	out, err := git("log", "--format=%H", "-n", fmt.Sprint(maxChangeRevisions+1), "--", loc.app.Dir)
+	commits, _, err := h.commits(maxChangeRevisions + 1)
 	if err != nil {
 		return nil, "", refuse("读不到仓库历史(%v);请人撤销引入问题的提交", err)
 	}
-	commits := strings.Fields(out)
-	culprit, newer := "", ""
-	var before []map[string]any
-	for _, h := range commits {
-		objs, err := render(h)
-		if err != nil {
-			newer = h // that revision does not render: it cannot be compared, look further back
-			continue
-		}
-		if o := pick(objs, loc); !reflect.DeepEqual(o, cur) {
-			if newer == "" {
-				return nil, "", refuse("工作区有没提交的改动(渲染和最新提交不一样);不撤销")
-			}
-			culprit, before = newer, objs
-			break
-		}
-		newer = h
+	culprit, before, dirty := h.newestChange(commits, cur)
+	if dirty {
+		return nil, "", refuse("工作区有没提交的改动(渲染和最新提交不一样);不撤销")
 	}
 	if culprit == "" {
 		if sh, _ := git("rev-parse", "--is-shallow-repository"); sh == "true" {
@@ -137,8 +244,27 @@ func revertChange(workdir string, target contract.Target, c contract.FixSpec) ([
 	if err != nil {
 		return nil, "", refuse("渲染提交 %s 失败: %v", short, err)
 	}
-	if others := changedOthers(before, after, loc); len(others) > 0 {
-		return nil, "", refuse("提交 %s 在这个环境里还改了 %s;不只是 %s 的改动, 请人撤销", short, strings.Join(others, ", "), loc.name)
+	// besides the workload, only ConfigMaps the workload references (before or after the commit) may change with it;
+	// a Secret never (its values are not reviewed in a PR diff), anything else neither
+	refs := configMapRefs(pick(before, loc), pick(after, loc))
+	others := changedOthers(before, after, loc)
+	var cms, secrets, rest []string
+	for _, o := range others {
+		kind, name, _ := strings.Cut(o, "/")
+		switch {
+		case kind == "Secret":
+			secrets = append(secrets, o)
+		case kind == "ConfigMap" && refs[name]:
+			cms = append(cms, o)
+		default:
+			rest = append(rest, o)
+		}
+	}
+	if len(secrets) > 0 {
+		return nil, "", refuse("提交 %s 在这个环境里还改了 %s;Secret 不自动撤销, 请人撤销", short, strings.Join(secrets, ", "))
+	}
+	if len(rest) > 0 {
+		return nil, "", refuse("提交 %s 在这个环境里还改了 %s;不只是 %s 和它引用的 ConfigMap 的改动, 请人撤销", short, strings.Join(rest, ", "), loc.name)
 	}
 	if _, err := git("revert", "--no-commit", "--no-edit", culprit); err != nil {
 		_, _ = git("revert", "--abort")
@@ -160,6 +286,12 @@ func revertChange(workdir string, target contract.Target, c contract.FixSpec) ([
 	if !reflect.DeepEqual(pick(reverted, loc), pick(before, loc)) {
 		return nil, "", refuse("撤销提交 %s 之后 %s 没有回到那次提交之前的样子(之后还有别的改动);请人撤销", short, loc.name)
 	}
+	ib, ir := indexObjects(before), indexObjects(reverted)
+	for _, k := range cms {
+		if !reflect.DeepEqual(ib[k], ir[k]) {
+			return nil, "", refuse("撤销提交 %s 之后 %s 没有回到那次提交之前的样子(之后还有别的改动);请人撤销", short, k)
+		}
+	}
 	note, err := Validate(workdir, loc)
 	if err != nil {
 		return nil, "", err
@@ -168,27 +300,59 @@ func revertChange(workdir string, target contract.Target, c contract.FixSpec) ([
 	return changed, i18n.T("gx.revert-change", short, truncateRunes(subject, 80), loc.name, strings.Join(changed, ", ")) + note, nil
 }
 
+// configMapRefs: the ConfigMaps a workload object references (env valueFrom, envFrom, volumes, projected volumes),
+// over all given renders of it.
+func configMapRefs(objs ...map[string]any) map[string]bool {
+	out := map[string]bool{}
+	var walk func(v any, parent string)
+	walk = func(v any, parent string) {
+		switch x := v.(type) {
+		case map[string]any:
+			if parent == "configMapKeyRef" || parent == "configMapRef" || parent == "configMap" {
+				if n, ok := x["name"].(string); ok && n != "" {
+					out[n] = true
+				}
+			}
+			for k, c := range x {
+				walk(c, k)
+			}
+		case []any:
+			for _, c := range x {
+				walk(c, parent)
+			}
+		}
+	}
+	for _, o := range objs {
+		if o != nil {
+			walk(o["spec"], "spec")
+		}
+	}
+	return out
+}
+
+func objectKey(o map[string]any) string {
+	k, _ := o["kind"].(string)
+	md, _ := o["metadata"].(map[string]any)
+	n, _ := md["name"].(string)
+	return k + "/" + n
+}
+
+func indexObjects(objs []map[string]any) map[string]map[string]any {
+	m := map[string]map[string]any{}
+	for _, o := range objs {
+		m[objectKey(o)] = o
+	}
+	return m
+}
+
 // changedOthers: the rendered objects other than the target workload that differ between two renders ("Kind/name").
 func changedOthers(a, b []map[string]any, loc *location) []string {
-	key := func(o map[string]any) string {
-		k, _ := o["kind"].(string)
-		md, _ := o["metadata"].(map[string]any)
-		n, _ := md["name"].(string)
-		return k + "/" + n
-	}
-	index := func(objs []map[string]any) map[string]map[string]any {
-		m := map[string]map[string]any{}
-		for _, o := range objs {
-			m[key(o)] = o
-		}
-		return m
-	}
-	ia, ib := index(a), index(b)
+	ia, ib := indexObjects(a), indexObjects(b)
 	self := ""
 	if t := pick(a, loc); t != nil {
-		self = key(t)
+		self = objectKey(t)
 	} else if t := pick(b, loc); t != nil {
-		self = key(t)
+		self = objectKey(t)
 	}
 	seen := map[string]bool{}
 	var out []string

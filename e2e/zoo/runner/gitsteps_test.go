@@ -5,6 +5,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/MIERAI/remedy-platform/internal/contract"
 )
 
 // TestGitStepsMatch: every git step's `old` text occurs exactly once in the gitops template (scenarios and drafts),
@@ -69,5 +72,22 @@ func TestGitopsHistory(t *testing.T) {
 	}
 	if h := gitopsHistory(map[string]string{"a": "b"}, &Scenario{}, "x"); h != nil || gitopsHistory(map[string]string{"a": "b"}, nil, "x") != nil {
 		t.Error("history without git steps")
+	}
+}
+
+// commitDates: the baseline a day before the symptom, scenario commits just before the recorded rollout.
+func TestCommitDates(t *testing.T) {
+	start := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	sym := contract.Symptom{StartsAt: start, Target: contract.Target{Labels: map[string]string{contract.LabelChangeLead: "120"}}}
+	d := commitDates(sym, 3)
+	if !d[0].Equal(start.Add(-24*time.Hour)) || !d[2].Equal(start.Add(-150*time.Second)) || !d[1].Before(d[2]) {
+		t.Fatalf("%v", d)
+	}
+	sym.Target.Labels = nil
+	if d := commitDates(sym, 2); !d[1].Equal(start.Add(-5 * time.Minute)) {
+		t.Fatalf("no lead: %v", d)
+	}
+	if d := commitDates(contract.Symptom{}, 1); !d[0].IsZero() {
+		t.Fatalf("no start: %v", d)
 	}
 }

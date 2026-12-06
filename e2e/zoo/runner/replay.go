@@ -383,6 +383,7 @@ func (rp *replayer) replayIncident(ctx context.Context, s *Scenario, f Fixture, 
 	if commits == nil {
 		commits = []treeCommit{{"replay fixture " + f.Key(), f.Gitops}}
 	}
+	dates := commitDates(fi.Symptom, len(commits))
 	for _, d := range []string{gitops, ledger} {
 		hist := commits
 		if d == ledger {
@@ -391,16 +392,22 @@ func (rp *replayer) replayIncident(ctx context.Context, s *Scenario, f Fixture, 
 		if _, err := gitOut(ctx, d, "init", "-q", "-b", "main"); err != nil {
 			return nil, "", []string{"git: " + err.Error()}
 		}
-		for _, c := range hist {
+		for i, c := range hist {
 			if c.tree != nil {
 				if err := writeTree(d, c.tree); err != nil {
 					return nil, "", []string{err.Error()}
 				}
 			}
-			for _, args := range [][]string{{"add", "-A"}, {"commit", "-qm", c.msg}} {
-				if _, err := gitOut(ctx, d, append([]string{"-c", "user.name=zoo replay", "-c", "user.email=zoo@localhost"}, args...)...); err != nil {
-					return nil, "", []string{"git: " + err.Error()}
-				}
+			if _, err := gitOut(ctx, d, "add", "-A"); err != nil {
+				return nil, "", []string{"git: " + err.Error()}
+			}
+			cmd := exec.CommandContext(ctx, "git", "-C", d, "-c", "user.name=zoo replay", "-c", "user.email=zoo@localhost", "commit", "-qm", c.msg)
+			if d == gitops && !dates[i].IsZero() {
+				at := dates[i].Format(time.RFC3339)
+				cmd.Env = append(os.Environ(), "GIT_AUTHOR_DATE="+at, "GIT_COMMITTER_DATE="+at)
+			}
+			if out, err := cmd.CombinedOutput(); err != nil {
+				return nil, "", []string{"git commit: " + err.Error() + ": " + strings.TrimSpace(string(out))}
 			}
 		}
 	}
@@ -998,6 +1005,26 @@ func pinnedSymptom(fi FixtureIncident) contract.Symptom {
 	ann[contract.AnnotationEvalAt] = evalAt(fi).UTC().Format(time.RFC3339)
 	sy.Annotations = ann
 	return sy
+}
+
+// commitDates: when the replay's gitops commits are dated, as the zoo made them before the symptom: the baseline a
+// day before; each scenario commit just before the rollout the fixture recorded (the zoo syncs right after a commit;
+// symptom start − remedy_change_lead_seconds − 30 s), or 5 minutes before the symptom when none is recorded. A
+// one-commit tree is the baseline. Zero times without a symptom start (git then uses now).
+func commitDates(sym contract.Symptom, n int) []time.Time {
+	out := make([]time.Time, n)
+	if sym.StartsAt.IsZero() || n == 0 {
+		return out
+	}
+	out[0] = sym.StartsAt.Add(-24 * time.Hour)
+	step := sym.StartsAt.Add(-5 * time.Minute)
+	if lead, err := strconv.ParseInt(sym.Target.Labels[contract.LabelChangeLead], 10, 64); err == nil && lead >= 0 {
+		step = sym.StartsAt.Add(-time.Duration(lead)*time.Second - 30*time.Second)
+	}
+	for i := 1; i < n; i++ {
+		out[i] = step.Add(time.Duration(i-n+1) * time.Second) // in order, the last one at step
+	}
+	return out
 }
 
 // treeCommit: one commit of the replay's gitops repository.
