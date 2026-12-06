@@ -26,6 +26,8 @@
   - Traffic drops count services, not metric families: a service whose other family is still at its usual level is
     not dropped (seen live: the collector exporting the HTTP-server family restarted, its series vanished, while span
     metrics showed normal traffic).
+  - Load generators (`load-generator`, `locust`) join the exclude list: their calls fail whenever anything behind the
+    entry fails, and they are not a service to fix.
   - Consumer lag / consumption read the OTel kafkametrics names with the unit suffix newer collectors add
     (`kafka_consumer_group_lag_ratio`, `kafka_consumer_group_offset_ratio`).
   - Fault zoo: `cluster/service-red-family.yaml` maps storefront's `http_requests_total` / `upstream_requests_total` into
