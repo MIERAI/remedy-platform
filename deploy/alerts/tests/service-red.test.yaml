@@ -36,6 +36,9 @@ tests:
               summary: Service latency is far above its usual level.
               description: 'astro/recommendation: p95 400ms, more than twice its median p95 of the hour before.'
       - eval_time: 105m
+        alertname: RemedyNamespaceTrafficDrop
+        exp_alerts: []
+      - eval_time: 105m
         alertname: RemedyServiceTrafficDrop
         exp_alerts:
           - exp_labels: {severity: warning, service: checkout, namespace: astro}
@@ -109,16 +112,95 @@ tests:
         alertname: RemedyServiceTrafficDrop
         exp_alerts: []
   # namespace-wide drop: the load generator stops, all three services of the namespace go quiet together — no
-  # per-service alert (but a single service going quiet in a busy namespace still alerts, see the first case)
+  # per-service alert (a single service going quiet in a busy namespace still alerts, see the first case), but one
+  # namespace alert on the entry: frontend (cart has more traffic, but frontend calls it)
   - interval: 1m
     input_series:
       - series: 'traces_span_metrics_calls_total{service_name="frontend",k8s_namespace_name="shop",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_UNSET"}'
         values: '0+60x79 4740x30'
       - series: 'traces_span_metrics_calls_total{service_name="cart",k8s_namespace_name="shop",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_UNSET"}'
-        values: '0+60x79 4740x30'
+        values: '0+90x79 7110x30'
       - series: 'traces_span_metrics_calls_total{service_name="checkout",k8s_namespace_name="shop",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_UNSET"}'
+        values: '0+30x79'
+      - series: 'traces_service_graph_request_total{client="frontend",server="cart",k8s_namespace_name="shop"}'
+        values: '0+60x79 4740x30'
+      - series: 'traces_service_graph_request_total{client="frontend",server="checkout",k8s_namespace_name="shop"}'
         values: '0+30x79'
     alert_rule_test:
       - eval_time: 105m
         alertname: RemedyServiceTrafficDrop
         exp_alerts: []
+      - eval_time: 82m
+        alertname: RemedyNamespaceTrafficDrop
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: RemedyNamespaceTrafficDrop
+        exp_alerts:
+          - exp_labels: {severity: warning, service: frontend, namespace: shop}
+            exp_annotations:
+              summary: Most of the namespace's traffic stopped at once.
+              description: 'More than half of the services in shop receive far fewer requests than in the hour before (or none); frontend is where the traffic enters. Users may be cut off upstream of it (network, DNS, ingress) while the services themselves are healthy.'
+  # the same without call data: the dropped service with the most usual traffic is named (web 4 req/s over api 2 req/s)
+  - interval: 1m
+    input_series:
+      - series: 'http_server_request_duration_seconds_count{job="store/web",http_response_status_code="200"}'
+        values: '0+240x79 18960x30'
+      - series: 'http_server_request_duration_seconds_count{job="store/api",http_response_status_code="200"}'
+        values: '0+120x79 9480x30'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: RemedyNamespaceTrafficDrop
+        exp_alerts:
+          - exp_labels: {severity: warning, service: web}
+            exp_annotations:
+              summary: Most of the namespace's traffic stopped at once.
+              description: 'More than half of the services in  receive far fewer requests than in the hour before (or none); web is where the traffic enters. Users may be cut off upstream of it (network, DNS, ingress) while the services themselves are healthy.'
+  # errors relative to the usual level: frontend always fails ~25 % (a known background), cart never fails.
+  # From minute 80 frontend steps to 25 % (unchanged) — silent; checkout from 25 % to 60 % — fires; cart (0.1 req/s,
+  # quiet) starts failing 2 calls a minute — fires although it is far below the old fixed floor of 10 errors / 0.2 req/s
+  - interval: 1m
+    input_series:
+      - series: 'traces_span_metrics_calls_total{service_name="frontend",k8s_namespace_name="astro",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_UNSET"}'
+        values: '0+45x110'
+      - series: 'traces_span_metrics_calls_total{service_name="frontend",k8s_namespace_name="astro",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}'
+        values: '0+15x110'
+      - series: 'traces_span_metrics_calls_total{service_name="checkout",k8s_namespace_name="astro",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_UNSET"}'
+        values: '0+45x79 3555+24x30'
+      - series: 'traces_span_metrics_calls_total{service_name="checkout",k8s_namespace_name="astro",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}'
+        values: '0+15x79 1185+36x30'
+      - series: 'traces_span_metrics_calls_total{service_name="cart",k8s_namespace_name="astro",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_UNSET"}'
+        values: '0+6x79 474+4x30'
+      - series: 'traces_span_metrics_calls_total{service_name="cart",k8s_namespace_name="astro",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}'
+        values: '0x79 0+2x30'
+    alert_rule_test:
+      - eval_time: 78m
+        alertname: RemedyServiceErrorRatio
+        exp_alerts: []
+      - eval_time: 95m
+        alertname: RemedyServiceErrorRatio
+        exp_alerts:
+          - exp_labels: {severity: warning, service: cart, namespace: astro}
+            exp_annotations:
+              summary: Service answers with errors.
+              description: 'astro/cart: 33.33% of its server requests fail.'
+          - exp_labels: {severity: warning, service: checkout, namespace: astro}
+            exp_annotations:
+              summary: Service answers with errors.
+              description: 'astro/checkout: 60% of its server requests fail.'
+  # latency: a quiet service whose p95 kept jumping between 50 ms and 300 ms in the hour before stays at 300 ms — not
+  # new (the old rule: > 2 × its median, fired); a jump to 600 ms is above anything it did before — fires
+  - interval: 1m
+    input_series:
+      - series: 'remedy:service_latency_p95:5m{service="ad",namespace="astro",family="span"}'
+        values: '0.05 0.05 0.05 0.3 0.3 0.05 0.05 0.05 0.3 0.3 0.05 0.05 0.05 0.3 0.3 0.05 0.05 0.05 0.3 0.3 0.05 0.05 0.05 0.3 0.3 0.05 0.05 0.05 0.3 0.3 0.05 0.05 0.05 0.3 0.3 0.05 0.05 0.05 0.3 0.3 0.05 0.05 0.05 0.3 0.3 0.05 0.05 0.05 0.3 0.3 0.05 0.05 0.05 0.3 0.3 0.05 0.05 0.05 0.3 0.3 0.05 0.05 0.05 0.3 0.3 0.05 0.05 0.05 0.3 0.3 0.05 0.05 0.05 0.3 0.3 0.05 0.05 0.05 0.3 0.3 0.3x30'
+      - series: 'remedy:service_latency_p95:5m{service="cart",namespace="astro",family="span"}'
+        values: '0.05 0.05 0.05 0.3 0.3 0.05 0.05 0.05 0.3 0.3 0.05 0.05 0.05 0.3 0.3 0.05 0.05 0.05 0.3 0.3 0.05 0.05 0.05 0.3 0.3 0.05 0.05 0.05 0.3 0.3 0.05 0.05 0.05 0.3 0.3 0.05 0.05 0.05 0.3 0.3 0.05 0.05 0.05 0.3 0.3 0.05 0.05 0.05 0.3 0.3 0.05 0.05 0.05 0.3 0.3 0.05 0.05 0.05 0.3 0.3 0.05 0.05 0.05 0.3 0.3 0.05 0.05 0.05 0.3 0.3 0.05 0.05 0.05 0.3 0.3 0.05 0.05 0.05 0.3 0.3 0.6x30'
+    alert_rule_test:
+      - eval_time: 100m
+        alertname: RemedyServiceLatencyHigh
+        exp_alerts:
+          - exp_labels: {severity: warning, service: cart, namespace: astro}
+            exp_annotations:
+              summary: Service latency is far above its usual level.
+              description: 'astro/cart: p95 600ms, more than twice its median p95 of the hour before.'
+

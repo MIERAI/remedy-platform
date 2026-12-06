@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- Detection gaps from the heldout-v4 and AIOpsLab runs (alert rules and intake mappings only; nothing the model sees
+  changes):
+  - `KubeJobPodsStuck` (`deploy/alerts/kube-job-failures-repeated.yaml`): a Job whose pod cannot start (image pull,
+    bad image name, missing ConfigMap / Secret key) for 3m, named by its owner (the CronJob; the Job itself without
+    one). Before, nothing fired within the hour: the Job never fails (KubeJobFailed), KubePodNotReady skips Job pods,
+    and KubeContainerWaiting keeps the reason label, so its `for` restarts whenever ErrImagePull and ImagePullBackOff
+    alternate. Intake preset kube-prometheus maps it to the owner (job-failed).
+  - `RemedyNamespaceTrafficDrop` (`service-red.yaml`): more than half of a namespace's services lost their traffic at
+    once (users cut off upstream: network, DNS, ingress) — the case the per-service alert deliberately stays silent on
+    — now raises one alert, on the entry service, for 3m. The entry is a dropped service no other service of the
+    namespace called in the hour before (new record `remedy:service_calls:rate5m` from the OTel service graph, or an
+    environment's own family), else the one with the most usual traffic. This replaces the incident-level grouping of
+    the shelved #52 with one alert, so only one incident opens. Intake preset service-red maps it (traffic-drop).
+  - `RemedyServiceErrorRatio` relative to the usual level: ≥ 5 points above the median error ratio of the hour before,
+    more than twice it, and more errors in 5 min than that ratio explains at the current traffic (expected + 3 standard
+    deviations + 2) — a quiet service that starts failing a few calls a minute fires, a busy one with a steady
+    background does not. Series without an hour of history keep the fixed floor. Span metrics now count CONSUMER spans
+    with SERVER spans (message handlers).
+  - `RemedyServiceLatencyHigh` also needs p95 above 1.5 × the 90th percentile of the hour before: a quiet service whose
+    p95 kept jumping (pending for long stretches with no fault) no longer turns firing by chance.
+  - Consumer lag / consumption read the OTel kafkametrics names with the unit suffix newer collectors add
+    (`kafka_consumer_group_lag_ratio`, `kafka_consumer_group_offset_ratio`).
+  - Fault zoo: `cluster/service-red-family.yaml` maps storefront's `http_requests_total` / `upstream_requests_total` into
+    the RED records (requests and calls only; errors and latency stay with the zoo's SLOs), so traffic drops show in the
+    zoo; scenarios `users-cut-off-from-web` and `report-image-tag-typo`.
+
 - A change the fixer plugin refuses is explained where people look: in PR mode with `reports:` set (optional there),
   an incident that ends report-only after the proposer gets its Markdown report, whose "why report only" section
   gives the incident's end reason (the refusal) instead of the report-only-mode text, and a refused mitigation reads

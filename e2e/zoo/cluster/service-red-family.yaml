@@ -1,0 +1,26 @@
+# The zoo's own family for deploy/alerts/service-red.yaml (an environment plugin, the way any system without OTel
+# semantic-convention metrics joins the RED alerts). storefront (internal/obs) exports
+#   http_requests_total{app, route, code, result}   requests per route (kubelet probes on GET /healthz left out)
+#   upstream_requests_total{app, upstream, code}     calls to a dependency (web → api)
+# Only requests and calls are mapped: the zoo's SLOs (slo-rules.yaml) already watch errors and latency, so the RED
+# error / latency alerts stay off here; traffic drops (per service, and namespace-wide on the entry) come from this.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: service-red-zoo-family
+  namespace: monitoring
+spec:
+  groups:
+    - name: service-red.zoo-family
+      interval: 30s
+      rules:
+        - record: remedy:service_requests:rate5m
+          expr: |-
+            sum by (service, namespace, family) (label_replace(label_replace(
+              rate(http_requests_total{namespace=~"storefront-zoo|storefront-zoob", route!~".* /healthz"}[5m]),
+              "service", "$1", "app", "(.+)"), "family", "prom-http", "", ""))
+        - record: remedy:service_calls:rate5m
+          expr: |-
+            sum by (client, server, namespace) (label_replace(label_replace(
+              rate(upstream_requests_total{namespace=~"storefront-zoo|storefront-zoob"}[5m]),
+              "client", "$1", "app", "(.+)"), "server", "$1", "upstream", "(.+)"))
