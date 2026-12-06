@@ -144,3 +144,16 @@ func TestStrayDeclaredByAnyKindAndUnknownCreator(t *testing.T) {
 		t.Fatalf("text:\n%s", txt)
 	}
 }
+
+func TestWithoutStraysLeavesThemOut(t *testing.T) {
+	objs := withStrays()
+	p := &Provider{Get: &fake{objs: objs}, Desired: desiredOf(objs), WithoutStrays: true, Now: func() time.Time { return t0 }}
+	s := contract.Symptom{Kind: "oom", StartsAt: t0.Add(-5 * time.Minute),
+		Target: contract.Target{Kind: "k8s-workload", Namespace: "shop", Name: "web"}}
+	if err := p.Enrich(context.Background(), &s); err != nil {
+		t.Fatal(err)
+	}
+	if s.Target.Labels[LabelStray] != "0" || strings.Contains(s.Annotations[AnnotationState], "Stray:") {
+		t.Errorf("strays must be left out: %v\n%s", s.Target.Labels, s.Annotations[AnnotationState])
+	}
+}

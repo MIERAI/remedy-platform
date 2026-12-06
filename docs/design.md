@@ -589,6 +589,8 @@ HPA 的条件），离线案例是合成的 `k8s-*`（命中 / 反例各有）�
 
 **workload_activity（2026-12-07，`internal/context/activity`）**：目标自己的工作量，补「Pod 健康、进程在跑，但做的事不对 / 做不动」。来源只读 PromQL（走现有 prometheus source），指标靠**约定**发现：请求族（spanmetrics / HTTP server / RPC，第一个对该目标有数据的名字）、`*_errors_total` / `*_failures_total` / `*_timeouts_total` 等失败计数、`*_processed_total` 等处理量、`*_lag` / `*_backlog` 积压；目标身份是派生的 `workload` 标签（pod 名折叠，否则 service_name / service / consumergroup / job 末段）。只在相对「平时那一小时」有异常（失败占比 +5 点且 2 倍、速率 ≤20%、失败计数 ≥3 次且 >2 倍、积压 ≥50 且 ≥2 倍）时出文档，最多 8 行，只有指标名和数字。不写死任何应用的指标名；测试用 AIOpsLab astronomy-shop 与 zoo storefront 两套夹具验证同一份代码两边都能找到信号。
 
+**kube_state.without（2026-12-07）**：`kube_state.without: [blocked, strays]` 去掉「Pod 起不来的原因」（blocked）和「未声明对象」（strays）两块取证，其余照旧。只给同一个构建上做「证据开 / 关」对比用（zoo 的 `ZOO_EVIDENCE=off`）；默认全开，生产配置不需要写。
+
 ### 6.15 同一 namespace 里其他 workload 的错误 / 处理量（2026-12-03）
 
 共用的依赖（数据库、队列、网络）出事时，告警常常只响在一个 workload 上，而事实在别的 workload 的计数器里。12-03 的 A/B：

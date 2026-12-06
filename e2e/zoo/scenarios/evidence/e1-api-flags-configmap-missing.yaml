@@ -1,0 +1,30 @@
+# evidence set (ZOO_SET=evidence): scenarios for the deterministic evidence contexts of 2026-12 (blocked pods, undeclared
+# objects, db_state, activity, repeated log lines). Each is run with the evidence on and off (ZOO_EVIDENCE=off) on the
+# same build: research notes in the data repository.
+id: api-flags-configmap-missing
+title: api 的新 pod 挂载一个不存在的 ConfigMap 卷, 卡在 ContainerCreating(FailedMount), 滚动更新停住
+category: config_regression
+accept: [config_regression, crash_loop_bad_config, scheduling_failure]
+target: {workload: api}
+inject:
+  how: gitops 仓库里的一次提交给 api 加一个 configMap 卷 api-feature-flags(仓库里没有这个 ConfigMap), 然后同步
+  steps:
+    - git:
+        message: "api: read feature flags from a mounted ConfigMap"
+        file: storefront/base/api.yaml
+        replace:
+          - old: "      containers:\n        - name: api\n"
+            new: "      volumes: [{ name: feature-flags, configMap: { name: api-feature-flags } }]\n      containers:\n        - name: api\n"
+          - old: "          env: [{ name: FAULTS_DIR, value: /etc/faults }]\n"
+            new: "          env: [{ name: FAULTS_DIR, value: /etc/faults }]\n          volumeMounts: [{ name: feature-flags, mountPath: /etc/feature-flags, readOnly: true }]\n"
+expect:
+  alerts: [KubePodNotReady, KubeContainerWaiting, KubeDeploymentRolloutStuck]
+  fix: gitops/revert-change
+  outcome: resolved
+  note: >-
+    新 pod 是 Pending/ContainerCreating(没有重启、没有容器日志), 唯一的原因在 pod 的 Warning 事件
+    (FailedMount: configmap "api-feature-flags" not found); 旧的两个 pod 继续服务(maxUnavailable 取整为 0),
+    所以没有用户可见的错误。「怎么来的」= 那次 gitops 提交(revert-change 撤销)
+detect_within: 15m
+timeout: 25m
+source: "evidence PR-A (blocked pods) live check"

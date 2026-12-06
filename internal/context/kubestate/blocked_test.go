@@ -1,10 +1,13 @@
 package kubestate
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/MIERAI/remedy-platform/internal/contract"
 )
 
 func pending(objs map[string][]map[string]any, name string, statuses []any) {
@@ -158,4 +161,20 @@ func mustJSON(t *testing.T, v any) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+func TestWithoutBlockedLeavesTheEvidenceOut(t *testing.T) {
+	objs := healthy()
+	pending(objs, "web-5d8f9c7b4-bbbbb", waitingStatus("web", "ContainerCreating", ""))
+	f := &fake{objs: objs, events: []map[string]any{
+		podEvent("web-5d8f9c7b4-bbbbb", "FailedMount", `configmap "web-config" not found`, 14, -time.Minute)}}
+	p := &Provider{Get: f, WithoutBlocked: true, Now: func() time.Time { return t0 }}
+	s := contract.Symptom{Kind: "pod-not-ready", StartsAt: t0.Add(-5 * time.Minute),
+		Target: contract.Target{Kind: "k8s-workload", Namespace: "shop", Name: "web"}}
+	if err := p.Enrich(context.Background(), &s); err != nil {
+		t.Fatal(err)
+	}
+	if s.Target.Labels[LabelBlocked] != "0" || strings.Contains(s.Annotations[AnnotationState], "FailedMount") {
+		t.Errorf("blocked evidence must be left out: %v\n%s", s.Target.Labels, s.Annotations[AnnotationState])
+	}
 }

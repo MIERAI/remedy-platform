@@ -13,7 +13,7 @@ import (
 // TestGitStepsMatch: every git step's `old` text occurs exactly once in the gitops template (scenarios and drafts),
 // so an injection cannot silently miss after the manifests change.
 func TestGitStepsMatch(t *testing.T) {
-	for _, dir := range []string{"../scenarios", "../scenarios/heldout", "../scenarios/drafts", "../scenarios/revert"} {
+	for _, dir := range []string{"../scenarios", "../scenarios/heldout", "../scenarios/drafts", "../scenarios/revert", "../scenarios/evidence"} {
 		ss, err := loadScenarios(dir)
 		if err != nil {
 			t.Fatal(err)

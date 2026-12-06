@@ -63,6 +63,12 @@ signals: {source: prometheus}
 # 同一 namespace 里其他 workload 的错误计数在涨 / 处理量掉到 0(design §6.15): 共用的依赖(数据库、队列、网络)出事时告警常常
 # 只响在一个上; 文档 siblings 只在有这种情况时给。计数器按名字的模式找(默认 *_errors_total / *_processed_total …)
 siblings: {source: prometheus}
+# 数据库内部证据(db_state): 读 postgres-exporter 的指标(锁等待、长事务 / idle in transaction、sequence 余量、约束 /
+# 触发器的增减); zoo 的 gitops base 带一个 exporter(postgres-exporter.yaml, 查询文件 = deploy/postgres-exporter-queries.yaml)。
+# 没有异常时不出文档。ZOO_EVIDENCE=off 的对照配置会去掉它
+db_state: {source: prometheus}
+# 目标自己的工作量(activity): 处理速率 / 失败计数 / 积压相对平时那一小时(「Pod 健康但做不动」)。同上
+activity: {source: prometheus}
 # Kubernetes API 的只读事实(design §6.14): Pending 的原因、建不出来的 pod、init container、Service 指错、HPA 到顶、
 # NetworkPolicy / DNS 的提示 —— 规则 pod-unschedulable / pod-create-quota / service-misrouted / traffic-spike-hpa-max, AI 的文档 k8s_state
 kube_state: {kubeconfig: "@W@/kubeconfig", appliers: [kubectl-client-side-apply]} # the zoo deploys with kubectl apply -k

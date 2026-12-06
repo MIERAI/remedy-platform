@@ -141,8 +141,11 @@ type Provider struct {
 	Lookback time.Duration // "changed shortly before the symptom": this long before its start (default 2h)
 	// Appliers / IgnoreManagers: see Snapshot (nil = defaults).
 	Appliers, IgnoreManagers []string
-	warned                   sync.Map         // namespaces warned about (AppliersSeen)
-	Now                      func() time.Time // tests
+	// WithoutBlocked / WithoutStrays leave out the blocked-pod evidence (blocked.go) / the undeclared-object findings
+	// (stray.go): for comparing runs with and without them on the same build (kube_state.without).
+	WithoutBlocked, WithoutStrays bool
+	warned                        sync.Map         // namespaces warned about (AppliersSeen)
+	Now                           func() time.Time // tests
 }
 
 // DefaultLookback: how far before the symptom a Service / NetworkPolicy change counts as recent.
@@ -187,6 +190,12 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 		return fmt.Errorf("kubestate: %w", err)
 	}
 	f := snap.Analyze(ns, name, since, now)
+	if p.WithoutBlocked {
+		f.Workload.Blocked, f.Workload.BlockedClasses = nil, nil
+		for i := range f.Others {
+			f.Others[i].Blocked, f.Others[i].BlockedClasses = nil, nil
+		}
+	}
 	snap.Appliers, snap.Ignore = p.Appliers, p.IgnoreManagers
 	if p.Desired != nil {
 		if desired, err := p.Desired(ctx, *s); err == nil && len(desired) > 0 {
@@ -197,7 +206,9 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 				}
 			}
 			f.Drift, f.DriftChecked = snap.Drift(desired, since), true
-			f.Strays = snap.Strays(desired, since)
+			if !p.WithoutStrays {
+				f.Strays = snap.Strays(desired, since)
+			}
 		}
 	}
 	labels := make(map[string]string, len(s.Target.Labels)+14)
