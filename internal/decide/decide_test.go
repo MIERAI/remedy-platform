@@ -160,3 +160,57 @@ func TestSchemaAxisEnums(t *testing.T) {
 		t.Errorf("schema origin %v, want %v", p["origin"].Enum, os)
 	}
 }
+
+// config_regression implies no where: its 1.1 category follows the conclusion's where, bad_deployment otherwise.
+func TestLegacyNameForWhere(t *testing.T) {
+	want := map[decide.Where]string{
+		decide.StartupConfig: "crash_loop_bad_config",
+		decide.RuntimeConfig: "crash_loop_bad_config",
+		decide.Resources:     "resource_limit_misconfiguration",
+		decide.Probe:         "probe_misconfiguration",
+		decide.Scheduling:    "scheduling_failure",
+		decide.Image:         "image_config_error",
+	}
+	for _, w := range decide.Wheres {
+		exp, ok := want[w]
+		if !ok {
+			exp = "bad_deployment"
+		}
+		if got := decide.LegacyNameFor("config_regression", string(w)); got != exp {
+			t.Errorf("config_regression / %s: %s, want %s", w, got, exp)
+		}
+		// a name with a where of its own, and a 1.1 name, ignore the conclusion's where
+		if got := decide.LegacyNameFor("runtime_config_value", string(w)); got != "crash_loop_bad_config" {
+			t.Errorf("runtime_config_value / %s: %s", w, got)
+		}
+		if got := decide.LegacyNameFor("bad_deployment", string(w)); got != "bad_deployment" {
+			t.Errorf("bad_deployment / %s: %s", w, got)
+		}
+	}
+	if got := decide.LegacyNameFor("config_regression", ""); got != "bad_deployment" || decide.LegacyName("config_regression") != got {
+		t.Errorf("config_regression without a where: %s", got)
+	}
+	for w, c := range want {
+		if _, ok := ai.Categories[c]; !ok {
+			t.Errorf("%s: %s is not a category", w, c)
+		}
+	}
+}
+
+func TestVerifyCategoriesByWhere(t *testing.T) {
+	for _, c := range []struct {
+		cat, where string
+		want       []string
+	}{
+		{"config_regression", "probe", []string{"config_regression", "probe_misconfiguration"}},
+		{"config_regression", "startup_config", []string{"config_regression", "crash_loop_bad_config"}},
+		{"config_regression", "image", []string{"config_regression", "image_config_error"}},
+		{"config_regression", "code", []string{"config_regression", "bad_deployment"}},
+		{"runtime_config_value", "resources", []string{"runtime_config_value", "crash_loop_bad_config", "resource_limit_misconfiguration"}},
+		{"probe_misconfiguration", "probe", []string{"probe_misconfiguration"}},
+	} {
+		if got := decide.VerifyCategories(c.cat, c.where); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s/%s: %v, want %v", c.cat, c.where, got, c.want)
+		}
+	}
+}

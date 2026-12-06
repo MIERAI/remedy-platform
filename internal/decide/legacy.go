@@ -58,12 +58,35 @@ var NewCategories = map[string]NewCategory{
 		"an object the repository does not declare (hand-made copy, leftover workload or schedule) causes the fault"},
 }
 
+// legacyByWhere: the 1.1 category a new name that implies no where (config_regression) is scored as, by the
+// conclusion's where. A where without an entry keeps the name's own 1.1 counterpart (bad_deployment).
+var legacyByWhere = map[Where]string{
+	StartupConfig: "crash_loop_bad_config",
+	RuntimeConfig: "crash_loop_bad_config", // the 1.1 vocabulary has nothing closer
+	Resources:     "resource_limit_misconfiguration",
+	Probe:         "probe_misconfiguration",
+	Scheduling:    "scheduling_failure",
+	Image:         "image_config_error",
+}
+
 // LegacyName: the 1.1 category of a category name (itself when it is not a new name).
 func LegacyName(category string) string {
-	if n, ok := NewCategories[category]; ok {
-		return n.Legacy
+	return LegacyNameFor(category, "")
+}
+
+// LegacyNameFor: the 1.1 category of a category name with the conclusion's where (itself when it is not a new
+// name). A new name that implies no where of its own takes the 1.1 category of the where, when there is one.
+func LegacyNameFor(category, where string) string {
+	n, ok := NewCategories[category]
+	if !ok {
+		return category
 	}
-	return category
+	if n.Axes.Where == "" {
+		if l := legacyByWhere[Where(where)]; l != "" {
+			return l
+		}
+	}
+	return n.Legacy
 }
 
 // AxesOf: the axes a category name implies (new or 1.1); false when the name is neither.
@@ -108,10 +131,10 @@ var verifyByWhere = map[Where]string{
 // 1.1 counterpart (a new name), the 1.1 category of its where. A configured default for the category always wins.
 func VerifyCategories(category, where string) []string {
 	out := []string{category}
-	if l := LegacyName(category); l != category {
+	if l := LegacyNameFor(category, where); l != category {
 		out = append(out, l)
 	}
-	if c := verifyByWhere[Where(where)]; c != "" && c != category {
+	if c := verifyByWhere[Where(where)]; c != "" && c != out[len(out)-1] && c != category {
 		out = append(out, c)
 	}
 	return out

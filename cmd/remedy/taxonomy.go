@@ -19,7 +19,7 @@ import (
 )
 
 func init() {
-	register("taxonomy", "两轴词表: expect(标注 TSV → 期望的处理) | names(新类别 → 旧类别)", func(args []string) error {
+	register("taxonomy", "两轴词表: expect(标注 TSV → 期望的处理) | names(新类别 → 旧类别) | legacy(按 W 换算的旧类别)", func(args []string) error {
 		return runTaxonomy(os.Stdin, os.Stdout, args)
 	})
 }
@@ -53,10 +53,27 @@ func runTaxonomy(in io.Reader, out io.Writer, args []string) error {
 		}
 		return nil
 	}
+	if len(args) == 1 && args[0] == "legacy" {
+		names := make([]string, 0, len(decide.NewCategories))
+		for n := range decide.NewCategories {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		fmt.Fprintln(out, "category\twhere\tlegacy")
+		for _, n := range names {
+			for _, w := range decide.Wheres {
+				if l := decide.LegacyNameFor(n, string(w)); l != decide.LegacyName(n) {
+					fmt.Fprintf(out, "%s\t%s\t%s\n", n, w, l)
+				}
+			}
+		}
+		return nil
+	}
 	if len(args) != 1 || args[0] != "expect" {
 		return errors.New("usage: remedy taxonomy expect < labels.tsv   (columns id, W, O[, W_alt, O_alt]; prints id, expected_pr, expected_suggest)\n" +
 			"       remedy taxonomy names                (new category names and the 1.1 category each is scored as)\n" +
-			"       remedy taxonomy axes                 (the axes every category implies; empty = not implied)")
+			"       remedy taxonomy axes                 (the axes every category implies; empty = not implied)\n" +
+			"       remedy taxonomy legacy               (new category × where whose 1.1 category differs from names)")
 	}
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 1<<20), 1<<20)

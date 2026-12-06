@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **`config_regression` maps to a 1.1 category by its `where`** (`decide.LegacyNameFor`): startup_config and
+  runtime_config → `crash_loop_bad_config`, resources → `resource_limit_misconfiguration`, probe →
+  `probe_misconfiguration`, scheduling → `scheduling_failure`, image → `image_config_error`; any other where stays
+  `bad_deployment`. This changes old-label scoring and the verify-default fallback (a `config_regression` proposal
+  with one of these wheres no longer falls back to a `bad_deployment` default); the action is unchanged.
+  `remedy taxonomy legacy` prints the where-specific mappings.
+
 - **Two axes drive the action** (step 2 of the two-axis taxonomy). The model now also gives `where` and `origin` in
   its conclusion, and the vocabulary gains `runtime_config_value`, `config_regression`, `load_imbalance`,
   `db_internal` and `stray_object` (new `where` value, contract enum). The platform checks `origin` against its own
