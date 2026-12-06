@@ -10,6 +10,15 @@
   drift labels: the resync rule is untouched. `kube_state` now also reads `jobs.batch` and `cronjobs.batch`: the
   read-only role needs `get` / `list` on them.
 
+- **kube_state: why a scheduled pod does not run.** A pod stuck in ContainerCreating (FailedMount, FailedAttachVolume,
+  FailedCreatePodSandBox), with an image that cannot be pulled (ErrImagePull / ImagePullBackOff) or in a crash loop used to
+  add no `k8s_state` text at all (only unschedulable / init / config-error pods counted), so the model saw "Pending"
+  and nothing else. Such pods are now listed, folded over the workload's pods, with the container's waiting reason and
+  message, its last termination, and the pod's Warning events (reason, count, last time, message). Bounds: 4 groups,
+  3 events per group, 240 characters per message, about 1500 characters in all; credentials are redacted. New target
+  labels `remedy_k8s_blocked` (pods) and `remedy_k8s_blocked_reason` (`image_pull`, `mount`, `sandbox`, `crashloop`,
+  `other`). Replay has no kube_state, so recorded fixtures are unchanged.
+
 - **`config_regression` maps to a 1.1 category by its `where`** (`decide.LegacyNameFor`): startup_config and
   runtime_config → `crash_loop_bad_config`, resources → `resource_limit_misconfiguration`, probe →
   `probe_misconfiguration`, scheduling → `scheduling_failure`, image → `image_config_error`; any other where stays
