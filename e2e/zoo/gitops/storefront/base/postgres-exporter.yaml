@@ -1,0 +1,29 @@
+# postgres-exporter for the db_state context (internal/context/dbstate): the stock collectors plus the custom queries of
+# deploy/postgres-exporter-queries.yaml (a copy of it sits next to this file: postgres-exporter-queries.yaml; a test
+# keeps the two equal). Zoo only: it connects as the application's own role (a superuser here, pg_monitor in a real
+# setup); a real environment gives it a read-only role.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: postgres-exporter }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: postgres-exporter } }
+  template:
+    metadata: { labels: { app: postgres-exporter } }
+    spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 65534, runAsGroup: 65534, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: exporter
+          image: quay.io/prometheuscommunity/postgres-exporter:v0.15.0
+          args: [--extend.query-path=/queries/queries.yaml]
+          env:
+            - name: DATA_SOURCE_NAME
+              valueFrom: { secretKeyRef: { name: postgres-app, key: uri } }
+          ports: [{ containerPort: 9187, name: metrics }]
+          readinessProbe: { httpGet: { path: /, port: metrics }, periodSeconds: 10 }
+          resources:
+            requests: { cpu: 10m, memory: 24Mi }
+            limits: { memory: 96Mi }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts: [{ name: queries, mountPath: /queries, readOnly: true }]
+      volumes: [{ name: queries, configMap: { name: postgres-exporter-queries } }]

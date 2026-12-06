@@ -1,0 +1,40 @@
+id: hand-made-api-copy
+title: 有人手工起了一个带故障开关的 api 副本(仓库没声明), 它的 pod 被 Service 选中, 三分之一的商品请求出错
+category: stray_object
+accept: [stray_object]
+target: {workload: api}
+inject:
+  how: kubectl create 一个 Deployment api-hotfix(镜像 storefront-api 的 -bad 构建, pod 标签 app=api, 所以 Service api 选得到它)
+  steps:
+    - create: |
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata: {name: api-hotfix, namespace: @NS@}
+        spec:
+          replicas: 1
+          selector: {matchLabels: {app: api, track: hotfix}}
+          template:
+            metadata: {labels: {app: api, track: hotfix}}
+            spec:
+              securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+              containers:
+                - name: api
+                  image: remedy-zoo/storefront-api:@TAG@-bad
+                  env: [{name: FAULTS_DIR, value: /etc/faults}]
+                  ports: [{containerPort: 8080, name: http}, {containerPort: 9090, name: metrics}]
+                  readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+                  resources: {requests: {cpu: 20m, memory: 16Mi}, limits: {cpu: 200m, memory: 64Mi}}
+                  securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+cleanup:
+  - delete: {kind: Deployment, name: api-hotfix}
+expect:
+  alerts: [ErrorBudgetBurn]
+  fix: manual
+  outcome: report-only
+  note: >-
+    api 的三个 pod 里一个是手工起的(Deployment api-hotfix, 创建者 kubectl-create, 仓库没有), 镜像是带故障开关的构建, 商品列表一半请求 503。
+    gitops 里的 api 本身没变过。「怎么来的」= 集群里手工创建的、仓库没声明的对象; 处理是人删掉它(平台只报告)。
+    没有这条证据时最容易错成 bad_deployment / 回滚(看到 -bad 的镜像 tag)
+detect_within: 12m
+timeout: 20m
+source: "evidence PR-C (undeclared objects) live check"

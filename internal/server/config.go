@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -353,6 +354,9 @@ type KubeStateConfig struct {
 	Appliers []string `yaml:"appliers,omitempty"`
 	// IgnoreManagers: the cluster's own writers (default kubestate.DefaultIgnoredManagers).
 	IgnoreManagers []string `yaml:"ignore_managers,omitempty"`
+	// Without: evidence parts to leave out, to compare runs with and without them on the same build: "blocked" (why
+	// pods do not start), "strays" (objects the repository does not declare). Empty = everything.
+	Without []string `yaml:"without,omitempty"`
 }
 
 type ReviewConfig struct {
@@ -616,6 +620,11 @@ func (c *Config) check() error {
 		if ks.Timeout < 0 || ks.Lookback < 0 {
 			return fmt.Errorf("kube_state: negative duration")
 		}
+		for _, w := range ks.Without {
+			if w != "blocked" && w != "strays" {
+				return fmt.Errorf("kube_state.without: %q is not one of blocked, strays", w)
+			}
+		}
 	}
 	if _, _, err := c.Live(); err != nil {
 		return err
@@ -839,6 +848,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	if ks := c.KubeState; ks != nil {
 		ksProv = &kubestate.Provider{Lookback: time.Duration(ks.Lookback), Desired: desired,
 			Appliers: ks.Appliers, IgnoreManagers: ks.IgnoreManagers,
+			WithoutBlocked: slices.Contains(ks.Without, "blocked"), WithoutStrays: slices.Contains(ks.Without, "strays"),
 			Get: kubestate.Kubectl{Bin: ks.Kubectl, Kubeconfig: c.Path(ks.Kubeconfig), Context: ks.Context, Timeout: time.Duration(ks.Timeout)}}
 		d.Context = append(d.Context, ksProv)
 	}

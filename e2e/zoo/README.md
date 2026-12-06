@@ -18,6 +18,7 @@
 | `OLLAMA_URL` | `http://127.0.0.1:11434` | 模型命令（`eval/ollama-model.py`）调用的 Ollama |
 | `ZOO_MODEL` | `qwen3:8b` | Ollama 的模型 id（先 `ollama pull`）。越大诊断越好；本仓库的数字是用 `qwen3.6:35b` 测的 |
 | `ZOO_LANGUAGE` | 空(= `zh`) | 报告、PR、原因和 summary 的语言:`zh` / `ja` / `en`(渲染进 `remedy.zoo.yaml` 的 `language`;模型写的文字按这个语言要求) |
+| `ZOO_EVIDENCE` | 空 | `off`:渲染出的 remedy.yaml 去掉 2026-12 那批取证上下文(`db_state`、`activity`,以及 kube_state 的 `without: [blocked, strays]`),其余不变——同一个构建上做「证据开 / 关」对比。`evidence` 场景集就是为它写的(见下) |
 | `ZOO_MEMORY` | `8g` | 整个集群的内存上限（k3d `--servers-memory`）；稳定时约 1.5 GiB |
 | `REMEDY_DATA_REPO` | `$W/results` | 结果、回放 fixture、zoo 经验库的打包。可以是一个私有 git 仓库（`nightly.sh` 会在里面提交，不 push） |
 | `KPS_REPO` / `CHAOS_REPO` | 官方 chart 仓库 URL | 设成空、`KPS_CHART` / `CHAOS_CHART` 写 `别名/chart` 时用本地的 `helm repo` |
@@ -136,6 +137,8 @@ inject:
     - kubectl: [scale, deploy/postgres, --replicas=0]   # 集群外的手工改动（默认 -n storefront-zoo）
     - apply: |                         #   kubectl apply -f -（Chaos Mesh、ConfigMap、spike 发压）
         ...
+    - create: |                        #   kubectl create -f -：手工创建的对象（创建者 kubectl-create，不是 gitops 的 applier；「仓库没声明的多余副本」）
+        ...
     - delete: {kind: StressChaos, name: x}
 heal: {after: 7m, steps: [...]}        # 可选：故障自己结束（依赖恢复）
 detect_within: 16m                     # 可选：多久没有告警就放弃（默认 10m；Kubernetes 自己要更久才判定的故障用，如滚动更新卡住 = progressDeadlineSeconds 600s）
@@ -164,6 +167,18 @@ timeout: 25m
 注意：用 `kubectl` 注入的改动只能改清单里**已有**的字段（镜像、副本数……），复位时 `kubectl apply` 才能改回来；
 加字段的故障用 `git` 步骤。期望结果写「今天应该是什么」：平台还做不到的（回滚、改环境变量）写 `report-only` /
 `fix: rollback`，分数里就会显示这个缺口。
+
+**证据开 / 关对比(`scenarios/evidence/`,`ZOO_SET=evidence`)**:五个场景对应 2026-12 的取证上下文——缺 ConfigMap 卷(卡 ContainerCreating / FailedMount)、
+sequence 快用尽、长事务持锁堵写入、手工起的多余 api 副本、pod 健康但 worker 处理不动。数据库内部证据要 postgres-exporter：新建的 zoo
+(`up`)自带(gitops base 里的 `postgres-exporter.yaml` + 查询文件，`remedy.zoo.yaml` 已启用 `db_state` / `activity`)；更早建的 zoo 跑一次
+`zoo.sh exporter`(往 gitops 的 base 加上、移动 baseline 标签、扩 PodMonitor)。同一个构建、同一批场景各跑一遍 `ZOO_EVIDENCE=off`：
+
+```sh
+ZOO_SET=evidence ZOO_OUT=$W/results/evidence-on  e2e/zoo/zoo.sh run
+ZOO_EVIDENCE=off ZOO_SET=evidence ZOO_OUT=$W/results/evidence-off e2e/zoo/zoo.sh run
+```
+
+(日志重复错误摘要不能单独关。exporter 用应用自己的角色连库，占 1 个连接：`db-connection-exhaustion`(max_connections=2)的故障因此更重，题意不变。)
 
 ## 清理
 

@@ -82,7 +82,7 @@ func TestSummaryRenders(t *testing.T) {
 // run) keep the same format and name their source; ids are unique across all sets.
 func TestDrafts(t *testing.T) {
 	seen := map[string]string{}
-	for _, dir := range []string{"../scenarios", "../scenarios/heldout", "../scenarios/drafts", "../scenarios/scan", "../scenarios/reset-check", "../scenarios/revert"} {
+	for _, dir := range []string{"../scenarios", "../scenarios/heldout", "../scenarios/drafts", "../scenarios/scan", "../scenarios/reset-check", "../scenarios/revert", "../scenarios/evidence"} {
 		ss, err := loadScenarios(dir)
 		if err != nil {
 			t.Fatal(err)

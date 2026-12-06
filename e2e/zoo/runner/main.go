@@ -475,6 +475,9 @@ func (r *runner) step(ctx context.Context, st Step) error {
 	case st.Apply != "":
 		_, err := r.cmd(ctx, r.subst(st.Apply), "kubectl", "apply", "-f", "-")
 		return err
+	case st.Create != "":
+		_, err := r.cmd(ctx, r.subst(st.Create), "kubectl", "create", "-f", "-")
+		return err
 	case st.Delete != nil:
 		n := st.Delete.Namespace
 		if n == "" {
@@ -510,7 +513,7 @@ func (r *runner) applyMain(ctx context.Context) error {
 
 func (r *runner) waitRollouts(ctx context.Context, d time.Duration) {
 	done := make(chan struct{})
-	ws := []string{"web", "api", "worker", "postgres"}
+	ws := []string{"web", "api", "worker", "postgres", "postgres-exporter"}
 	for _, w := range ws {
 		go func() {
 			_, _ = r.kubectl(ctx, "-n", r.ns, "rollout", "status", "deploy/"+w, "--timeout="+d.String())
@@ -744,6 +747,11 @@ func (r *runner) renderConfig(state string) (string, error) {
 		return "", err
 	}
 	s := strings.NewReplacer("@W@", r.work, "@REPO@", r.repo, "@STATE@", state, "@PROM@", fmt.Sprint(r.promPort), "@NS@", r.ns, "@MODEL@", r.model, "@LANG@", r.language).Replace(string(b))
+	if os.Getenv("ZOO_EVIDENCE") == "off" {
+		if s, err = evidenceOff(s); err != nil {
+			return "", err
+		}
+	}
 	p := filepath.Join(state, "..", "remedy.yaml")
 	return filepath.Clean(p), os.WriteFile(p, []byte(s), 0o644)
 }

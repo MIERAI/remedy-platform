@@ -37,6 +37,9 @@ type Step struct {
 	Kubectl []string `yaml:"kubectl,omitempty"`
 	// Apply: a manifest applied with kubectl apply -f - (Chaos Mesh objects, ConfigMaps, load).
 	Apply string `yaml:"apply,omitempty"`
+	// Create: a manifest created by hand with kubectl create -f - (field manager kubectl-create, not the gitops
+	// applier that `apply` uses: what someone makes by hand in a cluster the repository does not declare).
+	Create string `yaml:"create,omitempty"`
 	// Delete: one object (namespace storefront-zoo unless given), ignore-not-found.
 	Delete *DeleteStep `yaml:"delete,omitempty"`
 }
@@ -159,6 +162,9 @@ func (st Step) check() error {
 		n++
 	}
 	if st.Apply != "" {
+		n++
+	}
+	if st.Create != "" {
 		n++
 	}
 	if st.Delete != nil {
