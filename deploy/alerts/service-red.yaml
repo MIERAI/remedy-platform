@@ -29,8 +29,8 @@
 # at least 75 minutes old — the hour of baseline plus its 15 minutes offset) — a fresh system has no usual level. Telemetry / infrastructure services (collector, flagd,
 # jaeger, prometheus, grafana, opensearch, loki, tempo) and load generators (load-generator, locust: the traffic source, not a
 # service to fix — its calls fail whenever anything behind the entry fails) are excluded: edit the service!~ regex in the alerts.
-# Error alerts need error status on the server side (span status ERROR / HTTP 5xx / non-OK gRPC code): a fault that
-# answers with success codes, or that only the caller sees, does not show here.
+# Error alerts need error status on a span or status code (server side, or the caller's own CLIENT spans): a fault
+# answered with success codes everywhere does not show here.
 # Apply next to kube-prometheus-stack's rules (adjust the namespace / labels to your operator's ruleSelector).
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
