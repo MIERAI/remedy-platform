@@ -78,6 +78,8 @@ e2e/zoo/zoo.sh down                           # 删集群 + 本次 up 加的 doc
 集群可以一直开着；`stop` / `start` 是机器要另作他用时的选项（`run` 发现集群停着会自己 `start`）。
 可选的**定期评测**：`nightly.sh`（macOS 用 `launchd/install.sh` 装成 LaunchAgent，每 30 分钟检查一次；Linux 用 cron / systemd timer 调它）——见下面「定期评测」。
 
+**暂停开始新场景**：`~/.zoo-hold`（`ZOO_HOLD_FILE` 可改）存在时，runner 在每个场景开始前和复位之后、注入之前等待（每 15 秒看一次），文件删掉才继续；正在跑的场景不打断。机器 / 模型的显卡要临时让给别的事时用。
+
 **动物园锁**：改动集群的命令（`up` / `run` / `start` / `stop` / `lanes` / `down`）在整个运行期间持有同一把锁 `$W/zoo.lock`——人、agent、定期评测都一样，所以不会两个人同时往同一个集群里注入故障。锁被占用时等（`ZOO_LOCK_TIMEOUT`，默认 7200 秒），等不到就以 75 退出。`replay` / `regress` / `status` 不碰集群，不拿锁。**agent 不再需要「避开 01:30–08:30」的规则**：和别人一样拿锁即可（定期评测在锁被占用时不开始，下一次检查再试）。
 `down` 删集群；之后要重新 `up`（约 5–10 分钟，节点要重新拉 Prometheus / Chaos Mesh 的镜像）。
 

@@ -131,6 +131,7 @@ func terminal(state string, healPending bool) bool {
 func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 	res := Result{ID: s.ID, Title: s.Title, Category: s.Category, Accept: s.Accept, ExpectedFix: s.Expect.Fix,
 		ExpectedOutcome: s.Expect.Outcome, Outcome: "undetected", Control: s.Control}
+	waitHold(ctx, s.ID)
 	dir := filepath.Join(r.out, s.ID)
 	_ = os.RemoveAll(dir)
 	r.prs = map[string][]string{}
@@ -144,6 +145,7 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 		log.Printf("%s: INVALID %s", s.ID, res.Invalid)
 		return res
 	}
+	waitHold(ctx, s.ID) // the reset can take minutes: look again before the fault goes in
 	cfg, err := r.renderConfig(filepath.Join(dir, "state"))
 	if err != nil {
 		res.Invalid = err.Error()
