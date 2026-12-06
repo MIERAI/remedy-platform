@@ -21,7 +21,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -105,6 +104,7 @@ func main() {
 	flag.StringVar(&r.language, "language", os.Getenv("ZOO_LANGUAGE"), "output language of remedy and the summaries: zh (default), ja, en (@LANG@ in the config; default $ZOO_LANGUAGE)")
 	flag.DurationVar(&r.pass, "pass", 20*time.Second, "pause between remedy passes")
 	resetOnly := flag.Bool("reset", false, "only reset the zoo to its baseline (zoo.sh start), then exit")
+	checkOnly := flag.Bool("check", false, "only run the clean gate on lane zoo as it is (no reset; exit 1 when not clean), then exit")
 	cmp := flag.String("compare", "", "write a stability table of the run directories given as arguments to this file, then exit")
 	mkFix := flag.String("make-fixtures", "", "replay: make fixtures from this live run directory (into -fixtures), then exit")
 	replay := flag.Bool("replay", false, "replay: re-run the post-alert pipeline from the fixtures in -fixtures (scenario ids as arguments filter), then exit")
@@ -162,7 +162,7 @@ func main() {
 		}
 		return
 	}
-	if r.work == "" || r.out == "" || r.tag == "" {
+	if r.work == "" || (r.out == "" && !*checkOnly) || r.tag == "" {
 		log.Fatal("-work, -out and -tag are required")
 	}
 	for _, p := range []*string{&r.zoo, &r.work, &r.repo, &r.out} {
@@ -172,13 +172,30 @@ func main() {
 		}
 		*p = a
 	}
+	if *checkOnly {
+		log.SetFlags(log.Ltime)
+		if cur, err := r.kubectl(context.Background(), "config", "current-context"); err != nil || cur != wantContext {
+			log.Fatalf("KUBECONFIG must point at the zoo cluster (%s), got %q %v", wantContext, cur, err)
+		}
+		defer r.stopPF()
+		ps := r.gate(context.Background(), time.Time{})
+		for _, p := range ps {
+			log.Printf("gate: %s", p)
+		}
+		if len(ps) > 0 {
+			r.stopPF()
+			os.Exit(1)
+		}
+		log.Printf("gate: clean")
+		return
+	}
 	if *resetOnly {
 		log.SetFlags(log.Ltime)
 		if cur, err := r.kubectl(context.Background(), "config", "current-context"); err != nil || cur != wantContext {
 			log.Fatalf("KUBECONFIG must point at the zoo cluster (%s), got %q %v", wantContext, cur, err)
 		}
 		defer r.stopPF()
-		if err := r.reset(context.Background()); err != nil {
+		if err := r.resetClean(context.Background(), ""); err != nil {
 			log.Fatal(err)
 		}
 		// the other lanes, when `zoo.sh lanes` added them
@@ -188,12 +205,12 @@ func main() {
 			}
 			lr := *r
 			lr.lane, lr.ns, lr.pf, lr.prs = l, l.ns(), nil, nil
-			if err := lr.reset(context.Background()); err != nil {
+			if err := lr.resetClean(context.Background(), ""); err != nil {
 				log.Fatal(err)
 			}
 			lr.stopPF()
 		}
-		log.Printf("reset: baseline, no alert firing")
+		log.Printf("reset: baseline, clean")
 		return
 	}
 	r.set = *set
@@ -576,36 +593,22 @@ func (r *runner) query(q string) ([]series, error) {
 }
 
 // firing: alerts firing for the zoo namespace (alertname + the label that tells them apart).
-func (r *runner) firing() ([]string, error) {
-	ss, err := r.query(`ALERTS{alertstate="firing",namespace="` + r.ns + `"}`)
-	if err != nil {
-		return nil, err
-	}
-	set := map[string]bool{}
-	for _, s := range ss {
-		k := s.Metric["alertname"]
-		for _, l := range []string{"slo", "pod", "deployment", "job_name", "container"} {
-			if v := s.Metric[l]; v != "" {
-				k += " " + l + "=" + v
-				break
-			}
-		}
-		set[k] = true
-	}
-	out := make([]string, 0, len(set))
-	for k := range set {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out, nil
-}
+func (r *runner) firing() ([]string, error) { return r.alertsIn("firing") }
 
 // ---------------------------------------------------------------- reset
 
-// reset: back to the baseline — the gitops repo's storefront/ as at tag baseline (a commit on main), no chaos
-// objects, no fault ConfigMaps, no Jobs, no spike; applied; pods that restarted replaced; then wait until no alert
-// fires for the namespace.
+// reset: back to the baseline (resetAt).
 func (r *runner) reset(ctx context.Context) error {
+	_, err := r.resetAt(ctx)
+	return err
+}
+
+// resetAt: back to the baseline — the gitops repo's storefront/ as at tag baseline (a commit on main); the volume
+// workloads (the database) rebuilt from empty volumes; no chaos objects, no fault ConfigMaps, no spike; applied;
+// everything the overlay does not declare deleted (clean.go); no database session left; every workload restarted
+// (fresh processes, fresh logs); then wait until no alert fires or is pending for the namespace. Returns the time of
+// the sweep (a Job made before it is a leftover).
+func (r *runner) resetAt(ctx context.Context) (time.Time, error) {
 	r.gitMu.Lock()
 	err := func() error {
 		paths := r.lane.paths()
@@ -623,35 +626,61 @@ func (r *runner) reset(ctx context.Context) error {
 	}()
 	r.gitMu.Unlock()
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	// Chaos Mesh does not always undo everything when an experiment is deleted (seen 2026-12-01: a stressed api
-	// container kept being throttled, the postgres pod kept its tc delay): after any chaos, replace the pods.
+	// container kept being throttled, the postgres pod kept its tc delay): after any chaos, give the daemon time
+	// before the pods are replaced (every pod is, below).
 	chaos, _ := r.kubectl(ctx, "-n", r.ns, "get", "stresschaos,networkchaos,podchaos", "-o", "name")
 	for _, args := range [][]string{
 		{"-n", r.ns, "delete", "stresschaos,networkchaos,podchaos", "--all", "--ignore-not-found"},
 		{"-n", loadNS, "delete", "deployment", "spike", "--ignore-not-found"},
-		{"-n", r.ns, "delete", "configmap", "report-flags", "--ignore-not-found"},
-		{"-n", r.ns, "delete", "jobs", "--all", "--ignore-not-found"},
-		// objects held-out scenarios add outside the gitops repo (their cleanup removes them; this is the safety net)
-		{"-n", r.ns, "delete", "resourcequota,hpa,networkpolicy", "--all", "--ignore-not-found"},
 	} {
 		if _, err := r.kubectl(ctx, args...); err != nil {
 			log.Printf("reset: %v", err)
 		}
 	}
-	if err := r.applyMain(ctx); err != nil {
-		return err
+	// undeclared objects first too: a quota or LimitRange left behind would block the pods the rebuild creates
+	r.sweep(ctx, time.Now())
+	// the database is rebuilt, not undone: an empty volume, initdb, the apps' migrations (clean.go)
+	vols, err := r.dropVolumes(ctx)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("rebuild: %w", err)
 	}
+	if err := r.applyMain(ctx); err != nil {
+		return time.Time{}, err
+	}
+	r.restoreReplicas(ctx, vols)
+	// declared vs actual: whatever the overlay does not declare (undeclared Jobs, CronJobs, chaos schedules, quotas,
+	// policies, bare pods …) and every Job made before now
+	swept := time.Now()
+	r.sweep(ctx, swept)
 	if strings.TrimSpace(chaos) != "" || r.dirty {
 		log.Printf("reset: replacing pods after chaos (%s)", strings.Join(strings.Fields(chaos), " "))
 		time.Sleep(15 * time.Second)
-		if _, err := r.kubectl(ctx, "-n", r.ns, "rollout", "restart", "deploy/web", "deploy/api", "deploy/worker", "deploy/postgres"); err != nil {
-			log.Printf("reset: %v", err)
-		}
-		r.waitRollouts(ctx, 150*time.Second)
 		r.dirty = false
 	}
+	r.waitRollouts(ctx, 150*time.Second)
+	r.terminateSessions(ctx)
+	// every other workload restarts: fresh connection pools on the new database, no log lines of the last scenario
+	isVol := map[string]bool{}
+	for _, v := range vols {
+		isVol[v.name] = true
+	}
+	restart := []string{"-n", r.ns, "rollout", "restart"}
+	if out, err := r.outOnly(ctx, "", "kubectl", "-n", r.ns, "get", "deploy", "-o", "name"); err == nil {
+		for _, d := range strings.Fields(out) {
+			if !isVol[strings.TrimPrefix(d, "deployment.apps/")] {
+				restart = append(restart, d)
+			}
+		}
+	}
+	if len(restart) > 4 {
+		if _, err := r.kubectl(ctx, restart...); err != nil {
+			log.Printf("reset: %v", err)
+		}
+	}
+	r.waitRollouts(ctx, 150*time.Second)
 	// pods that read a Secret / ConfigMap at start and started before it was put back (stale.go)
 	r.replaceStalePods(ctx)
 	// pods with restarts (or not ready) carry the last scenario's history into restart-count queries
@@ -668,26 +697,30 @@ func (r *runner) reset(ctx context.Context) error {
 		}
 	}
 	r.waitRollouts(ctx, 120*time.Second)
-	// quiet: two polls in a row without a firing alert (max 12 min). The multi-window burn alerts clear within their
-	// short window (1m / 3m) once the SLI is good again, so alerts still firing after a few minutes mean the baseline
-	// itself is broken (state the reset did not undo): restart every workload once — a fresh process per pod is the
-	// baseline — and keep waiting.
+	// quiet: two polls in a row without an alert firing or pending (max 12 min). The multi-window burn alerts clear
+	// within their short window (1m / 3m) once the SLI is good again, so alerts still there after a few minutes mean
+	// the baseline itself is broken (state the reset did not undo): restart every workload once and keep waiting.
 	start := time.Now()
 	quiet, deadline, restarted := 0, start.Add(12*time.Minute), false
 	var last []string
 	for time.Now().Before(deadline) {
-		f, err := r.firing()
+		f, err := r.alertsIn("firing|pending")
 		if err != nil {
 			log.Printf("reset: %v", err)
 		} else if len(f) == 0 {
 			if quiet++; quiet >= 2 {
-				return nil
+				// Kubernetes keeps events for an hour, also of deleted objects: the last scenario's (a Job's image pull
+				// failures) and the reset's own must not be the next scenario's evidence
+				if _, err := r.kubectl(ctx, "-n", r.ns, "delete", "events", "--all"); err != nil {
+					log.Printf("reset: %v", err)
+				}
+				return swept, nil
 			}
 		} else {
 			quiet, last = 0, f
 			if !restarted && time.Since(start) > 4*time.Minute {
 				restarted = true
-				log.Printf("reset: still firing after %s (%s): restarting every workload once", time.Since(start).Round(time.Second), strings.Join(f, ", "))
+				log.Printf("reset: alerts after %s (%s): restarting every workload once", time.Since(start).Round(time.Second), strings.Join(f, ", "))
 				if _, err := r.kubectl(ctx, "-n", r.ns, "rollout", "restart", "deploy/web", "deploy/api", "deploy/worker", "deploy/postgres"); err != nil {
 					log.Printf("reset: %v", err)
 				}
@@ -696,7 +729,7 @@ func (r *runner) reset(ctx context.Context) error {
 		}
 		time.Sleep(20 * time.Second)
 	}
-	return fmt.Errorf("baseline not quiet after 12m: %s", strings.Join(last, ", "))
+	return swept, fmt.Errorf("baseline not quiet after 12m: %s", strings.Join(last, ", "))
 }
 
 // ---------------------------------------------------------------- remedy
