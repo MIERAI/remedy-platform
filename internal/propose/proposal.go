@@ -153,6 +153,7 @@ func Build(incident string, s contract.Symptom, d contract.Diagnosis, previous [
 		Incident:      incident,
 		Diagnosis:     contract.DiagnosisRef{By: d.By, Rule: d.Rule, Model: d.Model, Confidence: c.Confidence},
 		Category:      c.Category,
+		Where:         c.Where,
 		Layer:         c.Layer,
 		Cause:         c.Cause,
 		Target:        ChangedTarget(s, change),

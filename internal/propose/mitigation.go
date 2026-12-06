@@ -100,6 +100,7 @@ func BuildMitigation(incident string, s contract.Symptom, d contract.Diagnosis, 
 		Incident:  incident,
 		Diagnosis: contract.DiagnosisRef{By: d.By, Rule: d.Rule, Model: d.Model, Confidence: c.Confidence},
 		Category:  c.Category,
+		Where:     c.Where,
 		Layer:     c.Layer, // the root's layer (the change itself is always an L1 gitops change)
 		Cause:     c.Cause,
 		Target:    ChangedTarget(s, change),

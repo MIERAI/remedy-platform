@@ -13,7 +13,7 @@ import "time"
 //	1.0  v0.1.0
 //	1.1  outcome.verified, outcome state "regressed", diagnosis.target, rule.target, annotations remedy.eval_at /
 //	     remedy.eval_pinned
-//	1.2  conclusion.where, conclusion.origin
+//	1.2  conclusion.where, conclusion.origin, proposal.where
 //
 // A consumer built against an older minor version ignores unknown fields and treats an unknown outcome state as
 // unresolved: the incident is not closed, the fix is not counted as effective (design §0「版本化契约」).
@@ -315,6 +315,7 @@ type Proposal struct {
 	Incident      string       `json:"incident"`
 	Diagnosis     DiagnosisRef `json:"diagnosis"`
 	Category      string       `json:"category"`
+	Where         string       `json:"where,omitempty"` // 1.2: the conclusion's where (decide), for verify defaults
 	Layer         Layer        `json:"layer"`
 	Cause         string       `json:"cause"`
 	Target        Target       `json:"target"`

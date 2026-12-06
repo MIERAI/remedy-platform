@@ -171,3 +171,23 @@ func TestCodeLevelNeverOpensPR(t *testing.T) {
 		}
 	}
 }
+
+// A category without a default of its own takes its 1.1 counterpart's, then its where's.
+func TestDefaultVerifyFallsBackByAxes(t *testing.T) {
+	tmpl := exampleDefaults["probe_misconfiguration"]
+	for _, c := range []struct {
+		cat, where string
+		defaults   map[string]contract.VerifySpec
+		want       bool
+	}{
+		{"runtime_config_value", "", map[string]contract.VerifySpec{"crash_loop_bad_config": tmpl}, true}, // 1.1 counterpart
+		{"config_regression", "probe", map[string]contract.VerifySpec{"probe_misconfiguration": tmpl}, true},
+		{"config_regression", "resources", map[string]contract.VerifySpec{"probe_misconfiguration": tmpl}, false},
+		{"config_regression", "", map[string]contract.VerifySpec{"probe_misconfiguration": tmpl}, false},
+	} {
+		p := &contract.Proposal{Category: c.cat, Where: c.where, Change: probeFix}
+		if err := DefaultVerify(p, gitopsSymptom(), c.defaults); err != nil || (p.Verify != nil) != c.want {
+			t.Errorf("%s/%s: verify %+v %v", c.cat, c.where, p.Verify, err)
+		}
+	}
+}

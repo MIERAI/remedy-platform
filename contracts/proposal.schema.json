@@ -252,6 +252,9 @@
     "verify": {
       "$ref": "#/$defs/VerifySpec"
     },
+    "where": {
+      "type": "string"
+    },
     "why": {
       "type": "string"
     }

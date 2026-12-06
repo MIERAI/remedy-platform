@@ -93,3 +93,26 @@ func ValidOrigin(o string) bool {
 	}
 	return false
 }
+
+// verifyByWhere: the 1.1 category whose verify default (user config verify.defaults) checks a fix of that place.
+var verifyByWhere = map[Where]string{
+	StartupConfig: "crash_loop_bad_config",
+	RuntimeConfig: "crash_loop_bad_config",
+	Resources:     "resource_limit_misconfiguration",
+	Probe:         "probe_misconfiguration",
+	Scheduling:    "scheduling_failure",
+	Capacity:      "traffic_spike",
+}
+
+// VerifyCategories: the categories whose verify default applies to a proposal, in order: the category itself, its
+// 1.1 counterpart (a new name), the 1.1 category of its where. A configured default for the category always wins.
+func VerifyCategories(category, where string) []string {
+	out := []string{category}
+	if l := LegacyName(category); l != category {
+		out = append(out, l)
+	}
+	if c := verifyByWhere[Where(where)]; c != "" && c != category {
+		out = append(out, c)
+	}
+	return out
+}
