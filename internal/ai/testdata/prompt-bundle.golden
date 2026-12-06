@@ -7,7 +7,7 @@ PROTOCOL — every reply is exactly ONE JSON object, no prose, no code fences.
 2. Conclude:
    {"action":"conclude",
     "hypotheses":[{"statement":"...","claims":[{"source":"bundle","expr":"metric:jvm_heap_used:delta","expect":"> 2e8"}, ...]}, ...],
-    "conclusion":{"hypothesis":0,"cause":"one or two sentences","category":"<vocabulary id>","confidence":0.0-1.0},
+    "conclusion":{"hypothesis":0,"cause":"one or two sentences","category":"<vocabulary id>","where":"<axis>","origin":"<axis>","confidence":0.0-1.0},
     "excludes":["fixes that would be wrong here, and why (short)"],
     "fix":null}
 3. Give up when the evidence supports nothing: {"action":"give_up","reason":"..."}

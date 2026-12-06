@@ -106,7 +106,8 @@
             "code",
             "spec",
             "observability",
-            "not_a_fault"
+            "not_a_fault",
+            "stray_object"
           ],
           "type": "string"
         }

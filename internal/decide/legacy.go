@@ -44,8 +44,7 @@ type NewCategory struct {
 	Desc   string
 }
 
-// NewCategories: the new names and their 1.1 counterparts (old-label scores stay computable). Not offered to
-// the model yet (step 2).
+// NewCategories: the new names and their 1.1 counterparts (old-label scores stay computable).
 var NewCategories = map[string]NewCategory{
 	"runtime_config_value": {Axes{RuntimeConfig, ""}, "crash_loop_bad_config",
 		"the process runs, but a configuration value (timeout, interval, deadline, retry, target) makes it misbehave"},
@@ -55,6 +54,8 @@ var NewCategories = map[string]NewCategory{
 		"total demand is normal but concentrated on a few replicas / partitions / keys"},
 	"db_internal": {Axes{DBInternal, ""}, "db_latency",
 		"the fault is inside the database (locks, long transactions, sequences, constraints, triggers)"},
+	"stray_object": {Axes{StrayObject, OutOfBand}, "config_drift",
+		"an object the repository does not declare (hand-made copy, leftover workload or schedule) causes the fault"},
 }
 
 // LegacyName: the 1.1 category of a category name (itself when it is not a new name).

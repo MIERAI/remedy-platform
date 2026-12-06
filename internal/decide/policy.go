@@ -31,8 +31,9 @@ var Policies = map[string]Policy{
 	"config_drift":                    {Resync: true},
 }
 
-// For: the policy of a category (a new name uses its 1.1 counterpart's).
-func For(category string) Policy { return Policies[LegacyName(category)] }
+// For: the policy of a category. The new names have none of their own: what the platform does for them follows
+// from their axes (Decide), not from the 1.1 category they are scored as.
+func For(category string) Policy { return Policies[category] }
 
 // FixTemplates: category → templates, for every category that has templates (a fresh map).
 func FixTemplates() map[string][]string {
@@ -72,7 +73,7 @@ func ManualAction(category string) string {
 	if !For(category).Manual {
 		return ""
 	}
-	switch LegacyName(category) {
+	switch category {
 	case "auth_credential_failure":
 		return i18n.T("manual.auth-credential")
 	}

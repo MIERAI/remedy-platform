@@ -83,6 +83,9 @@ func TestPoliciesUnchangedForEveryCategory(t *testing.T) {
 
 func TestLegacyAxes(t *testing.T) {
 	for _, c := range ai.CategoryNames() {
+		if _, isNew := decide.NewCategories[c]; isNew {
+			continue
+		}
 		a, ok := decide.Legacy[c]
 		if !ok {
 			t.Errorf("category %s has no axes", c)
@@ -96,13 +99,16 @@ func TestLegacyAxes(t *testing.T) {
 		}
 	}
 	for c := range decide.Legacy {
-		if _, ok := ai.Categories[c]; !ok {
+		if _, ok := ai.Categories[c]; !ok || decide.NewCategories[c].Legacy != "" {
 			t.Errorf("axes for %q, not a category", c)
 		}
 	}
 	for n, nc := range decide.NewCategories {
-		if _, ok := ai.Categories[n]; ok {
-			t.Errorf("new name %s is already a 1.1 category", n)
+		if _, ok := decide.Legacy[n]; ok {
+			t.Errorf("new name %s is also a 1.1 category", n)
+		}
+		if _, ok := ai.Categories[n]; !ok {
+			t.Errorf("new name %s is not in the model's vocabulary", n)
 		}
 		if _, ok := ai.Categories[nc.Legacy]; !ok {
 			t.Errorf("new name %s: legacy %s is not a category", n, nc.Legacy)
@@ -113,9 +119,9 @@ func TestLegacyAxes(t *testing.T) {
 		if a, ok := decide.AxesOf(n); !ok || a != nc.Axes || a.Where == "" && a.Origin == "" {
 			t.Errorf("new name %s: axes %+v", n, a)
 		}
-		// a new name acts like its 1.1 counterpart until step 2 changes it
-		if !reflect.DeepEqual(decide.For(n), decide.For(nc.Legacy)) {
-			t.Errorf("new name %s: policy differs from %s", n, nc.Legacy)
+		// a new name has no category policy: its action follows from its axes
+		if !reflect.DeepEqual(decide.For(n), decide.Policy{}) {
+			t.Errorf("new name %s: own policy %+v", n, decide.For(n))
 		}
 	}
 	if _, ok := decide.AxesOf("no-such-category"); ok {

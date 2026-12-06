@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
 )
@@ -84,7 +85,10 @@ type Diagnoser struct {
 	QueryTimeout time.Duration
 	// MaxExprLen: longest query expression the model may send (default 400; PromQL needs more).
 	MaxExprLen int
-	Now        func() time.Time
+	// TemplateFixes: what becomes of a fix whose values the model filled in — decide.TemplatePR ("" = it, the
+	// default) proposes it, decide.TemplateSuggest only writes it into the report.
+	TemplateFixes decide.TemplateMode
+	Now           func() time.Time
 }
 
 // RecheckFailure: a claim whose re-check did not hold.
@@ -152,6 +156,8 @@ type concReq struct {
 	Hypothesis *int    `json:"hypothesis"`
 	Cause      string  `json:"cause"`
 	Category   string  `json:"category"`
+	Where      string  `json:"where"`
+	Origin     string  `json:"origin"`
 	Confidence float64 `json:"confidence"`
 }
 
@@ -309,6 +315,7 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 				if diag.Mitigation == nil {
 					diag.Mitigation = PlatformMitigation(conc, s) // by category, from platform facts only
 				}
+				st.d.applyAxes(&diag, s)
 				return finish(nil)
 			}
 			t.Feedback = failures
@@ -722,7 +729,8 @@ func (st *runState) evaluate(ctx context.Context, rep reply, attempt int) ([]con
 		return hyps, nil, failures
 	}
 	conf := min(max(c.Confidence, 0), 1)
-	return hyps, &contract.Conclusion{Cause: truncate(c.Cause, 400), Category: c.Category, Layer: layer, Confidence: conf}, nil
+	return hyps, &contract.Conclusion{Cause: truncate(c.Cause, 400), Category: c.Category, Layer: layer, Confidence: conf,
+		Where: c.Where, Origin: c.Origin}, nil
 }
 
 // parseReply extracts the first JSON object from the model's reply (tolerating code fences or
