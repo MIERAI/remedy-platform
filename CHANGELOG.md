@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **A claim that cannot be evaluated no longer voids the hypothesis; the model gets one repair turn.** The re-check
+  now tells "evaluated and false" from "could not be evaluated" (a PromQL parse error, an invalid log regex, a source
+  error, an expectation that does not apply). Only a false claim refutes. Before anything is asked of the model, a
+  PromQL selector with unquoted label values (`up{job=api}`) is re-checked in its quoted form; that is kept in the AI
+  run (`repairs`), and the corrected query is the one recorded. Otherwise, when the chosen hypothesis has unevaluable
+  claims and nothing else is wrong with it, the model is sent the exact error and the failing claim and may conclude
+  again with the claim corrected or removed. The repair turn is an ordinary turn (it counts against `max_turns`, uses no
+  query and no revision) and happens at most once per run. A claim still unevaluable after that, or on the last turn,
+  is "unverified": it never supports the hypothesis (a hypothesis needs a claim that held, and logs alone still do not
+  suffice), it is kept in the run (`unverified`, `repair_turns`, `recheck_failures[].unevaluable`), it is left out of the
+  proposal's evidence, and the conclusion's confidence is capped at 0.5. The first model input is unchanged. Effect on
+  diagnosis accuracy: not measured.
+
 - **`eval/openai-model.py`: a model command for OpenAI-compatible servers** (llama.cpp's `llama-server`, vLLM, LM
   Studio). The twin of `ollama-model.py`: the same arguments, temperature 0.2, answer cap (`OPENAI_MAX_TOKENS`, default
   2048) and `tokens prompt=N out=M secs=S [truncated]` line on stderr; thinking off by default
