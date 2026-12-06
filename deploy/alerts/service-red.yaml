@@ -199,13 +199,16 @@ spec:
         # together — users cut off upstream (network, DNS, ingress, the entry itself), or the load generator stopped. One
         # alert for the namespace, on its entry: a dropped service that no service of the namespace called in the hour
         # before (remedy:service_calls:rate5m); without call data, or with several such services, the one with the most
-        # usual traffic. 3m: a whole namespace going quiet is not noise.
+        # usual traffic. The entry must still report requests (near zero): when the series themselves vanish, the
+        # telemetry broke (a collector restart drops every span-metric series at once), not the users' traffic.
+        # 3m: a whole namespace going quiet is not noise.
         - alert: RemedyNamespaceTrafficDrop
           expr: |-
             (
               topk by (namespace) (1,
                 max by (service, namespace) (
-                (quantile_over_time(0.5, remedy:service_requests:rate5m{service!~"otelcol.*|otel-?collector.*|.*-collector|flagd.*|jaeger.*|prometheus.*|grafana.*|opensearch.*|loki.*|tempo.*"}[1h] offset 15m) >= 0.1)
+                (remedy:service_requests:rate5m{service!~"otelcol.*|otel-?collector.*|.*-collector|flagd.*|jaeger.*|prometheus.*|grafana.*|opensearch.*|loki.*|tempo.*"} < 0.2 * quantile_over_time(0.5, remedy:service_requests:rate5m[1h] offset 15m))
+                and on (service, namespace, family) (quantile_over_time(0.5, remedy:service_requests:rate5m[1h] offset 15m) >= 0.1)
                 and on (service, namespace, family) ((time() - min_over_time(timestamp(remedy:service_requests:rate5m)[2h:1m])) >= 4500)
                 unless on (service, namespace)
                   (remedy:service_requests:rate5m >= 0.2 * quantile_over_time(0.5, remedy:service_requests:rate5m[1h] offset 15m)))
@@ -214,7 +217,8 @@ spec:
               or on (namespace)
               topk by (namespace) (1,
                 max by (service, namespace) (
-                (quantile_over_time(0.5, remedy:service_requests:rate5m{service!~"otelcol.*|otel-?collector.*|.*-collector|flagd.*|jaeger.*|prometheus.*|grafana.*|opensearch.*|loki.*|tempo.*"}[1h] offset 15m) >= 0.1)
+                (remedy:service_requests:rate5m{service!~"otelcol.*|otel-?collector.*|.*-collector|flagd.*|jaeger.*|prometheus.*|grafana.*|opensearch.*|loki.*|tempo.*"} < 0.2 * quantile_over_time(0.5, remedy:service_requests:rate5m[1h] offset 15m))
+                and on (service, namespace, family) (quantile_over_time(0.5, remedy:service_requests:rate5m[1h] offset 15m) >= 0.1)
                 and on (service, namespace, family) ((time() - min_over_time(timestamp(remedy:service_requests:rate5m)[2h:1m])) >= 4500)
                 unless on (service, namespace)
                   (remedy:service_requests:rate5m >= 0.2 * quantile_over_time(0.5, remedy:service_requests:rate5m[1h] offset 15m))))

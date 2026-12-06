@@ -14,7 +14,8 @@
     — now raises one alert, on the entry service, for 3m. The entry is a dropped service no other service of the
     namespace called in the hour before (new record `remedy:service_calls:rate5m` from the OTel service graph, or an
     environment's own family), else the one with the most usual traffic. This replaces the incident-level grouping of
-    the shelved #52 with one alert, so only one incident opens. Intake preset service-red maps it (traffic-drop).
+    the shelved #52 with one alert, so only one incident opens. The entry must still report (near-zero) requests: series
+    that vanish altogether mean the telemetry broke (seen live: a collector restart drops every span-metric series). Intake preset service-red maps it (traffic-drop).
   - `RemedyServiceErrorRatio` relative to the usual level: ≥ 5 points above its usual error ratio (75th percentile of the hour before: intermittent background errors are in it, a past incident of a few minutes is not),
     more than twice it, and more errors in the last ~15 min than that ratio explains at that traffic (expected + 3 standard
     deviations + 2) — a quiet service that starts failing a few calls a minute fires, a busy one with a steady

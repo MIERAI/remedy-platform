@@ -251,3 +251,20 @@ tests:
             exp_annotations:
               summary: Service answers with errors.
               description: 'astro/payment: 100% of its server requests fail.'
+  # the telemetry breaks, not the traffic: every span-metric series of the namespace vanishes at minute 80 (the collector
+  # that computes them restarts) — no namespace alert (and no per-service one)
+  - interval: 1m
+    input_series:
+      - series: 'traces_span_metrics_calls_total{service_name="frontend",k8s_namespace_name="shop",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_UNSET"}'
+        values: '0+60x79'
+      - series: 'traces_span_metrics_calls_total{service_name="cart",k8s_namespace_name="shop",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_UNSET"}'
+        values: '0+60x79'
+      - series: 'traces_span_metrics_calls_total{service_name="checkout",k8s_namespace_name="shop",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_UNSET"}'
+        values: '0+30x79'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: RemedyNamespaceTrafficDrop
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: RemedyServiceTrafficDrop
+        exp_alerts: []
