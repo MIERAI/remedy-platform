@@ -203,4 +203,22 @@ tests:
             exp_annotations:
               summary: Service latency is far above its usual level.
               description: 'astro/cart: p95 600ms, more than twice its median p95 of the hour before.'
-
+  # one family's telemetry breaks: frontend's HTTP-server series vanish at minute 80 (the collector that exports them
+  # restarts) while its span metrics carry on at the usual level — not a traffic drop
+  - interval: 1m
+    input_series:
+      - series: 'http_server_request_duration_seconds_count{job="astro/frontend",k8s_namespace_name="astro",http_response_status_code="200"}'
+        values: '0+120x79'
+      - series: 'traces_span_metrics_calls_total{service_name="frontend",k8s_namespace_name="astro",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_UNSET"}'
+        values: '0+120x110'
+      - series: 'traces_span_metrics_calls_total{service_name="cart",k8s_namespace_name="astro",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_UNSET"}'
+        values: '0+60x110'
+      - series: 'traces_span_metrics_calls_total{service_name="ad",k8s_namespace_name="astro",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_UNSET"}'
+        values: '0+60x110'
+    alert_rule_test:
+      - eval_time: 105m
+        alertname: RemedyServiceTrafficDrop
+        exp_alerts: []
+      - eval_time: 105m
+        alertname: RemedyNamespaceTrafficDrop
+        exp_alerts: []

@@ -15,13 +15,16 @@
     namespace called in the hour before (new record `remedy:service_calls:rate5m` from the OTel service graph, or an
     environment's own family), else the one with the most usual traffic. This replaces the incident-level grouping of
     the shelved #52 with one alert, so only one incident opens. Intake preset service-red maps it (traffic-drop).
-  - `RemedyServiceErrorRatio` relative to the usual level: ≥ 5 points above the median error ratio of the hour before,
+  - `RemedyServiceErrorRatio` relative to the usual level: ≥ 5 points above the mean error ratio of the hour before,
     more than twice it, and more errors in 5 min than that ratio explains at the current traffic (expected + 3 standard
     deviations + 2) — a quiet service that starts failing a few calls a minute fires, a busy one with a steady
     background does not. Series without an hour of history keep the fixed floor. Span metrics now count CONSUMER spans
     with SERVER spans (message handlers).
   - `RemedyServiceLatencyHigh` also needs p95 above 1.5 × the 90th percentile of the hour before: a quiet service whose
     p95 kept jumping (pending for long stretches with no fault) no longer turns firing by chance.
+  - Traffic drops count services, not metric families: a service whose other family is still at its usual level is
+    not dropped (seen live: the collector exporting the HTTP-server family restarted, its series vanished, while span
+    metrics showed normal traffic).
   - Consumer lag / consumption read the OTel kafkametrics names with the unit suffix newer collectors add
     (`kafka_consumer_group_lag_ratio`, `kafka_consumer_group_offset_ratio`).
   - Fault zoo: `cluster/service-red-family.yaml` maps storefront's `http_requests_total` / `upstream_requests_total` into
