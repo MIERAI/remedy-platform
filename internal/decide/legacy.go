@@ -1,0 +1,94 @@
+package decide
+
+// Axes: a pair of axis values; an empty value = not implied by the category (left to the evidence / facts).
+type Axes struct {
+	Where  Where
+	Origin Origin
+}
+
+// Legacy: the axes a 1.1 category implies. Every category of the vocabulary (ai.Categories) has an entry.
+var Legacy = map[string]Axes{
+	"memory_leak":                       {Code, ""},
+	"resource_limit_misconfiguration":   {Resources, ""},
+	"cpu_saturation":                    {Resources, ""},
+	"crash_loop_bad_config":             {StartupConfig, ""},
+	"auth_credential_failure":           {Credentials, ""},
+	"probe_misconfiguration":            {Probe, ""},
+	"scheduling_failure":                {Scheduling, ""},
+	"image_config_error":                {Image, ""},
+	"dependency_failure":                {Dependency, ""},
+	"db_latency":                        {DBInternal, ""},
+	"db_connection_exhaustion":          {RuntimeConfig, ""},
+	"network_issue":                     {Network, ""},
+	"disk_pressure":                     {Resources, ""},
+	"traffic_spike":                     {Capacity, External},
+	"config_drift":                      {"", OutOfBand},
+	"bad_deployment":                    {Code, GitopsChange},
+	"graceful_termination_not_incident": {NotAFault, ""},
+	"unknown":                           {"", ""},
+	"no_traffic":                        {NotAFault, ""},
+	"observability_gap":                 {Observability, ""},
+	"hotspot":                           {Spec, ""},
+	"hotspot-unneeded":                  {Spec, ""},
+	"load-assumption":                   {Spec, ""},
+	"domain-gap":                        {Spec, ""},
+	"rule-gap":                          {Spec, ""},
+	"external":                          {Dependency, External},
+	"recovered":                         {NotAFault, ""},
+}
+
+// NewCategory: a category of the two-axis vocabulary that has no 1.1 name of its own.
+type NewCategory struct {
+	Axes   Axes
+	Legacy string // the 1.1 category it is scored as under the old labels
+	Desc   string
+}
+
+// NewCategories: the new names and their 1.1 counterparts (old-label scores stay computable). Not offered to
+// the model yet (step 2).
+var NewCategories = map[string]NewCategory{
+	"runtime_config_value": {Axes{RuntimeConfig, ""}, "crash_loop_bad_config",
+		"the process runs, but a configuration value (timeout, interval, deadline, retry, target) makes it misbehave"},
+	"config_regression": {Axes{"", GitopsChange}, "bad_deployment",
+		"a configuration change deployed through the repository introduced the fault; reverting that change fixes it"},
+	"load_imbalance": {Axes{LoadImbalance, ""}, "hotspot",
+		"total demand is normal but concentrated on a few replicas / partitions / keys"},
+	"db_internal": {Axes{DBInternal, ""}, "db_latency",
+		"the fault is inside the database (locks, long transactions, sequences, constraints, triggers)"},
+}
+
+// LegacyName: the 1.1 category of a category name (itself when it is not a new name).
+func LegacyName(category string) string {
+	if n, ok := NewCategories[category]; ok {
+		return n.Legacy
+	}
+	return category
+}
+
+// AxesOf: the axes a category name implies (new or 1.1); false when the name is neither.
+func AxesOf(category string) (Axes, bool) {
+	if n, ok := NewCategories[category]; ok {
+		return n.Axes, true
+	}
+	a, ok := Legacy[category]
+	return a, ok
+}
+
+// ValidWhere / ValidOrigin: the value is one of the axis values.
+func ValidWhere(w string) bool {
+	for _, x := range Wheres {
+		if string(x) == w {
+			return true
+		}
+	}
+	return false
+}
+
+func ValidOrigin(o string) bool {
+	for _, x := range Origins {
+		if string(x) == o {
+			return true
+		}
+	}
+	return false
+}

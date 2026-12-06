@@ -13,10 +13,11 @@ import "time"
 //	1.0  v0.1.0
 //	1.1  outcome.verified, outcome state "regressed", diagnosis.target, rule.target, annotations remedy.eval_at /
 //	     remedy.eval_pinned
+//	1.2  conclusion.where, conclusion.origin
 //
 // A consumer built against an older minor version ignores unknown fields and treats an unknown outcome state as
 // unresolved: the incident is not closed, the fix is not counted as effective (design §0「版本化契约」).
-const ContractVersion = "1.1"
+const ContractVersion = "1.2"
 
 // Schema identifiers. Every top-level document carries one in its "schema" field.
 const (
@@ -214,6 +215,12 @@ type Conclusion struct {
 	Category   string  `json:"category"` // stable category id used for accuracy accounting (design §5), e.g. hotspot, cpu-saturation
 	Layer      Layer   `json:"layer"`
 	Confidence float64 `json:"confidence,omitempty"` // AI only, 0..1; rules leave it 0
+	// Where / Origin (1.2, optional): the two axes of the cause — where the fault is (startup_config,
+	// runtime_config, resources, probe, …) and how it got there (gitops_change, out_of_band, external, no_change,
+	// unknown); internal/decide lists the values. Category stays required: a consumer that only knows 1.1 keeps
+	// working, and the category of a two-axis conclusion maps to a 1.1 category (decide.LegacyName).
+	Where  string `json:"where,omitempty"`
+	Origin string `json:"origin,omitempty"`
 }
 
 // AICall: one model call made for an incident (design §5「费用」).

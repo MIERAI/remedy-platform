@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Contract version 1.2** (additive; schema ids unchanged): `diagnosis.conclusion.where` and `.origin` (optional),
+  the two axes of a cause — where the fault is (`startup_config`, `runtime_config`, `resources`, `probe`,
+  `scheduling`, `image`, `capacity`, `load_imbalance`, `credentials`, `dependency`, `network`, `db_internal`, `code`,
+  `spec`, `observability`, `not_a_fault`) and how it got there (`gitops_change`, `out_of_band`, `external`,
+  `no_change`, `unknown`). `category` stays required. Nothing fills the axes yet.
+- New package `internal/decide`: the platform's action per category. The former tables of `internal/ai`
+  (fix templates, platform mitigations, manual categories, the drift resync fix) moved there unchanged (ai keeps
+  read-only views); the axes each 1.1 category implies, and the new category names with the 1.1 category each is
+  scored as (`runtime_config_value` → `crash_loop_bad_config`, `config_regression` → `bad_deployment`,
+  `load_imbalance` → `hotspot`, `db_internal` → `db_latency`; not offered to the model yet). No behavior change.
+
 - A change the fixer plugin refuses is explained where people look: in PR mode with `reports:` set (optional there),
   an incident that ends report-only after the proposer gets its Markdown report, whose "why report only" section
   gives the incident's end reason (the refusal) instead of the report-only-mode text, and a refused mitigation reads
