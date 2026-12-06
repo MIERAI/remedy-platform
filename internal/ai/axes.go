@@ -12,8 +12,8 @@ import (
 // applyAxes: the conclusion's two axes (the model's where / origin, checked against the category and the
 // platform's facts) and the action decide derives from them. It runs after the category's own fix / mitigation
 // were chosen and only narrows or replaces them: a cause a human fixes is reported, a configuration change that
-// came in through the repository is reverted from the repository's history, a model-filled template fix becomes a
-// suggestion in suggest mode.
+// came in through the repository is reverted from the repository's history (unless a model-filled template fix is
+// proposed), a model-filled template fix becomes a suggestion in suggest mode.
 func (d *Diagnoser) applyAxes(diag *contract.Diagnosis, s contract.Symptom) {
 	c := diag.Conclusion
 	if c == nil {
@@ -28,6 +28,9 @@ func (d *Diagnoser) applyAxes(diag *contract.Diagnosis, s contract.Symptom) {
 	}
 	tpl := diag.Fix != nil && diag.Fix.Plugin == "gitops" && templateOp(diag.Fix.Op) && diag.Fix.Op != "restore-probe"
 	dec := decide.Decide(decide.Input{Category: cc.Category, Axes: a, Fix: diag.Fix, Template: tpl, Mode: d.TemplateFixes})
+	if dec.Suggest && diag.Fix != nil {
+		diag.Reason = joinReason(diag.Reason, i18n.T("ai.template-suggest", fixText(*diag.Fix)))
+	}
 	switch dec.Kind {
 	case decide.ReportOnly:
 		diag.Fix, diag.Target = nil, nil
@@ -40,7 +43,6 @@ func (d *Diagnoser) applyAxes(diag *contract.Diagnosis, s contract.Symptom) {
 		}
 		diag.Reason = joinReason(diag.Reason, i18n.T("ai.axis-revert", cc.Where))
 	case decide.Suggest:
-		diag.Reason = joinReason(diag.Reason, i18n.T("ai.template-suggest", fixText(*diag.Fix)))
 		diag.Fix = nil
 	}
 }

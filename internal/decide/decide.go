@@ -43,6 +43,9 @@ type Input struct {
 type Decision struct {
 	Kind Kind
 	Fix  *contract.FixSpec // Revert: the platform-built fix
+	// Suggest: the model-filled fix that was there goes into the report as a suggestion (Kind Suggest, or a Revert
+	// that replaced it in suggest mode).
+	Suggest bool
 }
 
 // configWheres: the places a gitops revert can undo.
@@ -54,7 +57,10 @@ var humanWheres = map[Where]bool{Dependency: true, Network: true, DBInternal: tr
 // Decide applies the axis rules in order:
 //  1. manual categories and not_a_fault keep their action (a human action / L0 no fix);
 //  2. a cause a human must fix (dependency, network, database internals, a stray object, load imbalance) → report-only;
-//  3. a configuration fault that came in through the repository → revert that change (from the repository's history);
+//  3. a configuration fault that came in through the repository → revert that change (from the repository's history),
+//     unless a model-filled template fix is proposed (pr mode): that direct fix stands, the revert is the platform's
+//     own fix for when there is none (the plugin refuses a revert it cannot do cleanly, so a working template fix is
+//     not traded for a refusal);
 //  4. a model-filled template fix in suggest mode → suggestion only;
 //  5. otherwise the category's action stands.
 func Decide(in Input) Decision {
@@ -64,11 +70,13 @@ func Decide(in Input) Decision {
 	if humanWheres[in.Axes.Where] {
 		return Decision{Kind: ReportOnly}
 	}
-	if in.Axes.Origin == GitopsChange && configWheres[in.Axes.Where] {
-		return Decision{Kind: Revert, Fix: &contract.FixSpec{Plugin: "gitops", Op: OpRevertChange, Fields: map[string]any{}}}
+	tpl := in.Template && in.Fix != nil
+	suggest := tpl && in.Mode == TemplateSuggest
+	if in.Axes.Origin == GitopsChange && configWheres[in.Axes.Where] && (!tpl || suggest) {
+		return Decision{Kind: Revert, Fix: &contract.FixSpec{Plugin: "gitops", Op: OpRevertChange, Fields: map[string]any{}}, Suggest: suggest}
 	}
-	if in.Template && in.Fix != nil && in.Mode == TemplateSuggest {
-		return Decision{Kind: Suggest}
+	if suggest {
+		return Decision{Kind: Suggest, Suggest: true}
 	}
 	return Decision{Kind: Keep}
 }

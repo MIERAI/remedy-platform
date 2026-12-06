@@ -45,6 +45,17 @@ func TestApplyAxes(t *testing.T) {
 	if d.Fix != nil || d.ReportOnly || !strings.Contains(d.Reason, "limits.memory=256Mi") {
 		t.Errorf("template suggest: %+v %q", d.Fix, d.Reason)
 	}
+	// a template proposed for a repository change stands; in suggest mode the revert replaces it, the values are suggested
+	d = diag("resource_limit_misconfiguration", "resources", "gitops_change", contract.L1Config, tpl)
+	(&Diagnoser{}).applyAxes(d, rollout)
+	if d.Fix != tpl {
+		t.Errorf("template over revert: %+v", d.Fix)
+	}
+	d = diag("resource_limit_misconfiguration", "resources", "gitops_change", contract.L1Config, tpl)
+	(&Diagnoser{TemplateFixes: decide.TemplateSuggest}).applyAxes(d, rollout)
+	if d.Fix == nil || d.Fix.Op != decide.OpRevertChange || !strings.Contains(d.Reason, "limits.memory=256Mi") {
+		t.Errorf("suggest + revert: %+v %q", d.Fix, d.Reason)
+	}
 	// not a fault stays L0 no-fix
 	d = diag("recovered", "", "", contract.L0NoFix, nil)
 	(&Diagnoser{}).applyAxes(d, none)
