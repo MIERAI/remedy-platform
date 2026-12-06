@@ -89,6 +89,9 @@ type Claim struct {
 	Note      string   `json:"note,omitempty"`   // why it does not hold, etc.
 }
 
+// UnverifiedNote starts the Note of a claim that could not be evaluated (not refuted) and supports nothing.
+const UnverifiedNote = "unverified"
+
 // Hypothesis: a candidate cause with the claims supporting it.
 type Hypothesis struct {
 	Statement string  `json:"statement"`

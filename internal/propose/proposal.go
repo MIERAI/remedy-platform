@@ -113,6 +113,9 @@ func CollectEvidence(d contract.Diagnosis) []contract.Evidence {
 			continue
 		}
 		for _, c := range h.Claims {
+			if !c.Holds && strings.HasPrefix(c.Note, contract.UnverifiedNote) {
+				continue // an unverified claim (could not be evaluated) is not evidence
+			}
 			k := c.Evidence.Name + "\x00" + c.Evidence.Query
 			if seen[k] {
 				continue

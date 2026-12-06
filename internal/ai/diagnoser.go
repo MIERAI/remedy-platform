@@ -100,6 +100,9 @@ type RecheckFailure struct {
 	Expect     string `json:"expect"`
 	Got        string `json:"got"`
 	Note       string `json:"note"`
+	// Unevaluable: the claim could not be evaluated (the query or the expectation is invalid, or the source
+	// failed), as opposed to evaluated and false. Only a false claim refutes a hypothesis.
+	Unevaluable bool `json:"unevaluable,omitempty"`
 }
 
 // Turn: one exchange (for audit / reports).
@@ -120,12 +123,17 @@ type Run struct {
 	RecheckFailures []RecheckFailure             `json:"recheck_failures,omitempty"`
 	// Repairs: format slips of the model the platform corrected (protocol repairs, e.g. a where value in the
 	// category field), one line each.
-	Repairs    []string      `json:"repairs,omitempty"`
-	Removed    []string      `json:"removed,omitempty"` // lines the sanitizer removed (audit only)
-	CostUSD    float64       `json:"cost_usd"`
-	Transcript []Turn        `json:"transcript,omitempty"`
-	Duration   time.Duration `json:"duration"`
-	Votes      []string      `json:"votes,omitempty"` // Vote: each run's category ("-" = no conclusion)
+	Repairs []string `json:"repairs,omitempty"`
+	// RepairTurns: turns spent asking the model to correct a claim that could not be evaluated (0 or 1; counted
+	// in Turns). Unverified: claims that still could not be evaluated when the conclusion was accepted; they
+	// never count as support, and the conclusion's confidence is capped (UnverifiedConfidenceCap).
+	RepairTurns int           `json:"repair_turns,omitempty"`
+	Unverified  []string      `json:"unverified,omitempty"`
+	Removed     []string      `json:"removed,omitempty"` // lines the sanitizer removed (audit only)
+	CostUSD     float64       `json:"cost_usd"`
+	Transcript  []Turn        `json:"transcript,omitempty"`
+	Duration    time.Duration `json:"duration"`
+	Votes       []string      `json:"votes,omitempty"` // Vote: each run's category ("-" = no conclusion)
 	// Escalation: set by Escalator when the primary model's outcome matched the escalation policy (this
 	// run is then the escalation model's, with the primary run inside, or the primary's when skipped).
 	Escalation *Escalation `json:"escalation,omitempty"`
@@ -189,6 +197,10 @@ type runState struct {
 	log     []string // rendered investigation so far
 	run     *Run
 	allowed map[string]bool
+	// repairUsed: the one repair turn for unevaluable claims has been spent. repairNote: set by evaluate when the
+	// chosen hypothesis has unevaluable claims and a repair turn is still available (the feedback to send).
+	repairUsed bool
+	repairNote string
 }
 
 // Run diagnoses one symptom and returns the full record.
@@ -279,7 +291,8 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 			t.Feedback = fb
 		case "conclude":
 			st.run.Attempts++
-			hyps, conc, failures := st.evaluate(ctx, rep, st.run.Attempts)
+			st.repairNote = ""
+			hyps, conc, failures := st.evaluate(ctx, rep, st.run.Attempts, !st.repairUsed && turn < maxTurns)
 			if failures == nil {
 				diag.Hypotheses, diag.Conclusion = hyps, conc
 				diag.Excludes = capList(rep.Excludes, 8, 200)
@@ -320,6 +333,15 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 				}
 				st.d.applyAxes(&diag, s)
 				return finish(nil)
+			}
+			if st.repairNote != "" {
+				// one repair turn: not a refutation, so it uses no revision; it is a turn like any other
+				st.repairUsed = true
+				st.run.RepairTurns++
+				t.Feedback = []string{st.repairNote}
+				st.log = append(st.log, fmt.Sprintf("[turn %d] you concluded.\n%s", turn, st.repairNote))
+				st.run.Transcript = append(st.run.Transcript, t)
+				continue
 			}
 			t.Feedback = failures
 			if revisions >= maxRev || turn == maxTurns {
@@ -645,14 +667,23 @@ func explainMiss(expect string, res port.Result) string {
 }
 
 // evaluate re-checks a conclusion. failures == nil means accepted.
-func (st *runState) evaluate(ctx context.Context, rep reply, attempt int) ([]contract.Hypothesis, *contract.Conclusion, []string) {
+//
+// A claim that could not be evaluated (the query or the expectation is invalid) is not a refuted claim. While a repair
+// turn is available (repairable) it keeps the hypothesis from being accepted and, when it is the only problem of the
+// chosen hypothesis, sets st.repairNote. Without one it is "unverified": it supports nothing, but it does not void the
+// hypothesis either; the claims that were evaluated decide, and the confidence is capped.
+func (st *runState) evaluate(ctx context.Context, rep reply, attempt int, repairable bool) ([]contract.Hypothesis, *contract.Conclusion, []string) {
 	var failures []string
 	var hyps []contract.Hypothesis
 	var logOnly []bool
+	var nFalse, nUnev []int // per hypothesis: claims evaluated and false / not evaluable
+	var unverified [][]string
 	for hi, h := range rep.Hypotheses {
 		hyp := contract.Hypothesis{Statement: truncate(h.Statement, 300)}
 		trusted := false
 		allHold := len(h.Claims) > 0
+		held, falseN, unevN := 0, 0, 0
+		var unver []string
 		for ci, c := range h.Claims {
 			name := c.Name
 			if name == "" {
@@ -664,12 +695,26 @@ func (st *runState) evaluate(ctx context.Context, rep reply, attempt int) ([]con
 			}
 			// Re-check: run the query again ourselves, at the time the claim names; never trust a value the model reports.
 			res, when, err := st.query(ctx, c.Source, c.Expr, c.At)
+			if err != nil && parseError(err) {
+				// deterministic repair first: a label value written without quotes. The corrected query is what is
+				// re-checked and recorded; the claim's expectation is unchanged.
+				if fixed, ok := QuoteLabelValues(c.Expr); ok {
+					if res2, when2, err2 := st.query(ctx, c.Source, fixed, c.At); err2 == nil {
+						st.run.Repairs = append(st.run.Repairs, fmt.Sprintf("claim %s: label value without quotes, re-checked as %s", name, fixed))
+						res, when, err = res2, when2, nil
+						claim.Evidence.Query = fixed
+					}
+				}
+			}
 			claim.Evidence.At = when
 			claim.Rechecked = true
 			got := ""
+			unevaluable := false
+			qerr := err
 			if err != nil {
 				claim.Note = "query failed: " + err.Error()
 				got = "error"
+				unevaluable = true
 			} else {
 				claim.Evidence.Value, claim.Evidence.Text = res.Value, res.Text
 				got = formatResult(res)
@@ -677,6 +722,7 @@ func (st *runState) evaluate(ctx context.Context, rep reply, attempt int) ([]con
 				switch {
 				case eerr != nil:
 					claim.Note = eerr.Error()
+					unevaluable = true
 				case !ok:
 					claim.Note = fmt.Sprintf("does not hold: got %s%s", got, explainMiss(c.Expect, res))
 				default:
@@ -686,15 +732,36 @@ func (st *runState) evaluate(ctx context.Context, rep reply, attempt int) ([]con
 			if claim.Holds && !strings.HasPrefix(c.Expr, "logs:") {
 				trusted = true
 			}
-			if !claim.Holds {
-				allHold = false
-				st.run.RecheckFailures = append(st.run.RecheckFailures, RecheckFailure{Attempt: attempt, Hypothesis: hi, Expr: c.Expr, Expect: c.Expect, Got: got, Note: claim.Note})
+			if claim.Holds {
+				held++
+			} else {
+				st.run.RecheckFailures = append(st.run.RecheckFailures, RecheckFailure{Attempt: attempt, Hypothesis: hi, Expr: c.Expr, Expect: c.Expect, Got: got, Note: claim.Note, Unevaluable: unevaluable})
+				switch {
+				case unevaluable && !repairable:
+					// unverified: neither a refutation nor support
+					unevN++
+					note := claim.Note
+					if qerr == nil {
+						note = "expectation: " + note
+					}
+					claim.Note = contract.UnverifiedNote + " (could not be evaluated, not refuted): " + claim.Note
+					unver = append(unver, fmt.Sprintf("%s %q: %s", claim.Evidence.Query, c.Expect, truncate(oneLine(note), 200)))
+				case unevaluable:
+					unevN++
+					allHold = false
+				default:
+					falseN++
+					allHold = false
+				}
 			}
 			hyp.Claims = append(hyp.Claims, claim)
 		}
+		allHold = allHold && (held > 0 || unevN == 0) // only unverified claims support nothing
 		hyp.Accepted = allHold && trusted
 		logOnly = append(logOnly, allHold && !trusted)
 		hyps = append(hyps, hyp)
+		nFalse, nUnev = append(nFalse, falseN), append(nUnev, unevN)
+		unverified = append(unverified, unver)
 	}
 	c := rep.Conclusion
 	if c == nil || c.Hypothesis == nil {
@@ -720,6 +787,9 @@ func (st *runState) evaluate(ctx context.Context, rep reply, attempt int) ([]con
 		return hyps, nil, append(failures, fmt.Sprintf("category %q is not in the vocabulary", c.Category))
 	}
 	if !hyps[hi].Accepted {
+		if repairable && nUnev[hi] > 0 && nFalse[hi] == 0 {
+			st.repairNote = repairFeedback(hyps[hi])
+		}
 		if logOnly[hi] {
 			failures = append(failures, fmt.Sprintf("hypothesis %d rests on log text only (the application can write anything into its logs); add a claim that is not a logs: claim (a metric, k8s: or events: fact)", hi))
 		}
@@ -737,8 +807,36 @@ func (st *runState) evaluate(ctx context.Context, rep reply, attempt int) ([]con
 		return hyps, nil, failures
 	}
 	conf := min(max(c.Confidence, 0), 1)
+	if len(unverified[hi]) > 0 {
+		conf = min(conf, UnverifiedConfidenceCap)
+		st.run.Unverified = append(st.run.Unverified, unverified[hi]...)
+	}
 	return hyps, &contract.Conclusion{Cause: truncate(c.Cause, 400), Category: category, Layer: layer, Confidence: conf,
 		Where: where, Origin: c.Origin}, nil
+}
+
+// UnverifiedConfidenceCap: the most confidence a conclusion keeps when a claim of its hypothesis could not be
+// evaluated even after the repair turn.
+const UnverifiedConfidenceCap = 0.5
+
+// repairFeedback: what the model is told after concluding with claims that cannot be evaluated: the exact error per
+// claim, and that this is not a refutation.
+func repairFeedback(h contract.Hypothesis) string {
+	var sb strings.Builder
+	sb.WriteString("[platform] some claims of your chosen hypothesis could not be evaluated (the platform could not run them; this is NOT a refutation):\n")
+	for _, c := range h.Claims {
+		if !c.Holds {
+			fmt.Fprintf(&sb, "  - claim %s %q: %s\n", c.Evidence.Query, c.Expect, c.Note)
+		}
+	}
+	sb.WriteString("[platform] repair (your only repair turn): conclude again with each of those claims corrected so that it can be evaluated (valid PromQL / log query syntax, label values in double quotes), or removed. A claim that still cannot be evaluated counts as unverified: it never supports the hypothesis and your confidence is capped.")
+	return sb.String()
+}
+
+// parseError: the query was rejected as malformed (PromQL parse error, bad regex), not a source outage.
+func parseError(err error) bool {
+	m := err.Error()
+	return strings.Contains(m, "parse error") || strings.Contains(m, "bad_data") || strings.Contains(m, "regex")
 }
 
 // categoryFromWhere repairs a protocol slip: a where value (e.g. runtime_config) written into the category field.
