@@ -18,7 +18,7 @@
     that vanish altogether mean the telemetry broke (seen live: a collector restart drops every span-metric series). Intake preset service-red maps it (traffic-drop).
   - `RemedyServiceErrorRatio` relative to the usual level: ≥ 5 points above its usual error ratio (75th percentile of the hour before: intermittent background errors are in it, a past incident of a few minutes is not),
     more than twice it, and more errors in the last ~15 min than that ratio explains at that traffic (expected + 3 standard
-    deviations + 2) — a quiet service that starts failing a few calls a minute fires, a busy one with a steady
+    deviations + 2), counting the errors of a service's own outgoing calls (CLIENT spans) as well — a quiet service that starts failing a few calls a minute fires, a busy one with a steady
     background does not. Series without an hour of history keep the fixed floor. Span metrics now count CONSUMER spans
     with SERVER spans (message handlers).
   - `RemedyServiceLatencyHigh` also needs p95 above 1.5 × the 90th percentile of the hour before: a quiet service whose

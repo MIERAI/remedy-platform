@@ -27,7 +27,7 @@ tests:
           - exp_labels: {severity: warning, service: ad, namespace: astro}
             exp_annotations:
               summary: Service answers with errors.
-              description: 'astro/ad: 30% of its server requests fail.'
+              description: 'astro/ad: 30% of its server requests (or of its own outgoing calls) fail.'
       - eval_time: 95m
         alertname: RemedyServiceLatencyHigh
         exp_alerts:
@@ -182,11 +182,11 @@ tests:
           - exp_labels: {severity: warning, service: cart, namespace: astro}
             exp_annotations:
               summary: Service answers with errors.
-              description: 'astro/cart: 33.33% of its server requests fail.'
+              description: 'astro/cart: 33.33% of its server requests (or of its own outgoing calls) fail.'
           - exp_labels: {severity: warning, service: checkout, namespace: astro}
             exp_annotations:
               summary: Service answers with errors.
-              description: 'astro/checkout: 60% of its server requests fail.'
+              description: 'astro/checkout: 60% of its server requests (or of its own outgoing calls) fail.'
   # latency: a quiet service whose p95 kept jumping between 50 ms and 300 ms in the hour before stays at 300 ms — not
   # new (the old rule: > 2 × its median, fired); a jump to 600 ms is above anything it did before — fires
   - interval: 1m
@@ -246,11 +246,11 @@ tests:
           - exp_labels: {severity: warning, service: checkout, namespace: astro}
             exp_annotations:
               summary: Service answers with errors.
-              description: 'astro/checkout: 100% of its server requests fail.'
+              description: 'astro/checkout: 100% of its server requests (or of its own outgoing calls) fail.'
           - exp_labels: {severity: warning, service: payment, namespace: astro}
             exp_annotations:
               summary: Service answers with errors.
-              description: 'astro/payment: 100% of its server requests fail.'
+              description: 'astro/payment: 100% of its server requests (or of its own outgoing calls) fail.'
   # the telemetry breaks, not the traffic: every span-metric series of the namespace vanishes at minute 80 (the collector
   # that computes them restarts) — no namespace alert (and no per-service one)
   - interval: 1m
@@ -266,5 +266,30 @@ tests:
         alertname: RemedyNamespaceTrafficDrop
         exp_alerts: []
       - eval_time: 90m
+        alertname: RemedyServiceTrafficDrop
+        exp_alerts: []
+  # a service's own outgoing calls fail (cart → its cache) while its server spans keep status UNSET: the CLIENT-span
+  # family (span-client) fires on cart. When cart stops calling out, that is no traffic drop
+  - interval: 1m
+    input_series:
+      - series: 'traces_span_metrics_calls_total{service_name="cart",k8s_namespace_name="astro",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_UNSET"}'
+        values: '0+30x110'
+      - series: 'traces_span_metrics_calls_total{service_name="cart",k8s_namespace_name="astro",span_kind="SPAN_KIND_CLIENT",status_code="STATUS_CODE_UNSET"}'
+        values: '0+60x79 4740+30x30'
+      - series: 'traces_span_metrics_calls_total{service_name="cart",k8s_namespace_name="astro",span_kind="SPAN_KIND_CLIENT",status_code="STATUS_CODE_ERROR"}'
+        values: '0x79 0+30x30'
+      - series: 'traces_span_metrics_calls_total{service_name="ad",k8s_namespace_name="astro",span_kind="SPAN_KIND_CLIENT",status_code="STATUS_CODE_UNSET"}'
+        values: '0+60x79 4740x30'
+      - series: 'traces_span_metrics_calls_total{service_name="ad",k8s_namespace_name="astro",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_UNSET"}'
+        values: '0+60x110'
+    alert_rule_test:
+      - eval_time: 95m
+        alertname: RemedyServiceErrorRatio
+        exp_alerts:
+          - exp_labels: {severity: warning, service: cart, namespace: astro}
+            exp_annotations:
+              summary: Service answers with errors.
+              description: 'astro/cart: 50% of its server requests (or of its own outgoing calls) fail.'
+      - eval_time: 105m
         alertname: RemedyServiceTrafficDrop
         exp_alerts: []
