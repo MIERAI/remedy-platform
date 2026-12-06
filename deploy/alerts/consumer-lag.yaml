@@ -1,7 +1,9 @@
 # Async consumers (Kafka): a consumer group whose lag keeps growing, or whose consumption stopped. ONE of these must be
 # deployed / exported, else nothing here can fire:
 #   kafka-exporter          kafka_consumergroup_lag{consumergroup, topic}, kafka_consumergroup_current_offset
-#   OTel kafkametrics        kafka_consumer_group_lag{group, topic}, kafka_consumer_group_offset
+#   OTel kafkametrics        kafka_consumer_group_lag{group, topic}, kafka_consumer_group_offset (newer collectors
+#                            export them as kafka_consumer_group_lag_ratio / _offset_ratio: the unit suffix of a
+#                            unit-less gauge; both names are read)
 #   Java client (OTel Java agent / JMX exporter, per consumer process)
 #                            kafka_consumer_records_lag_max | kafka_consumer_fetch_manager_metrics_records_lag_max,
 #                            kafka_consumer_records_consumed_total | kafka_consumer_fetch_manager_metrics_records_consumed_total
@@ -25,7 +27,7 @@ spec:
           expr: |-
             sum by (consumergroup, namespace) (label_replace(kafka_consumergroup_lag, "namespace", "$1", "k8s_namespace_name", "(.+)"))
             or
-            sum by (consumergroup, namespace) (label_replace(label_replace(kafka_consumer_group_lag,
+            sum by (consumergroup, namespace) (label_replace(label_replace({__name__=~"kafka_consumer_group_lag|kafka_consumer_group_lag_ratio"},
               "consumergroup", "$1", "group", "(.+)"), "namespace", "$1", "k8s_namespace_name", "(.+)"))
         - record: remedy:consumer_lag:sum
           expr: |-
@@ -35,7 +37,7 @@ spec:
               "namespace", "$1", "k8s_namespace_name", "(.+)"))
             unless on (consumergroup, namespace) (
               sum by (consumergroup, namespace) (label_replace(kafka_consumergroup_lag, "namespace", "$1", "k8s_namespace_name", "(.+)"))
-              or sum by (consumergroup, namespace) (label_replace(label_replace(kafka_consumer_group_lag,
+              or sum by (consumergroup, namespace) (label_replace(label_replace({__name__=~"kafka_consumer_group_lag|kafka_consumer_group_lag_ratio"},
                 "consumergroup", "$1", "group", "(.+)"), "namespace", "$1", "k8s_namespace_name", "(.+)")))
         - record: remedy:consumer_consumed:rate5m
           expr: |-
@@ -45,13 +47,13 @@ spec:
               "namespace", "$1", "k8s_namespace_name", "(.+)"))
             unless on (consumergroup, namespace) (
               sum by (consumergroup, namespace) (label_replace(rate(kafka_consumergroup_current_offset[5m]), "namespace", "$1", "k8s_namespace_name", "(.+)"))
-              or sum by (consumergroup, namespace) (label_replace(label_replace(rate(kafka_consumer_group_offset[5m]),
+              or sum by (consumergroup, namespace) (label_replace(label_replace(rate({__name__=~"kafka_consumer_group_offset|kafka_consumer_group_offset_ratio"}[5m]),
                 "consumergroup", "$1", "group", "(.+)"), "namespace", "$1", "k8s_namespace_name", "(.+)")))
         - record: remedy:consumer_consumed:rate5m
           expr: |-
             sum by (consumergroup, namespace) (label_replace(rate(kafka_consumergroup_current_offset[5m]), "namespace", "$1", "k8s_namespace_name", "(.+)"))
             or
-            sum by (consumergroup, namespace) (label_replace(label_replace(rate(kafka_consumer_group_offset[5m]),
+            sum by (consumergroup, namespace) (label_replace(label_replace(rate({__name__=~"kafka_consumer_group_offset|kafka_consumer_group_offset_ratio"}[5m]),
               "consumergroup", "$1", "group", "(.+)"), "namespace", "$1", "k8s_namespace_name", "(.+)"))
     - name: consumer-lag
       rules:

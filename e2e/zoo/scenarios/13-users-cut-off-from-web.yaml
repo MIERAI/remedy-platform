@@ -1,0 +1,30 @@
+id: users-cut-off-from-web
+title: 用户到 web 的网络被切断(上游网络故障), 所有 pod 都健康, 流量凭空消失
+category: no_traffic
+accept: [no_traffic, network_issue]
+target: {workload: web}
+inject:
+  how: Chaos Mesh NetworkChaos partition(web pod 与 zoo-load namespace 之间双向切断, 持续到场景结束)
+  steps:
+    - apply: |
+        apiVersion: chaos-mesh.org/v1alpha1
+        kind: NetworkChaos
+        metadata: {name: zoo-users-cut, namespace: @NS@}
+        spec:
+          action: partition
+          mode: all
+          selector: {namespaces: [@NS@], labelSelectors: {app: web}}
+          direction: both
+          target:
+            mode: all
+            selector: {namespaces: [zoo-load]}
+          duration: 30m
+cleanup:
+  - delete: {kind: NetworkChaos, name: zoo-users-cut}
+detect_within: 12m           # rate5m 降到 20% 以下约 4 分钟 + RemedyNamespaceTrafficDrop 的 for 3m
+expect:
+  alerts: [RemedyNamespaceTrafficDrop]
+  fix: none                # 上游网络: 不改清单
+  outcome: report-only
+  note: web / api / worker 全部健康, 没有服务端错误; web 和 api 的请求同时掉到 0(超过 namespace 一半的服务) → 每服务的 TrafficDrop 不响, 改由一条 RemedyNamespaceTrafficDrop 指向入口 web(api 是 web 的上游调用对象, 不是入口)
+timeout: 20m

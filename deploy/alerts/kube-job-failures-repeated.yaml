@@ -4,6 +4,14 @@
 # Kubernetes semantics (kube-state-metrics): count the distinct Jobs of the owner that were failed at any moment in the
 # last 15 minutes; 3 or more fires. The owner's Jobs are joined through kube_job_owner; Jobs without an owner are
 # covered by KubeJobFailed. remedy's kube-prometheus intake preset maps it to the owner (kind job-failed).
+#
+# KubeJobPodsStuck: a Job whose pod cannot even start (image pull failing, bad image name, missing ConfigMap / Secret
+# key) neither fails nor completes, so KubeJobFailed never fires; KubePodNotReady skips Job pods (owner_kind!="Job"),
+# and KubeContainerWaiting keeps the reason label, so its `for` restarts every time the reason flips between
+# ErrImagePull and ImagePullBackOff (and its default `for` is 1h). With concurrencyPolicy Forbid every later run of a
+# CronJob is skipped behind the stuck Job: the batch silently stops. This alert takes the pod's worst waiting reason
+# over the last 2 minutes (bridging the flips), for 3m, and names the Job's owner (the CronJob; the Job itself when it
+# has none). remedy's kube-prometheus intake preset maps it to the owner (kind job-failed).
 # Apply it next to kube-prometheus-stack's rules (PrometheusRule; adjust the namespace / labels to your operator's
 # ruleSelector).
 apiVersion: monitoring.coreos.com/v1
@@ -27,3 +35,30 @@ spec:
           annotations:
             description: '{{ $value }} Jobs of {{ $labels.owner_kind }} {{ $labels.namespace }}/{{ $labels.owner_name }} failed in the last 15 minutes (each may have been replaced quickly, so KubeJobFailed stays quiet).'
             summary: Jobs of one owner fail repeatedly.
+        - alert: KubeJobPodsStuck
+          expr: |-
+            max by (namespace, owner_kind, owner_name) (
+              label_replace(label_replace(
+                max by (namespace, job_name) (
+                  label_replace(
+                    max by (namespace, pod) (max_over_time({__name__=~"kube_pod_container_status_waiting_reason|kube_pod_init_container_status_waiting_reason",
+                      reason=~"ErrImagePull|ImagePullBackOff|InvalidImageName|CreateContainerConfigError|CreateContainerError"}[2m]) > 0)
+                    * on (namespace, pod) group_left (owner_name) max by (namespace, pod, owner_name) (kube_pod_owner{owner_kind="Job"}),
+                    "job_name", "$1", "owner_name", "(.+)")),
+              "owner_kind", "Job", "", ""), "owner_name", "$1", "job_name", "(.+)")
+              unless on (namespace, job_name) kube_job_owner{owner_kind!="<none>",owner_name!="<none>"}
+              or
+              max by (namespace, job_name) (
+                label_replace(
+                  max by (namespace, pod) (max_over_time({__name__=~"kube_pod_container_status_waiting_reason|kube_pod_init_container_status_waiting_reason",
+                    reason=~"ErrImagePull|ImagePullBackOff|InvalidImageName|CreateContainerConfigError|CreateContainerError"}[2m]) > 0)
+                  * on (namespace, pod) group_left (owner_name) max by (namespace, pod, owner_name) (kube_pod_owner{owner_kind="Job"}),
+                  "job_name", "$1", "owner_name", "(.+)"))
+              * on (namespace, job_name) group_left (owner_kind, owner_name)
+              max by (namespace, job_name, owner_kind, owner_name) (kube_job_owner{owner_kind!="<none>",owner_name!="<none>"})
+            )
+          for: 3m
+          labels: {severity: warning}
+          annotations:
+            description: 'A pod of {{ $labels.owner_kind }} {{ $labels.namespace }}/{{ $labels.owner_name }} cannot start (image pull, image name or container config): the Job neither fails nor completes, and with concurrencyPolicy Forbid later runs are skipped.'
+            summary: A Job's pod is stuck before it starts.

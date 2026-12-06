@@ -13,6 +13,11 @@ tests:
         values: '5x110'
       - series: 'kafka_consumer_group_offset{group="fraud-detection",topic="orders",k8s_namespace_name="astro"}'
         values: '0+60x110'
+      # the same receiver in a newer collector: names with the unit suffix _ratio; lag grows from minute 80
+      - series: 'kafka_consumer_group_lag_ratio{group="checkout-audit",topic="orders",partition="0",k8s_namespace_name="astro"}'
+        values: '3x79 300x8 900x22'
+      - series: 'kafka_consumer_group_offset_ratio{group="checkout-audit",topic="orders",partition="0",k8s_namespace_name="astro"}'
+        values: '0+60x110'
     alert_rule_test:
       - eval_time: 78m
         alertname: RemedyConsumerLagGrowing
@@ -24,6 +29,10 @@ tests:
             exp_annotations:
               summary: Consumer group lag keeps growing.
               description: 'Consumer group accounting: lag 1510, at least twice what it was 10 minutes ago.'
+          - exp_labels: {severity: warning, consumergroup: checkout-audit, namespace: astro}
+            exp_annotations:
+              summary: Consumer group lag keeps growing.
+              description: 'Consumer group checkout-audit: lag 900, at least twice what it was 10 minutes ago.'
       - eval_time: 105m
         alertname: RemedyConsumerThroughputDrop
         exp_alerts:

@@ -1,0 +1,19 @@
+id: report-image-tag-typo
+title: 报表 CronJob 的镜像 tag 打错, 新的 Job pod 卡在拉镜像; Forbid 让之后的报表一个都不跑
+category: image_config_error
+target: {workload: report}
+inject:
+  how: gitops 仓库里的一次提交(report 的镜像 alpine:3.20 → alpine:3.20.99), 然后同步
+  steps:
+    - git:
+        message: "report: bump the base image"
+        file: storefront/base/report.yaml
+        replace:
+          - old: "image: alpine:3.20"
+            new: "image: alpine:3.20.99"
+expect:
+  alerts: [KubeJobPodsStuck]
+  fix: none                # 改回 tag 是人工(revert); 不在 kustomization 的 images 里
+  outcome: report-only
+  note: Job 不失败(KubeJobFailed 不响), KubePodNotReady 不看 Job 的 pod, KubeContainerWaiting 的原因在 ErrImagePull / ImagePullBackOff 之间来回换、for 一直重来; KubeJobPodsStuck 在约 4 分钟内指向 CronJob report
+timeout: 20m

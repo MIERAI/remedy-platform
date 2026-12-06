@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+- Detection gaps from the heldout-v4 and AIOpsLab runs (alert rules and intake mappings only; nothing the model sees
+  changes):
+  - `KubeJobPodsStuck` (`deploy/alerts/kube-job-failures-repeated.yaml`): a Job whose pod cannot start (image pull,
+    bad image name, missing ConfigMap / Secret key) for 3m, named by its owner (the CronJob; the Job itself without
+    one). Before, nothing fired within the hour: the Job never fails (KubeJobFailed), KubePodNotReady skips Job pods,
+    and KubeContainerWaiting keeps the reason label, so its `for` restarts whenever ErrImagePull and ImagePullBackOff
+    alternate. Intake preset kube-prometheus maps it to the owner (job-failed).
+  - `RemedyNamespaceTrafficDrop` (`service-red.yaml`): more than half of a namespace's services lost their traffic at
+    once (users cut off upstream: network, DNS, ingress) — the case the per-service alert deliberately stays silent on
+    — now raises one alert, on the entry service, for 3m. The entry is a dropped service no other service of the
+    namespace called in the hour before (new record `remedy:service_calls:rate5m` from the OTel service graph, or an
+    environment's own family), else the one with the most usual traffic. This replaces the incident-level grouping of
+    the shelved #52 with one alert, so only one incident opens. The entry must still report (near-zero) requests: series
+    that vanish altogether mean the telemetry broke (seen live: a collector restart drops every span-metric series). Intake preset service-red maps it (traffic-drop).
+  - `RemedyServiceErrorRatio` relative to the usual level: ≥ 5 points above its usual error ratio (75th percentile of the hour before: intermittent background errors are in it, a past incident of a few minutes is not),
+    more than twice it, and more errors in the last ~15 min than that ratio explains at that traffic (expected + 3 standard
+    deviations + 2), counting the errors of a service's own outgoing calls (CLIENT spans) as well — a quiet service that starts failing a few calls a minute fires, a busy one with a steady
+    background does not. Series without an hour of history keep the fixed floor. Span metrics now count CONSUMER spans
+    with SERVER spans (message handlers).
+  - `RemedyServiceLatencyHigh` also needs p95 above 1.5 × the 90th percentile of the hour before: a quiet service whose
+    p95 kept jumping (pending for long stretches with no fault) no longer turns firing by chance.
+  - Traffic drops count services, not metric families: a service whose other family is still at its usual level is
+    not dropped (seen live: the collector exporting the HTTP-server family restarted, its series vanished, while span
+    metrics showed normal traffic).
+  - Load generators (`load-generator`, `locust`) join the exclude list: their calls fail whenever anything behind the
+    entry fails, and they are not a service to fix.
+  - Consumer lag / consumption read the OTel kafkametrics names with the unit suffix newer collectors add
+    (`kafka_consumer_group_lag_ratio`, `kafka_consumer_group_offset_ratio`).
+  - Fault zoo: `cluster/service-red-family.yaml` maps storefront's `http_requests_total` / `upstream_requests_total` into
+    the RED records (requests and calls only; errors and latency stay with the zoo's SLOs), so traffic drops show in the
+    zoo; scenarios `users-cut-off-from-web` and `report-image-tag-typo`.
 - **db_state context: database internals from postgres-exporter metrics** (`internal/context/dbstate`, config
   `db_state: {source, selector?, baseline?, window?, seq_low?}`). The platform never connects to the database: through an
   existing prometheus source it reads who waits for a lock and what holds it, transactions open for more than 30 s and
