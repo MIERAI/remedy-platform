@@ -33,8 +33,8 @@ import (
 //   - the namespace holds what the gitops repo declares and nothing else: anything else without an owner is deleted
 //     (declared vs actual, never a list of scenario names), and so is every Job that was there before the reset;
 //   - before an injection the room is checked (gate): the database against its baseline fingerprint, sequences with
-//     room left, no long transactions or lock waits, nothing undeclared, no alert firing or pending, enough memory and
-//     disk on the host. Not clean → one more reset; still not clean → the scenario is invalid (recorded), never run.
+//     room left, no long transactions or lock waits, nothing undeclared, no event from before the reset (Kubernetes
+//     keeps them an hour, also of deleted objects), no alert firing or pending, enough memory and disk on the host. Not clean → one more reset; still not clean → the scenario is invalid (recorded), never run.
 
 // The zoo's database (storefront v1: one Postgres Deployment, user and database app).
 const (
@@ -564,6 +564,13 @@ func (r *runner) gate(ctx context.Context, before time.Time) []string {
 			ps = append(ps, "leftover object "+ref)
 		}
 	}
+	if !before.IsZero() {
+		if n, err := r.oldEvents(ctx, before); err != nil {
+			ps = append(ps, "events: "+err.Error())
+		} else if n > 0 {
+			ps = append(ps, fmt.Sprintf("%d events from before the reset", n))
+		}
+	}
 	if a, err := r.alertsIn("firing|pending"); err != nil {
 		ps = append(ps, "alerts: "+err.Error())
 	} else {
@@ -572,6 +579,27 @@ func (r *runner) gate(ctx context.Context, before time.Time) []string {
 		}
 	}
 	return append(ps, r.resourceProblems()...)
+}
+
+// oldEvents: events of the namespace recorded before t (the reset deletes them all once the room is quiet).
+func (r *runner) oldEvents(ctx context.Context, t time.Time) (int, error) {
+	out, err := r.outOnly(ctx, "", "kubectl", "-n", r.ns, "get", "events", "-o", "json")
+	if err != nil {
+		return 0, err
+	}
+	var list struct {
+		Items []kobj `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(out), &list); err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, e := range list.Items {
+		if e.Metadata.CreationTime.Before(t) {
+			n++
+		}
+	}
+	return n, nil
 }
 
 // GateRecord: one reset + gate of a scenario (clean.json in its directory).

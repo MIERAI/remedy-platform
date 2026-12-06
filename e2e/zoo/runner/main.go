@@ -709,6 +709,11 @@ func (r *runner) resetAt(ctx context.Context) (time.Time, error) {
 			log.Printf("reset: %v", err)
 		} else if len(f) == 0 {
 			if quiet++; quiet >= 2 {
+				// Kubernetes keeps events for an hour, also of deleted objects: the last scenario's (a Job's image pull
+				// failures) and the reset's own must not be the next scenario's evidence
+				if _, err := r.kubectl(ctx, "-n", r.ns, "delete", "events", "--all"); err != nil {
+					log.Printf("reset: %v", err)
+				}
 				return swept, nil
 			}
 		} else {

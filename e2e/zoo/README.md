@@ -96,13 +96,13 @@ e2e/zoo/zoo.sh down                           # 删集群 + 本次 up 加的 doc
    sequence、约束、触发器、`ALTER SYSTEM` 参数、角色设置、会话和锁都跟着旧卷一起没了）；apply；**删掉 overlay 没声明的对象**
    （namespace 里所有可列出的类型，没有 owner 且不在 `kubectl kustomize` 的结果里的：Job、CronJob、Chaos Mesh 的 Schedule、
    ResourceQuota、LimitRange、裸 pod……按「声明 vs 实际」判断，不按题目名），以及**复位之前就存在的所有 Job**（含声明的
-   CronJob 用旧模板起的）；终止剩下的数据库会话；所有其他 workload 重启（新连接池、新日志）；换掉有重启记录的 pod、换掉
+   CronJob 用旧模板起的）；终止剩下的数据库会话；所有其他 workload 重启（新连接池、新日志）；安静之后删掉 namespace 的全部 event；换掉有重启记录的 pod、换掉
    启动之后它读的 Secret / ConfigMap 又被改过的 pod；然后等到这个 namespace 连续两次没有 firing **也没有 pending** 的告警
    （4 分钟还有 → 所有 workload 重启一次；最多 12 分钟）。最后一个场景之后每个 lane 都复位。
    **干净门槛**（注入之前）：数据库指纹和基线一致（`pg_dump --schema-only` + 非默认参数 + `pg_file_settings` + 角色 / 库级
    设置 + 角色与连接上限；基线 = 这个 storefront 构建第一次重建后的指纹，存 `$W/db-baseline/<tag>.txt`）、每个 sequence
    用掉不到一半（按列类型的上限算）、没有长事务 / idle in transaction / 锁等待 / prepared transaction、没有未声明对象、
-   没有 firing / pending 告警、宿主机内存和磁盘够（`ZOO_MIN_FREE_MEM` 百分比默认 10、`ZOO_MIN_FREE_DISK` GiB 默认 5；
+   没有复位之前的 event（Kubernetes 留一小时，删掉的对象的也留；复位安静后全删）、没有 firing / pending 告警、宿主机内存和磁盘够（`ZOO_MIN_FREE_MEM` 百分比默认 10、`ZOO_MIN_FREE_DISK` GiB 默认 5；
    不够先等，最多 `ZOO_RESOURCE_WAIT` 默认 30m）。不干净 → 再复位一次；仍不干净 → 场景记为无效（`unclean: …`），
    每次复位和门槛的结果写在场景目录的 `clean.json`。`ZOO_SET=reset-check` 是检查复位本身的一对场景（前一题故意留下
    用尽的 sequence、多余的约束和拉不到镜像的 Job，后一题的证据里不能有它们）。
