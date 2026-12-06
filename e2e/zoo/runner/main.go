@@ -162,7 +162,7 @@ func main() {
 		}
 		return
 	}
-	if r.work == "" || r.out == "" || r.tag == "" {
+	if r.work == "" || (r.out == "" && !*checkOnly) || r.tag == "" {
 		log.Fatal("-work, -out and -tag are required")
 	}
 	for _, p := range []*string{&r.zoo, &r.work, &r.repo, &r.out} {
