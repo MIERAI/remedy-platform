@@ -4,7 +4,7 @@ package main
 // (TSV with a header naming at least id, W, O; optional W_alt, O_alt) and prints, per row, the actions the platform
 // is expected to take for the label (decide.Expected over every accepted W × O pair), with model-filled template
 // fixes proposed (pr) and demoted to suggestions (suggest). `names` lists the new category names with the 1.1
-// category each is scored as under the old labels.
+// category each is scored as under the old labels; `axes` the axes each category implies.
 
 import (
 	"bufio"
@@ -25,6 +25,22 @@ func init() {
 }
 
 func runTaxonomy(in io.Reader, out io.Writer, args []string) error {
+	if len(args) == 1 && args[0] == "axes" {
+		var cats []string
+		for c := range decide.Legacy {
+			cats = append(cats, c)
+		}
+		for c := range decide.NewCategories {
+			cats = append(cats, c)
+		}
+		sort.Strings(cats)
+		fmt.Fprintln(out, "category\tW\tO")
+		for _, c := range cats {
+			a, _ := decide.AxesOf(c)
+			fmt.Fprintf(out, "%s\t%s\t%s\n", c, a.Where, a.Origin)
+		}
+		return nil
+	}
 	if len(args) == 1 && args[0] == "names" {
 		names := make([]string, 0, len(decide.NewCategories))
 		for n := range decide.NewCategories {
@@ -39,7 +55,8 @@ func runTaxonomy(in io.Reader, out io.Writer, args []string) error {
 	}
 	if len(args) != 1 || args[0] != "expect" {
 		return errors.New("usage: remedy taxonomy expect < labels.tsv   (columns id, W, O[, W_alt, O_alt]; prints id, expected_pr, expected_suggest)\n" +
-			"       remedy taxonomy names                (new category names and the 1.1 category each is scored as)")
+			"       remedy taxonomy names                (new category names and the 1.1 category each is scored as)\n" +
+			"       remedy taxonomy axes                 (the axes every category implies; empty = not implied)")
 	}
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 1<<20), 1<<20)

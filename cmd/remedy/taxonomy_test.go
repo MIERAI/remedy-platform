@@ -28,6 +28,10 @@ func TestTaxonomyExpect(t *testing.T) {
 	if err := runTaxonomy(nil, &out, []string{"names"}); err != nil || !strings.Contains(out.String(), "config_regression\tbad_deployment\n") {
 		t.Errorf("names: %v %q", err, out.String())
 	}
+	out.Reset()
+	if err := runTaxonomy(nil, &out, []string{"axes"}); err != nil || !strings.Contains(out.String(), "bad_deployment\tcode\tgitops_change\n") {
+		t.Errorf("axes: %v %q", err, out.String())
+	}
 	if err := runTaxonomy(strings.NewReader("id\tW\tO\nx\tbogus\tunknown\n"), &out, []string{"expect"}); err == nil {
 		t.Error("accepted a bad W")
 	}
