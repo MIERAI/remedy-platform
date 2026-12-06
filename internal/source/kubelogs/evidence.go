@@ -9,6 +9,7 @@ import (
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/port"
+	"github.com/MIERAI/remedy-platform/internal/source/logpat"
 )
 
 // SourceName: the registry name of the log source (the AI's "source").
@@ -46,6 +47,7 @@ type Source struct {
 }
 
 // exprRe: "/grep:" is accepted for ":grep:" (a notation slip a model makes; the query is the same).
+// Quotes wrapped around the whole regex are dropped too (logpat.Unquote).
 var exprRe = regexp.MustCompile(`^logs:([a-z0-9][-a-z0-9.]*)/([a-z0-9][-a-z0-9]*)(?:/([a-z0-9][-a-z0-9]*))?[:/]grep:(.+)$`)
 
 // Name implements port.Source.
@@ -57,10 +59,11 @@ func (s *Source) Query(ctx context.Context, q port.Query) (port.Result, error) {
 	if m == nil {
 		return port.Result{}, fmt.Errorf("logs: want logs:<namespace>/<workload>[/<container>]:grep:<regex>, e.g. logs:shop/api:grep:(?i)error")
 	}
-	if len(m[4]) > 200 {
+	pat := logpat.Unquote(m[4])
+	if len(pat) > 200 {
 		return port.Result{}, fmt.Errorf("logs: regex longer than 200 chars")
 	}
-	re, err := regexp.Compile(m[4])
+	re, err := regexp.Compile(pat)
 	if err != nil {
 		return port.Result{}, fmt.Errorf("logs: regex: %v", err)
 	}
