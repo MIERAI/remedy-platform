@@ -488,7 +488,7 @@ func diskFreeGiB(dir string) float64 {
 	if err := syscall.Statfs(dir, &st); err != nil {
 		return -1
 	}
-	return float64(uint64(st.Bavail)*uint64(st.Bsize)) / (1 << 30)
+	return float64(st.Bavail*uint64(st.Bsize)) / (1 << 30)
 }
 
 func (r *runner) resourceProblems() []string {
