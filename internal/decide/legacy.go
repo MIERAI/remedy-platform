@@ -44,8 +44,7 @@ type NewCategory struct {
 	Desc   string
 }
 
-// NewCategories: the new names and their 1.1 counterparts (old-label scores stay computable). Not offered to
-// the model yet (step 2).
+// NewCategories: the new names and their 1.1 counterparts (old-label scores stay computable).
 var NewCategories = map[string]NewCategory{
 	"runtime_config_value": {Axes{RuntimeConfig, ""}, "crash_loop_bad_config",
 		"the process runs, but a configuration value (timeout, interval, deadline, retry, target) makes it misbehave"},
@@ -55,6 +54,8 @@ var NewCategories = map[string]NewCategory{
 		"total demand is normal but concentrated on a few replicas / partitions / keys"},
 	"db_internal": {Axes{DBInternal, ""}, "db_latency",
 		"the fault is inside the database (locks, long transactions, sequences, constraints, triggers)"},
+	"stray_object": {Axes{StrayObject, OutOfBand}, "config_drift",
+		"an object the repository does not declare (hand-made copy, leftover workload or schedule) causes the fault"},
 }
 
 // LegacyName: the 1.1 category of a category name (itself when it is not a new name).
@@ -91,4 +92,27 @@ func ValidOrigin(o string) bool {
 		}
 	}
 	return false
+}
+
+// verifyByWhere: the 1.1 category whose verify default (user config verify.defaults) checks a fix of that place.
+var verifyByWhere = map[Where]string{
+	StartupConfig: "crash_loop_bad_config",
+	RuntimeConfig: "crash_loop_bad_config",
+	Resources:     "resource_limit_misconfiguration",
+	Probe:         "probe_misconfiguration",
+	Scheduling:    "scheduling_failure",
+	Capacity:      "traffic_spike",
+}
+
+// VerifyCategories: the categories whose verify default applies to a proposal, in order: the category itself, its
+// 1.1 counterpart (a new name), the 1.1 category of its where. A configured default for the category always wins.
+func VerifyCategories(category, where string) []string {
+	out := []string{category}
+	if l := LegacyName(category); l != category {
+		out = append(out, l)
+	}
+	if c := verifyByWhere[Where(where)]; c != "" && c != category {
+		out = append(out, c)
+	}
+	return out
 }

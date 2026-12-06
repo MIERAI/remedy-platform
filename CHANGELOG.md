@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **Two axes drive the action** (step 2 of the two-axis taxonomy). The model now also gives `where` and `origin` in
+  its conclusion, and the vocabulary gains `runtime_config_value`, `config_regression`, `load_imbalance`,
+  `db_internal` and `stray_object` (new `where` value, contract enum). The platform checks `origin` against its own
+  facts: `gitops_change` needs a recent rollout, `out_of_band` needs a drift finding (except inside the database or for
+  an undeclared object). Otherwise `origin` becomes `unknown`. `internal/decide` then derives the action:
+  - a cause a human fixes (dependency, network, database internals, a stray object, load imbalance) is report-only,
+    no longer an L0 "no fix";
+  - a configuration cause rolled out through the repository gets the new gitops op `revert-change`. Only the
+    platform proposes it: the plugin renders the application's history, finds the newest commit that changed the
+    workload, and reverts it. It refuses commits that touch files outside the application, change other objects of
+    the environment, carry a platform marker, or do not revert cleanly to the earlier render;
+  - `ai.template_fixes: suggest` (default `pr`) turns a model-filled template fix into a suggestion in the report.
+  `remedy taxonomy expect` prints the expected action for labeled scenarios.
+
 - **Contract version 1.2** (additive; schema ids unchanged): `diagnosis.conclusion.where` and `.origin` (optional),
   the two axes of a cause — where the fault is (`startup_config`, `runtime_config`, `resources`, `probe`,
   `scheduling`, `image`, `capacity`, `load_imbalance`, `credentials`, `dependency`, `network`, `db_internal`, `code`,

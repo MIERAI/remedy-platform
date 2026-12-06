@@ -1,0 +1,65 @@
+package ai
+
+import (
+	"fmt"
+	"sort"
+
+	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/decide"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
+)
+
+// applyAxes: the conclusion's two axes (the model's where / origin, checked against the category and the
+// platform's facts) and the action decide derives from them. It runs after the category's own fix / mitigation
+// were chosen and only narrows or replaces them: a cause a human fixes is reported, a configuration change that
+// came in through the repository is reverted from the repository's history (unless a model-filled template fix is
+// proposed), a model-filled template fix becomes a suggestion in suggest mode.
+func (d *Diagnoser) applyAxes(diag *contract.Diagnosis, s contract.Symptom) {
+	c := diag.Conclusion
+	if c == nil {
+		return
+	}
+	a, note := decide.Resolve(c.Category, c.Where, c.Origin, decide.FactsOf(s.Target.Labels))
+	cc := *c
+	cc.Where, cc.Origin = string(a.Where), string(a.Origin)
+	diag.Conclusion = &cc
+	if note != "" {
+		diag.Reason = joinReason(diag.Reason, i18n.T("ai.origin-unsupported", c.Origin))
+	}
+	tpl := diag.Fix != nil && diag.Fix.Plugin == "gitops" && templateOp(diag.Fix.Op) && diag.Fix.Op != "restore-probe"
+	dec := decide.Decide(decide.Input{Category: cc.Category, Axes: a, Fix: diag.Fix, Template: tpl, Mode: d.TemplateFixes})
+	if dec.Suggest && diag.Fix != nil {
+		diag.Reason = joinReason(diag.Reason, i18n.T("ai.template-suggest", fixText(*diag.Fix)))
+	}
+	switch dec.Kind {
+	case decide.ReportOnly:
+		diag.Fix, diag.Target = nil, nil
+		diag.ReportOnly = true
+		diag.Reason = joinReason(diag.Reason, i18n.T("ai.axis-report", cc.Where))
+	case decide.Revert:
+		diag.Fix, diag.Target = dec.Fix, nil
+		if cc.Layer == contract.L0NoFix {
+			cc.Layer = contract.L1Config
+		}
+		diag.Reason = joinReason(diag.Reason, i18n.T("ai.axis-revert", cc.Where))
+	case decide.Suggest:
+		diag.Fix = nil
+	}
+}
+
+// fixText: a fix as one line for a report (op and its values).
+func fixText(f contract.FixSpec) string {
+	s := f.Op
+	if f.Value != nil {
+		s += " " + truncate(fmt.Sprint(f.Value), 60)
+	}
+	keys := make([]string, 0, len(f.Fields))
+	for k := range f.Fields {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		s += " " + k + "=" + truncate(fmt.Sprint(f.Fields[k]), 60)
+	}
+	return s
+}

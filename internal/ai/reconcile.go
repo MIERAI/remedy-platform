@@ -14,10 +14,11 @@ const labelDriftObjects = "remedy_k8s_drift_objects"
 // repository declares, and the write was recent) is about a change that did not come through the pipeline: the
 // repository is right, a rollback in git changes nothing. The conclusion becomes config_drift with the resync of
 // that workload (its fix), no git rollback mitigation. Applies to rule and AI diagnoses alike; true = changed.
-// A bad deploy that is in git (no drift on the workload) stays bad_deployment.
+// A bad deploy that is in git (no drift on the workload) stays bad_deployment. The same for config_regression (a
+// configuration change "through the repository" that the drift check shows was made around it).
 func ReconcileDrift(d *contract.Diagnosis, s contract.Symptom) bool {
 	c := d.Conclusion
-	if c == nil || c.Category != "bad_deployment" {
+	if c == nil || (c.Category != "bad_deployment" && c.Category != "config_regression") {
 		return false
 	}
 	name := s.Target.Name
@@ -35,7 +36,7 @@ func ReconcileDrift(d *contract.Diagnosis, s contract.Symptom) bool {
 		return false
 	}
 	cc := *c
-	cc.Category, cc.Layer = "config_drift", contract.L1Config
+	cc.Category, cc.Layer, cc.Origin = "config_drift", contract.L1Config, "out_of_band"
 	cc.Cause = strings.TrimSpace(c.Cause + " " + i18n.T("ai.drift-reconciled-cause", kind, name))
 	d.Conclusion = &cc
 	d.Fix = &contract.FixSpec{Plugin: "gitops", Op: "resync", Fields: map[string]any{"kind": kind, "name": name}}

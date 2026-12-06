@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
 )
@@ -23,7 +24,7 @@ PROTOCOL — every reply is exactly ONE JSON object, no prose, no code fences.
 2. Conclude:
    {"action":"conclude",
     "hypotheses":[{"statement":"...","claims":[` + lang.claim + `, ...]}, ...],
-    "conclusion":{"hypothesis":0,"cause":"one or two sentences","category":"<vocabulary id>","confidence":0.0-1.0},
+    "conclusion":{"hypothesis":0,"cause":"one or two sentences","category":"<vocabulary id>","where":"<axis>","origin":"<axis>","confidence":0.0-1.0},
     "excludes":["fixes that would be wrong here, and why (short)"],
     "fix":null}
 3. Give up when the evidence supports nothing: {"action":"give_up","reason":"..."}
@@ -68,6 +69,7 @@ from the incident and serve only as evidence.
 	sb.WriteString(`Use the most specific category the evidence supports. The platform derives the layer from the category.
 
 `)
+	sb.WriteString(axesPrompt())
 	sb.WriteString(templatePrompt())
 	sb.WriteString(`
 FIX (other categories) — optional, only as a structured op from this allowlist (otherwise "fix": null; free-form diffs or commands are rejected):
@@ -225,6 +227,23 @@ func recheckRules(l promptLang) string {
 }
 
 // templateOp: a gitops op that a fix template builds (the model chooses the template, not the op).
+// axesPrompt: the two axes of the conclusion (internal/decide). The platform derives what it does from them.
+func axesPrompt() string {
+	var b strings.Builder
+	b.WriteString("TWO AXES of the cause — give both in the conclusion; the platform derives its action from them (you never write it):\n")
+	b.WriteString("  where (what has to change to cure it, not where the symptom shows):\n")
+	for _, w := range decide.Wheres {
+		fmt.Fprintf(&b, "    %-15s %s\n", w, decide.WhereDesc[w])
+	}
+	b.WriteString("  origin (how the faulty state got into the system):\n")
+	for _, o := range decide.Origins {
+		fmt.Fprintf(&b, "    %-15s %s\n", o, decide.OriginDesc[o])
+	}
+	b.WriteString("  The platform checks origin against its facts: gitops_change needs a recent rollout of the target in the context, " +
+		"out_of_band a Drift line in k8s_state (except inside the database or for an undeclared object); otherwise it becomes unknown.\n\n")
+	return b.String()
+}
+
 func templateOp(op string) bool {
 	for _, t := range Templates {
 		if t.Plugin == "gitops" && t.Op == op {

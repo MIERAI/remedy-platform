@@ -120,6 +120,8 @@ func ChangeText(c contract.FixSpec) string {
 		return i18n.T("change.restore-probe", f("probe"))
 	case "revert":
 		return i18n.T("change.revert", f("revert"))
+	case "revert-change":
+		return i18n.T("change.revert-change")
 	case "resync":
 		return i18n.T("change.resync", f("kind"), f("name"))
 	case "add-domain-value":

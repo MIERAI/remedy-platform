@@ -23,6 +23,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/context/signals"
 	"github.com/MIERAI/remedy-platform/internal/context/workloadspec"
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/diagnose"
 	"github.com/MIERAI/remedy-platform/internal/fixer/gitops"
 	"github.com/MIERAI/remedy-platform/internal/gate"
@@ -133,6 +134,9 @@ type AIConfig struct {
 	Samples    int      `yaml:"samples"`               // > 1: ai.Vote over that many runs
 	MaxTurns   int      `yaml:"max_turns"`             // default 10
 	MaxQueries int      `yaml:"max_queries"`           // per diagnosis; default 16
+	// TemplateFixes: what becomes of a fix whose values the model filled in (fix templates other than restore-probe):
+	// pr (default) proposes it; suggest only writes it into the report, a human decides.
+	TemplateFixes string `yaml:"template_fixes,omitempty"`
 	// RunsDir: write every AI diagnosis run (turns: the model's replies, the queries with their results, the claims
 	// with the platform's re-check) as <dir>/<symptom id>-<time>.json, to trace a miss later. "" = not kept.
 	RunsDir string `yaml:"runs_dir,omitempty"`
@@ -587,6 +591,9 @@ func (c *Config) check() error {
 		}
 		if a.Samples < 0 || a.MaxTurns < 0 || a.MaxQueries < 0 || a.MaxPerDay < 0 {
 			return fmt.Errorf("ai: negative limits")
+		}
+		if !decide.ValidTemplateMode(a.TemplateFixes) {
+			return fmt.Errorf("ai.template_fixes: %q (pr | suggest)", a.TemplateFixes)
 		}
 		if err := a.checkEscalate(); err != nil {
 			return err

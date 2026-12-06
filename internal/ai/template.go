@@ -418,6 +418,9 @@ func (d *Diagnoser) Revise(ctx context.Context, s contract.Symptom, diag contrac
 		}
 	case track == "" && diag.Fix != nil:
 		change = *diag.Fix
+		if change.Op == decide.OpRevertChange {
+			return nil, nil, errors.New("a revert of a repository change has no parameters to revise")
+		}
 	default:
 		return nil, nil, errors.New("nothing to revise")
 	}

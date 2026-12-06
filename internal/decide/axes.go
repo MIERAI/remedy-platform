@@ -4,10 +4,10 @@
 // a fix template, a fix it builds from its own facts, a mitigation, a human's action, nothing — is decided
 // here from the conclusion and the platform's facts, never written by a model.
 //
-// Step 1 (this version): the policies are the former tables of package ai (FixTemplates, MitigationTemplates,
-// ManualCategories, PlatformFix), keyed by the 1.1 category, unchanged. The axes, the 1.1 category of each
-// axis pair and the names of the new categories are defined here for accounting; no caller derives an action
-// from the axes yet.
+// Policies keyed by category (the former tables of package ai) still give fix templates, platform mitigations,
+// manual categories and the drift resync. Decide then applies the axis rules on top: a cause a human must act on
+// is reported, a configuration change that came through the repository is reverted from its history, and the
+// model-filled template fix can be demoted to a suggestion (TemplateMode).
 package decide
 
 // Where: where the fault is — the place a fix has to change.
@@ -31,11 +31,33 @@ const (
 	Spec          Where = "spec"           // a gap in the factory's design book (rule, value, load assumption, hotspot)
 	Observability Where = "observability"  // the monitoring is wrong (metric missing / renamed), the system is not
 	NotAFault     Where = "not_a_fault"    // normal termination, no traffic, already recovered
+	StrayObject   Where = "stray_object"   // an object the repository does not declare; deleting it cures the fault
 )
 
 // Wheres: every Where, in the order above (contracts/diagnosis.schema.json lists the same values).
 var Wheres = []Where{StartupConfig, RuntimeConfig, Resources, Probe, Scheduling, Image, Capacity, LoadImbalance,
-	Credentials, Dependency, Network, DBInternal, Code, Spec, Observability, NotAFault}
+	Credentials, Dependency, Network, DBInternal, Code, Spec, Observability, NotAFault, StrayObject}
+
+// WhereDesc: one line per Where, shown to the model (LABELING.md in the evaluation data has the same definitions).
+var WhereDesc = map[Where]string{
+	StartupConfig: "the process / container does not start because of its configuration (bad flag, missing env / key / file / volume, security context)",
+	RuntimeConfig: "the process runs, but a configuration value (timeout, interval, deadline, retry, pool size, target address) makes it misbehave",
+	Resources:     "cpu / memory / ephemeral-storage limits or requests, runtime memory sizing (usage flat, not growing); also requests too large to schedule",
+	Probe:         "a liveness / readiness / startup probe kills healthy containers or keeps them out of traffic",
+	Scheduling:    "pods cannot be placed because of placement constraints (selector, affinity, taints, topology, quota)",
+	Image:         "the image cannot be pulled, or the manifest names a wrong image reference",
+	Capacity:      "total demand exceeds the current capacity (replicas, autoscaling maximum)",
+	LoadImbalance: "total demand is normal, but traffic / work is concentrated on a few replicas, partitions or keys",
+	Credentials:   "credentials (password, token, certificate) are wrong, expired or rotated",
+	Dependency:    "a downstream service, middleware or external API itself fails; this workload's configuration is right",
+	Network:       "connectivity: DNS, network policy, service selector / port routing, mTLS, partition",
+	DBInternal:    "inside the database: locks, long transactions, sequences, constraints, triggers, database parameters",
+	Code:          "an application defect (leak, logic error, regression in a new version) a configuration change does not cure",
+	Spec:          "a gap in the factory API's design book (rule, value mapping, load assumption, hotspot marking)",
+	Observability: "the monitoring is wrong (metric missing / renamed, scrape config); the system itself is fine",
+	NotAFault:     "not a fault: normal termination, no traffic, already recovered, only a stale object keeps an alert firing",
+	StrayObject:   "an object the repository does not declare (hand-made copy, leftover workload / schedule) causes it; deleting it cures it",
+}
 
 // Origin: how the faulty state got into the system.
 type Origin string
@@ -51,3 +73,12 @@ const (
 
 // Origins: every Origin, in the order above.
 var Origins = []Origin{GitopsChange, OutOfBand, External, NoChange, UnknownO}
+
+// OriginDesc: one line per Origin, shown to the model.
+var OriginDesc = map[Origin]string{
+	GitopsChange: "the faulty state came in through the gitops repository and the normal rollout (needs a recent rollout in the context)",
+	OutOfBand:    "the faulty state was made around the repository (kubectl edit / patch / scale / set, a hand-made object, a change run inside the database)",
+	External:     "from outside the cluster: user traffic, a provider, an external service, an injected external condition",
+	NoChange:     "no recent change: a latent configuration or defect met new conditions",
+	UnknownO:     "the evidence does not tell how it got there",
+}
