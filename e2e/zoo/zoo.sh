@@ -25,7 +25,10 @@
 #
 # Settings come from the environment or from $W/zoo.env (sourced if present; plain KEY=value lines), e.g.
 #   OLLAMA_URL=http://127.0.0.1:11434   the Ollama endpoint the model command calls (default: this machine)
-#   ZOO_MODEL=qwen3:8b                  the Ollama model id (default qwen3:8b)
+#   ZOO_MODEL=qwen3:8b                  the model id (default qwen3:8b)
+#   ZOO_MODEL_BACKEND=ollama            ollama (default; eval/ollama-model.py, OLLAMA_URL) or openai (eval/openai-model.py for
+#                                       llama-server / vLLM …: OPENAI_URL=http://host:8089, optional OPENAI_THINK,
+#                                       OPENAI_MAX_TOKENS, OPENAI_TEMPERATURE, OPENAI_API_KEY; the health check is GET /health)
 #   ZOO_MEMORY=8g                       memory cap of the whole cluster
 #   REMEDY_DATA_REPO=$W/results         where results, replay fixtures and the zoo ledger bundle go
 #   ZOO_LANGUAGE=ja                     language of reports / PRs / summaries: zh (default), ja, en
@@ -58,6 +61,7 @@ PG_IMAGE=postgres:16-alpine; JOB_IMAGE=alpine:3.20
 DATA=${REMEDY_DATA_REPO:-$W/results}
 export OLLAMA_URL=${OLLAMA_URL:-http://127.0.0.1:11434}
 export ZOO_MODEL=${ZOO_MODEL:-qwen3:8b}
+export ZOO_MODEL_BACKEND=${ZOO_MODEL_BACKEND:-ollama}
 REG=${ZOO_REGRESSION:-$DATA/zoo/replay/regression}   # regression fixtures (design §6.10)
 API_PORT=${ZOO_API_PORT:-16550}
 PROM_PORT=${ZOO_PROM_PORT:-19190}
@@ -77,6 +81,15 @@ zoo_lock() {
   if [ -x /usr/bin/lockf ]; then exec /usr/bin/lockf -k -t "$t" "$W/zoo.lock" "$0" "$@"; fi      # exits 75 on timeout
   if command -v flock >/dev/null 2>&1; then exec flock -w "$t" -E 75 "$W/zoo.lock" "$0" "$@"; fi
   log "no lockf / flock: running without the zoo lock"
+}
+# model_ready: does the model endpoint answer (and, for Ollama, have ZOO_MODEL)? Prints why not on stderr.
+model_ready() {
+  case "$ZOO_MODEL_BACKEND" in
+    ollama) curl -sf -m 10 "$OLLAMA_URL/api/tags" | grep -qF "\"$ZOO_MODEL\"" || { echo "$OLLAMA_URL does not answer or has no model $ZOO_MODEL (ollama pull $ZOO_MODEL)" >&2; return 1; } ;;
+    openai) [ -n "${OPENAI_URL:-}" ] || { echo "ZOO_MODEL_BACKEND=openai needs OPENAI_URL" >&2; return 1; }
+            curl -sf -m 10 "${OPENAI_URL%/}/health" >/dev/null || { echo "${OPENAI_URL%/}/health does not answer" >&2; return 1; } ;;
+    *) echo "ZOO_MODEL_BACKEND=$ZOO_MODEL_BACKEND: want ollama or openai" >&2; return 1 ;;
+  esac
 }
 # keep the machine awake during long runs where that is possible (macOS caffeinate); elsewhere run as is
 awake() { if command -v caffeinate >/dev/null 2>&1; then caffeinate -i "$@"; else "$@"; fi; }
@@ -267,8 +280,7 @@ cmd_run() {
   local out=${ZOO_OUT:-$DATA/zoo/$(date +%Y-%m-%d)}
   mkdir -p "$out"
   log "results → $out"
-  curl -sf -m 10 "$OLLAMA_URL/api/tags" | grep -qF "\"$ZOO_MODEL\"" ||
-    log "WARNING: $OLLAMA_URL does not answer or has no model $ZOO_MODEL (ollama pull $ZOO_MODEL): AI diagnoses will fail, rules still run"
+  model_ready || log "WARNING: the model endpoint is not ready: AI diagnoses will fail, rules still run"
   local rc=0
   awake "$W/bin/zoo-runner" -zoo "$ZOO" -work "$W" -repo "$REPO" -out "$out" -tag "$(tag)" -prom-port "$PROM_PORT" -model "$ZOO_MODEL" \
     -lanes "${ZOO_LANES:-1}" -set "${ZOO_SET:-main}" -regression "$REG" ${ZOO_DEADLINE:+-deadline "$ZOO_DEADLINE"} ${ZOO_CONFIG:+-config "$ZOO_CONFIG"} "$@" || rc=$?

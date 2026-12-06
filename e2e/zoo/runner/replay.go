@@ -531,7 +531,7 @@ func (rp *replayer) renderConfig(dir string, port int, tsdb bool) (string, error
 	if err := os.Symlink(rp.bin, filepath.Join(dir, "bin")); err != nil {
 		return "", err
 	}
-	s := strings.NewReplacer("@W@", dir, "@REPO@", rp.repo, "@STATE@", filepath.Join(dir, "state"), "@PROM@", strconv.Itoa(port), "@MODEL@", rp.model, "@LANG@", rp.language).Replace(string(b))
+	s := strings.NewReplacer("@W@", dir, "@REPO@", rp.repo, "@STATE@", filepath.Join(dir, "state"), "@PROM@", strconv.Itoa(port), "@MODEL@", rp.model, "@ADAPTER@", modelAdapter(), "@LANG@", rp.language).Replace(string(b))
 	var m map[string]any
 	if err := yaml.Unmarshal([]byte(s), &m); err != nil {
 		return "", err

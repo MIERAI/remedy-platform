@@ -125,6 +125,9 @@ func main() {
 	sanity := flag.String("verify-sanity", "", "verifier sanity: over the TSDB copy -tsdb, check that every live root fix of this run directory fails the resolved conditions just before it went live and holds them at the resolved decision; writes <dir>/verify-sanity.md, then exit")
 	onlyFailing := flag.String("only-failing", "", "run only the scenarios that were not fully right in this earlier run (directory with results.json)")
 	flag.Parse()
+	if _, err := adapterFor(os.Getenv("ZOO_MODEL_BACKEND")); err != nil {
+		log.Fatal(err)
+	}
 	if r.language != "" {
 		l, err := i18n.Parse(r.language)
 		if err != nil {
@@ -746,7 +749,7 @@ func (r *runner) renderConfig(state string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	s := strings.NewReplacer("@W@", r.work, "@REPO@", r.repo, "@STATE@", state, "@PROM@", fmt.Sprint(r.promPort), "@NS@", r.ns, "@MODEL@", r.model, "@LANG@", r.language).Replace(string(b))
+	s := strings.NewReplacer("@W@", r.work, "@REPO@", r.repo, "@STATE@", state, "@PROM@", fmt.Sprint(r.promPort), "@NS@", r.ns, "@MODEL@", r.model, "@ADAPTER@", modelAdapter(), "@LANG@", r.language).Replace(string(b))
 	if os.Getenv("ZOO_EVIDENCE") == "off" {
 		if s, err = evidenceOff(s); err != nil {
 			return "", err
