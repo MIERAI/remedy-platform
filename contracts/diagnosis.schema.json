@@ -1,5 +1,5 @@
 {
-  "$comment": "contract version 1.1 (CHANGELOG.md); unknown fields are ignored, an unknown outcome state means unresolved",
+  "$comment": "contract version 1.2 (CHANGELOG.md); unknown fields are ignored, an unknown outcome state means unresolved",
   "$defs": {
     "AICall": {
       "additionalProperties": false,
@@ -78,6 +78,38 @@
         },
         "layer": {
           "$ref": "#/$defs/Layer"
+        },
+        "origin": {
+          "enum": [
+            "gitops_change",
+            "out_of_band",
+            "external",
+            "no_change",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        "where": {
+          "enum": [
+            "startup_config",
+            "runtime_config",
+            "resources",
+            "probe",
+            "scheduling",
+            "image",
+            "capacity",
+            "load_imbalance",
+            "credentials",
+            "dependency",
+            "network",
+            "db_internal",
+            "code",
+            "spec",
+            "observability",
+            "not_a_fault",
+            "stray_object"
+          ],
+          "type": "string"
         }
       },
       "required": [

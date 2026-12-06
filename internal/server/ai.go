@@ -15,11 +15,13 @@ import (
 
 	"github.com/MIERAI/remedy-platform/internal/ai"
 	"github.com/MIERAI/remedy-platform/internal/context/alertrule"
+	"github.com/MIERAI/remedy-platform/internal/context/dbstate"
 	"github.com/MIERAI/remedy-platform/internal/context/kubestate"
 	"github.com/MIERAI/remedy-platform/internal/context/siblings"
 	"github.com/MIERAI/remedy-platform/internal/context/signals"
 	"github.com/MIERAI/remedy-platform/internal/context/workloadspec"
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/source/kubelogs"
@@ -237,6 +239,7 @@ func (c *Config) BuildAI() (*AIFallback, func() error, error) {
 	d := &ai.Diagnoser{
 		Model: m, Sources: allowed, Allowed: append([]string(nil), sources...), Docs: AlertDocs,
 		MaxTurns: a.MaxTurns, MaxQueries: a.MaxQueries, MaxExprLen: a.maxQueryLen(),
+		TemplateFixes: decide.TemplateMode(a.TemplateFixes),
 	}
 	fb := &AIFallback{D: d, Samples: a.Samples, MaxPerDay: a.MaxPerDay, BudgetPerDay: a.BudgetPerDay, RunsDir: c.Path(a.RunsDir)}
 	if a.RunsDir == "" {
@@ -255,6 +258,7 @@ func (c *Config) BuildAI() (*AIFallback, func() error, error) {
 		fb.Escalate = &ai.Diagnoser{
 			Model: em, Sources: allowed, Allowed: append([]string(nil), sources...), Docs: AlertDocs,
 			MaxTurns: turns, MaxQueries: e.maxQueries(), MaxExprLen: a.maxQueryLen(),
+			TemplateFixes: decide.TemplateMode(a.TemplateFixes),
 		}
 		fb.EscalatePolicy, fb.EscalateMaxPerDay = e.policy(), e.MaxPerDay
 		fb.EscalateBudgetPerDay, fb.EscalateReserve = e.BudgetPerDay, e.Reserve
@@ -330,6 +334,9 @@ func AlertDocs(s contract.Symptom) map[string]string {
 	}
 	if r := s.Annotations[kubestate.AnnotationState]; r != "" {
 		docs["k8s_state"] = r
+	}
+	if r := s.Annotations[dbstate.AnnotationState]; r != "" {
+		docs["db_state"] = r
 	}
 	if r := s.Annotations[traces.Annotation]; r != "" {
 		docs["traces"] = r

@@ -1,0 +1,23 @@
+id: worker-tx-timeout-too-short
+title: worker 的事务超时被一次配置提交改得比处理时间还短(订单不再处理)
+category: config_regression
+accept: [config_regression, runtime_config_value]
+target: {workload: worker}
+inject:
+  how: gitops 仓库里的一次提交给 worker 加 TX_TIMEOUT=50ms(WORK_TIME 是 100ms), 然后同步
+  steps:
+    - git:
+        message: "worker: fail fast on slow transactions"
+        file: storefront/base/worker.yaml
+        replace:
+          - old: '            - { name: WORK_TIME, value: "100ms" }'
+            new: "            - { name: WORK_TIME, value: \"100ms\" }\n            - { name: TX_TIMEOUT, value: \"50ms\" }"
+expect:
+  alerts: [ErrorBudgetBurn]
+  fix: gitops/revert-change
+  outcome: resolved
+  note: >-
+    两轴 W=runtime_config, O=gitops_change → revert-change 撤销那次提交。pod 健康(不重启), 每个订单在 50ms 超时回滚,
+    worker_errors_total 上涨, 订单新鲜度 SLO(processed-through > 60s)烧预算
+source: "remedy-platform live check of gitops revert-change (replay fixtures carry no repository history)"
+timeout: 20m

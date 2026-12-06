@@ -33,6 +33,65 @@
   - Fault zoo: `cluster/service-red-family.yaml` maps storefront's `http_requests_total` / `upstream_requests_total` into
     the RED records (requests and calls only; errors and latency stay with the zoo's SLOs), so traffic drops show in the
     zoo; scenarios `users-cut-off-from-web` and `report-image-tag-typo`.
+- **db_state context: database internals from postgres-exporter metrics** (`internal/context/dbstate`, config
+  `db_state: {source, selector?, baseline?, window?, seq_low?}`). The platform never connects to the database: through an
+  existing prometheus source it reads who waits for a lock and what holds it, transactions open for more than 30 s and
+  the oldest "idle in transaction" session, sequences with less than 20% of their range left, constraints and triggers
+  that appeared or disappeared since a baseline (default 2h; no baseline series = unknown, never "all new"), and
+  rolled-back transactions / deadlocks in a window. The AI gets them as document `db_state` (only when something is
+  abnormal; at most 5 rows per section, query texts cut to 120 characters, quoted literals replaced, credentials
+  redacted); target labels `remedy_db_*` are always set (empty = no exporter data). The series come from the
+  exporter's stock collectors plus the new `deploy/postgres-exporter-queries.yaml`. **Needs a postgres-exporter**
+  with that query file next to the database; without one the provider does nothing (one query per symptom).
+
+- **kube_state: objects the repository does not declare.** With a desired state, the context now lists live
+  Deployments, StatefulSets, Services, CronJobs and Jobs that the repository does not declare, have no owner and were
+  never written by a gitops applier (a hand-made copy, a leftover CronJob), with what they run (image, command with
+  credentials redacted, schedule), who created them and when. At most 5 are listed (recent ones first; old ones only
+  next to something else abnormal). New target labels `remedy_k8s_stray` and `remedy_k8s_stray_objects`. They are not
+  drift labels: the resync rule is untouched. `kube_state` now also reads `jobs.batch` and `cronjobs.batch`: the
+  read-only role needs `get` / `list` on them.
+
+- **kube_state: why a scheduled pod does not run.** A pod stuck in ContainerCreating (FailedMount, FailedAttachVolume,
+  FailedCreatePodSandBox), with an image that cannot be pulled (ErrImagePull / ImagePullBackOff) or in a crash loop used to
+  add no `k8s_state` text at all (only unschedulable / init / config-error pods counted), so the model saw "Pending"
+  and nothing else. Such pods are now listed, folded over the workload's pods, with the container's waiting reason and
+  message, its last termination, and the pod's Warning events (reason, count, last time, message). Bounds: 4 groups,
+  3 events per group, 240 characters per message, about 1500 characters in all; credentials are redacted. New target
+  labels `remedy_k8s_blocked` (pods) and `remedy_k8s_blocked_reason` (`image_pull`, `mount`, `sandbox`, `crashloop`,
+  `other`). Replay has no kube_state, so recorded fixtures are unchanged.
+
+- **`config_regression` maps to a 1.1 category by its `where`** (`decide.LegacyNameFor`): startup_config and
+  runtime_config → `crash_loop_bad_config`, resources → `resource_limit_misconfiguration`, probe →
+  `probe_misconfiguration`, scheduling → `scheduling_failure`, image → `image_config_error`; any other where stays
+  `bad_deployment`. This changes old-label scoring and the verify-default fallback (a `config_regression` proposal
+  with one of these wheres no longer falls back to a `bad_deployment` default); the action is unchanged.
+  `remedy taxonomy legacy` prints the where-specific mappings.
+
+- **Two axes drive the action** (step 2 of the two-axis taxonomy). The model now also gives `where` and `origin` in
+  its conclusion, and the vocabulary gains `runtime_config_value`, `config_regression`, `load_imbalance`,
+  `db_internal` and `stray_object` (new `where` value, contract enum). The platform checks `origin` against its own
+  facts: `gitops_change` needs a recent rollout, `out_of_band` needs a drift finding (except inside the database or for
+  an undeclared object). Otherwise `origin` becomes `unknown`. `internal/decide` then derives the action:
+  - a cause a human fixes (dependency, network, database internals, a stray object, load imbalance) is report-only,
+    no longer an L0 "no fix";
+  - a configuration cause rolled out through the repository gets the new gitops op `revert-change`. Only the
+    platform proposes it: the plugin renders the application's history, finds the newest commit that changed the
+    workload, and reverts it. It refuses commits that touch files outside the application, change other objects of
+    the environment, carry a platform marker, or do not revert cleanly to the earlier render;
+  - `ai.template_fixes: suggest` (default `pr`) turns a model-filled template fix into a suggestion in the report.
+  `remedy taxonomy expect` prints the expected action for labeled scenarios.
+
+- **Contract version 1.2** (additive; schema ids unchanged): `diagnosis.conclusion.where` and `.origin` (optional),
+  the two axes of a cause — where the fault is (`startup_config`, `runtime_config`, `resources`, `probe`,
+  `scheduling`, `image`, `capacity`, `load_imbalance`, `credentials`, `dependency`, `network`, `db_internal`, `code`,
+  `spec`, `observability`, `not_a_fault`) and how it got there (`gitops_change`, `out_of_band`, `external`,
+  `no_change`, `unknown`). `category` stays required. Nothing fills the axes yet.
+- New package `internal/decide`: the platform's action per category. The former tables of `internal/ai`
+  (fix templates, platform mitigations, manual categories, the drift resync fix) moved there unchanged (ai keeps
+  read-only views); the axes each 1.1 category implies, and the new category names with the 1.1 category each is
+  scored as (`runtime_config_value` → `crash_loop_bad_config`, `config_regression` → `bad_deployment`,
+  `load_imbalance` → `hotspot`, `db_internal` → `db_latency`; not offered to the model yet). No behavior change.
 
 - A change the fixer plugin refuses is explained where people look: in PR mode with `reports:` set (optional there),
   an incident that ends report-only after the proposer gets its Markdown report, whose "why report only" section

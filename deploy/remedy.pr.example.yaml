@@ -138,11 +138,18 @@ signals:
 # siblings:
 #   source: prometheus
 #   errors: '.+_(errors|failures|failed)_total'
+# 数据库内部(锁等待与持锁会话、长事务 / idle in transaction、sequence 余量、约束 / 触发器相对基线的增减、回滚 / 死锁):
+# 读 postgres-exporter 的指标(自定义查询见 deploy/postgres-exporter-queries.yaml), 平台不直连数据库。文档 db_state; 没有 exporter
+# 的指标 → 标签为空、不出文档。selector 里的 $namespace = 症状目标的 namespace。
+# db_state:
+#   source: prometheus
+#   selector: 'namespace="$namespace"'
+#   baseline: 2h
 # Kubernetes API 的只读事实(design §6.14, kubectl get): Pending 的 pod 和调度器给的原因、配额挡住的 pod、init container、
 # 指不到 Ready pod 的 Service、到了 maxReplicas 的 HPA、症状前改过的 NetworkPolicy / dnsPolicy None。规则 pod-unschedulable /
 # pod-create-quota / service-misrouted / traffic-spike-hpa-max 和 AI 的文档 k8s_state 靠它; 不配置 → 这几条规则不命中。
 # kubeconfig 用只读身份(只能 get / list 的 ServiceAccount; 要读 pods, replicasets, deployments, statefulsets, services,
-# endpointslices, horizontalpodautoscalers, networkpolicies, persistentvolumeclaims, events)。
+# endpointslices, horizontalpodautoscalers, networkpolicies, persistentvolumeclaims, jobs, cronjobs, events)。
 # kube_state:
 #   kubeconfig: /etc/remedy/kubeconfig-readonly
 #   lookback: 2h                     # Service / NetworkPolicy 在症状前这么久以内改过 = 「不久前改过」

@@ -1,0 +1,65 @@
+package ai
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/decide"
+)
+
+func TestApplyAxes(t *testing.T) {
+	rollout := contract.Symptom{Target: contract.Target{Name: "worker", Labels: map[string]string{contract.LabelChange: "restart"}}}
+	none := contract.Symptom{Target: contract.Target{Name: "worker"}}
+	tpl := &contract.FixSpec{Plugin: "gitops", Op: "set-resources", Fields: map[string]any{"limits.memory": "256Mi"}}
+	diag := func(cat, w, o string, l contract.Layer, fix *contract.FixSpec) *contract.Diagnosis {
+		return &contract.Diagnosis{Conclusion: &contract.Conclusion{Category: cat, Layer: l, Where: w, Origin: o}, Fix: fix}
+	}
+
+	// a cause a human fixes: report-only, never an L0 "no fix"
+	d := diag("dependency_failure", "", "", contract.L0NoFix, nil)
+	(&Diagnoser{}).applyAxes(d, none)
+	if !d.ReportOnly || d.Fix != nil || d.Conclusion.Where != "dependency" || d.Conclusion.Origin != "unknown" {
+		t.Errorf("dependency: %+v %+v", d, d.Conclusion)
+	}
+	// a runtime configuration value rolled out through the repository: revert-change, layer L1
+	d = diag("db_latency", "runtime_config", "gitops_change", contract.L0NoFix, nil)
+	(&Diagnoser{}).applyAxes(d, rollout)
+	if d.Fix == nil || d.Fix.Op != decide.OpRevertChange || d.Conclusion.Layer != contract.L1Config || d.ReportOnly {
+		t.Errorf("revert: %+v %+v", d.Fix, d.Conclusion)
+	}
+	// the same without a rollout record: origin unknown, nothing to revert, said in the reason
+	d = diag("runtime_config_value", "runtime_config", "gitops_change", contract.L1Config, nil)
+	(&Diagnoser{}).applyAxes(d, none)
+	if d.Fix != nil || d.Conclusion.Origin != "unknown" || !strings.Contains(d.Reason, "gitops_change") {
+		t.Errorf("unsupported origin: %+v %q", d.Conclusion, d.Reason)
+	}
+	// model-filled template: kept by default, a suggestion in suggest mode
+	d = diag("resource_limit_misconfiguration", "resources", "no_change", contract.L1Config, tpl)
+	(&Diagnoser{}).applyAxes(d, none)
+	if d.Fix != tpl {
+		t.Errorf("template pr: %+v", d.Fix)
+	}
+	d = diag("resource_limit_misconfiguration", "resources", "no_change", contract.L1Config, tpl)
+	(&Diagnoser{TemplateFixes: decide.TemplateSuggest}).applyAxes(d, none)
+	if d.Fix != nil || d.ReportOnly || !strings.Contains(d.Reason, "limits.memory=256Mi") {
+		t.Errorf("template suggest: %+v %q", d.Fix, d.Reason)
+	}
+	// a template proposed for a repository change stands; in suggest mode the revert replaces it, the values are suggested
+	d = diag("resource_limit_misconfiguration", "resources", "gitops_change", contract.L1Config, tpl)
+	(&Diagnoser{}).applyAxes(d, rollout)
+	if d.Fix != tpl {
+		t.Errorf("template over revert: %+v", d.Fix)
+	}
+	d = diag("resource_limit_misconfiguration", "resources", "gitops_change", contract.L1Config, tpl)
+	(&Diagnoser{TemplateFixes: decide.TemplateSuggest}).applyAxes(d, rollout)
+	if d.Fix == nil || d.Fix.Op != decide.OpRevertChange || !strings.Contains(d.Reason, "limits.memory=256Mi") {
+		t.Errorf("suggest + revert: %+v %q", d.Fix, d.Reason)
+	}
+	// not a fault stays L0 no-fix
+	d = diag("recovered", "", "", contract.L0NoFix, nil)
+	(&Diagnoser{}).applyAxes(d, none)
+	if d.ReportOnly || d.Fix != nil || d.Conclusion.Where != "not_a_fault" {
+		t.Errorf("not a fault: %+v", d)
+	}
+}

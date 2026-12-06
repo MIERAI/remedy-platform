@@ -39,7 +39,8 @@ var Categories = map[string]CategoryInfo{
 	"config_drift": {contract.L1Config, "a live object was changed outside gitops (kubectl scale / edit / patch / set image) and no longer matches " +
 		"what the repository declares; the repository is right. Only with a Drift line in k8s_state (the platform compares live and " +
 		"declared state); the platform builds the fix (re-sync to the declared state)"},
-	"bad_deployment":                    {contract.L3Code, "a deployment introduced the fault (needs rollback / code fix)"},
+	"bad_deployment": {contract.L3Code, "a new version of the code (a new image) introduced the fault (needs rollback / code fix); a configuration " +
+		"change deployed through the repository is config_regression"},
 	"graceful_termination_not_incident": {contract.L0NoFix, "normal termination (e.g. exit 143 SIGTERM), not a fault"},
 	"unknown":                           {contract.L0NoFix, "evidence does not support any category"},
 	// missing data (a report-only run, 2026-12-01: absent(http_requests_total{route=...}) alerts)
@@ -51,6 +52,18 @@ var Categories = map[string]CategoryInfo{
 		"instrumentation missing, metric or label renamed, scrape config wrong. Tell it by: requests DO arrive (the caller's outbound metrics " +
 		"towards the target > 0, or the target's own logs / other request metrics move) while the expected series stays absent, " +
 		"or up == 0 / no scrape target at all, or a similar series exists under another name or label value"},
+	// two-axis categories (internal/decide NewCategories; each is scored as a 1.1 category under the old labels)
+	"runtime_config_value": {contract.L1Config, "the process runs, but a configuration value (timeout, interval, deadline, retry, pool size, " +
+		"target address) makes it misbehave. Not a startup failure (crash_loop_bad_config)"},
+	"config_regression": {contract.L1Config, "a configuration change (env, args, resources, probe, scheduling) deployed through the gitops " +
+		"repository introduced the fault; the platform reverts that commit. A new code version is bad_deployment; a change made outside " +
+		"the repository is config_drift"},
+	"load_imbalance": {contract.L1Config, "total demand is normal but concentrated on a few replicas / partitions / keys (sticky routing, " +
+		"one hot partition). Not a surge of total traffic (traffic_spike), not a factory API row lock (hotspot)"},
+	"db_internal": {contract.L0NoFix, "the fault is inside the database: locks or long transactions, an exhausted sequence, a constraint, a " +
+		"trigger, a database parameter. Report-only: a human changes the database"},
+	"stray_object": {contract.L1Config, "an object the repository does not declare (a hand-made copy, a leftover workload / job / schedule) " +
+		"causes the fault; deleting it cures it. Report-only: a human deletes it"},
 	// rule categories (design §4.1), for factory APIs
 	"hotspot":          {contract.L2Spec, "a factory API row is updated concurrently by many requests (row-lock hotspot)"},
 	"hotspot-unneeded": {contract.L2Spec, "a factory API is marked 同时抢 but never skewed (bucketing unnecessary)"},
