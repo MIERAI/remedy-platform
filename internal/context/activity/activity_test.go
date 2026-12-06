@@ -2,7 +2,12 @@ package activity
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -331,3 +336,53 @@ func TestBadTargetIgnored(t *testing.T) {
 		t.Fatalf("err %v asked %d", err, len(f.asked))
 	}
 }
+
+// Optional: every query this package sends for the two fixture applications is parsed by promtool (set PROMTOOL, or
+// have promtool on PATH). Skipped without it: CI does not depend on an external binary.
+func TestQueriesParseWithPromtool(t *testing.T) {
+	bin := os.Getenv("PROMTOOL")
+	if bin == "" {
+		bin, _ = exec.LookPath("promtool")
+	}
+	if bin == "" {
+		t.Skip("promtool not available")
+	}
+	var b strings.Builder
+	b.WriteString("groups:\n- name: g\n  rules:\n")
+	n := 0
+	for _, c := range []struct {
+		ts       []series
+		ns, name string
+	}{
+		{astronomyShop(), "otel-demo", "checkout"}, {astronomyShop(), "otel-demo", "accounting"}, {astronomyShop(), "otel-demo", "email"},
+		{storefront(), "storefront", "worker"}, {storefront(), "storefront", "web"}, {storefront(), "storefront", "api"},
+		{storefront(), "storefront", "report"},
+	} {
+		_, f := run(t, c.ts, c.ns, c.name)
+		for _, q := range f.asked {
+			n++
+			fmt.Fprintf(&b, "  - record: r%d\n    expr: %s\n", n, strconv.Quote(q))
+		}
+	}
+	// the families that the fixtures do not exercise (rpc, other http names) are parsed too
+	for _, fam := range Families {
+		for _, m := range fam.Metrics {
+			qn, qu := requestQueries("ns", "some-app", fam, m, time.Hour)
+			for _, q := range []string{qn, qu, counterQueryNow(m)} {
+				n++
+				fmt.Fprintf(&b, "  - record: r%d\n    expr: %s\n", n, strconv.Quote(q))
+			}
+		}
+	}
+	file := filepath.Join(t.TempDir(), "rules.yml")
+	if err := os.WriteFile(file, []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(bin, "check", "rules", file).CombinedOutput()
+	if err != nil {
+		t.Fatalf("promtool rejected a query: %v\n%s", err, out)
+	}
+	t.Logf("promtool parsed %d expressions", n)
+}
+
+func counterQueryNow(m string) string { q, _ := counterQueries("some-app", m, time.Hour); return q }
