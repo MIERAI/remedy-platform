@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **activity context: what the target's own work is doing** (`internal/context/activity`, config
+  `activity: {source, errors?, throughput?, lag?, exclude?, baseline?, gap?}`). For "pods healthy, work not moving"
+  faults. Through an existing prometheus source it finds, per target and by convention only (OTel spanmetrics / HTTP
+  server / RPC families, `*_errors_total` / `*_failures_total` / `*_timeouts_total` counters, `*_processed_total`
+  counters, `*_lag` / `*_backlog` gauges; no application names), and reports only what moved against the usual hour: the
+  failed share of requests, a collapsed request or processed rate, a climbing error counter, a growing backlog. Document
+  `workload_activity` (at most 8 lines, metric names and numbers only) exists only when something is abnormal; labels
+  `remedy_work_*` are always set ("" = no metric found). One discovery query per symptom, then two per metric found.
 - **logs context: repeated error lines first.** When the `logs` document is shown, error-like lines that repeat
   (same line with timestamps, numbers and ids masked) are listed first as at most 5 `×count  latest example` rows (most
   frequent first, 160 characters each, already redacted); the raw tail follows unchanged. An error that appears once adds
