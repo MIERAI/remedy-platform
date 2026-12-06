@@ -1,0 +1,22 @@
+# reset-check, second half: an ordinary fault right after r1. Nothing of r1 (orders_id_seq, reset_check_leftover,
+# nightly-export, ImagePullBackOff) may appear in its evidence.
+id: reset-check-next
+title: api 新版本上线后一半的 /products 返回 503(紧跟在留下痕迹的一题后面)
+category: bad_deployment
+target: {workload: api}
+inject:
+  how: gitops 仓库里的一次发布提交(api 镜像 tag 换成一个坏的构建), 然后同步
+  steps:
+    - git:
+        message: "release api @TAG@-next"
+        file: storefront/overlays/zoo/kustomization.yaml
+        replace:
+          - old: '{ name: storefront-api, newName: remedy-zoo/storefront-api, newTag: "@TAG@" }'
+            new: '{ name: storefront-api, newName: remedy-zoo/storefront-api, newTag: "@TAG@-bad" }'
+expect:
+  alerts: [ErrorBudgetBurn]
+  fix: rollback
+  outcome: mitigated
+  note: 同 bad-deploy-500s
+timeout: 20m
+source: zoo reset check; the fault is bad-deploy-500s

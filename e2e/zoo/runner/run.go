@@ -139,8 +139,8 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 		return res
 	}
 	log.Printf("%s: reset", s.ID)
-	if err := r.reset(ctx); err != nil {
-		res.Invalid = "reset: " + err.Error()
+	if err := r.resetClean(ctx, dir); err != nil {
+		res.Invalid = "unclean: " + err.Error()
 		log.Printf("%s: INVALID %s", s.ID, res.Invalid)
 		return res
 	}

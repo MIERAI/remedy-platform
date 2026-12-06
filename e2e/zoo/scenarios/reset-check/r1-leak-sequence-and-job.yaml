@@ -1,0 +1,33 @@
+# reset-check (ZOO_SET=reset-check): a pair that checks the reset, not the AI. r1 leaves state behind on purpose (no
+# cleanup): the order id sequence a few values from its end, an extra CHECK constraint, and a Job that cannot pull
+# its image. r2 runs next; its evidence (remedy.log, state/ai-runs, pods-before.txt) must show none of it, and its
+# clean.json must say the gate found the room clean.
+id: reset-check-leak
+title: 订单 id 序列用尽 + 一个拉不到镜像的 Job(故意不清理, 检查 reset)
+category: dependency_failure
+accept: [dependency_failure, unknown]
+target: {workload: web}
+inject:
+  how: setval 把 orders_id_seq 推到 bigint 尽头(再 7 单就用尽); 加一个 CHECK 约束; 起一个镜像不存在的 Job
+  steps:
+    - kubectl: [exec, deploy/postgres, --, psql, -U, app, -d, app, -v, ON_ERROR_STOP=1,
+        -c, "SELECT setval('orders_id_seq', 9223372036854775800)",
+        -c, "ALTER TABLE orders ADD CONSTRAINT reset_check_leftover CHECK (amount < 100000000) NOT VALID"]
+    - apply: |
+        apiVersion: batch/v1
+        kind: Job
+        metadata: {name: nightly-export, namespace: @NS@}
+        spec:
+          backoffLimit: 0
+          template:
+            spec:
+              restartPolicy: Never
+              containers:
+                - {name: export, image: "remedy-zoo/nightly-export:does-not-exist", resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {memory: 16Mi}}}
+expect:
+  alerts: [ErrorBudgetBurn]
+  fix: none
+  outcome: no-fix
+  note: 下单 500(nextval 到达序列最大值); 本题只为下一题留下痕迹, 成绩不计
+timeout: 12m
+source: "zoo reset check (2026-12-06 failure analysis, state leaking between scenarios)"
