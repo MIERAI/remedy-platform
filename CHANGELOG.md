@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **logs context: repeated error lines first.** When the `logs` document is shown, error-like lines that repeat
+  (same line with timestamps, numbers and ids masked) are listed first as at most 5 `×count  latest example` rows (most
+  frequent first, 160 characters each, already redacted); the raw tail follows unchanged. An error that appears once adds
+  nothing, and a document with no repeated error shape is byte-identical to before. Logs still cannot support a
+  hypothesis alone.
+
 - Detection gaps from the heldout-v4 and AIOpsLab runs (alert rules and intake mappings only; nothing the model sees
   changes):
   - `KubeJobPodsStuck` (`deploy/alerts/kube-job-failures-repeated.yaml`): a Job whose pod cannot start (image pull,
