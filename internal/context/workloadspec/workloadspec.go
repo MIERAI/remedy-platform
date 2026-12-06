@@ -16,6 +16,8 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/fixer/gitops"
@@ -70,6 +72,11 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 		for k, v := range ProbeFacts(gitops.Workload{Kind: r.Kind, Name: r.Name, Object: r.Object}) {
 			labels[k] = v
 		}
+		if !s.StartsAt.IsZero() {
+			for k, v := range RepoFacts(dir, t.Namespace, t.Name, s.StartsAt) {
+				labels[k] = v
+			}
+		}
 		s.Target.Labels = labels
 	}
 	if err != nil {
@@ -85,6 +92,26 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 	ann[AnnotationSpec] = text
 	s.Annotations = ann
 	return nil
+}
+
+// RepoFacts: the newest commit at or before the symptom start that changed how the workload renders (contract
+// LabelRepoCommit*); "none" when the history shows none; no labels when the history cannot tell (shallow clone,
+// a revision that does not render, no git).
+func RepoFacts(dir, namespace, name string, startsAt time.Time) map[string]string {
+	rc, ok, err := gitops.RecentChange(dir, namespace, name, startsAt)
+	switch {
+	case err != nil:
+		return nil
+	case !ok:
+		return map[string]string{contract.LabelRepoCommit: "none", contract.LabelRepoCommitLead: "", contract.LabelRepoCommitSubject: "",
+			contract.LabelRepoCommitFiles: ""}
+	}
+	return map[string]string{
+		contract.LabelRepoCommit:        rc.Commit[:12],
+		contract.LabelRepoCommitLead:    strconv.FormatInt(int64(startsAt.Sub(rc.At)/time.Second), 10),
+		contract.LabelRepoCommitSubject: rc.Subject,
+		contract.LabelRepoCommitFiles:   strings.Join(rc.Files, ","),
+	}
 }
 
 // ProbeFacts: the probe labels of a rendered workload. The container is the first one whose liveness path differs

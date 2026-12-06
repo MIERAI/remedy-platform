@@ -23,7 +23,10 @@ func (d *Diagnoser) applyAxes(diag *contract.Diagnosis, s contract.Symptom) {
 	cc := *c
 	cc.Where, cc.Origin = string(a.Where), string(a.Origin)
 	diag.Conclusion = &cc
-	if note != "" {
+	switch {
+	case note != "" && a.Origin == decide.GitopsChange:
+		diag.Reason = joinReason(diag.Reason, i18n.T("ai.origin-from-repo", c.Origin))
+	case note != "":
 		diag.Reason = joinReason(diag.Reason, i18n.T("ai.origin-unsupported", c.Origin))
 	}
 	tpl := diag.Fix != nil && diag.Fix.Plugin == "gitops" && templateOp(diag.Fix.Op) && diag.Fix.Op != "restore-probe"

@@ -129,14 +129,55 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 	if c.Kind == "image" {
 		labels[contract.LabelChangeImage] = "1"
 	}
+	text := c.Text(ns, name, s.StartsAt, p.lookback())
+	if g, line := GitopsFact(labels, c, p.lookback()); g != "" {
+		labels[contract.LabelChangeGitops] = g
+		text += line
+	}
 	s.Target.Labels = labels
 	ann := make(map[string]string, len(s.Annotations)+1)
 	for k, v := range s.Annotations {
 		ann[k] = v
 	}
-	ann[contract.AnnotationRecentChange] = c.Text(ns, name, s.StartsAt, p.lookback())
+	ann[contract.AnnotationRecentChange] = text
 	s.Annotations = ann
 	return nil
+}
+
+// clockSkew: how much earlier than the commit time a rollout may appear (git and kubelet clocks differ).
+const clockSkew = time.Minute
+
+// GitopsFact: whether the fault came in through the repository, from the repository commit labels (workloadspec,
+// contract.LabelRepoCommit*) and the rollout found here: "1" when a commit changed the target within the lookback
+// before the symptom and a rollout of the target followed it (still before the symptom); "0" when the repository
+// was looked at and that does not hold; "" when it was not looked at. line: the finding for the AI (and reports).
+func GitopsFact(labels map[string]string, c Change, lookback time.Duration) (fact, line string) {
+	commit, ok := labels[contract.LabelRepoCommit]
+	if !ok || commit == "" {
+		return "", ""
+	}
+	if commit == "none" {
+		return "0", "  repository: no commit in the gitops repository changed this workload's rendered manifest before the symptom (recent history).\n"
+	}
+	lead, err := strconv.ParseInt(labels[contract.LabelRepoCommitLead], 10, 64)
+	if err != nil {
+		return "", ""
+	}
+	cl := time.Duration(lead) * time.Second
+	var b strings.Builder
+	fmt.Fprintf(&b, "  repository: commit %s %q changed this workload's rendered manifest %s before the symptom (files: %s).",
+		commit, labels[contract.LabelRepoCommitSubject], cl.Round(time.Second), labels[contract.LabelRepoCommitFiles])
+	rolled := (c.Kind == "image" || c.Kind == "restart") && c.Lead >= 0 && c.Lead <= cl+clockSkew
+	switch {
+	case cl < 0 || cl > lookback:
+		b.WriteString(" It is outside the lookback: not taken as the change behind the symptom.\n")
+		return "0", b.String()
+	case !rolled:
+		b.WriteString(" No rollout of the workload followed it before the symptom: not taken as the change behind the symptom.\n")
+		return "0", b.String()
+	}
+	b.WriteString(" The pods were replaced after it (the rollout above): the platform takes the origin as gitops_change.\n")
+	return "1", b.String()
 }
 
 type running struct {

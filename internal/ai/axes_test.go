@@ -34,6 +34,20 @@ func TestApplyAxes(t *testing.T) {
 	if d.Fix != nil || d.Conclusion.Origin != "unknown" || !strings.Contains(d.Reason, "gitops_change") {
 		t.Errorf("unsupported origin: %+v %q", d.Conclusion, d.Reason)
 	}
+	// the repository shows the change: the platform's origin overrides the model's out_of_band → revert-change
+	repoYes := contract.Symptom{Target: contract.Target{Name: "worker", Labels: map[string]string{contract.LabelChange: "restart", contract.LabelChangeGitops: "1"}}}
+	d = diag("crash_loop_bad_config", "startup_config", "out_of_band", contract.L1Config, nil)
+	(&Diagnoser{}).applyAxes(d, repoYes)
+	if d.Fix == nil || d.Fix.Op != decide.OpRevertChange || d.Conclusion.Origin != "gitops_change" || !strings.Contains(d.Reason, "out_of_band") {
+		t.Errorf("origin from the repository: %+v %+v %q", d.Fix, d.Conclusion, d.Reason)
+	}
+	// the repository was looked at and shows no change behind the rollout: the model cannot raise it to gitops_change
+	repoNo := contract.Symptom{Target: contract.Target{Name: "worker", Labels: map[string]string{contract.LabelChange: "restart", contract.LabelChangeGitops: "0"}}}
+	d = diag("runtime_config_value", "runtime_config", "gitops_change", contract.L1Config, nil)
+	(&Diagnoser{}).applyAxes(d, repoNo)
+	if d.Fix != nil || d.Conclusion.Origin != "unknown" {
+		t.Errorf("repository says no: %+v %+v", d.Fix, d.Conclusion)
+	}
 	// model-filled template: kept by default, a suggestion in suggest mode
 	d = diag("resource_limit_misconfiguration", "resources", "no_change", contract.L1Config, tpl)
 	(&Diagnoser{}).applyAxes(d, none)
