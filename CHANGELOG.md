@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **The platform establishes `origin: gitops_change` from the repository.** `workload_spec` looks up the newest
+  commit, at or before the symptom start, that changed how the target renders (`remedy_repo_commit`, `_lead_seconds`,
+  `_subject`, `_files`). `recent_change` adds it to its record and sets `remedy_change_gitops`: `1` when a rollout of
+  the target followed the commit, both within the lookback before the symptom; `0` when the repository was looked at
+  and that does not hold. With `1` the origin is `gitops_change` whatever the model said; with `0` the model cannot
+  raise it to `gitops_change`; without a repository fact (no `workload_spec`, a shallow checkout) the model's origin
+  stands under the existing checks.
+- **`revert-change` takes referenced ConfigMaps**: a commit that changes the workload together with ConfigMaps it
+  references (env, envFrom, volumes) is reverted as a whole, and those ConfigMaps must render as before afterwards. A
+  Secret (referenced or not) or any other object in the commit is still left to a human.
+- Zoo replay: the gitops commits are dated before the recorded rollout, so the repository fact works in replay.
+
 - Detection gaps from the heldout-v4 and AIOpsLab runs (alert rules and intake mappings only; nothing the model sees
   changes):
   - `KubeJobPodsStuck` (`deploy/alerts/kube-job-failures-repeated.yaml`): a Job whose pod cannot start (image pull,
