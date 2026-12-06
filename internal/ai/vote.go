@@ -81,7 +81,7 @@ func (v *Vote) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 	}
 	merged := *out
 	merged.Turns, merged.Queries, merged.ProtocolErrors, merged.Attempts, merged.CostUSD, merged.Duration = 0, 0, 0, 0, 0, 0
-	merged.RecheckFailures, merged.Removed = nil, nil
+	merged.RecheckFailures, merged.Removed, merged.Repairs = nil, nil, nil
 	for _, r := range runs {
 		merged.Turns += r.Turns
 		merged.Queries += r.Queries
@@ -91,6 +91,7 @@ func (v *Vote) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 		merged.Duration += r.Duration
 		merged.RecheckFailures = append(merged.RecheckFailures, r.RecheckFailures...)
 		merged.Removed = append(merged.Removed, r.Removed...)
+		merged.Repairs = append(merged.Repairs, r.Repairs...)
 	}
 	merged.Votes = votes
 	tally := i18n.T("vote.tally", len(runs), strings.Join(votes, ", "))

@@ -387,3 +387,42 @@ func TestVoteAgreementAndDisagreement(t *testing.T) {
 		})
 	}
 }
+
+// A where value written into the category field is repaired to the category it stands for (protocol repair, kept
+// in the run); a where field the model also gave wins; other invalid values and valid categories are untouched.
+func TestCategoryFromWhereRepair(t *testing.T) {
+	for _, c := range []struct {
+		cat, where     string
+		wantCat, wantW string
+		ok             bool
+	}{
+		{"runtime_config", "", "crash_loop_bad_config", "runtime_config", true},
+		{"startup_config", "", "crash_loop_bad_config", "startup_config", true},
+		{"resources", "", "resource_limit_misconfiguration", "resources", true},
+		{"probe", "", "probe_misconfiguration", "probe", true},
+		{"scheduling", "", "scheduling_failure", "scheduling", true},
+		{"image", "", "image_config_error", "image", true},
+		{"runtime_config", "probe", "probe_misconfiguration", "probe", true},         // the where field wins
+		{"runtime_config", "bogus", "crash_loop_bad_config", "runtime_config", true}, // an invalid where field does not
+		{"runtime_config", "dependency", "", "", false},                              // the where field has no single category
+		{"dependency", "", "", "", false},                                            // a where without a single category
+		{"cosmic_rays", "", "", "", false},                                           // not a where value
+		{"crash_loop_bad_config", "runtime_config", "", "", false},                   // already valid
+		{"runtime_config_value", "", "", "", false},                                  // a valid new name
+	} {
+		cat, w, ok := categoryFromWhere(c.cat, c.where)
+		if ok != c.ok || cat != c.wantCat || w != c.wantW {
+			t.Errorf("categoryFromWhere(%q,%q) = %q %q %v", c.cat, c.where, cat, w, ok)
+		}
+	}
+	// end to end: the conclusion is accepted with the repaired category, and the repair is recorded
+	slip := strings.Replace(concludeLeak, `"category":"memory_leak"`, `"category":"resources"`, 1)
+	r, _ := run(t, "INC-1999.json", scripted(slip))
+	if c := r.Diagnosis.Conclusion; c == nil || c.Category != "resource_limit_misconfiguration" || c.Where != "resources" || len(r.Repairs) != 1 {
+		t.Fatalf("repair: %+v repairs=%v reason=%s", r.Diagnosis.Conclusion, r.Repairs, r.Diagnosis.Reason)
+	}
+	r, _ = run(t, "INC-1999.json", scripted(concludeLeak))
+	if r.Diagnosis.Conclusion == nil || r.Diagnosis.Conclusion.Category != "memory_leak" || len(r.Repairs) != 0 {
+		t.Fatalf("valid category: %+v %v", r.Diagnosis.Conclusion, r.Repairs)
+	}
+}
