@@ -119,6 +119,11 @@ export ZOO_MODEL=qwen3.6:35b OLLAMA_URL=http://gpu-box:11434    # the zoo's publ
 
 Bigger models diagnose better; rules do not depend on the model at all.
 
+**Other local servers (llama.cpp `llama-server`, vLLM, LM Studio, …).** `ai.command: [python3, eval/openai-model.py]` calls any
+OpenAI-compatible `/v1/chat/completions` at `$OPENAI_URL` (default `http://localhost:8080`); `ai.model` is sent as `model`.
+Same sampling and the same stderr token line as `ollama-model.py`. Thinking is off unless `OPENAI_THINK=1`; one answer is
+capped at `OPENAI_MAX_TOKENS` (default 2048, 0 = no cap); `OPENAI_API_KEY` is sent as a bearer token when set.
+
 **API key (cloud model).** Leave out `ai.command` and remedy runs the [Claude Code](https://docs.claude.com/en/docs/claude-code)
 CLI (`claude -p`, no tools, no MCP, no session) with the pinned `ai.model`, e.g. `claude-sonnet-5-5`. Install the
 CLI and authenticate it with an API key (`export ANTHROPIC_API_KEY=…`) or `claude login`. **Incident data (alert
