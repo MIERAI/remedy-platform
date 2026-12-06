@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **kube_state: objects the repository does not declare.** With a desired state, the context now lists live
+  Deployments, StatefulSets, Services, CronJobs and Jobs that the repository does not declare, have no owner and were
+  never written by a gitops applier (a hand-made copy, a leftover CronJob), with what they run (image, command with
+  credentials redacted, schedule), who created them and when. At most 5 are listed (recent ones first; old ones only
+  next to something else abnormal). New target labels `remedy_k8s_stray` and `remedy_k8s_stray_objects`. They are not
+  drift labels: the resync rule is untouched. `kube_state` now also reads `jobs.batch` and `cronjobs.batch`: the
+  read-only role needs `get` / `list` on them.
+
 - **`config_regression` maps to a 1.1 category by its `where`** (`decide.LegacyNameFor`): startup_config and
   runtime_config → `crash_loop_bad_config`, resources → `resource_limit_misconfiguration`, probe →
   `probe_misconfiguration`, scheduling → `scheduling_failure`, image → `image_config_error`; any other where stays
