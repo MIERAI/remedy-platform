@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **db_state context: database internals from postgres-exporter metrics** (`internal/context/dbstate`, config
+  `db_state: {source, selector?, baseline?, window?, seq_low?}`). The platform never connects to the database: through an
+  existing prometheus source it reads who waits for a lock and what holds it, transactions open for more than 30 s and
+  the oldest "idle in transaction" session, sequences with less than 20% of their range left, constraints and triggers
+  that appeared or disappeared since a baseline (default 2h; no baseline series = unknown, never "all new"), and
+  rolled-back transactions / deadlocks in a window. The AI gets them as document `db_state` (only when something is
+  abnormal; at most 5 rows per section, query texts cut to 120 characters, quoted literals replaced, credentials
+  redacted); target labels `remedy_db_*` are always set (empty = no exporter data). The series come from the
+  exporter's stock collectors plus the new `deploy/postgres-exporter-queries.yaml`. **Needs a postgres-exporter**
+  with that query file next to the database; without one the provider does nothing (one query per symptom).
+
 - **kube_state: objects the repository does not declare.** With a desired state, the context now lists live
   Deployments, StatefulSets, Services, CronJobs and Jobs that the repository does not declare, have no owner and were
   never written by a gitops applier (a hand-made copy, a leftover CronJob), with what they run (image, command with
