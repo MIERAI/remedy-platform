@@ -91,7 +91,6 @@ func eventKey(e Event) (key, msg string) {
 
 type blockedGroup struct {
 	pods    []string
-	class   string
 	status  string // "container api waiting ImagePullBackOff: <message>; last terminated: …"
 	events  map[string]*blockedEvent
 	order   []string
@@ -151,7 +150,7 @@ func (s *Snapshot) blockedPods(pods []Pod, since, now time.Time) (out []PodIssue
 			if e.at().After(x.last) {
 				x.last = e.at()
 			}
-			if c := eventClass(e.Reason, e.Message); c != "" && !(c == BlockCrashLoop && len(g.classes) > 0) {
+			if c := eventClass(e.Reason, e.Message); c != "" && (c != BlockCrashLoop || len(g.classes) == 0) {
 				g.classes[c] = true
 			}
 		}
