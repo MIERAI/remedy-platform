@@ -118,11 +118,14 @@ type Run struct {
 	Attempts        int                          `json:"attempts"`            // conclude attempts
 	FixTurns        int                          `json:"fix_turns,omitempty"` // extra turns asking for a template fix
 	RecheckFailures []RecheckFailure             `json:"recheck_failures,omitempty"`
-	Removed         []string                     `json:"removed,omitempty"` // lines the sanitizer removed (audit only)
-	CostUSD         float64                      `json:"cost_usd"`
-	Transcript      []Turn                       `json:"transcript,omitempty"`
-	Duration        time.Duration                `json:"duration"`
-	Votes           []string                     `json:"votes,omitempty"` // Vote: each run's category ("-" = no conclusion)
+	// Repairs: format slips of the model the platform corrected (protocol repairs, e.g. a where value in the
+	// category field), one line each.
+	Repairs    []string      `json:"repairs,omitempty"`
+	Removed    []string      `json:"removed,omitempty"` // lines the sanitizer removed (audit only)
+	CostUSD    float64       `json:"cost_usd"`
+	Transcript []Turn        `json:"transcript,omitempty"`
+	Duration   time.Duration `json:"duration"`
+	Votes      []string      `json:"votes,omitempty"` // Vote: each run's category ("-" = no conclusion)
 	// Escalation: set by Escalator when the primary model's outcome matched the escalation policy (this
 	// run is then the escalation model's, with the primary run inside, or the primary's when skipped).
 	Escalation *Escalation `json:"escalation,omitempty"`
@@ -707,7 +710,12 @@ func (st *runState) evaluate(ctx context.Context, rep reply, attempt int) ([]con
 	if hi < 0 || hi >= len(hyps) {
 		return hyps, nil, append(failures, fmt.Sprintf("conclusion.hypothesis %d out of range", hi))
 	}
-	layer, ok := LayerOf(c.Category)
+	category, where := c.Category, c.Where
+	if cat, w, ok := categoryFromWhere(category, where); ok {
+		st.run.Repairs = append(st.run.Repairs, fmt.Sprintf("category %q is a where value: category %s, where %s", category, cat, w))
+		category, where = cat, w
+	}
+	layer, ok := LayerOf(category)
 	if !ok {
 		return hyps, nil, append(failures, fmt.Sprintf("category %q is not in the vocabulary", c.Category))
 	}
@@ -729,8 +737,27 @@ func (st *runState) evaluate(ctx context.Context, rep reply, attempt int) ([]con
 		return hyps, nil, failures
 	}
 	conf := min(max(c.Confidence, 0), 1)
-	return hyps, &contract.Conclusion{Cause: truncate(c.Cause, 400), Category: c.Category, Layer: layer, Confidence: conf,
-		Where: c.Where, Origin: c.Origin}, nil
+	return hyps, &contract.Conclusion{Cause: truncate(c.Cause, 400), Category: category, Layer: layer, Confidence: conf,
+		Where: where, Origin: c.Origin}, nil
+}
+
+// categoryFromWhere repairs a protocol slip: a where value (e.g. runtime_config) written into the category field.
+// Only a category that is not in the vocabulary but is exactly a where value is repaired, and only when that where
+// stands for one 1.1 category (decide.CategoryForWhere). A valid where field the model gave as well wins over the
+// value in category. Anything else stays invalid.
+func categoryFromWhere(category, where string) (string, string, bool) {
+	if _, ok := Categories[category]; ok || !decide.ValidWhere(category) {
+		return "", "", false
+	}
+	w := category
+	if decide.ValidWhere(where) {
+		w = where
+	}
+	cat, ok := decide.CategoryForWhere(w)
+	if !ok {
+		return "", "", false
+	}
+	return cat, w, true
 }
 
 // parseReply extracts the first JSON object from the model's reply (tolerating code fences or

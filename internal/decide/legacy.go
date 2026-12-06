@@ -69,6 +69,13 @@ var legacyByWhere = map[Where]string{
 	Image:         "image_config_error",
 }
 
+// CategoryForWhere: the 1.1 category a where value stands for (the same table config_regression is scored by);
+// false for a where without one (e.g. dependency, code: several categories fit, or none).
+func CategoryForWhere(where string) (string, bool) {
+	c, ok := legacyByWhere[Where(where)]
+	return c, ok
+}
+
 // LegacyName: the 1.1 category of a category name (itself when it is not a new name).
 func LegacyName(category string) string {
 	return LegacyNameFor(category, "")

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Protocol repair: a where value in the category field.** When the model writes a where value (e.g.
+  `runtime_config`) as its category, the platform takes the category that where stands for (the table
+  `config_regression` is scored by: startup/runtime config, resources, probe, scheduling, image) instead of
+  rejecting the conclusion. A valid `where` field wins over the value in `category`. The repair is kept in the AI run
+  (`repairs`). Any other unknown category is still rejected.
+
 - **The platform establishes `origin: gitops_change` from the repository.** `workload_spec` looks up the newest
   commit, at or before the symptom start, that changed how the target renders (`remedy_repo_commit`, `_lead_seconds`,
   `_subject`, `_files`). `recent_change` adds it to its record and sets `remedy_change_gitops`: `1` when a rollout of
