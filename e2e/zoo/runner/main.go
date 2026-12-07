@@ -32,9 +32,8 @@ import (
 )
 
 const (
-	ns          = "storefront-zoo"
-	loadNS      = "zoo-load"
-	wantContext = "k3d-remedy-zoo"
+	ns     = "storefront-zoo"
+	loadNS = "zoo-load"
 )
 
 // lane: one copy of storefront the runner can run a scenario in (namespace storefront-<env>, overlay
@@ -90,6 +89,9 @@ func envOr(k, def string) string {
 	}
 	return def
 }
+
+// wantContext: the kube context of the zoo cluster (k3d-<ZOO_CLUSTER>, default remedy-zoo).
+var wantContext = "k3d-" + envOr("ZOO_CLUSTER", "remedy-zoo")
 
 func main() {
 	r := &runner{ns: ns, lane: lanes[0], gitMu: &sync.Mutex{}}

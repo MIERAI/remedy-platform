@@ -32,6 +32,8 @@
 #   ZOO_MEMORY=8g                       memory cap of the whole cluster
 #   REMEDY_DATA_REPO=$W/results         where results, replay fixtures and the zoo ledger bundle go
 #   ZOO_LANGUAGE=ja                     language of reports / PRs / summaries: zh (default), ja, en
+#   ZOO_CLUSTER=remedy-zoo              the k3d cluster name (another one for a second zoo on this machine, with its own
+#                                       REMEDY_ZOO_DIR, ZOO_API_PORT and ZOO_PROM_PORT)
 #   ZOO_LOCK_TIMEOUT=7200               seconds to wait for the zoo lock (below), then exit 75
 #
 # The zoo lock: every command that changes the cluster (up, run, start, stop, lanes, down) holds one lock,
@@ -45,7 +47,7 @@ REPO=$(cd "$ZOO/../.." && pwd)
 W=${REMEDY_ZOO_DIR:-$HOME/remedy-zoo}
 # shellcheck disable=SC1091
 if [ -f "$W/zoo.env" ]; then set -a; . "$W/zoo.env"; set +a; fi
-CLUSTER=remedy-zoo
+CLUSTER=${ZOO_CLUSTER:-remedy-zoo}              # a second zoo on the same machine: another name, REMEDY_ZOO_DIR, ZOO_API_PORT, ZOO_PROM_PORT
 MEMORY=${ZOO_MEMORY:-8g}                       # the whole cluster (k3d --servers-memory)
 K3S_IMAGE=${K3S_IMAGE:-rancher/k3s:v1.35.5-k3s1}
 # charts straight from their repositories (no `helm repo add` needed); set *_REPO= to use a local repo alias in *_CHART
