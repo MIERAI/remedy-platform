@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **`remedy bench`: one command to measure a model endpoint.** Replaces the hand-written speed and thinking-switch
+  probes. For any OpenAI-compatible endpoint it streams a short-input/long-output prompt and long synthetic-log inputs
+  (time to first token, generation and prefill tokens/s, median/min/max over repeats), probes which of the known
+  switches (`reasoning_effort=none`, `enable_thinking=false`, `chat_template_kwargs.enable_thinking=false`,
+  `thinking.type=disabled`) gives zero reasoning tokens, runs a 1/2/4/8 parallel probe (429/5xx, `Retry-After`,
+  latency growth) and a prompt-caching hint, and prints one Markdown table plus JSON. Hard caps on total tokens and
+  requests; the key is read from a named environment variable and never printed or written. See docs/model-bench.md.
+
 - **A change that is already in the repository is a terminal no-op, and a held child binds to its resolved root.**
   When an alert fan-out opens several incidents for one problem, the root's fix resolves it and the held children,
   once released, used to apply the very same proposal again: the fixer saw an unchanged checkout ("reported success
