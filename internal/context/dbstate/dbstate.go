@@ -14,12 +14,17 @@
 //	remedy_pg_lock_wait_seconds{datname,relation,blocked_query,blocking_state,blocking_query}   one series per waiting session
 //	remedy_pg_long_tx_seconds{datname,state,application_name,query}                             open transactions older than 30s
 //	remedy_pg_sequence_remaining_ratio{schema,sequence}                                         1 - last_value / max_value
-//	remedy_pg_constraint_info{table,name,type}  = 1   remedy_pg_trigger_info{table,name,enabled} = 1
+//	remedy_pg_constraint_info{table,name,type,def}  = 1   remedy_pg_trigger_info{table,name,enabled,def} = 1
+//	remedy_pg_rule_info{table,name,def} = 1             (def: a short hash of the object's definition)
 //	pg_stat_activity_max_tx_duration{state}, pg_stat_database_xact_rollback, pg_stat_database_deadlocks   (stock)
 //
-// Constraints / triggers "since the baseline" = present now and absent Baseline ago (added), or the reverse
-// (removed); with no series at the baseline (exporter down, new install) the difference is unknown ("" label),
-// never "everything was added".
+// Constraints / triggers / rules "since the baseline" = present now and absent Baseline ago (added), or the reverse
+// (removed). An object is its (table, name, definition hash): the series are matched on those labels alone (the
+// exporter's own labels — instance, pod, job — change whenever its pod is replaced and must not make every object look
+// removed and re-added), and one that is both gone and added under the same name was re-created with another
+// definition (recreated). With no series at the baseline (exporter down, new install) the difference is unknown
+// ("" label), never "everything was added". With no series now but series within the baseline window the metrics are
+// unavailable (the exporter is down or stuck behind a lock): said explicitly, never read as "nothing wrong".
 //
 // Output: target labels (Label*; "" = no data, rules do not match) and the annotation AnnotationState (document
 // db_state), only when something is abnormal. Bounds: at most MaxRows rows per section, every query text cut to
@@ -56,8 +61,14 @@ const (
 	LabelConsRemoved  = "remedy_db_constraints_removed" // constraints gone since the baseline
 	LabelTrigAdded    = "remedy_db_triggers_added"
 	LabelTrigRemoved  = "remedy_db_triggers_removed"
-	LabelRollbacks    = "remedy_db_rollbacks" // rolled-back transactions in the window (constraint violations are among them)
-	LabelDeadlocks    = "remedy_db_deadlocks" // deadlocks in the window
+	LabelConsChanged  = "remedy_db_constraints_recreated" // constraints that exist under the same name with another definition
+	LabelTrigChanged  = "remedy_db_triggers_recreated"
+	LabelRuleAdded    = "remedy_db_rules_added" // rewrite rules (a rule can turn every UPDATE into a no-op)
+	LabelRuleRemoved  = "remedy_db_rules_removed"
+	LabelRuleChanged  = "remedy_db_rules_recreated"
+	LabelUnavailable  = "remedy_db_metrics_unavailable" // 1 = the exporter's series existed within the baseline window and are gone now
+	LabelRollbacks    = "remedy_db_rollbacks"           // rolled-back transactions in the window (constraint violations are among them)
+	LabelDeadlocks    = "remedy_db_deadlocks"           // deadlocks in the window
 )
 
 // Defaults and bounds.
@@ -98,17 +109,28 @@ type Facts struct {
 	IdleMax  *float64 // seconds
 	Seqs     []Seq    // lowest remaining first
 	SeqMin   *float64
-	ConsAdd  []string // table.name (type)
-	ConsGone []string
+	ConsAdd  []string // table.name: new since the baseline
+	ConsGone []string // … gone since the baseline
+	ConsRe   []string // … there before and now, with another definition (recreated)
 	TrigAdd  []string
 	TrigGone []string
+	TrigRe   []string
+	RuleAdd  []string
+	RuleGone []string
+	RuleRe   []string
 	ConsBase bool // the baseline had constraint series
 	TrigBase bool
-	Rollback *float64
-	Deadlock *float64
-	Baseline time.Duration
-	Window   time.Duration
-	SeqLow   float64
+	RuleBase bool
+	// Unavailable: no series now, but there were some within the baseline window (the exporter is down, or its
+	// queries wait behind a lock): the database cannot be read, which is not the same as healthy.
+	Unavailable bool
+	Rollback    *float64
+	// RollbackBase: the same window a baseline earlier — the usual level (a harness or a batch job leaves hundreds).
+	RollbackBase *float64
+	Deadlock     *float64
+	Baseline     time.Duration
+	Window       time.Duration
+	SeqLow       float64
 }
 
 // LockWait: one session waiting for a lock and what holds it.
@@ -186,20 +208,28 @@ func (p *Provider) Queries(ns string) map[string]string {
 	base, win := promDuration(or(p.Baseline, DefaultBaseline)), promDuration(or(p.Window, DefaultWindow))
 	cons := "remedy_pg_constraint_info{" + sel + "}"
 	trig := "remedy_pg_trigger_info{" + sel + "}"
+	rule := "remedy_pg_rule_info{" + sel + "}"
+	// match on the object's own labels only: the exporter's instance / pod / job labels change with its pod
+	const on = "on(table, name, def)"
 	return map[string]string{
-		"seen":      fmt.Sprintf(`count({__name__=~"remedy_pg_.+|pg_stat_database_xact_rollback",%s})`, sel),
-		"locks":     fmt.Sprintf(`topk(%d, remedy_pg_lock_wait_seconds{%s})`, MaxRows, sel),
-		"longtx":    fmt.Sprintf(`topk(%d, remedy_pg_long_tx_seconds{%s})`, MaxRows, sel),
-		"idle":      fmt.Sprintf(`max(pg_stat_activity_max_tx_duration{%s,state="idle in transaction"})`, sel),
-		"seq":       fmt.Sprintf(`bottomk(%d, remedy_pg_sequence_remaining_ratio{%s})`, MaxRows, sel),
-		"cons_add":  fmt.Sprintf(`%s unless %s offset %s`, cons, cons, base),
-		"cons_gone": fmt.Sprintf(`%s offset %s unless %s`, cons, base, cons),
-		"cons_base": fmt.Sprintf(`count(%s offset %s)`, cons, base),
-		"trig_add":  fmt.Sprintf(`%s unless %s offset %s`, trig, trig, base),
-		"trig_gone": fmt.Sprintf(`%s offset %s unless %s`, trig, base, trig),
-		"trig_base": fmt.Sprintf(`count(%s offset %s)`, trig, base),
-		"rollbacks": fmt.Sprintf(`sum(increase(pg_stat_database_xact_rollback{%s}[%s]))`, sel, win),
-		"deadlocks": fmt.Sprintf(`sum(increase(pg_stat_database_deadlocks{%s}[%s]))`, sel, win),
+		"seen":           fmt.Sprintf(`count({__name__=~"remedy_pg_.+|pg_stat_database_xact_rollback",%s})`, sel),
+		"seen_before":    fmt.Sprintf(`count(last_over_time({__name__=~"remedy_pg_.+|pg_stat_database_xact_rollback",%s}[%s]))`, sel, base),
+		"locks":          fmt.Sprintf(`topk(%d, remedy_pg_lock_wait_seconds{%s})`, MaxRows, sel),
+		"longtx":         fmt.Sprintf(`topk(%d, remedy_pg_long_tx_seconds{%s})`, MaxRows, sel),
+		"idle":           fmt.Sprintf(`max(pg_stat_activity_max_tx_duration{%s,state="idle in transaction"})`, sel),
+		"seq":            fmt.Sprintf(`bottomk(%d, remedy_pg_sequence_remaining_ratio{%s})`, MaxRows, sel),
+		"cons_add":       fmt.Sprintf(`%s unless %s %s offset %s`, cons, on, cons, base),
+		"cons_gone":      fmt.Sprintf(`%s offset %s unless %s %s`, cons, base, on, cons),
+		"cons_base":      fmt.Sprintf(`count(%s offset %s)`, cons, base),
+		"trig_add":       fmt.Sprintf(`%s unless %s %s offset %s`, trig, on, trig, base),
+		"trig_gone":      fmt.Sprintf(`%s offset %s unless %s %s`, trig, base, on, trig),
+		"trig_base":      fmt.Sprintf(`count(%s offset %s)`, trig, base),
+		"rule_add":       fmt.Sprintf(`%s unless %s %s offset %s`, rule, on, rule, base),
+		"rule_gone":      fmt.Sprintf(`%s offset %s unless %s %s`, rule, base, on, rule),
+		"rule_base":      fmt.Sprintf(`count(%s offset %s)`, rule, base),
+		"rollbacks":      fmt.Sprintf(`sum(increase(pg_stat_database_xact_rollback{%s}[%s]))`, sel, win),
+		"rollbacks_base": fmt.Sprintf(`sum(increase(pg_stat_database_xact_rollback{%s}[%s] offset %s))`, sel, win, base),
+		"deadlocks":      fmt.Sprintf(`sum(increase(pg_stat_database_deadlocks{%s}[%s]))`, sel, win),
 	}
 }
 
@@ -241,7 +271,14 @@ func (p *Provider) Collect(ctx context.Context, ns string, t time.Time) (Facts, 
 	}
 	f.Seen = seen != nil && *seen > 0
 	if !f.Seen {
-		return f, nil // no exporter series: nothing else can be said (and no query is wasted)
+		// no exporter series now: nothing else can be read. Series within the baseline window mean the exporter is down
+		// or stuck (its queries wait behind the very lock that is the fault): unavailable, not healthy.
+		before, err := scalar("seen_before")
+		if err != nil {
+			return f, err
+		}
+		f.Unavailable = before != nil && *before > 0
+		return f, nil
 	}
 	ss, err := vec("locks")
 	if err != nil {
@@ -289,35 +326,81 @@ func (p *Provider) Collect(ctx context.Context, ns string, t time.Time) (Facts, 
 			out = append(out, clean(strings.Join(parts, ".")))
 		}
 		sort.Strings(out)
-		return out, nil
+		return uniq(out), nil
+	}
+	// objects: new / gone / recreated since the baseline; "" key → the series of that kind
+	objects := func(kind string, base bool) (_ bool, add, gone, re []string, err error) {
+		if !base {
+			return
+		}
+		if add, err = names(kind+"_add", "table", "name"); err != nil {
+			return
+		}
+		if gone, err = names(kind+"_gone", "table", "name"); err != nil {
+			return
+		}
+		add, gone, re = split(add, gone)
+		return
 	}
 	if f.ConsBase, err = p.has(ctx, q["cons_base"], t); err != nil {
 		return f, err
 	}
-	if f.ConsBase {
-		if f.ConsAdd, err = names("cons_add", "table", "name"); err != nil {
-			return f, err
-		}
-		if f.ConsGone, err = names("cons_gone", "table", "name"); err != nil {
-			return f, err
-		}
+	if _, f.ConsAdd, f.ConsGone, f.ConsRe, err = objects("cons", f.ConsBase); err != nil {
+		return f, err
 	}
 	if f.TrigBase, err = p.has(ctx, q["trig_base"], t); err != nil {
 		return f, err
 	}
-	if f.TrigBase {
-		if f.TrigAdd, err = names("trig_add", "table", "name"); err != nil {
-			return f, err
-		}
-		if f.TrigGone, err = names("trig_gone", "table", "name"); err != nil {
-			return f, err
-		}
+	if _, f.TrigAdd, f.TrigGone, f.TrigRe, err = objects("trig", f.TrigBase); err != nil {
+		return f, err
+	}
+	// rules: usually none at all at the baseline, so their own series cannot say the exporter ran then; the
+	// constraint / trigger series do (a first rule appearing is the case worth seeing)
+	f.RuleBase = f.ConsBase || f.TrigBase
+	if _, f.RuleAdd, f.RuleGone, f.RuleRe, err = objects("rule", f.RuleBase); err != nil {
+		return f, err
 	}
 	if f.Rollback, err = scalar("rollbacks"); err != nil {
 		return f, err
 	}
+	if f.RollbackBase, err = scalar("rollbacks_base"); err != nil {
+		return f, err
+	}
 	f.Deadlock, err = scalar("deadlocks")
 	return f, err
+}
+
+// split: what is only added, only gone, and in both lists (the same name with another definition: recreated).
+func split(add, gone []string) (onlyAdd, onlyGone, both []string) {
+	in := map[string]bool{}
+	for _, g := range gone {
+		in[g] = true
+	}
+	was := map[string]bool{}
+	for _, a := range add {
+		if in[a] {
+			both = append(both, a)
+			was[a] = true
+		} else {
+			onlyAdd = append(onlyAdd, a)
+		}
+	}
+	for _, g := range gone {
+		if !was[g] {
+			onlyGone = append(onlyGone, g)
+		}
+	}
+	return onlyAdd, onlyGone, both
+}
+
+func uniq(s []string) []string {
+	var out []string
+	for i, v := range s {
+		if i == 0 || v != s[i-1] {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func (p *Provider) has(ctx context.Context, q string, t time.Time) (bool, error) {
@@ -375,8 +458,12 @@ func count(n int, base bool) string {
 func (f Facts) Labels() map[string]string {
 	out := map[string]string{LabelSeen: "", LabelLockWaiters: "", LabelLockWaitMax: "", LabelLongTx: "", LabelIdleInTxSecs: "",
 		LabelSeqMinRemain: "", LabelSeqLow: "", LabelConsAdded: "", LabelConsRemoved: "", LabelTrigAdded: "", LabelTrigRemoved: "",
-		LabelRollbacks: "", LabelDeadlocks: ""}
+		LabelRollbacks: "", LabelDeadlocks: "", LabelConsChanged: "", LabelTrigChanged: "", LabelRuleAdded: "", LabelRuleRemoved: "",
+		LabelRuleChanged: "", LabelUnavailable: ""}
 	if !f.Seen {
+		if f.Unavailable {
+			out[LabelUnavailable] = "1"
+		}
 		return out
 	}
 	out[LabelSeen] = "1"
@@ -400,6 +487,8 @@ func (f Facts) Labels() map[string]string {
 	}
 	out[LabelConsAdded], out[LabelConsRemoved] = count(len(f.ConsAdd), f.ConsBase), count(len(f.ConsGone), f.ConsBase)
 	out[LabelTrigAdded], out[LabelTrigRemoved] = count(len(f.TrigAdd), f.TrigBase), count(len(f.TrigGone), f.TrigBase)
+	out[LabelConsChanged], out[LabelTrigChanged] = count(len(f.ConsRe), f.ConsBase), count(len(f.TrigRe), f.TrigBase)
+	out[LabelRuleAdded], out[LabelRuleRemoved], out[LabelRuleChanged] = count(len(f.RuleAdd), f.RuleBase), count(len(f.RuleGone), f.RuleBase), count(len(f.RuleRe), f.RuleBase)
 	out[LabelRollbacks], out[LabelDeadlocks] = fnum(f.Rollback), fnum(f.Deadlock)
 	return out
 }
@@ -418,8 +507,12 @@ func (f Facts) idleNotable() bool { return f.IdleMax != nil && *f.IdleMax >= Idl
 
 // Notable: anything abnormal to tell the diagnoser. A healthy database adds no document.
 func (f Facts) Notable() bool {
+	if f.Unavailable {
+		return true
+	}
 	return f.Seen && (len(f.Locks) > 0 || len(f.LongTx) > 0 || f.idleNotable() || len(f.seqLow()) > 0 ||
-		len(f.ConsAdd)+len(f.ConsGone)+len(f.TrigAdd)+len(f.TrigGone) > 0 || (f.Deadlock != nil && *f.Deadlock >= 1))
+		len(f.ConsAdd)+len(f.ConsGone)+len(f.ConsRe)+len(f.TrigAdd)+len(f.TrigGone)+len(f.TrigRe)+len(f.RuleAdd)+len(f.RuleGone)+len(f.RuleRe) > 0 ||
+		(f.Deadlock != nil && *f.Deadlock >= 1))
 }
 
 func secs(v float64) string { return (time.Duration(v) * time.Second).String() }
@@ -434,6 +527,12 @@ func list(xs []string) string {
 // Text: the abnormal database facts for the AI (document db_state).
 func (f Facts) Text(ns string) string {
 	var b strings.Builder
+	if f.Unavailable && !f.Seen {
+		fmt.Fprintf(&b, "Database internals near namespace %s at %s: db metrics unavailable — the postgres-exporter series that existed within the last %s are gone now "+
+			"(the exporter is down, or its queries wait behind a lock). Nothing can be said about locks, transactions, constraints or rules from metrics: "+
+			"that is not the same as a healthy database (re-check with PromQL: count({__name__=~\"remedy_pg_.+|pg_stat_database_xact_rollback\"})).\n", ns, f.At.UTC().Format(time.RFC3339), f.Baseline)
+		return b.String()
+	}
 	fmt.Fprintf(&b, "Database internals near namespace %s at %s (postgres-exporter metrics, read-only PromQL; only what is abnormal is listed; "+
 		"re-check with PromQL: remedy_pg_lock_wait_seconds, remedy_pg_long_tx_seconds, pg_stat_activity_max_tx_duration, "+
 		"remedy_pg_sequence_remaining_ratio, remedy_pg_constraint_info, remedy_pg_trigger_info, pg_stat_database_xact_rollback, pg_stat_database_deadlocks):\n",
@@ -461,19 +560,28 @@ func (f Facts) Text(ns string) string {
 		fmt.Fprintf(&b, "  [remedy_pg_sequence_remaining_ratio] sequence %s has %.1f%% of its range left (inserts fail with \"nextval: reached maximum value\" when it ends)\n", s.Name, s.Remaining*100)
 	}
 	for _, c := range []struct {
-		what, metric string
-		add, gone    []string
-	}{{"constraints", "remedy_pg_constraint_info", f.ConsAdd, f.ConsGone}, {"triggers", "remedy_pg_trigger_info", f.TrigAdd, f.TrigGone}} {
+		what, metric    string
+		add, gone, same []string
+	}{{"constraints", "remedy_pg_constraint_info", f.ConsAdd, f.ConsGone, f.ConsRe},
+		{"triggers", "remedy_pg_trigger_info", f.TrigAdd, f.TrigGone, f.TrigRe},
+		{"rules", "remedy_pg_rule_info", f.RuleAdd, f.RuleGone, f.RuleRe}} {
 		if len(c.add) > 0 {
 			fmt.Fprintf(&b, "  [%s] %s that did not exist %s earlier: %s\n", c.metric, c.what, f.Baseline, list(c.add))
 		}
 		if len(c.gone) > 0 {
 			fmt.Fprintf(&b, "  [%s] %s that existed %s earlier and are gone: %s\n", c.metric, c.what, f.Baseline, list(c.gone))
 		}
+		if len(c.same) > 0 {
+			fmt.Fprintf(&b, "  [%s] %s that existed %s earlier under the same name and were re-created with another definition: %s\n", c.metric, c.what, f.Baseline, list(c.same))
+		}
 	}
 	if f.Rollback != nil || f.Deadlock != nil {
-		fmt.Fprintf(&b, "  [pg_stat_database_xact_rollback, pg_stat_database_deadlocks] in the last %s: %s rolled-back transactions (constraint violations are among them), %s deadlocks\n",
-			f.Window, or(fnum(f.Rollback), "no data"), or(fnum(f.Deadlock), "no data"))
+		fmt.Fprintf(&b, "  [pg_stat_database_xact_rollback, pg_stat_database_deadlocks] in the last %s: %s rolled-back transactions (constraint violations are among them)",
+			f.Window, or(fnum(f.Rollback), "no data"))
+		if f.RollbackBase != nil {
+			fmt.Fprintf(&b, " — the same window %s earlier: %s", f.Baseline, fnum(f.RollbackBase))
+		}
+		fmt.Fprintf(&b, ", %s deadlocks\n", or(fnum(f.Deadlock), "no data"))
 	}
 	return b.String()
 }

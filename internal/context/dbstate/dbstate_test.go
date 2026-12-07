@@ -84,7 +84,7 @@ func TestHealthyDatabaseAddsNoText(t *testing.T) {
 func TestNoExporterLeavesLabelsEmptyAndSavesQueries(t *testing.T) {
 	f := &fake{by: map[string][]prometheus.Sample{}}
 	s := enrich(t, f, "shop")
-	if len(f.calls) != 1 {
+	if len(f.calls) != 2 { // is there an exporter now? was there one within the baseline window?
 		t.Errorf("%d queries without an exporter: %v", len(f.calls), f.calls)
 	}
 	for k, v := range s.Target.Labels {
@@ -272,8 +272,9 @@ func TestShippedExporterQueriesMatchTheProvider(t *testing.T) {
 		"remedy_pg_lock_wait_seconds":        {"datname", "relation", "blocked_query", "blocking_state", "blocking_query"},
 		"remedy_pg_long_tx_seconds":          {"datname", "state", "application_name", "query"},
 		"remedy_pg_sequence_remaining_ratio": {"schema", "sequence"},
-		"remedy_pg_constraint_info":          {"table", "name", "type"},
-		"remedy_pg_trigger_info":             {"table", "name"},
+		"remedy_pg_constraint_info":          {"table", "name", "type", "def"},
+		"remedy_pg_trigger_info":             {"table", "name", "def"},
+		"remedy_pg_rule_info":                {"table", "name", "def"},
 	} {
 		got, ok := have[series]
 		if !ok {
@@ -285,5 +286,84 @@ func TestShippedExporterQueriesMatchTheProvider(t *testing.T) {
 				t.Errorf("%s lacks label %s", series, l)
 			}
 		}
+	}
+}
+
+// The series are compared on the object's own labels: the exporter's instance / pod labels change with its pod and
+// must not make every constraint look removed and re-added (v5: "3 added, 3 removed" in every incident).
+func TestBaselineQueriesMatchOnTheObjectsOwnLabels(t *testing.T) {
+	q := (&Provider{}).Queries("shop")
+	for _, k := range []string{"cons_add", "cons_gone", "trig_add", "trig_gone", "rule_add", "rule_gone"} {
+		if !strings.Contains(q[k], "unless on(table, name, def)") {
+			t.Errorf("%s: %s", k, q[k])
+		}
+	}
+	if !strings.HasPrefix(q["cons_gone"], `remedy_pg_constraint_info{namespace="shop"} offset 2h unless`) {
+		t.Errorf("cons_gone: %s", q["cons_gone"])
+	}
+}
+
+// The same name in both lists = re-created with another definition; only one side = added / gone.
+func TestRecreatedObjects(t *testing.T) {
+	f := healthy()
+	f.by["remedy_pg_constraint_info{namespace=\"shop\"} unless"] = []prometheus.Sample{
+		sm(1, "table", "orders", "name", "orders_amount_check", "def", "bbbb"), sm(1, "table", "orders", "name", "new_fk", "def", "1111")}
+	f.by["remedy_pg_constraint_info{namespace=\"shop\"} offset 2h unless"] = []prometheus.Sample{
+		sm(1, "table", "orders", "name", "orders_amount_check", "def", "aaaa"), sm(1, "table", "orders", "name", "old_uq", "def", "2222")}
+	s := enrich(t, f, "shop")
+	txt := s.Annotations[AnnotationState]
+	for _, want := range []string{"constraints that did not exist 2h0m0s earlier: orders.new_fk", "existed 2h0m0s earlier and are gone: orders.old_uq",
+		"re-created with another definition: orders.orders_amount_check"} {
+		if !strings.Contains(txt, want) {
+			t.Errorf("missing %q in\n%s", want, txt)
+		}
+	}
+	l := s.Target.Labels
+	if l[LabelConsAdded] != "1" || l[LabelConsRemoved] != "1" || l[LabelConsChanged] != "1" || l[LabelRuleAdded] != "0" {
+		t.Errorf("labels %v", l)
+	}
+}
+
+// A rewrite rule that appeared (a rule can turn every UPDATE into a no-op) is listed like a constraint.
+func TestRuleAdded(t *testing.T) {
+	f := healthy()
+	f.by["remedy_pg_rule_info{namespace=\"shop\"} unless"] = []prometheus.Sample{sm(1, "table", "public.orders", "name", "orders_freeze", "def", "cafe")}
+	s := enrich(t, f, "shop")
+	if txt := s.Annotations[AnnotationState]; !strings.Contains(txt, "[remedy_pg_rule_info] rules that did not exist 2h0m0s earlier: public.orders.orders_freeze") {
+		t.Fatalf("text:\n%s", txt)
+	}
+	if l := s.Target.Labels; l[LabelRuleAdded] != "1" || l[LabelRuleRemoved] != "0" || l[LabelRuleChanged] != "0" {
+		t.Errorf("labels %v", l)
+	}
+}
+
+// No series now but series within the baseline window: the exporter is down or stuck behind a lock. Said explicitly
+// (db metrics unavailable), never read as a healthy database; never invented when there never was an exporter.
+func TestMetricsUnavailable(t *testing.T) {
+	f := &fake{by: map[string][]prometheus.Sample{"count(last_over_time(": {sm(12)}}}
+	s := enrich(t, f, "shop")
+	txt := s.Annotations[AnnotationState]
+	if !strings.Contains(txt, "db metrics unavailable") || !strings.Contains(txt, "not the same as a healthy database") || len(f.calls) != 2 {
+		t.Fatalf("text:\n%s\ncalls %v", txt, f.calls)
+	}
+	if l := s.Target.Labels; l[LabelUnavailable] != "1" || l[LabelSeen] != "" || l[LabelLockWaiters] != "" {
+		t.Errorf("labels %v", l)
+	}
+	// never an exporter: no document, no label
+	s = enrich(t, &fake{by: map[string][]prometheus.Sample{}}, "shop")
+	if _, ok := s.Annotations[AnnotationState]; ok || s.Target.Labels[LabelUnavailable] != "" {
+		t.Errorf("unavailable without a past: %v", s.Target.Labels)
+	}
+}
+
+// The rollback count comes with the usual level a baseline earlier (a reset or a batch job leaves hundreds).
+func TestRollbacksWithBaseline(t *testing.T) {
+	f := healthy()
+	f.by["sum(increase(pg_stat_database_xact_rollback{namespace=\"shop\"}[10m] offset"] = []prometheus.Sample{sm(310)}
+	f.by["sum(increase(pg_stat_database_xact_rollback{namespace=\"shop\"}[10m]))"] = []prometheus.Sample{sm(340)}
+	f.by["sum(increase(pg_stat_database_deadlocks"] = []prometheus.Sample{sm(1)}
+	txt := enrich(t, f, "shop").Annotations[AnnotationState]
+	if !strings.Contains(txt, "340 rolled-back transactions (constraint violations are among them) — the same window 2h0m0s earlier: 310, 1 deadlocks") {
+		t.Fatalf("text:\n%s", txt)
 	}
 }
