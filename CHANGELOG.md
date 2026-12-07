@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **The repository fact is causal: it no longer overrides the model's origin when the commit cannot be the cause.**
+  From the v5 error analysis (9 scenarios): `remedy_change_gitops` was `1` for any commit that changed the workload's
+  render plus any pod restart in the two hours before, so a leftover commit from an earlier run, or the rollout a live
+  edit caused, was taken as the origin and replaced a correct `out_of_band`. Now (1) the rollout is located by the
+  target's ReplicaSets (`kube_replicaset_created` / `_owner`: one per pod template; a scale or a pod restart creates
+  none), not by the oldest pod's start time, and counts only when the first ReplicaSet after the commit appears within
+  a configurable `recent_change.sync_window` (default 5m) and no other ReplicaSet follows it (the template did not
+  change again by another hand); without ReplicaSet series the pods' start time stands in, with the same window;
+  (2) the commit's changed field paths (`containers[web].env[WORK_TIME]`, `replicas`, ...; names only, at most 300
+  characters, label `remedy_repo_commit_paths`) are in the recent-change text for the model and go to `decide`: the
+  platform sets `gitops_change` only when a path is in the fix surface of the conclusion's where (a commit cannot
+  cause a database / downstream / undeclared-object fault), otherwise the model's value is kept or, when it says
+  `gitops_change`, dropped to `unknown`; (3) a live difference of the target workload (drift) outranks the repository
+  commit; (4) pods whose image is not their ReplicaSet's template's (new label `remedy_k8s_pod_mutated`, in the
+  kube_state text) are a change in place: never `gitops_change`; (5) where the drift check cannot see the fault
+  (credentials, network objects, downstream, env values, volumes, args, taints) a model `out_of_band` is kept and the
+  reason says it is unverified (the drift check covering these fields is the next change); (6) the conclusion records
+  `origin_model` (what the model wrote) and `origin_source` (`model` | `category` | `repo` | `drift` | `facts`), contract
+  1.2 additive. Model inputs of scenarios without a repository commit are unchanged.
+
 - **A change that is already in the repository is a terminal no-op, and a held child binds to its resolved root.**
   When an alert fan-out opens several incidents for one problem, the root's fix resolves it and the held children,
   once released, used to apply the very same proposal again: the fixer saw an unchanged checkout ("reported success

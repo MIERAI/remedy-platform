@@ -372,3 +372,30 @@ func TestClassify(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+// A pod whose container image is not its ReplicaSet template's was changed in place (not a rollout): a fact on its
+// own, with a label; a pod that matches its template, or whose ReplicaSet is unknown, is not.
+func TestPodMutated(t *testing.T) {
+	objs := healthy()
+	rs := func(name, image string) map[string]any {
+		return map[string]any{"kind": "ReplicaSet", "metadata": map[string]any{"name": name, "ownerReferences": []any{map[string]any{"kind": "Deployment", "name": "api"}}},
+			"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"containers": []any{map[string]any{"name": "api", "image": image}}}}}}
+	}
+	objs["items"] = append(objs["items"], rs("api-5d8f9c7b4", "docker.io/r/api:8605363"))
+	setImage := func(pod, image string) {
+		p := find(objs, "Pod", pod)
+		p["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)["image"] = image
+	}
+	setImage("api-5d8f9c7b4-ccccc", "r/api:8605363") // docker.io/ spelling differs only: the same image
+	s := enrich(t, &fake{objs: objs}, "availability-burn", "api")
+	if s.Target.Labels[LabelPodMutated] != "0" || s.Annotations[AnnotationState] != "" {
+		t.Fatalf("same image: %q\n%s", s.Target.Labels[LabelPodMutated], s.Annotations[AnnotationState])
+	}
+	setImage("api-5d8f9c7b4-ddddd", "registry.k8s.io/pause:latest")
+	s = enrich(t, &fake{objs: objs}, "availability-burn", "api")
+	txt := s.Annotations[AnnotationState]
+	if s.Target.Labels[LabelPodMutated] != "1" || !strings.Contains(txt, "api-5d8f9c7b4-ddddd api: registry.k8s.io/pause:latest (template docker.io/r/api:8605363)") ||
+		!strings.Contains(txt, "pod_mutated") {
+		t.Fatalf("mutated: %q\n%s", s.Target.Labels[LabelPodMutated], txt)
+	}
+}

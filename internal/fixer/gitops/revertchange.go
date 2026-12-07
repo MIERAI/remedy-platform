@@ -132,6 +132,11 @@ type RepoChange struct {
 	Subject string    // first line of the message
 	At      time.Time // commit time
 	Files   []string  // files the commit changed
+	// Paths: the fields of the workload that differ between the render before the commit and the render at it
+	// (FieldPaths); empty when the commit's render could not be compared. Others: the other rendered objects the
+	// commit changed in this environment ("Kind/name"); the workload alone is a single-workload change.
+	Paths  []string
+	Others []string
 }
 
 // RecentChange: the newest commit of the workload's application, committed at or before until, after which the
@@ -168,7 +173,7 @@ func RecentChange(workdir, namespace, name string, until time.Time) (RepoChange,
 	if cur == nil {
 		return RepoChange{}, false, refuse("渲染结果里没有 workload %s", name)
 	}
-	culprit, _, _ := h.newestChange(commits, cur)
+	culprit, before, _ := h.newestChange(commits, cur)
 	if culprit == "" {
 		if sh, _ := h.git("rev-parse", "--is-shallow-repository"); sh == "true" {
 			return RepoChange{}, false, refuse("浅克隆, 看不到以前的样子")
@@ -184,6 +189,10 @@ func RecentChange(workdir, namespace, name string, until time.Time) (RepoChange,
 	rc.Subject, _ = h.git("log", "-1", "--format=%s", culprit)
 	if files, err := h.git("show", "--format=", "--name-only", culprit); err == nil {
 		rc.Files = strings.Fields(files)
+	}
+	if after, err := h.render(culprit); err == nil {
+		rc.Paths = FieldPaths(pick(before, loc), pick(after, loc))
+		rc.Others = changedOthers(before, after, loc)
 	}
 	return rc, true, nil
 }
