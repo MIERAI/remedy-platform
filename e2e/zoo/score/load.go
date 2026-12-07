@@ -76,6 +76,7 @@ type symptom struct {
 
 type diagnosis struct {
 	By         string `json:"by"`
+	Source     string `json:"source"` // "correlated:<incident>": a copy of the lead's diagnosis (same workload, same window)
 	Rule       string `json:"rule"`
 	ReportOnly bool   `json:"report_only"`
 	Conclusion *struct {
