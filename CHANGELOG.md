@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **A change that is already in the repository is a terminal no-op, and a held child binds to its resolved root.**
+  When an alert fan-out opens several incidents for one problem, the root's fix resolves it and the held children,
+  once released, used to apply the very same proposal again: the fixer saw an unchanged checkout ("reported success
+  but changed nothing"), which was a plain error, so the incident was retried every pass and stayed `diagnosed`
+  forever. Now (1) a held incident whose diagnosis leads to the proposal its resolved root already applied ends
+  `resolved`, bound to the root's outcome (not applied again, no second ledger record); (2) "changed nothing" is a
+  terminal `Refusal` (`NoOp`): no revision turn (a revised change would not help), the incident ends report-only for
+  a human at once and is not retried. Model inputs are unchanged. Not done: merging same-target same-window alert
+  incidents into one (it changes incident identity and intake; left as a follow-up).
+
 - **A claim that cannot be evaluated no longer voids the hypothesis; the model gets one repair turn.** The re-check
   now tells "evaluated and false" from "could not be evaluated" (a PromQL parse error, an invalid log regex, a source
   error, an expectation that does not apply). Only a false claim refutes. Before anything is asked of the model, a

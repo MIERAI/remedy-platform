@@ -292,3 +292,28 @@ func (l targetLocks) busy(inc port.Incident) string {
 	}
 	return ""
 }
+
+// bindToRoot: a held incident released after its root was fixed (resolved) whose diagnosis leads to the very
+// proposal the root already applied is not applied again: it ends bound to the root's outcome (same fix, same
+// verified result). Only the root track; no ledger record (the root's outcome is already the experience).
+func (s *Server) bindToRoot(ctx context.Context, r *Report, inc *port.Incident, now time.Time) bool {
+	id := inc.Symptom.Annotations[AnnotationHeldBy]
+	if id == "" || inc.Diagnosis == nil || inc.ID == id {
+		return false
+	}
+	root, err := s.d.Store.GetIncident(ctx, id)
+	if err != nil || root == nil || root.State != StateResolved || root.Outcome == nil || root.Proposal == nil || root.Proposal.Track != "" {
+		return false
+	}
+	p, err := propose.Build(inc.ID, inc.Symptom, *inc.Diagnosis, inc.PreviousFixes, now)
+	if err != nil || p.ID != root.Proposal.ID {
+		return false
+	}
+	o := *root.Outcome
+	o.Incident, o.At, o.Note = inc.ID, now, i18n.T("srv.bound-to-root", root.ID, p.ID)
+	inc.Proposal, inc.Outcome, inc.State, inc.UpdatedAt = root.Proposal, &o, StateResolved, now
+	if s.put(ctx, r, *inc) {
+		r.Skipped = append(r.Skipped, inc.ID+": "+o.Note)
+	}
+	return true
+}

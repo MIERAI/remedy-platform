@@ -2,6 +2,7 @@ package fixer
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -87,6 +88,16 @@ func TestApplyRejects(t *testing.T) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// "changed nothing" is the sentinel the caller classifies on (an already-applied change is terminal, not retried).
+func TestApplyNoChangeIsSentinel(t *testing.T) {
+	dir := t.TempDir()
+	plugin(t, dir, "fake", `req=$(cat); case "$req" in *capabilities*) echo '{"schema":"plugin/v1","ok":true,"ops":["set"]}';; *) echo '{"schema":"plugin/v1","ok":true,"files_changed":["a.yaml"],"summary":"s"}';; esac`)
+	_, err := New(dir).Apply(context.Background(), "fake", gitRepo(t), contract.Target{}, change("set"))
+	if !errors.Is(err, ErrNoChange) {
+		t.Fatalf("err = %v, want ErrNoChange", err)
 	}
 }
 

@@ -7,6 +7,8 @@ import (
 	"os"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/fixer"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
 )
 
@@ -20,6 +22,7 @@ type Refusal struct {
 	Proposal string
 	Track    string // "" = root fix, mitigation
 	Reason   string // the plugin's message (Chinese)
+	NoOp     bool   // the change is already in place (nothing to apply): a revised change would not help
 }
 
 func (r *Refusal) Error() string {
@@ -60,6 +63,9 @@ func (o *Opener) Open(ctx context.Context, p contract.Proposal, in BodyInput) (p
 	if err != nil && resp.Schema == contract.SchemaPlugin && !resp.OK && resp.Error != "" {
 		// the plugin answered and said no (the client reports that as an error too): a refusal, not a failure
 		return port.PR{}, &Refusal{Proposal: p.ID, Track: p.Track, Reason: resp.Error}
+	}
+	if errors.Is(err, fixer.ErrNoChange) { // already applied (e.g. by a sibling incident's PR): terminal, not a failure
+		return port.PR{}, &Refusal{Proposal: p.ID, Track: p.Track, NoOp: true, Reason: i18n.T("prop.no-change")}
 	}
 	if err != nil {
 		return port.PR{}, fmt.Errorf("propose: apply %s: %w", p.ID, err)

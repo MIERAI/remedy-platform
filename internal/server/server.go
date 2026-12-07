@@ -533,6 +533,9 @@ type Reviser interface {
 // a rule's change, or no revision — a refused mitigation stays report-only and the root track goes on, a refused
 // root fix closes the incident report-only for a human. Never retried pass after pass.
 func (s *Server) propose(ctx context.Context, r *Report, inc port.Incident, now time.Time) {
+	if s.bindToRoot(ctx, r, &inc, now) {
+		return
+	}
 	revised := map[string]bool{}
 	var res ProposeResult
 	for attempt := 0; ; attempt++ {
@@ -541,7 +544,7 @@ func (s *Server) propose(ctx context.Context, r *Report, inc port.Incident, now 
 		var ref *propose.Refusal
 		if attempt < 4 && errors.As(err, &ref) && inc.Diagnosis != nil {
 			d := *inc.Diagnosis
-			if !revised[ref.Track] && s.d.Reviser != nil && d.By == "ai" {
+			if !ref.NoOp && !revised[ref.Track] && s.d.Reviser != nil && d.By == "ai" {
 				revised[ref.Track] = true
 				ok, cost := s.revise(ctx, &d, inc.Symptom, ref)
 				inc.Cost = inc.Cost.Add(cost)
@@ -551,7 +554,9 @@ func (s *Server) propose(ctx context.Context, r *Report, inc port.Incident, now 
 				}
 			}
 			reason := i18n.T("srv.plugin-refused") + ref.Reason
-			if revised[ref.Track] {
+			if ref.NoOp {
+				reason = ref.Reason // nothing to apply: not a plugin refusal
+			} else if revised[ref.Track] {
 				reason = i18n.T("srv.plugin-refused-again") + ref.Reason
 			}
 			if ref.Track == contract.TrackMitigation && d.Mitigation != nil {
