@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **db_state compares objects by their own labels, adds rules and a baseline, and says when it is blind.** From the v5
+  error analysis (R2): every incident with database data carried "3 constraints added and gone" and 300-550
+  rollbacks per 10 minutes, and a rule that makes every UPDATE a no-op was invisible, so the model blamed "the primary
+  key was dropped". (1) Constraints, triggers and the new rules (`remedy_pg_rule_info`, from `pg_rules`) are matched on
+  `(table, name, def)` where `def` is a short hash of the definition (new label in `deploy/postgres-exporter-queries.yaml`;
+  an exporter without it still works): the exporter's own instance / pod / job labels, which change with its pod, no
+  longer make everything look removed and re-added; a name in both the added and gone lists is reported as re-created
+  with another definition. (2) The rollback count is shown next to the same window a baseline earlier. (3) No series now
+  but series within the baseline window: the document says "db metrics unavailable" (the exporter is down or its queries
+  wait behind the very lock that is the fault) and `remedy_db_metrics_unavailable` is 1; a namespace that never had an
+  exporter still gets nothing (one more query for it). New labels: `remedy_db_constraints_recreated`,
+  `remedy_db_triggers_recreated`, `remedy_db_rules_added/_removed/_recreated`, `remedy_db_metrics_unavailable`.
+
 - **A change that is already in the repository is a terminal no-op, and a held child binds to its resolved root.**
   When an alert fan-out opens several incidents for one problem, the root's fix resolves it and the held children,
   once released, used to apply the very same proposal again: the fixer saw an unchanged checkout ("reported success
