@@ -937,7 +937,7 @@ func (r *runner) recordFixtures(ctx context.Context, catalog []*Scenario) {
 	if err == nil && uid != "" {
 		src := "/var/lib/kubelet/pods/" + uid + "/volumes/kubernetes.io~empty-dir/prometheus-kps-prometheus-db"
 		if err = os.MkdirAll(dst, 0o755); err == nil {
-			cmd := fmt.Sprintf("docker exec k3d-remedy-zoo-server-0 tar -C %q -cf - --exclude=lock --exclude=queries.active . | tar -C %q -xf -", src, dst)
+			cmd := fmt.Sprintf("docker exec %s-server-0 tar -C %q -cf - --exclude=lock --exclude=queries.active . | tar -C %q -xf -", wantContext, src, dst)
 			if out, e := exec.CommandContext(ctx, "bash", "-o", "pipefail", "-c", cmd).CombinedOutput(); e != nil {
 				err = fmt.Errorf("%v: %s", e, tail(string(out), 300))
 			}

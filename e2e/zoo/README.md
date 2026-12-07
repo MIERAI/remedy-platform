@@ -20,6 +20,7 @@
 | `ZOO_MODEL_BACKEND` | `ollama` | 模型命令:`ollama`(`eval/ollama-model.py`,`OLLAMA_URL`)或 `openai`(`eval/openai-model.py`,OpenAI 兼容服务:llama-server / vLLM 等;`OPENAI_URL` 必填,`OPENAI_THINK` / `OPENAI_MAX_TOKENS` / `OPENAI_TEMPERATURE` / `OPENAI_API_KEY` 可选)。`openai` 时 `zoo.sh run` / `nightly.sh` 的就绪检查是 `GET $OPENAI_URL/health`,`ZOO_MODEL` 是请求里的模型名(服务端通常不挑)。配置模板里的 `@ADAPTER@` 渲染成对应的文件名 |
 | `ZOO_LANGUAGE` | 空(= `zh`) | 报告、PR、原因和 summary 的语言:`zh` / `ja` / `en`(渲染进 `remedy.zoo.yaml` 的 `language`;模型写的文字按这个语言要求) |
 | `ZOO_EVIDENCE` | 空 | `off`:渲染出的 remedy.yaml 去掉 2026-12 那批取证上下文(`db_state`、`activity`,以及 kube_state 的 `without: [blocked, strays]`),其余不变——同一个构建上做「证据开 / 关」对比。`evidence` 场景集就是为它写的(见下) |
+| `ZOO_CLUSTER` | `remedy-zoo` | k3d 集群名(kube context `k3d-<名字>`)。同一台机器上起第二个 zoo:另一个名字 + 自己的 `REMEDY_ZOO_DIR`(锁、基线、经验库都在里面)+ 不同的 `ZOO_API_PORT` / `ZOO_PROM_PORT`。本地 docker 镜像(`remedy-zoo/*`)两个 zoo 共用,`zoo.sh down` 会删掉它们——别在另一个 zoo 还在用时 down |
 | `ZOO_MEMORY` | `8g` | 整个集群的内存上限（k3d `--servers-memory`）；稳定时约 1.5 GiB |
 | `REMEDY_DATA_REPO` | `$W/results` | 结果、回放 fixture、zoo 经验库的打包。可以是一个私有 git 仓库（`nightly.sh` 会在里面提交，不 push） |
 | `KPS_REPO` / `CHAOS_REPO` | 官方 chart 仓库 URL | 设成空、`KPS_CHART` / `CHAOS_CHART` 写 `别名/chart` 时用本地的 `helm repo` |
