@@ -12,7 +12,7 @@
   diagnosis; reports duplicate incidents, tokens and the tokens they wasted, MTTR, retries; skips invalid reruns.
   Repeats give a per-scenario pass rate and how many scenarios flipped; arms are compared pairwise (improved /
   regressed / same plus an exact sign test). Counts first; tables with n < 30 say so. Offline, no cluster or model.
-=======
+
 - **`remedy bench`: one command to measure a model endpoint.** Replaces the hand-written speed and thinking-switch
   probes. For any OpenAI-compatible endpoint it streams a short-input/long-output prompt and long synthetic-log inputs
   (time to first token, generation and prefill tokens/s, median/min/max over repeats), probes which of the known
@@ -20,7 +20,6 @@
   `thinking.type=disabled`) gives zero reasoning tokens, runs a 1/2/4/8 parallel probe (429/5xx, `Retry-After`,
   latency growth) and a prompt-caching hint, and prints one Markdown table plus JSON. Hard caps on total tokens and
   requests; the key is read from a named environment variable and never printed or written. See docs/model-bench.md.
->>>>>>> origin/main
 
 - **A change that is already in the repository is a terminal no-op, and a held child binds to its resolved root.**
   When an alert fan-out opens several incidents for one problem, the root's fix resolves it and the held children,
