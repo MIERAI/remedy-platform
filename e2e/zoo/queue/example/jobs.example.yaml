@@ -1,0 +1,28 @@
+# zoo-queue jobs (example). priority: smaller runs first.
+jobs:
+  - id: cloud-main
+    set: main                  # main | a subdirectory of scenarios/ | a set from the config
+    arm: {backend: openai, url: "https://api.example.com/v1", model: some-model, reasoning_effort: none, max_tokens: 2048, key: cloud}
+    env: {ZOO_EVIDENCE: "off"} # overrides, written into the machine's zoo.env for the batch
+    repeat: 1
+    shards: 1                  # >1: the set is dealt out by the zoo-split rule, each shard an independent task
+    priority: 1
+    window: any                # any | night
+    max_reruns: 2              # invalid scenarios are rerun on the same cluster this many times
+  - id: cloud-main-noise
+    set: main
+    arm: {backend: openai, url: "https://api.example.com/v1", model: some-model, reasoning_effort: none, max_tokens: 2048, key: cloud}
+    unit: cloud-main           # same comparison unit: runs on the machine that ran cloud-main
+    repeat: 2
+    priority: 2
+    window: night
+    depends_on: [cloud-main]
+  - id: floor
+    set: main
+    arm: none                  # the zoo config without ai:
+    priority: 3
+  - id: exam
+    set: my-exam
+    arm: none
+    exam: true
+    disabled: true

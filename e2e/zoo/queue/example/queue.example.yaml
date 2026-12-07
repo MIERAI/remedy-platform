@@ -1,0 +1,35 @@
+# zoo-queue config (example; the real one is private: it names your machines, paths and key files).
+# Run:  go run ./e2e/zoo/queue -config queue.yaml probe
+night: {start: "22:00", end: "08:00", tz: "Asia/Tokyo"}   # the cheap window; `window: night` jobs start only inside it
+poll_seconds: 60
+quiet_probes: 3               # a cluster must look free this many probes in a row before the queue takes it
+deny_models: []               # models no job may use
+state_dir: ./state            # state.json, exam-ledger.json, queue.log, controller.pid
+jobs_file: ./jobs.yaml
+scenarios_root: ./e2e/zoo/scenarios   # local copy, only to read ids/categories for the split
+sets:                          # a set without src = main or a subdirectory of scenarios/ on the machine
+  heldout: {}
+  my-private-set: {src: ./sets/my-private-set}   # shipped to the machine before each batch
+  my-exam: {blind: true}       # blind: only a job with `exam: true`, and only one job ever (exam-ledger.json)
+machines:
+  - label: m1                  # local machine (no ssh)
+    repo: ~/remedy-platform      # the checkout the zoo runs from
+    keys: {cloud: {file: ~/.config/remedy/model-api.env, var: MODEL_API_KEY}}   # only machines that run model jobs
+    guard: {min_free_mem_mb: 4000, lane2_free_mem_mb: 9000}
+    clusters:
+      - name: main
+        work_dir: ~/remedy-zoo   # REMEDY_ZOO_DIR of this cluster
+        lanes: 2
+        ledger_base: ledger-base # restored to ledger/ before every batch
+        nomodel_config: ~/remedy-zoo/remedy.zoo.nomodel.yaml   # zoo config without ai: (arm none)
+        # busy_local: ./other-driver-busy.sh m1   # run here, exit 0 = somebody else uses / may still claim this cluster
+        # busy_cmd: pgrep -f '[o]ther-driver'     # run on the machine, same meaning
+  - label: m2
+    ssh: host-b                # ssh target; commands go to the shell on stdin
+    shell: bash -s             # e.g. "wsl -d distro --user zoo -- bash -s" for a WSL host
+    prelude: ". /etc/profile.d/zoo.sh"   # PATH setup
+    repo: ~/remedy-platform
+    guard: {min_free_mem_mb: 4000}
+    clusters:
+      - {name: a, work_dir: ~/remedy-zoo-a, lanes: 1, ledger_base: ledger-base, nomodel_config: ~/remedy-zoo-a/remedy.zoo.nomodel.yaml}
+      - {name: b, work_dir: ~/remedy-zoo-b, lanes: 1, ledger_base: ledger-base, nomodel_config: ~/remedy-zoo-a/remedy.zoo.nomodel.yaml}
