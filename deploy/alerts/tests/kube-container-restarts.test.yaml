@@ -1,0 +1,35 @@
+rule_files: [kube-container-restarts.rules.yaml]
+evaluation_interval: 1m
+tests:
+  # worker restarts twice and is OOM-killed; api never restarts; web restarted once long ago
+  - interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{namespace="shop",pod="worker-1",container="worker"}'
+        values: '0 0 0 1 1 1 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2'
+      - series: 'kube_pod_container_status_last_terminated_reason{namespace="shop",pod="worker-1",container="worker",reason="OOMKilled"}'
+        values: '0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1'
+      - series: 'kube_pod_container_status_restarts_total{namespace="shop",pod="api-1",container="api"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+      - series: 'kube_pod_container_status_restarts_total{namespace="shop",pod="web-1",container="web"}'
+        values: '0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: KubeContainerRestartsGrowing
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: shop, pod: worker-1, container: worker}
+            exp_annotations:
+              description: 'Container worker of pod shop/worker-1 restarted 2 times in the last 10 minutes.'
+              summary: A container keeps restarting.
+      - eval_time: 8m
+        alertname: KubeContainerOOMKilled
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: shop, pod: worker-1, container: worker}
+            exp_annotations:
+              description: 'Container worker of pod shop/worker-1 was OOM-killed and restarted in the last 10 minutes.'
+              summary: A container was OOM-killed.
+      - eval_time: 25m
+        alertname: KubeContainerOOMKilled
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: KubeContainerRestartsGrowing
+        exp_alerts: []

@@ -88,6 +88,7 @@ const (
 	labelDriftName    = "remedy_k8s_drift_name"
 	labelDriftObjects = "remedy_k8s_drift_objects"
 	labelPodMutated   = "remedy_k8s_pod_mutated"
+	labelNodeTaint    = "remedy_k8s_node_taint"
 )
 
 // PlatformFix: the fix of a category the platform builds from its own facts, never from the model's parameters:

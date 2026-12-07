@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Drift compares the values it skipped, node taints are a fact, and restarts / OOM kills alert without an SLO.** From the
+  v5 error analysis (R3): a live edit of a declared env var (`WORK_TIME`), a volume added by `kubectl patch`, changed
+  args and a node taint were invisible to the drift check, so the platform vetoed a correct `out_of_band`, and a worker
+  that kept restarting raised nothing because it has no SLO. (1) kube_state drift now compares a declared env var's
+  value (or what a `secretKeyRef` / `configMapKeyRef` points at), args / command, and volumes by name and source;
+  findings name the field only, never a value; a live volume the repository does not declare is reported undeclared.
+  (2) Node taints written out of band after the lookback start (a manager that is no applier and no cluster controller;
+  `node.kubernetes.io/*` lifecycle taints excluded) become label `remedy_k8s_node_taint` and a line in the k8s_state text;
+  nodes are read optionally (cluster-scoped, may be outside RBAC) and only when the drift comparison runs. They are not
+  drift findings (nothing to resync). (3) `decide`: with the drift check run and nothing differing, a model
+  `out_of_band` for a workload field is `unknown`; a node taint confirms `out_of_band` for scheduling; without the drift
+  check, or for credentials / network / dependency, the model's value is kept and marked unverified. (4)
+  `deploy/alerts/kube-container-restarts.yaml`: `KubeContainerRestartsGrowing` (2 restarts in 10m) and
+  `KubeContainerOOMKilled`, mapped by the kube-prometheus intake preset to the pod (crash-loop); promtool-tested. No rule
+  for any particular variable, volume or secret name.
+
 - **Rule conclusions carry where / origin, and a revert is chosen by what the commit is.** From the v5 error analysis
   (R4, 7 scenarios): a rule's conclusion had no where or origin (so it could not be scored or reported by the two
   axes), `config_drift` had no where at all, and `decide.Decide` reverted only for an enumerated set of places.

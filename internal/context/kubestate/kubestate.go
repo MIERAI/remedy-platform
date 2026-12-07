@@ -75,6 +75,9 @@ const (
 	// pods of the target whose container image is not the one of the ReplicaSet template they were created from (an
 	// in-place change of the pod: a chaos / fault-injection tool, a debugging patch — not a rollout, not the repository)
 	LabelPodMutated = "remedy_k8s_pod_mutated"
+	// node taints written out of band shortly before the symptom (a NoSchedule / NoExecute taint a human or a tool put
+	// on a node: not a repository object, so not in the drift findings); "" = the nodes were not read
+	LabelNodeTaint = "remedy_k8s_node_taint"
 	// undeclared objects (stray.go; only with a desired state): live, owned by nobody, written by no gitops applier,
 	// not in the repository. Not part of the drift labels: there is nothing to resync a stray to.
 	LabelStray        = "remedy_k8s_stray"         // such objects created shortly before the symptom
@@ -209,6 +212,12 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 				}
 			}
 			f.Drift, f.DriftChecked = snap.Drift(desired, since), true
+			// nodes are cluster-scoped and may be out of the platform's RBAC: optional, like events
+			if nb, err := p.Get.Get(ctx, ns, "nodes"); err == nil {
+				if nodes, err := ParseNodes(nb); err == nil {
+					f.NodeTaints, f.NodesChecked = NodeTaints(nodes, snap, since), true
+				}
+			}
 			if !p.WithoutStrays {
 				f.Strays = snap.Strays(desired, since)
 			}
@@ -271,9 +280,16 @@ type containerPort struct {
 	ContainerPort int    `json:"containerPort"`
 }
 
+type envVar struct {
+	Name      string         `json:"name"`
+	Value     string         `json:"value"`
+	ValueFrom map[string]any `json:"valueFrom"`
+}
+
 type container struct {
 	Name      string          `json:"name"`
 	Image     string          `json:"image"`
+	Env       []envVar        `json:"env"`
 	Command   []string        `json:"command"`
 	Args      []string        `json:"args"`
 	Ports     []containerPort `json:"ports"`
@@ -303,6 +319,7 @@ type podSpec struct {
 	NodeSelector map[string]string `json:"nodeSelector"`
 	Affinity     map[string]any    `json:"affinity"`
 	Tolerations  []toleration      `json:"tolerations"`
+	Volumes      []map[string]any  `json:"volumes"`
 }
 
 type toleration struct {
@@ -752,6 +769,8 @@ type Facts struct {
 	Others            []WorkloadFacts // other workloads of the namespace whose pods do not run (or use dnsPolicy None)
 	Services          []ServiceFacts
 	NetPols           []NetPolFacts
+	NodeTaints        []string // recent out-of-band taints: "node key=value:effect" (NodesChecked: the nodes were read)
+	NodesChecked      bool
 	Drift             []DriftFinding // live ≠ gitops desired (DriftChecked: compared at all)
 	DriftChecked      bool
 	Strays            []StrayFinding // live objects the repository does not declare (stray.go; only with a desired state)
@@ -1352,6 +1371,9 @@ func (f Facts) Labels() map[string]string {
 		}
 	}
 	out[LabelPodMutated] = strconv.Itoa(w.NMutated)
+	if f.NodesChecked {
+		out[LabelNodeTaint] = strconv.Itoa(len(f.NodeTaints))
+	}
 	out[LabelSvcMisrouted], out[LabelSvcMisroutedNames] = strconv.Itoa(len(mis)), orNoneJoin(mis)
 	var sus []string
 	for _, s := range f.Services {
@@ -1393,7 +1415,7 @@ func (f Facts) Labels() map[string]string {
 func (f Facts) Notable() bool { return f.notableWithoutStrays() || len(f.RecentStrays()) > 0 }
 
 func (f Facts) notableWithoutStrays() bool {
-	return f.Workload.troubled() || f.Workload.DNS != "" || f.HPA.AtMax() || len(f.Others) > 0 || len(f.Services) > 0 || len(f.NetPols) > 0 ||
+	return len(f.NodeTaints) > 0 || f.Workload.troubled() || f.Workload.DNS != "" || f.HPA.AtMax() || len(f.Others) > 0 || len(f.Services) > 0 || len(f.NetPols) > 0 ||
 		len(f.RecentDrift()) > 0
 }
 
@@ -1437,6 +1459,9 @@ func (f Facts) Text() string {
 		for _, e := range w.Events {
 			fmt.Fprintf(&b, "  event: %s\n", e)
 		}
+	}
+	for _, t := range f.NodeTaints {
+		fmt.Fprintf(&b, "Node taint written out of band shortly before the symptom: %s (pods that do not tolerate it are not scheduled there; not a repository object)\n", t)
 	}
 	writeWorkload(f.Workload, "Target")
 	if h := f.HPA; h.AtMax() {

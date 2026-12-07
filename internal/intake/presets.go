@@ -62,6 +62,8 @@ var Presets = map[string][]AlertRule{
 	// object (pod, deployment, job_name, ...), not from service/job/pod of the exporter that was scraped.
 	"kube-prometheus": {
 		{Alert: "KubePodCrashLooping", Kind: KindCrashLoop, Target: objectLabels("pod"), NamePattern: podName},
+		// deploy/alerts/kube-container-restarts.yaml: restarts growing / OOM-killed, whether or not an SLO burns
+		{Alert: "KubeContainerRestartsGrowing|KubeContainerOOMKilled", Kind: KindCrashLoop, Target: objectLabels("pod"), NamePattern: podName},
 		{Alert: "KubePodNotReady|KubeContainerWaiting", Kind: KindPodNotReady, Target: objectLabels("pod"), NamePattern: podName},
 		{Alert: "KubeDeployment.*", Kind: KindRolloutStuck, Target: objectLabels("deployment")},
 		{Alert: "KubeStatefulSet.*", Kind: KindRolloutStuck, Target: objectLabels("statefulset")},

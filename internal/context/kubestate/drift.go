@@ -15,7 +15,8 @@ import (
 // manifest sets (API-server defaults are not drift), quantities compared by value (0.5 = 500m, 1Gi = 1024Mi).
 //
 //	Deployment / StatefulSet   missing live; spec.replicas (not when an HPA scales it); per container: image,
-//	                           resources limits / requests, liveness / readiness httpGet path and port
+//	                           resources limits / requests, liveness / readiness httpGet path and port, declared env values,
+//	                           args / command; pod template volumes (name and source)
 //	Service                    missing live; spec.selector; each port's targetPort
 //
 // Out-of-band writes (drift_owned.go): fields that matter for behaviour, written by a field manager other than the
@@ -95,6 +96,8 @@ func (s *Snapshot) workloadDrift(kind, name string, o map[string]any, hpa bool) 
 	pspec, _ := tpl["spec"].(map[string]any)
 	sd, su := undeclaredScheduling(live.Spec.Template.Spec, pspec)
 	f.Diffs, f.Undeclared = append(f.Diffs, sd...), append(f.Undeclared, su...)
+	vd, vu := volumeDiffs(pspec["volumes"], live.Spec.Template.Spec.Volumes)
+	f.Diffs, f.Undeclared = append(f.Diffs, vd...), append(f.Undeclared, vu...)
 	cs, _ := pspec["containers"].([]any)
 	for _, c := range cs {
 		dc, _ := c.(map[string]any)
@@ -112,6 +115,7 @@ func (s *Snapshot) workloadDrift(kind, name string, o map[string]any, hpa bool) 
 		if img, _ := dc["image"].(string); img != "" && normImage(img) != normImage(lc.Image) {
 			f.Diffs = append(f.Diffs, fmt.Sprintf("container %s image %s (desired %s)", cname, lc.Image, img))
 		}
+		f.Diffs = append(f.Diffs, containerValueDiffs(cname, dc, lc)...)
 		res, _ := dc["resources"].(map[string]any)
 		for _, kind := range []string{"limits", "requests"} {
 			want, _ := res[kind].(map[string]any)
@@ -327,4 +331,134 @@ func undeclaredScheduling(live podSpec, desired map[string]any) (out, fields []s
 		}
 	}
 	return out, fields
+}
+
+// containerValueDiffs: the values of a container's declared env and args / command compared with the live container
+// (names only in the text: a value may be a secret). A declared variable is compared by its literal value or, for a
+// reference, by what it points at (kind, name, key); a variable the repository does not declare is the owned-fields
+// check's (managedFields). args / command differ when either side sets them and they are not equal.
+func containerValueDiffs(cname string, dc map[string]any, lc *container) []string {
+	var out []string
+	liveEnv := map[string]envVar{}
+	for _, e := range lc.Env {
+		liveEnv[e.Name] = e
+	}
+	envs, _ := dc["env"].([]any)
+	for _, e := range envs {
+		d, _ := e.(map[string]any)
+		n, _ := d["name"].(string)
+		if n == "" {
+			continue
+		}
+		l, ok := liveEnv[n]
+		differs := !ok
+		if ok {
+			if from, isRef := d["valueFrom"].(map[string]any); isRef {
+				differs = refOf(from) != refOf(l.ValueFrom)
+			} else {
+				v, _ := d["value"].(string)
+				differs = l.Value != v || len(l.ValueFrom) > 0
+			}
+		}
+		if differs {
+			out = append(out, fmt.Sprintf("container %s env %s differs from the repository", cname, n))
+		}
+	}
+	for _, k := range []struct {
+		key  string
+		live []string
+	}{{"command", lc.Command}, {"args", lc.Args}} {
+		var want []string
+		l, _ := dc[k.key].([]any)
+		for _, a := range l {
+			want = append(want, fmt.Sprint(a))
+		}
+		if strings.Join(want, "\x00") != strings.Join(k.live, "\x00") {
+			out = append(out, fmt.Sprintf("container %s %s differ from the repository", cname, k.key))
+		}
+	}
+	return out
+}
+
+// refOf: what an env var reference points at, as one string ("" for a plain value).
+func refOf(from map[string]any) string {
+	for _, k := range []string{"secretKeyRef", "configMapKeyRef"} {
+		if r, ok := from[k].(map[string]any); ok {
+			return fmt.Sprintf("%s/%v/%v", k, r["name"], r["key"])
+		}
+	}
+	if r, ok := from["fieldRef"].(map[string]any); ok {
+		return fmt.Sprintf("fieldRef/%v", r["fieldPath"])
+	}
+	if len(from) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(from))
+	for k := range from {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return strings.Join(keys, "+")
+}
+
+// volumeSource: what a volume is, as one string: its kind and what it names (secret, configMap, claim, host path).
+func volumeSource(v map[string]any) string {
+	for k, x := range v {
+		if k == "name" {
+			continue
+		}
+		m, _ := x.(map[string]any)
+		for _, ref := range []string{"secretName", "name", "claimName", "path"} {
+			if r, ok := m[ref]; ok {
+				return fmt.Sprintf("%s:%v", k, r)
+			}
+		}
+		return k
+	}
+	return ""
+}
+
+// volumeDiffs: the pod template's volumes compared by name and source with the live template's (desired is the
+// repository's list); a live volume the repository does not declare is also returned as undeclared.
+func volumeDiffs(desired any, live []map[string]any) (diffs, undeclared []string) {
+	want := map[string]string{}
+	dl, _ := desired.([]any)
+	for _, v := range dl {
+		m, _ := v.(map[string]any)
+		if n, _ := m["name"].(string); n != "" {
+			want[n] = volumeSource(m)
+		}
+	}
+	have := map[string]string{}
+	for _, m := range live {
+		if n, _ := m["name"].(string); n != "" {
+			have[n] = volumeSource(m)
+		}
+	}
+	names := map[string]bool{}
+	for n := range want {
+		names[n] = true
+	}
+	for n := range have {
+		names[n] = true
+	}
+	var sorted []string
+	for n := range names {
+		sorted = append(sorted, n)
+	}
+	sort.Strings(sorted)
+	for _, n := range sorted {
+		w, inWant := want[n]
+		h, inHave := have[n]
+		switch {
+		case inWant && !inHave:
+			diffs = append(diffs, fmt.Sprintf("volume %s missing (declared in the repository)", n))
+		case !inWant && inHave:
+			diffs = append(diffs, fmt.Sprintf("volume %s not in the repository", n))
+			undeclared = append(undeclared, "volume "+n)
+		case w != h:
+			diffs = append(diffs, fmt.Sprintf("volume %s differs from the repository", n))
+		}
+	}
+	return diffs, undeclared
 }

@@ -44,6 +44,8 @@ func TestPresets(t *testing.T) {
 		{"red traffic", map[string]string{"alertname": "RemedyServiceTrafficDrop", "service": "checkout", "namespace": "astro"}, KindTrafficDrop, "astro", "checkout"},
 		{"consumer lag", map[string]string{"alertname": "RemedyConsumerLagGrowing", "consumergroup": "accounting", "namespace": "astro"}, KindConsumerLag, "astro", "accounting"},
 		{"crashloop", map[string]string{"alertname": "KubePodCrashLooping", "namespace": "shop", "pod": "api-7d9f8b6c5d-x2x9z", "container": "app"}, KindCrashLoop, "shop", "api"},
+		{"restarts growing", map[string]string{"alertname": "KubeContainerRestartsGrowing", "namespace": "shop", "pod": "worker-7d9f8b6c5d-x2x9z", "container": "worker"}, KindCrashLoop, "shop", "worker"},
+		{"oom killed", map[string]string{"alertname": "KubeContainerOOMKilled", "namespace": "shop", "pod": "worker-7d9f8b6c5d-x2x9z", "container": "worker"}, KindCrashLoop, "shop", "worker"},
 		{"statefulset pod", map[string]string{"alertname": "KubePodNotReady", "namespace": "db", "pod": "pg-0"}, KindPodNotReady, "db", "pg-0"},
 		{"watchdog", map[string]string{"alertname": "Watchdog", "severity": "none"}, "", "", ""},
 		{"inhibitor", map[string]string{"alertname": "InfoInhibitor", "namespace": "x", "severity": "none"}, "", "", ""},

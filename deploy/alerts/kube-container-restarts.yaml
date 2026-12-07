@@ -1,0 +1,35 @@
+# A symptom alert that does not depend on an SLO: a container that keeps restarting, or was OOM-killed and restarted.
+# KubePodCrashLooping needs the pod to sit in CrashLoopBackOff for 15 minutes; a container that dies, restarts and
+# runs for a while (an OOM kill on a memory spike, a limit that is a little too low) is never in that state long
+# enough, and when the workload has no SLO nothing else fires. Generic Kubernetes semantics (kube-state-metrics):
+# the restart counter growing, and the last termination reason OOMKilled together with a restart. remedy's
+# kube-prometheus intake preset maps both to the pod (kind crash-loop).
+# Apply it next to kube-prometheus-stack's rules (PrometheusRule; adjust the namespace / labels to your operator's
+# ruleSelector).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: kube-container-restarts
+  namespace: monitoring
+spec:
+  groups:
+    - name: kube-container-restarts
+      rules:
+        - alert: KubeContainerRestartsGrowing
+          expr: |-
+            sum by (namespace, pod, container) (increase(kube_pod_container_status_restarts_total{container!=""}[10m])) >= 2
+          for: 1m
+          labels: {severity: warning}
+          annotations:
+            description: 'Container {{ $labels.container }} of pod {{ $labels.namespace }}/{{ $labels.pod }} restarted {{ $value }} times in the last 10 minutes.'
+            summary: A container keeps restarting.
+        - alert: KubeContainerOOMKilled
+          expr: |-
+            max by (namespace, pod, container) (kube_pod_container_status_last_terminated_reason{reason="OOMKilled",container!=""})
+            * on (namespace, pod, container) group_left ()
+            (sum by (namespace, pod, container) (increase(kube_pod_container_status_restarts_total[10m])) > 0) > 0
+          for: 0m
+          labels: {severity: warning}
+          annotations:
+            description: 'Container {{ $labels.container }} of pod {{ $labels.namespace }}/{{ $labels.pod }} was OOM-killed and restarted in the last 10 minutes.'
+            summary: A container was OOM-killed.

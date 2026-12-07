@@ -23,6 +23,11 @@ type Facts struct {
 	// DriftOnTarget: Drift, and one of the drifted objects is the target workload itself (or the target is not
 	// known): the live workload differs from the repository.
 	DriftOnTarget bool
+	// DriftChecked: the drift check ran (the label exists, possibly 0): "no drift" then means the compared fields match.
+	DriftChecked bool
+	// NodeTaint: a node taint was written out of band shortly before the symptom (kube_state remedy_k8s_node_taint ≥ 1):
+	// a cluster-level change the repository does not declare, so not among the drift findings.
+	NodeTaint bool
 	// PodMutated: pods of the target run an image other than their ReplicaSet's template (kube_state
 	// remedy_k8s_pod_mutated ≥ 1): changed in place, whatever rolled out and whatever the repository says.
 	PodMutated bool
@@ -53,6 +58,11 @@ func FactsOfTarget(name string, labels map[string]string) Facts {
 	switch labels[contract.LabelChange] {
 	case "image", "restart":
 		f.Rollout = true
+	}
+	_, derr := strconv.Atoi(labels[labelDrift])
+	f.DriftChecked = derr == nil
+	if n, err := strconv.Atoi(labels[labelNodeTaint]); err == nil && n >= 1 {
+		f.NodeTaint = true
 	}
 	if n, err := strconv.Atoi(labels[labelDrift]); err == nil && n >= 1 {
 		f.Drift = true
@@ -109,11 +119,12 @@ const (
 // declare): an out_of_band origin there needs no drift finding.
 var driftBlind = map[Where]bool{DBInternal: true, StrayObject: true}
 
-// driftPartial: where a live edit can be a field the drift check does not compare (a credential in a Secret or the
-// database, a network object, a downstream service, env values, volumes, args, taints): the model's out_of_band
-// stands without a drift finding, marked unverified. A field the check covers (image, resources, probes, replicas,
-// selectors) is never in this list's reach: a live edit of it shows as drift.
-var driftPartial = map[Where]bool{Credentials: true, Network: true, Dependency: true, StartupConfig: true, RuntimeConfig: true, Scheduling: true}
+// driftPartial: where a live edit is not a field of the workload the drift check compares (a credential in a Secret or
+// the database, a network object, a downstream service): the model's out_of_band stands without a drift finding,
+// marked unverified. What the check compares (image, resources, probes, replicas, env values, volumes, args, scheduling
+// fields; node taints through their own fact) shows as drift: no finding is then a real "no". Without the drift check
+// (no kube_state comparison) nothing can be compared, and every model out_of_band stays, unverified.
+var driftPartial = map[Where]bool{Credentials: true, Network: true, Dependency: true}
 
 // originAllowed: an origin the facts do not rule out. gitops_change needs a recent rollout and, when the repository
 // was looked at, its finding (and a commit whose fields the where could come from, and pods that are what their
@@ -124,8 +135,11 @@ func originAllowed(o Origin, w Where, f Facts) (ok, unverified bool) {
 	case GitopsChange:
 		return f.Rollout && f.Repo != RepoNo && !f.PodMutated && (f.Repo != RepoYes || f.commitFits(w)), false
 	case OutOfBand:
-		if f.Drift || driftBlind[w] {
+		switch {
+		case f.Drift || driftBlind[w] || (f.NodeTaint && w == Scheduling):
 			return true, false
+		case !f.DriftChecked:
+			return true, true
 		}
 		return driftPartial[w], driftPartial[w]
 	}
@@ -181,7 +195,7 @@ func ResolveFull(category, where, origin string, f Facts) Resolution {
 				OutOfBand:    "a drift finding"}[o] + "); taken as unknown"
 		case unverified:
 			r.Origin, r.Unverified = o, true
-			r.Note = "origin " + string(o) + " kept from the model, unverified: the drift check does not compare this kind of field"
+			r.Note = "origin " + string(o) + " kept from the model, unverified: the drift check does not (or cannot) compare this kind of field"
 		default:
 			r.Origin = o
 		}
@@ -279,7 +293,11 @@ func WhereOfDrift(diffs string) Where {
 				return Probe
 			case f[2] == "env":
 				return RuntimeConfig
+			case f[2] == "args" || f[2] == "command":
+				return StartupConfig
 			}
+		case strings.HasPrefix(d, "volume "):
+			return StartupConfig
 		}
 	}
 	return ""

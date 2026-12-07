@@ -14,9 +14,9 @@ func TestFactsOf(t *testing.T) {
 	}{
 		{nil, Facts{}},
 		{map[string]string{contract.LabelChange: "image"}, Facts{Rollout: true}},
-		{map[string]string{contract.LabelChange: "restart", labelDrift: "1"}, Facts{Rollout: true, Drift: true, DriftOnTarget: true}},
-		{map[string]string{contract.LabelChange: "none", labelDrift: "0"}, Facts{}},
-		{map[string]string{labelDrift: "2"}, Facts{Drift: true, DriftOnTarget: true}},
+		{map[string]string{contract.LabelChange: "restart", labelDrift: "1"}, Facts{Rollout: true, Drift: true, DriftOnTarget: true, DriftChecked: true}},
+		{map[string]string{contract.LabelChange: "none", labelDrift: "0"}, Facts{DriftChecked: true}},
+		{map[string]string{labelDrift: "2"}, Facts{Drift: true, DriftOnTarget: true, DriftChecked: true}},
 		{map[string]string{contract.LabelChange: "restart", contract.LabelChangeGitops: "1"}, Facts{Rollout: true, Repo: RepoYes}},
 		{map[string]string{contract.LabelChangeGitops: "0"}, Facts{Repo: RepoNo}},
 		{map[string]string{contract.LabelChangeGitops: ""}, Facts{}},
@@ -43,7 +43,7 @@ func TestResolve(t *testing.T) {
 		{"crash_loop_bad_config", "", "", roll, Axes{StartupConfig, UnknownO}, false},           // category's where; no origin given
 		{"crash_loop_bad_config", "bogus", "bogus", roll, Axes{StartupConfig, UnknownO}, false}, // invalid values ignored
 		{"config_drift", "probe", "", drift, Axes{Probe, OutOfBand}, false},                     // category implies out_of_band
-		{"config_drift", "probe", "", none, Axes{Probe, UnknownO}, true},
+		{"config_drift", "probe", "", Facts{DriftChecked: true}, Axes{Probe, UnknownO}, true},   // compared, nothing differs
 		{"bad_deployment", "", "", roll, Axes{Code, GitopsChange}, false},
 		{"db_internal", "", "out_of_band", none, Axes{DBInternal, OutOfBand}, false}, // drift check cannot see inside the DB
 		{"stray_object", "", "", none, Axes{StrayObject, OutOfBand}, false},
@@ -174,8 +174,12 @@ func TestResolveCausality(t *testing.T) {
 		{"drift on the target outranks the commit", "crash_loop_bad_config", "image", "gitops_change", Facts{Rollout: true, Repo: RepoYes, Drift: true, DriftOnTarget: true}, Axes{Image, OutOfBand}, SourceDrift, false},
 		{"drift of another object does not", "crash_loop_bad_config", "image", "", Facts{Rollout: true, Repo: RepoYes, Drift: true}, Axes{Image, GitopsChange}, SourceRepo, false},
 		{"drift present: out_of_band is confirmed, not unverified", "crash_loop_bad_config", "runtime_config", "out_of_band", Facts{Drift: true, DriftOnTarget: true}, Axes{RuntimeConfig, OutOfBand}, SourceModel, false},
-		{"fields the drift check does not compare: kept, unverified", "crash_loop_bad_config", "runtime_config", "out_of_band", Facts{}, Axes{RuntimeConfig, OutOfBand}, SourceModel, true},
-		{"a field it compares: no drift, no out_of_band", "resource_limit_misconfiguration", "resources", "out_of_band", Facts{}, Axes{Resources, UnknownO}, SourceFacts, false},
+		{"no drift check at all: kept, unverified", "crash_loop_bad_config", "runtime_config", "out_of_band", Facts{}, Axes{RuntimeConfig, OutOfBand}, SourceModel, true},
+		{"env values are compared now: checked, no drift, no out_of_band", "crash_loop_bad_config", "runtime_config", "out_of_band", Facts{DriftChecked: true}, Axes{RuntimeConfig, UnknownO}, SourceFacts, false},
+		{"a node taint written out of band confirms scheduling", "scheduling_failure", "scheduling", "out_of_band", Facts{DriftChecked: true, NodeTaint: true}, Axes{Scheduling, OutOfBand}, SourceModel, false},
+		{"a node taint says nothing about env", "crash_loop_bad_config", "runtime_config", "out_of_band", Facts{DriftChecked: true, NodeTaint: true}, Axes{RuntimeConfig, UnknownO}, SourceFacts, false},
+		{"a credential is never in the drift check's reach: kept, unverified", "auth_credential_failure", "credentials", "out_of_band", Facts{DriftChecked: true}, Axes{Credentials, OutOfBand}, SourceModel, true},
+		{"a field it compares: no drift, no out_of_band", "resource_limit_misconfiguration", "resources", "out_of_band", Facts{DriftChecked: true}, Axes{Resources, UnknownO}, SourceFacts, false},
 		{"the category's origin", "config_drift", "probe", "", Facts{Drift: true, DriftOnTarget: true}, Axes{Probe, OutOfBand}, SourceCategory, false},
 	} {
 		r := ResolveFull(c.cat, c.w, c.o, c.f)
@@ -257,6 +261,8 @@ func TestWhereOfDrift(t *testing.T) {
 		"container api env WORK_TIME (set out of band)":           RuntimeConfig,
 		"nodeSelector a=b (not in the repository)":                Scheduling,
 		"selector app=x (desired app=web)":                        Network,
+		"container worker args differ from the repository":        StartupConfig,
+		"volume tls not in the repository":                        StartupConfig,
 		"something else":                                          "",
 		"":                                                        "",
 	} {
