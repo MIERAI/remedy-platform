@@ -16,6 +16,19 @@ log() { echo "$(date '+%F %T') $*" >> "$B/log"; }
 finish() { [ -f "$B/zoo.env.orig" ] && cp "$B/zoo.env.orig" "$W/zoo.env"; echo "$1" > "$B/rc"; exit "$1"; }
 trap 'log "terminated"; finish 143' TERM INT
 export REMEDY_ZOO_DIR=$W
+if [ -n "${ZQ_REF:-}" ]; then
+  # the job's code: one detached worktree per ref below wt_dir (the engine runs one ref per machine at a time)
+  WT=$(x "$ZQ_WTDIR")/$ZQ_REF; mkdir -p "$(dirname "$WT")"
+  n=0; until mkdir "$WT.lock" 2>/dev/null; do n=$((n+1)); [ $n -gt 120 ] && { log "worktree lock timeout"; finish 9; }; sleep 2; done
+  if ! [ -e "$WT/.git" ]; then
+    git -C "$REPO" cat-file -e "$ZQ_REF^{commit}" 2>/dev/null || git -C "$REPO" fetch -q origin "$ZQ_REF" 2>/dev/null \
+      || git -C "$REPO" fetch -q origin '+refs/heads/*:refs/remotes/origin/*' '+refs/pull/*/head:refs/remotes/pull/*' 2>/dev/null
+    git -C "$REPO" worktree add -q --detach "$WT" "$ZQ_REF" 2>>"$B/log" || { rmdir "$WT.lock"; log "cannot create worktree for $ZQ_REF"; finish 9; }
+  fi
+  rmdir "$WT.lock"
+  [ -z "$(git -C "$WT" status --porcelain)" ] || { log "worktree $WT is not clean"; finish 9; }
+  REPO=$WT
+fi
 cd "$REPO" || { log "no repo $REPO"; finish 9; }
 [ -f "$W/zoo.env" ] && cp "$W/zoo.env" "$B/zoo.env.orig"
 KEYS='ZOO_MODEL_BACKEND|ZOO_MODEL|OLLAMA_URL|OPENAI_URL|OPENAI_MAX_TOKENS|OPENAI_REASONING_EFFORT|OPENAI_API_KEY|ZOO_CONFIG|ZOO_NO_MODEL|ZOO_SET|ZOO_OUT|ZOO_LANES'
@@ -43,7 +56,7 @@ if [ -n "${ZQ_LEDGER_BASE:-}" ]; then
   [ -d "$W/$ZQ_LEDGER_BASE" ] || { log "ledger base $ZQ_LEDGER_BASE missing"; finish 9; }
   rm -rf "$W/ledger" && cp -R "$W/$ZQ_LEDGER_BASE" "$W/ledger"
 fi
-echo "gitops=$(git -C "$G" rev-parse --short HEAD)/$(git -C "$G" rev-list --count HEAD)c code=$(git rev-parse --short HEAD) key=$([ "$ZQ_ARM" = none ] && echo none || echo set)" > "$B/meta"
+echo "gitops=$(git -C "$G" rev-parse --short HEAD)/$(git -C "$G" rev-list --count HEAD)c ref=${ZQ_REF:-machine-repo} code=$(git rev-parse HEAD) key=$([ "$ZQ_ARM" = none ] && echo none || echo set)" > "$B/meta"
 if [ -n "${ZQ_SETDIR:-}" ]; then
   ZSET=$(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$(x "$ZQ_SETDIR")" "$REPO/e2e/zoo/scenarios")
 else ZSET=$ZQ_SET; fi

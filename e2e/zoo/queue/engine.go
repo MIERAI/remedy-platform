@@ -180,6 +180,7 @@ func (e *Engine) poll(ctx context.Context, js *JobState, t *Task, stopping bool)
 	delete(e.stopMk, t.ID)
 	e.logf("task %s attempt %d finished rc=%s on %s/%s: %d scenario(s) valid, %d to rerun (%s)", t.ID, t.Attempt, c.RC,
 		t.Machine, t.Cluster, countStatus(t, ScOK), len(todo), t.Gitops)
+	e.archive(ctx, js, t, m, cl)
 	if t.Terminal() {
 		e.logf("task %s %s", t.ID, t.Status)
 		return
@@ -189,6 +190,34 @@ func (e *Engine) poll(ctx context.Context, js *JobState, t *Task, stopping bool)
 		return
 	}
 	e.start(ctx, js, t, m, cl, todo, e.lanesFor(js.Job, m, cl, e.st.Machines[clusterKey(m.Label, cl.Name)]))
+}
+
+// archive pulls the batch's result files to the controller (state/results/<task>/aN) and adds a line to results/README.md
+// with the refs and commits that were used.
+func (e *Engine) archive(ctx context.Context, js *JobState, t *Task, m *Machine, cl *Cluster) {
+	dir := filepath.Join(e.cfg.StateDir, "results", batchSafe.ReplaceAllString(t.ID, "_"), fmt.Sprintf("a%d", t.Attempt))
+	out, err := e.tr.Run(ctx, m, ArchiveScript(cl, t.Batch))
+	if err == nil {
+		err = ExtractArchive(out, dir)
+	}
+	if err != nil {
+		e.logf("task %s: archive failed: %v", t.ID, err)
+	}
+	line := fmt.Sprintf("- %s job=%s task=%s attempt=%d machine=%s/%s set=%s arm=%s ref=%s meta=[%s] ids=%d out=%s\n", e.now().Format("2006-01-02 15:04"),
+		js.Job.ID, t.ID, t.Attempt, m.Label, cl.Name, js.Job.Set, js.Job.Arm.Label(), orDash(js.Job.Ref), t.Gitops, len(t.Order), dir)
+	if err := os.MkdirAll(filepath.Join(e.cfg.StateDir, "results"), 0o755); err == nil {
+		if f, err := os.OpenFile(filepath.Join(e.cfg.StateDir, "results", "README.md"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+			_, _ = f.WriteString(line)
+			f.Close()
+		}
+	}
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "machine-repo"
+	}
+	return s
 }
 
 func countStatus(t *Task, s string) int {
@@ -390,6 +419,14 @@ func (e *Engine) pick(m *Machine, cl *Cluster) (*JobState, *Task, string) {
 
 // eligibleHere: the machine may run the job (allow-list, key for a model arm, nomodel config for arm none).
 func (e *Engine) eligibleHere(j Job, m *Machine, cl *Cluster) bool {
+	// one code ref per machine at a time: a second cluster of the machine only joins a run of the same ref
+	for _, js := range e.st.Jobs {
+		for _, t := range js.Tasks {
+			if t.Status == TaskRunning && t.Machine == m.Label && js.Job.Ref != j.Ref {
+				return false
+			}
+		}
+	}
 	if len(j.Machines) > 0 {
 		ok := false
 		for _, x := range j.Machines {

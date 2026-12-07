@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -98,7 +99,7 @@ func (p Plan) BatchEnv() (map[string]string, error) {
 	e := map[string]string{
 		"ZQ_WORK": p.Cluster.WorkDir, "ZQ_REPO": p.Machine.Repo, "ZQ_PRELUDE": p.Machine.Prelude,
 		"ZQ_IDS": strings.Join(p.IDs, " "), "ZQ_LANES": strconv.Itoa(p.Lanes), "ZQ_CHUNK": strconv.Itoa(p.Lanes),
-		"ZQ_TAG": p.Cluster.GitopsTag, "ZQ_LEDGER_BASE": p.Cluster.LedgerBase, "ZQ_SET": j.Set,
+		"ZQ_REF": j.Ref, "ZQ_WTDIR": p.Machine.WtDir, "ZQ_TAG": p.Cluster.GitopsTag, "ZQ_LEDGER_BASE": p.Cluster.LedgerBase, "ZQ_SET": j.Set,
 	}
 	if p.SetDir != "" {
 		e["ZQ_SETDIR"] = p.Cluster.WorkDir + "/queue-sets/" + j.Set
@@ -410,4 +411,65 @@ func (c Collected) AttemptResults(ids []string) map[string]AttemptResult {
 		out[r.ID] = a
 	}
 	return out
+}
+
+// ArchiveScript prints the small result files of a batch (everything except bulky state dirs) as base64 tar.gz.
+func ArchiveScript(cl *Cluster, batch string) string {
+	return exports(map[string]string{"ZQ_BATCH": cl.WorkDir + "/queue/" + batch}) + `B=$(x "$ZQ_BATCH")
+cd "$B" || exit 1
+echo "@@ARCHIVE"
+tar -czf - --exclude=state --exclude=fixtures --exclude='*.tsdb' --exclude=tsdb . 2>/dev/null | base64
+echo "@@END"
+`
+}
+
+// ExtractArchive unpacks the output of ArchiveScript into dir.
+func ExtractArchive(out, dir string) error {
+	_, body, ok := strings.Cut(out, "@@ARCHIVE\n")
+	if !ok {
+		return fmt.Errorf("no archive in output")
+	}
+	body, _, _ = strings.Cut(body, "@@END")
+	raw, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(body), ""))
+	if err != nil {
+		return err
+	}
+	gz, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	tr := tar.NewReader(gz)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		name := filepath.Clean(h.Name)
+		if filepath.IsAbs(name) || name == ".." || strings.HasPrefix(name, ".."+string(filepath.Separator)) {
+			continue
+		}
+		dst := filepath.Join(dir, name)
+		switch h.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(dst, 0o755); err != nil {
+				return err
+			}
+		case tar.TypeReg:
+			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+				return err
+			}
+			f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+			if err != nil {
+				return err
+			}
+			if _, err := io.Copy(f, tr); err != nil { //nolint:gosec // our own batch output, size bounded by the tar
+				f.Close()
+				return err
+			}
+			f.Close()
+		}
+	}
 }

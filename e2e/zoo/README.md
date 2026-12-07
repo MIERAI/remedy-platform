@@ -287,7 +287,7 @@ zoo-queue stop [-no-wait]                           # 不再开新批次；在�
 
 **作业**（`jobs.yaml`）：`id`、`set`（`main` / scenarios 子目录 / 配置里定义的集合）、`arm`（`{backend,url,model,
 reasoning_effort,max_tokens,key}` 或 `none` = 不带 `ai:` 的 zoo 配置）、`env`（覆盖项，写进批次的 `zoo.env`）、
-`repeat`、`shards`、`priority`（小的先）、`window`（`any` | `night`）、`depends_on`、`unit`、`max_reruns`、`machines`
+`ref`（跑哪份代码：提交 sha 或 tag，不接受 `main` / `HEAD` / `latest` 这类会动的名字；空 = 机器上 `repo` 原样）、`repeat`、`shards`、`priority`（小的先）、`window`（`any` | `night`）、`depends_on`、`unit`、`max_reruns`、`machines`
 （可选白名单）、`lanes`、`exam`、`disabled`。任务 = 作业 × repeat × shard；场景集按 zoo-split 规则确定性切分
 （按 `category` 分组，组按名排序，组内按 id 排序，轮流分，第 k 组从第 k mod N 份开始；每份内按类别轮转、独占场景最后），
 N 份就是 N 个分片，没有随机。**同一个 `unit` 同一个分片的所有任务落在同一台机器上**（第一个任务开跑时钉住），所以同一对 on/off、
@@ -318,3 +318,10 @@ chunk 跑的时候 hold 文件出现过（GPU / 资源争用）、没有结果�
 `stop`：只写停止标记；批次是分离的进程，在当前 chunk 结束后自己停下，不会在场景中间被杀，集群留在干净状态
 （下一次 run 会复位）；控制器在批次都结束后退出。`stop -no-wait` 立即退出，之后 `start` 会接着管这些批次。
 暂停的任务保留进度，在原机器上继续。
+
+**代码版本（`ref`）**：有 `ref` 的作业在机器上用 `wt_dir`（默认 `~/zoo-queue-wt`）下的一个分离 worktree（从该机器的 `repo` 取对象，缺的 ref 从 `origin` 拉），
+`zoo.sh` 就从这个 worktree 编译（runner 和 remedy 编到各集群自己的 `bin/`）。**一台机器同一时间只跑一个 ref**：这台机器上已有别的 ref 的任务在跑时，
+不会再接另一个 ref 的任务（同一个 ref 的第二个集群可以加入）。
+
+**结果留存**：每个批次结束后，小文件（`results.json`、每个场景的 `incidents.json`、`timeline.jsonl`、`remedy.log`、`prs/` 等，不含 `state/` 和 TSDB）被拉到控制器的
+`state/results/<task>/aN/`，并在 `state/results/README.md` 追加一行：作业、任务、尝试号、机器/集群、集合、臂、请求的 ref、批次 meta（gitops 提交数、实际代码 sha）。

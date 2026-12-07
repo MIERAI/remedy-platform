@@ -711,3 +711,60 @@ func TestShardsSpreadButRepeatsStayPinned(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckRef(t *testing.T) {
+	for _, ok := range []string{"", "871f174", "d95bcda25868ef", "v1.2.3"} {
+		if err := checkRef(ok); err != nil {
+			t.Errorf("%q: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"main", "HEAD", "latest", "origin", "abc", "a b c d e f", "x..y12345", "-rf12345"} {
+		if err := checkRef(bad); err == nil {
+			t.Errorf("%q must be refused", bad)
+		}
+	}
+}
+
+func TestOneRefPerMachine(t *testing.T) {
+	cfg := testCfg(t)
+	cfg.Machines[0].Clusters = append(cfg.Machines[0].Clusters, Cluster{Name: "c2", WorkDir: "~/w1b", Lanes: 1, NoModelConfig: "~/nm.yaml", GitopsTag: "baseline"})
+	cfg.JobsFile = filepath.Join(t.TempDir(), "jobs.yaml")
+	must(t, os.WriteFile(cfg.JobsFile, []byte("jobs:\n - {id: a, set: main, arm: none, ref: aaaaaaa, machines: [m1]}\n - {id: b, set: main, arm: none, ref: bbbbbbb, machines: [m1], priority: 2}\n - {id: c, set: main, arm: none, ref: aaaaaaa, machines: [m1], priority: 3}\n"), 0o644))
+	e := newEngine(t, cfg, &fakeTr{}, "2026-12-08 23:00")
+	_, _ = e.Tick(context.Background())
+	_, _ = e.Tick(context.Background())
+	// c1 runs ref a; the second cluster of the same machine must not take ref b, only the same ref (job c)
+	if tk := e.ownTask("m1", "c1"); tk == nil || tk.Job != "a" {
+		t.Fatalf("c1: %+v", tk)
+	}
+	if tk := e.ownTask("m1", "c2"); tk == nil || tk.Job != "c" {
+		t.Fatalf("c2 should take the same-ref job c, got %+v", tk)
+	}
+}
+
+func TestArchiveRoundTrip(t *testing.T) {
+	src := t.TempDir()
+	must(t, os.MkdirAll(filepath.Join(src, "c001", "s1"), 0o755))
+	must(t, os.WriteFile(filepath.Join(src, "c001", "s1", "incidents.json"), []byte(`[{"x":1}]`), 0o644))
+	tgz, err := tarGz2(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := t.TempDir()
+	if err := ExtractArchive("@@ARCHIVE\n"+tgz+"\n@@END\n", dst); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dst, "c001", "s1", "incidents.json")); err != nil || string(b) != `[{"x":1}]` {
+		t.Errorf("%q %v", b, err)
+	}
+	if err := ExtractArchive("nothing", dst); err == nil {
+		t.Error("no archive must be an error")
+	}
+}
+
+// tarGz2: like the remote `tar | base64`, for the round-trip test (uses the system tar).
+func tarGz2(dir string) (string, error) {
+	c := exec.Command("sh", "-c", "tar -czf - -C "+dir+" . | base64")
+	b, err := c.Output()
+	return string(b), err
+}

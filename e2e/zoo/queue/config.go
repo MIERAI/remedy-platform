@@ -46,8 +46,9 @@ type Machine struct {
 	Shell    string         `yaml:"shell"`   // command that reads a script on stdin (default "bash -s"); e.g. through a WSL wrapper
 	Prelude  string         `yaml:"prelude"` // shell run first on the machine (PATH setup)
 	Arch     string         `yaml:"arch"`
-	Repo     string         `yaml:"repo"` // remedy-platform checkout the zoo runs from, on the machine
-	Keys     map[string]Key `yaml:"keys"` // arm key name -> private key file on THIS machine
+	Repo     string         `yaml:"repo"`   // remedy-platform checkout on the machine (the object store for the per-ref worktrees)
+	WtDir    string         `yaml:"wt_dir"` // where the per-ref worktrees live on the machine (default ~/zoo-queue-wt)
+	Keys     map[string]Key `yaml:"keys"`   // arm key name -> private key file on THIS machine
 	Guard    Guard          `yaml:"guard"`
 	Clusters []Cluster      `yaml:"clusters"`
 }
@@ -78,6 +79,7 @@ type Cluster struct {
 type Job struct {
 	ID        string            `yaml:"id" json:"id"`
 	Set       string            `yaml:"set" json:"set"`
+	Ref       string            `yaml:"ref" json:"ref,omitempty"` // code the zoo runs: a commit sha or tag, never a moving name; empty = the machine's repo as it is
 	IDs       []string          `yaml:"ids" json:"ids,omitempty"` // optional subset of the set
 	Arm       Arm               `yaml:"arm" json:"arm"`
 	Env       map[string]string `yaml:"env" json:"env,omitempty"` // e.g. ZOO_EVIDENCE: "off"
@@ -176,6 +178,9 @@ func LoadConfig(path string) (*Config, error) {
 			cl := &m.Clusters[j]
 			if cl.Lanes < 1 {
 				cl.Lanes = 1
+			}
+			if m.WtDir == "" {
+				m.WtDir = "~/zoo-queue-wt"
 			}
 			if cl.GitopsTag == "" {
 				cl.GitopsTag = "baseline"
@@ -310,6 +315,9 @@ func (c *Config) CheckJob(j Job, ledger *Ledger) error {
 	if _, ok := c.Sets[j.Set]; !ok && c.ScenariosRoot == "" {
 		return fmt.Errorf("set %q is not defined and no scenarios_root", j.Set)
 	}
+	if err := checkRef(j.Ref); err != nil {
+		return err
+	}
 	if j.Window != "any" && j.Window != "night" {
 		return fmt.Errorf("window %q: any or night", j.Window)
 	}
@@ -339,4 +347,21 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(k)
 	return k
+}
+
+var refRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{5,63}$`)
+
+// checkRef: a job's code ref must be pinned (a sha or a tag): moving names would make two runs of one job differ.
+func checkRef(r string) error {
+	if r == "" {
+		return nil
+	}
+	switch strings.ToLower(r) {
+	case "head", "main", "master", "latest", "origin", "develop":
+		return fmt.Errorf("ref %q is a moving name: pin a commit sha or a tag", r)
+	}
+	if !refRE.MatchString(r) || strings.Contains(r, "..") {
+		return fmt.Errorf("ref %q: use a commit sha or a tag name", r)
+	}
+	return nil
 }
