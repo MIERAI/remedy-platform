@@ -290,8 +290,8 @@ reasoning_effort,max_tokens,key}` 或 `none` = 不带 `ai:` 的 zoo 配置）、
 `repeat`、`shards`、`priority`（小的先）、`window`（`any` | `night`）、`depends_on`、`unit`、`max_reruns`、`machines`
 （可选白名单）、`lanes`、`exam`、`disabled`。任务 = 作业 × repeat × shard；场景集按 zoo-split 规则确定性切分
 （按 `category` 分组，组按名排序，组内按 id 排序，轮流分，第 k 组从第 k mod N 份开始；每份内按类别轮转、独占场景最后），
-N 份就是 N 个分片，没有随机。**同一个 `unit` 的所有任务落在同一台机器上**（第一个任务开跑时钉住），所以同一对 on/off、
-同一个比较单元的各次重复可比。
+N 份就是 N 个分片，没有随机。**同一个 `unit` 同一个分片的所有任务落在同一台机器上**（第一个任务开跑时钉住），所以同一对 on/off、
+同一个比较单元的各次重复可比；同一遍里的不同分片可以落在不同机器上（机器空出来就来领下一个分片，分片内容不变，每个场景实际在哪台机器跑会记录下来）。
 
 **接手规则**（只在空闲时接手）：集群同时满足下面几条、并且连续 `quiet_probes` 次探测都满足，才会被接手：
 没有 `zoo-runner` / `zoo.lock` 持有者（探测用 `[b]in/zoo-runner` 写法，不会匹配到自己）、没有 `~/.zoo-hold`、

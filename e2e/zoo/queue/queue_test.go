@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -325,7 +326,7 @@ func TestDispatchWindowPinPriorityAndIdle(t *testing.T) {
 	if n := e.ownTask("m2", "c1"); n != nil {
 		t.Fatalf("m2 must not take a second task of the same unit... got %+v", n)
 	}
-	if e.st.Pins["day-job"] != "m1" {
+	if e.st.Pins["day-job#0"] != "m1" {
 		t.Errorf("unit pinned: %v", e.st.Pins)
 	}
 	if e.st.JobStatus("night-job") != "pending" {
@@ -683,5 +684,30 @@ func TestJobsFileArmNone(t *testing.T) {
 	must(t, os.WriteFile(p, []byte("jobs:\n - {id: a, set: main, arm: weird}\n"), 0o644))
 	if _, err := LoadJobs(p); err == nil {
 		t.Error("arm scalar other than none")
+	}
+}
+
+func TestShardsSpreadButRepeatsStayPinned(t *testing.T) {
+	cfg := testCfg(t)
+	cfg.JobsFile = filepath.Join(t.TempDir(), "jobs.yaml")
+	must(t, os.WriteFile(cfg.JobsFile, []byte("jobs:\n - {id: j, set: main, arm: none, shards: 2}\n - {id: n, set: main, arm: none, shards: 2, unit: j, repeat: 2, priority: 2, depends_on: [j]}\n"), 0o644))
+	e := newEngine(t, cfg, &fakeTr{}, "2026-12-08 23:00")
+	_, _ = e.Tick(context.Background())
+	a, b := e.ownTask("m1", "c1"), e.ownTask("m2", "c1")
+	if a == nil || b == nil || a.Shard == b.Shard {
+		t.Fatalf("two shards of one pass should run on two machines: %+v %+v", a, b)
+	}
+	if e.st.Pins["j#0"] == "" || e.st.Pins["j#0"] == e.st.Pins["j#1"] {
+		t.Errorf("pins %v", e.st.Pins)
+	}
+	// the repeat of shard s only goes to the machine that ran shard s
+	for _, tk := range []*Task{a, b} {
+		tk.Status = TaskDone
+	}
+	_, _ = e.Tick(context.Background())
+	for _, m := range []string{"m1", "m2"} {
+		if tk := e.ownTask(m, "c1"); tk != nil && e.st.Pins[fmt.Sprintf("j#%d", tk.Shard)] != m {
+			t.Errorf("task %s of the unit left its machine: %s", tk.ID, m)
+		}
 	}
 }

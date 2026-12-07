@@ -238,7 +238,7 @@ func (e *Engine) start(ctx context.Context, js *JobState, t *Task, m *Machine, c
 	if t.Started.IsZero() {
 		t.Started = e.now()
 	}
-	e.st.Pins[js.Job.Unit] = m.Label
+	e.st.Pins[pinKey(js.Job, t)] = m.Label
 	e.logf("task %s attempt %d started on %s/%s: %d scenario(s), lanes=%d, arm=%s, window class now=%s", t.ID, t.Attempt, m.Label, cl.Name,
 		len(ids), lanes, js.Job.Arm.Label(), e.windowNow())
 	return true
@@ -374,7 +374,7 @@ func (e *Engine) pick(m *Machine, cl *Cluster) (*JobState, *Task, string) {
 				other++
 				continue
 			}
-			if p, ok := e.st.Pins[js.Job.Unit]; ok && p != m.Label {
+			if p, ok := e.st.Pins[pinKey(js.Job, t)]; ok && p != m.Label {
 				pinned++
 				continue
 			}
@@ -405,3 +405,7 @@ func (e *Engine) eligibleHere(j Job, m *Machine, cl *Cluster) bool {
 	_, has := m.Keys[j.Arm.Key]
 	return has
 }
+
+// pinKey: tasks with the same comparison unit and the same shard stay on one machine (repeats, on/off pairs); the
+// different shards of one pass may run on different machines.
+func pinKey(j Job, t *Task) string { return fmt.Sprintf("%s#%d", j.Unit, t.Shard) }
