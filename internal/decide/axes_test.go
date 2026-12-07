@@ -207,3 +207,61 @@ func TestPathFits(t *testing.T) {
 		}
 	}
 }
+
+func TestRevertableBySurfaceNotByPlace(t *testing.T) {
+	f := func(paths string, others string) Facts {
+		l := map[string]string{contract.LabelRepoCommitPaths: paths, contract.LabelRepoCommitOthers: others}
+		return FactsOfTarget("api", l)
+	}
+	for _, c := range []struct {
+		name string
+		w    Where
+		f    Facts
+		want bool
+	}{
+		{"fields fit", RuntimeConfig, f("containers[api].env[X]", ""), true},
+		{"fields do not fit", Resources, f("containers[api].env[X]", ""), false},
+		{"another object changed with it", RuntimeConfig, f("containers[api].env[X]", "Secret/db"), false},
+		{"image pull policy: no rollback, revert", Image, f("containers[api].imagePullPolicy", ""), true},
+		{"image changed: the rollback mitigation's", Image, f("containers[api].image", ""), false},
+		{"observability: a renamed port", Observability, f("containers[web].ports[metrics]", ""), true},
+		{"scheduling: affinity", Scheduling, f("affinity", ""), true},
+		{"capacity: replicas", Capacity, f("replicas", ""), true},
+		{"a place without a surface", LoadImbalance, f("replicas", ""), false},
+		{"no fields known: the usual places", Probe, Facts{}, true},
+		{"no fields known: image is not one", Image, Facts{}, false},
+	} {
+		if got := revertable(c.w, c.f); got != c.want {
+			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+	// credentials and network are a human's (policy), whatever the commit
+	if d := Decide(Input{Category: "crash_loop_bad_config", Axes: Axes{Credentials, GitopsChange}}); d.Kind != ReportOnly {
+		t.Errorf("credentials: %s", d.Kind)
+	}
+	d := Decide(Input{Category: "image_config_error", Axes: Axes{Image, GitopsChange}, Facts: f("containers[api].imagePullPolicy", "")})
+	if d.Kind != Revert {
+		t.Errorf("image pull policy: %s", d.Kind)
+	}
+	if Expected(Axes{Observability, GitopsChange}, true) != "pr" || Expected(Axes{Observability, NoChange}, true) != "report-only" {
+		t.Error("Expected observability")
+	}
+}
+
+func TestWhereOfDrift(t *testing.T) {
+	for in, want := range map[string]Where{
+		"replicas 0 (desired 2)":                                  Capacity,
+		"container web image remedy-zoo/api:1 (desired web:1)":    Image,
+		"container api limits.cpu 3m (desired 200m)":              Resources,
+		"container api readinessProbe path /x (desired /healthz)": Probe,
+		"container api env WORK_TIME (set out of band)":           RuntimeConfig,
+		"nodeSelector a=b (not in the repository)":                Scheduling,
+		"selector app=x (desired app=web)":                        Network,
+		"something else":                                          "",
+		"":                                                        "",
+	} {
+		if got := WhereOfDrift(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
