@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **`zoo.sh score`: one scoring command for zoo result directories.** Replaces the one-off scoring scripts that were
+  rewritten for every exam. Input: labelled result directories (a label given several times = repeats of one arm) and
+  a private KEY.tsv given by path (answers are never stored in the repository). Output: a per-scenario table and
+  summary in Markdown plus a JSON file. It picks the root incident of a cascade instead of the first one; takes W / O
+  from the rule path (the axes the category implies, the place of a config drift from its diff) when the model has no
+  conclusion; sums actions over every PR of a scenario (retries, mitigations, undo apart); tells `undetected` from
+  `no-conclusion`; scores controls (no PR, no action, no conclusion but not_a_fault); lists wrong actions apart from
+  diagnosis; reports duplicate incidents, tokens and the tokens they wasted, MTTR, retries; skips invalid reruns.
+  Repeats give a per-scenario pass rate and how many scenarios flipped; arms are compared pairwise (improved /
+  regressed / same plus an exact sign test). Counts first; tables with n < 30 say so. Offline, no cluster or model.
+
 - **`remedy bench`: one command to measure a model endpoint.** Replaces the hand-written speed and thinking-switch
   probes. For any OpenAI-compatible endpoint it streams a short-input/long-output prompt and long synthetic-log inputs
   (time to first token, generation and prefill tokens/s, median/min/max over repeats), probes which of the known
