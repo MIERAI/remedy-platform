@@ -217,6 +217,9 @@ type RecentChangeConfig struct {
 	// MinHealthy: several earlier images in the window → the previous version is the last one that ran ready this
 	// long (default 10m).
 	MinHealthy Duration `yaml:"min_healthy,omitempty"`
+	// SyncWindow: how long after a repository commit the rollout it causes may start (the gitops controller's sync
+	// delay; default 5m). A later rollout is not taken as the commit's.
+	SyncWindow Duration `yaml:"sync_window,omitempty"`
 }
 
 // SignalsConfig: where the signals context reads the request rate and the kubelet probe results.
@@ -827,6 +830,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	if rc := c.RecentChange; rc != nil {
 		rcp := recentchange.New(proms[rc.Source], time.Duration(rc.Lookback))
 		rcp.MinHealthy = time.Duration(rc.MinHealthy)
+		rcp.SyncWindow = time.Duration(rc.SyncWindow)
 		d.Context = append(d.Context, rcp)
 	}
 	if sg := c.Signals; sg != nil {

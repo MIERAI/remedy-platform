@@ -10,6 +10,8 @@
 #                             are listed, not replayed)
 #   zoo.sh regress <per-run fixture dir> [-origin TEXT] [scenario…]
 #                             make labeled regression fixtures (scenario catalog + TSDB slice) from a run's fixtures
+#   zoo.sh score -key KEY.tsv [flags] LABEL=DIR…
+#                             score result directories against a private KEY (e2e/zoo/score; no cluster, no lock)
 #   zoo.sh lanes              add the second lane (namespace storefront-zoob, overlay zoob with its own base, SLO
 #                             rules, load) for parallel runs: ZOO_LANES=2 zoo.sh run (idempotent)
 #   zoo.sh exporter           add postgres-exporter (db_state evidence) to a zoo made before it existed: gitops base(s),
@@ -399,6 +401,11 @@ cmd_regress() {
   (cd "$REPO" && go run ./e2e/zoo/runner -zoo "$ZOO" -repo "$REPO" -work "$W" -regression "$REG" -capture-regression "$src" "$@")
 }
 
+# score: per-scenario table, summary, repeats and arm comparison of result directories (README「评分」)
+cmd_score() {
+  (cd "$REPO" && go run ./e2e/zoo/score "$@")
+}
+
 cmd_down() {
   if exists; then k3d cluster delete "$CLUSTER" >&2; fi
   rm -f "$W/kubeconfig"
@@ -427,6 +434,7 @@ case "${1:-}" in
   exporter) cmd_exporter ;;
   replay) shift; cmd_replay "$@" ;;
   regress) shift; cmd_regress "$@" ;;
+  score) shift; cmd_score "$@" ;;
   stop) cmd_stop ;;
   start) cmd_start ;;
   down) cmd_down ;;

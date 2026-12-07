@@ -106,12 +106,35 @@ func RepoFacts(dir, namespace, name string, startsAt time.Time) map[string]strin
 		return map[string]string{contract.LabelRepoCommit: "none", contract.LabelRepoCommitLead: "", contract.LabelRepoCommitSubject: "",
 			contract.LabelRepoCommitFiles: ""}
 	}
-	return map[string]string{
+	out := map[string]string{
 		contract.LabelRepoCommit:        rc.Commit[:12],
 		contract.LabelRepoCommitLead:    strconv.FormatInt(int64(startsAt.Sub(rc.At)/time.Second), 10),
 		contract.LabelRepoCommitSubject: rc.Subject,
 		contract.LabelRepoCommitFiles:   strings.Join(rc.Files, ","),
 	}
+	if len(rc.Paths) > 0 {
+		out[contract.LabelRepoCommitPaths] = truncatePaths(rc.Paths, maxPathsLabel)
+	}
+	return out
+}
+
+// maxPathsLabel: the length bound of the paths label.
+const maxPathsLabel = 300
+
+// truncatePaths: the paths comma-joined, cut at a path boundary within max characters ("…" marks a cut).
+func truncatePaths(paths []string, max int) string {
+	var b strings.Builder
+	for _, p := range paths {
+		if b.Len()+len(p)+1 > max {
+			b.WriteString(",…")
+			break
+		}
+		if b.Len() > 0 {
+			b.WriteString(",")
+		}
+		b.WriteString(p)
+	}
+	return b.String()
 }
 
 // ProbeFacts: the probe labels of a rendered workload. The container is the first one whose liveness path differs

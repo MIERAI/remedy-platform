@@ -14,6 +14,43 @@
   wait behind the very lock that is the fault) and `remedy_db_metrics_unavailable` is 1; a namespace that never had an
   exporter still gets nothing (one more query for it). New labels: `remedy_db_constraints_recreated`,
   `remedy_db_triggers_recreated`, `remedy_db_rules_added/_removed/_recreated`, `remedy_db_metrics_unavailable`.
+- **The repository fact is causal: it no longer overrides the model's origin when the commit cannot be the cause.**
+  From the v5 error analysis (9 scenarios): `remedy_change_gitops` was `1` for any commit that changed the workload's
+  render plus any pod restart in the two hours before, so a leftover commit from an earlier run, or the rollout a live
+  edit caused, was taken as the origin and replaced a correct `out_of_band`. Now (1) the rollout is located by the
+  target's ReplicaSets (`kube_replicaset_created` / `_owner`: one per pod template; a scale or a pod restart creates
+  none), not by the oldest pod's start time, and counts only when the first ReplicaSet after the commit appears within
+  a configurable `recent_change.sync_window` (default 5m) and no other ReplicaSet follows it (the template did not
+  change again by another hand); without ReplicaSet series the pods' start time stands in, with the same window;
+  (2) the commit's changed field paths (`containers[web].env[WORK_TIME]`, `replicas`, ...; names only, at most 300
+  characters, label `remedy_repo_commit_paths`) are in the recent-change text for the model and go to `decide`: the
+  platform sets `gitops_change` only when a path is in the fix surface of the conclusion's where (a commit cannot
+  cause a database / downstream / undeclared-object fault), otherwise the model's value is kept or, when it says
+  `gitops_change`, dropped to `unknown`; (3) a live difference of the target workload (drift) outranks the repository
+  commit; (4) pods whose image is not their ReplicaSet's template's (new label `remedy_k8s_pod_mutated`, in the
+  kube_state text) are a change in place: never `gitops_change`; (5) where the drift check cannot see the fault
+  (credentials, network objects, downstream, env values, volumes, args, taints) a model `out_of_band` is kept and the
+  reason says it is unverified (the drift check covering these fields is the next change); (6) the conclusion records
+  `origin_model` (what the model wrote) and `origin_source` (`model` | `category` | `repo` | `drift` | `facts`), contract
+  1.2 additive. Model inputs of scenarios without a repository commit are unchanged.
+- **`zoo.sh score`: one scoring command for zoo result directories.** Replaces the one-off scoring scripts that were
+  rewritten for every exam. Input: labelled result directories (a label given several times = repeats of one arm) and
+  a private KEY.tsv given by path (answers are never stored in the repository). Output: a per-scenario table and
+  summary in Markdown plus a JSON file. It picks the root incident of a cascade instead of the first one; takes W / O
+  from the rule path (the axes the category implies, the place of a config drift from its diff) when the model has no
+  conclusion; sums actions over every PR of a scenario (retries, mitigations, undo apart); tells `undetected` from
+  `no-conclusion`; scores controls (no PR, no action, no conclusion but not_a_fault); lists wrong actions apart from
+  diagnosis; reports duplicate incidents, tokens and the tokens they wasted, MTTR, retries; skips invalid reruns.
+  Repeats give a per-scenario pass rate and how many scenarios flipped; arms are compared pairwise (improved /
+  regressed / same plus an exact sign test). Counts first; tables with n < 30 say so. Offline, no cluster or model.
+
+- **`remedy bench`: one command to measure a model endpoint.** Replaces the hand-written speed and thinking-switch
+  probes. For any OpenAI-compatible endpoint it streams a short-input/long-output prompt and long synthetic-log inputs
+  (time to first token, generation and prefill tokens/s, median/min/max over repeats), probes which of the known
+  switches (`reasoning_effort=none`, `enable_thinking=false`, `chat_template_kwargs.enable_thinking=false`,
+  `thinking.type=disabled`) gives zero reasoning tokens, runs a 1/2/4/8 parallel probe (429/5xx, `Retry-After`,
+  latency growth) and a prompt-caching hint, and prints one Markdown table plus JSON. Hard caps on total tokens and
+  requests; the key is read from a named environment variable and never printed or written. See docs/model-bench.md.
 
 - **A change that is already in the repository is a terminal no-op, and a held child binds to its resolved root.**
   When an alert fan-out opens several incidents for one problem, the root's fix resolves it and the held children,

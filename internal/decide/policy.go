@@ -83,9 +83,11 @@ func ManualAction(category string) string {
 // Drift facts the kube_state context writes (kubestate.LabelDrift*; not imported: decide does not depend on
 // context providers).
 const (
-	labelDrift     = "remedy_k8s_drift"
-	labelDriftKind = "remedy_k8s_drift_kind"
-	labelDriftName = "remedy_k8s_drift_name"
+	labelDrift        = "remedy_k8s_drift"
+	labelDriftKind    = "remedy_k8s_drift_kind"
+	labelDriftName    = "remedy_k8s_drift_name"
+	labelDriftObjects = "remedy_k8s_drift_objects"
+	labelPodMutated   = "remedy_k8s_pod_mutated"
 )
 
 // PlatformFix: the fix of a category the platform builds from its own facts, never from the model's parameters:

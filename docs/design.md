@@ -391,6 +391,8 @@ open → diagnosing → diagnosed ─┬→ proposed → pr-open ─┬→ merge
 
 pod 选择 `<name>-<hash>-<hash>`（Deployment / Argo Rollouts）或 `<name>-<序号>`（StatefulSet），`api` 不会选到 `api-worker`。最新的镜像在窗口内启动、窗口里恰好还有一个别的镜像 → 镜像变更（from → to，时刻 = 第一个新 pod 启动）；镜像没变但 pod 新启动 → `restart`（配置 / 环境变量变更，回滚不了镜像，规则不命中）；窗口里有多个旧镜像 → 取最后一个持续健康的版本（2026-12-02，§6.8；都不健康才「不明确，不回滚」）。结果写进目标标签（`remedy_change`、`remedy_change_lead_seconds`、`remedy_change_tag_from/to` …）给规则用，文字写进 `remedy.recent_change` 给 AI（文档 `recent_change`）。没用 `kube_deployment_metadata_generation`：扩缩容也会让 generation 变，分不出上线。
 
+**仓库事实要有因果性**（2026-12-07，v5 错误分析）：`remedy_change_gitops` 原来是「窗口内有改了渲染的提交 + 有一次 pod 重启」就为 1，上一题留下的提交、live 编辑引起的滚动都被当成来源，覆盖了对的 `out_of_band`。现在：① 上线由 target 的 ReplicaSet 定位（`kube_replicaset_created` × `kube_replicaset_owner`，一个 pod 模板一个 ReplicaSet；扩缩容、pod 重启不产生），要求提交之后的**第一个** ReplicaSet 在 `recent_change.sync_window`（默认 5m）内出现，并且之后没有别的 ReplicaSet（模板没被别人再改过）；查不到 ReplicaSet 序列时退回 pod 启动时间，窗口相同；② 提交改了哪些字段（`remedy_repo_commit_paths`，只有名字）写进给模型的文字并交给 `decide`：只有改动落在结论的 where 的修法面内才由平台定 `gitops_change`（数据库内部、下游、未声明对象的故障不可能由 workload 的提交引起）；③ 目标 workload 的漂移（线上与仓库不一致）优先于仓库提交；④ pod 的镜像不是它 ReplicaSet 模板里的（`remedy_k8s_pod_mutated`）= 原地改过，不当 gitops 上线；⑤ 漂移检查看不到的故障（凭据、网络对象、下游、env 值、卷、参数、污点）模型的 `out_of_band` 保留并标「未验证」；⑥ 结论存 `origin_model` 和 `origin_source`（model / category / repo / drift / facts）。
+
 **回滚怎么落地**（gitops 插件 `rollback`）：
 - kustomize：这个环境 overlay 的 `images:` 里、名字等于容器镜像（去掉 tag）的那一项的 `newTag`；overlay 没有这一项（版本写在 base，所有环境共用）或用 `digest` → 拒绝。
 - Helm：模板 `image:` 行读的 `…tag` 键，写在 `values-<env>.yaml`；env 文件没设置这个键（用 chart 默认值）→ 拒绝；多容器 → 拒绝。
