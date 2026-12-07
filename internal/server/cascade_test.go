@@ -155,6 +155,13 @@ func (g *cascadeRig) once(t *testing.T) Report {
 	return r
 }
 
+func (g *cascadeRig) put(t *testing.T, inc port.Incident) {
+	t.Helper()
+	if err := g.store.PutIncident(context.Background(), inc); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (g *cascadeRig) state(id string) port.Incident {
 	all, _ := g.store.ListByState(context.Background(), StateOpen, StateDiagnosing, StateDiagnosed, StateProposed, StatePROpen,
 		StateResolved, StateReportOnly, StateNoFix)

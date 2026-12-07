@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
+	"github.com/MIERAI/remedy-platform/internal/intake"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/propose"
 	"github.com/MIERAI/remedy-platform/internal/verify"
@@ -162,5 +164,72 @@ func TestRefusedMitigationFallsBackToRoot(t *testing.T) {
 	inc := onlyInc(t, st)
 	if inc.State != StatePROpen || inc.PR.ID != "pr-fix" || !inc.Diagnosis.Mitigation.ReportOnly {
 		t.Fatalf("state %s pr %+v mit %+v", inc.State, inc.PR, inc.Diagnosis.Mitigation)
+	}
+}
+
+// An already-applied change ("changed nothing") is terminal: report-only for a human at once, no revision (a revised
+// change would not help), and not retried pass after pass (it used to go through r.fail and stay diagnosed forever).
+func TestNoOpApplyIsTerminalNotRetried(t *testing.T) {
+	p := &noopProposer{}
+	rv := &fakeReviser{fix: memFix("40Mi")}
+	s, st, l := terminalServer(t, aiTermDiag(memFix("512Mi"), contract.L1Config), p, rv)
+	r, err := s.Once(context.Background())
+	if err != nil || len(r.Errors) != 0 {
+		t.Fatalf("err %v report errors %v", err, r.Errors)
+	}
+	inc := onlyInc(t, st)
+	if inc.State != StateReportOnly || rv.calls != 0 || len(l.got) != 1 || !strings.Contains(l.got[0].Note, "已经在仓库里") {
+		t.Fatalf("state %s revisions %d outcomes %+v", inc.State, rv.calls, l.got)
+	}
+	_, _ = s.Once(context.Background())
+	if p.calls != 1 {
+		t.Fatalf("retried: %d proposals", p.calls)
+	}
+}
+
+type noopProposer struct{ calls int }
+
+func (p *noopProposer) Propose(context.Context, port.Incident) (ProposeResult, error) {
+	p.calls++
+	return ProposeResult{}, &propose.Refusal{Proposal: "fix", NoOp: true, Reason: i18n.T("prop.no-change")}
+}
+
+// A held child released after its root resolved, whose diagnosis leads to the proposal the root already applied,
+// binds to the root's outcome: it is not applied again.
+func TestHeldChildBindsToResolvedRoot(t *testing.T) {
+	g := newCascadeRig(t, Options{Cascade: hold})
+	ctx := context.Background()
+	fix := contract.FixSpec{Plugin: "gitops", Op: "resync", Fields: map[string]any{"name": "web"}}
+	diag := &contract.Diagnosis{By: "rule", Conclusion: &contract.Conclusion{Category: "config_drift", Layer: contract.L1Config}, Fix: &fix}
+	s := sym("child", intake.KindAvailabilityBurn, "shop", "web", time.Minute)
+	pid := propose.ProposalID("config_drift", propose.ChangedTarget(s, fix), fix)
+	rootProp := &contract.Proposal{ID: pid, Category: "config_drift", Layer: contract.L1Config, Change: fix}
+	rootOut := &contract.Outcome{Schema: contract.SchemaOutcome, Incident: "root", State: contract.OutcomeResolved, Proposal: pid}
+	g.put(t, port.Incident{ID: "root", Symptom: sym("root", intake.KindCrashLoop, "shop", "web", 0), State: StateResolved,
+		Proposal: rootProp, Outcome: rootOut, CreatedAt: t0, UpdatedAt: t0})
+	s.Annotations = map[string]string{AnnotationHeldBy: "root"}
+	g.put(t, port.Incident{ID: "child", Symptom: s, State: StateDiagnosed, Diagnosis: diag, CreatedAt: t0, UpdatedAt: t0})
+	var r Report
+	child, gerr := g.store.GetIncident(ctx, "child")
+	if child == nil || child.Diagnosis == nil {
+		t.Fatalf("child %+v err %v", child, gerr)
+	}
+	g.s.propose(ctx, &r, *child, g.clock.now())
+	got, _ := g.store.GetIncident(ctx, "child")
+	if len(g.prop.calls) != 0 || got.State != StateResolved || got.Outcome == nil || got.Outcome.Incident != "child" ||
+		got.Outcome.State != contract.OutcomeResolved || got.Outcome.Proposal != pid || len(r.Errors) != 0 {
+		t.Fatalf("calls %d out %+v errors %v", len(g.prop.calls), got.Outcome, r.Errors)
+	}
+	// Negative: a different proposal is not bound — it goes to the proposer.
+	other := contract.FixSpec{Plugin: "gitops", Op: "resync", Fields: map[string]any{"name": "other"}}
+	d2 := *diag
+	d2.Fix = &other
+	s2 := sym("child2", intake.KindAvailabilityBurn, "shop", "web", time.Minute)
+	s2.Annotations = map[string]string{AnnotationHeldBy: "root"}
+	g.put(t, port.Incident{ID: "child2", Symptom: s2, State: StateDiagnosed, Diagnosis: &d2, CreatedAt: t0, UpdatedAt: t0})
+	c2, _ := g.store.GetIncident(ctx, "child2")
+	g.s.propose(ctx, &r, *c2, g.clock.now())
+	if len(g.prop.calls) != 1 {
+		t.Fatalf("a different proposal must be applied, proposer calls %d", len(g.prop.calls))
 	}
 }

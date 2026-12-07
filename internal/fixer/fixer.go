@@ -206,6 +206,10 @@ func (c *Client) Apply(ctx context.Context, plugin, workdir string, target contr
 	return resp, nil
 }
 
+// ErrNoChange: the plugin reported success but the checkout is unchanged — the change is already in place (an
+// idempotent no-op apply). Terminal, not a failure to retry.
+var ErrNoChange = errors.New("reported success but changed nothing")
+
 // checkGitChanges: in a git checkout, every changed path must be one the plugin reported.
 func checkGitChanges(ctx context.Context, dir string, reported []string) error {
 	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
@@ -238,7 +242,7 @@ func checkGitChanges(ctx context.Context, dir string, reported []string) error {
 		}
 	}
 	if len(changed) == 0 {
-		return errors.New("reported success but changed nothing")
+		return ErrNoChange
 	}
 	return nil
 }
