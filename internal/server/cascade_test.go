@@ -18,8 +18,9 @@ import (
 
 // firing: a complete scanner whose firing alerts the test sets.
 type firing struct {
-	mu sync.Mutex
-	ss []contract.Symptom
+	mu    sync.Mutex
+	ss    []contract.Symptom
+	scans int // Scan calls so far
 }
 
 func (f *firing) Name() string   { return "alerts" }
@@ -27,7 +28,13 @@ func (f *firing) Complete() bool { return true }
 func (f *firing) Scan(context.Context, time.Time) ([]contract.Symptom, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.scans++
 	return append([]contract.Symptom(nil), f.ss...), nil
+}
+func (f *firing) scanCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.scans
 }
 func (f *firing) set(ss ...contract.Symptom) {
 	f.mu.Lock()
@@ -45,6 +52,15 @@ type slowDiag struct {
 	target    map[string]*contract.Target // symptom id → diagnosis target (cause elsewhere)
 	startedAt map[string]time.Time
 	honourCtx bool // the delay ends early when the context does (like a model call)
+	// gate: when set, a diagnosis does not take delay but waits for one receive on it (close it to release all) — a
+	// test that decides when diagnoses finish instead of racing the clock
+	gate chan struct{}
+}
+
+func (d *slowDiag) startedCount() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.order)
 }
 
 func (d *slowDiag) Diagnose(ctx context.Context, s contract.Symptom) (contract.Diagnosis, error) {
@@ -57,7 +73,12 @@ func (d *slowDiag) Diagnose(ctx context.Context, s contract.Symptom) (contract.D
 	d.running++
 	d.maxAtOnce = max(d.maxAtOnce, d.running)
 	d.mu.Unlock()
-	if d.honourCtx {
+	if d.gate != nil {
+		select {
+		case <-d.gate:
+		case <-ctx.Done():
+		}
+	} else if d.honourCtx {
 		select {
 		case <-time.After(d.delay):
 		case <-ctx.Done():
@@ -334,37 +355,53 @@ func verifierStub() *verify.Verifier {
 // long the pass is; the pending symptom incidents of its namespace are held.
 func TestRootAdmittedMidPass(t *testing.T) {
 	for _, burst := range []int{6, 24} {
-		g := newCascadeRig(t, Options{ReportOnly: true, Workers: 2, Rescan: 20 * time.Millisecond, Cascade: hold})
-		g.diag.delay = 100 * time.Millisecond
+		g := newCascadeRig(t, Options{ReportOnly: true, Workers: 2, Rescan: 5 * time.Millisecond, Cascade: hold})
+		g.diag.gate = make(chan struct{})
 		var ss []contract.Symptom
 		for i := range burst {
 			ss = append(ss, sym(fmt.Sprintf("slo-%02d", i), intake.KindAvailabilityBurn, "shop", fmt.Sprintf("svc%02d", i), 0))
 		}
 		g.alert.set(ss...)
-		firedc := make(chan time.Time, 1)
+		type result struct {
+			r   Report
+			err error
+		}
+		done := make(chan result, 1)
 		go func() {
-			time.Sleep(70 * time.Millisecond) // mid-pass
-			firedc <- time.Now()
-			g.alert.set(append(append([]contract.Symptom(nil), ss...), sym("root", intake.KindPodNotReady, "shop", "db", time.Minute))...)
+			r, err := g.s.Once(context.Background())
+			done <- result{r, err}
 		}()
-		start := time.Now()
-		r := g.once(t)
-		fired := <-firedc
-		pass := time.Since(start)
-		g.diag.mu.Lock()
-		at, ok := g.diag.startedAt["root"]
-		n := len(g.diag.order)
-		g.diag.mu.Unlock()
-		if !ok {
-			t.Fatalf("burst %d: root not diagnosed in the pass", burst)
+		// no clock: every step waits for a condition, and the diagnoses finish only when the test lets them
+		eventually := func(what string, ok func() bool) {
+			t.Helper()
+			deadline := time.Now().Add(30 * time.Second)
+			for !ok() {
+				if time.Now().After(deadline) {
+					t.Fatalf("burst %d: %s", burst, what)
+				}
+				time.Sleep(time.Millisecond)
+			}
 		}
-		// at most one re-scan tick plus one diagnosis in flight (a worker frees up), with slack for slow CI runners and
-		// the race detector — far below the pass (300 ms for 6, 1.2 s for 24)
-		if wait := at.Sub(fired); wait > 400*time.Millisecond {
-			t.Errorf("burst %d: root waited %s (pass %s)", burst, wait, pass)
+		eventually("both workers did not start a diagnosis", func() bool { return g.diag.startedCount() == 2 })
+		// the root fires mid-pass, while both workers are busy with symptom incidents
+		g.alert.set(append(append([]contract.Symptom(nil), ss...), sym("root", intake.KindPodNotReady, "shop", "db", time.Minute))...)
+		eventually("the root incident was not opened", func() bool { return g.state("root").ID != "" })
+		// a re-scan that started after the root was opened began after the one that opened it had rebuilt the queue
+		c := g.alert.scanCount()
+		eventually("no re-scan after the root was opened", func() bool { return g.alert.scanCount() > c })
+		g.diag.gate <- struct{}{} // one worker is free: the next diagnosis must be the root, not the next symptom
+		eventually("no diagnosis started after one finished", func() bool { return g.diag.startedCount() == 3 })
+		order := g.diag.diagnosed()
+		if order[2] != "root" {
+			t.Errorf("burst %d: the diagnosis after the root fired was %s, want root (order %v)", burst, order[2], order)
 		}
-		if n >= burst+1 || len(r.Held) == 0 {
-			t.Errorf("burst %d: diagnosed %d, held %v: the pending symptom incidents were not held", burst, n, r.Held)
+		close(g.diag.gate)
+		res := <-done
+		if res.err != nil {
+			t.Fatal(res.err)
+		}
+		if n := g.diag.startedCount(); n >= burst+1 || len(res.r.Held) == 0 {
+			t.Errorf("burst %d: diagnosed %d, held %v: the pending symptom incidents were not held", burst, n, res.r.Held)
 		}
 	}
 }
