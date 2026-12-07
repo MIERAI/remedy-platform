@@ -422,6 +422,9 @@
     "schema": {
       "const": "diagnosis/v1"
     },
+    "source": {
+      "type": "string"
+    },
     "symptom": {
       "type": "string"
     },

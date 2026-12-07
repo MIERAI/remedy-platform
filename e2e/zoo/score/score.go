@@ -416,7 +416,8 @@ func scoreScenario(r runResult, incs []incident, k keyRow, hasKey bool, pol map[
 		s.Calls += calls
 		s.TokensKnown = s.TokensKnown || known
 		dupKey := inc.Symptom.Target.Name + "|" + inc.Symptom.Kind
-		if seenInc[dupKey] {
+		correlated := inc.Diagnosis != nil && strings.HasPrefix(inc.Diagnosis.Source, "correlated:")
+		if seenInc[dupKey] || correlated { // a correlated sibling is a duplicate by construction (0 calls)
 			s.DupIncidents++
 			s.TokensDup += in + out
 		}

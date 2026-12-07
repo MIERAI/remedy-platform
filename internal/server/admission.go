@@ -114,6 +114,12 @@ func (s *Server) admit(ctx context.Context, r *Report, now time.Time, sc alertSc
 				continue // not settled yet: diagnosed later if it still fires
 			}
 		}
+		if lead, wait := s.correlate(ctx, r, view, inc, now); lead != "" {
+			if wait {
+				r.Held = append(r.Held, inc.ID+" → "+lead)
+			}
+			continue
+		}
 		if root := s.holder(view, inc, now); root != "" {
 			if inc.Symptom.Annotations[AnnotationHeldBy] != root {
 				inc.Symptom.Annotations = withAnnotation(inc.Symptom.Annotations, AnnotationHeldBy, root)
@@ -151,6 +157,7 @@ func (s *Server) diagnosePhase(ctx context.Context, r *Report, now time.Time, sc
 		inflight int
 		stopped  bool // no more admission (PassMax or ctx)
 	)
+	s.releaseCorrelated(ctx, r, now, sc)
 	queue, err := s.admit(ctx, r, now, sc, started)
 	if err != nil {
 		return sc, err
@@ -246,6 +253,10 @@ func (s *Server) diagnosePhase(ctx context.Context, r *Report, now time.Time, sc
 	wg.Wait()
 	close(done)
 	rescans.Wait() // a re-scan in progress finishes (its incidents are in the store) before the pass goes on
+	// the leads are diagnosed now: their siblings (held while the lead had no diagnosis) are correlated in this pass
+	if _, err := s.admit(ctx, r, s.d.Now().UTC(), sc, started); err != nil {
+		r.fail(err)
+	}
 	r.Held = dedupe(r.Held)
 	return sc, nil
 }

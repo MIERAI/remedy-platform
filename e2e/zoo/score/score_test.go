@@ -418,3 +418,20 @@ func TestRunWritesReports(t *testing.T) {
 		t.Error("-key is required")
 	}
 }
+
+// A correlated sibling (same workload, another SLO kind, the lead's diagnosis copied, no calls) counts as a duplicate
+// with zero tokens, and its copied conclusion does not change the root.
+func TestCorrelatedSiblingsCountAsDuplicates(t *testing.T) {
+	lead := inc("inc-000001", "web", "availability-burn", m{"Cost": costOf(1000, 100, 3), "Diagnosis": concl("ai", "observability_gap", "observability", "gitops_change")})
+	sib := func(id, kind string) m {
+		dg := concl("ai", "observability_gap", "observability", "gitops_change")
+		dg["source"] = "correlated:inc-000001"
+		return inc(id, "web", kind, m{"Diagnosis": dg})
+	}
+	got := scoreOne(t, []m{res("c", nil)}, map[string][]m{"c": {lead, sib("inc-000002", "latency-burn"), sib("inc-000003", "sli-absent")}},
+		keyRow{ID: "c", W: "observability", O: "gitops_change", Action: "pr"})
+	c := got["c"]
+	if c.Incidents != 3 || c.DupIncidents != 2 || c.TokensDup != 0 || c.Calls != 3 || c.TokensIn != 1000 {
+		t.Errorf("%+v", c)
+	}
+}

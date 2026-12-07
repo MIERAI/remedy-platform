@@ -304,12 +304,15 @@ func CostOf(calls []AICall) *Cost {
 
 // Diagnosis: the output of the diagnose step (rule or AI).
 type Diagnosis struct {
-	Schema     string       `json:"schema"` // diagnosis/v1
-	ID         string       `json:"id"`
-	Symptom    string       `json:"symptom"` // symptom id
-	By         string       `json:"by"`      // rule | ai | human
-	Rule       string       `json:"rule,omitempty"`
-	Model      string       `json:"model,omitempty"`
+	Schema  string `json:"schema"` // diagnosis/v1
+	ID      string `json:"id"`
+	Symptom string `json:"symptom"` // symptom id
+	By      string `json:"by"`      // rule | ai | human
+	Rule    string `json:"rule,omitempty"`
+	Model   string `json:"model,omitempty"`
+	// Source: "" = diagnosed by this incident's own run; "correlated:<incident id>" = the diagnosis of the lead incident of
+	// the same workload, copied (no model call, no cost, no fix of its own) — see internal/server/correlate.go.
+	Source     string       `json:"source,omitempty"`
 	Hypotheses []Hypothesis `json:"hypotheses,omitempty"`
 	Conclusion *Conclusion  `json:"conclusion,omitempty"` // nil = no conclusion (no rule matched and AI found nothing verifiable)
 	Excludes   []string     `json:"excludes,omitempty"`   // fixes explicitly ruled out (go into the PR body)

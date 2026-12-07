@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Alerts of one workload share one diagnosis.** From the evidence runs and v5: one fault alerts the same workload
+  several times (availability, latency and SLI-absent of `web` for one lock), each its own incident and a full model
+  diagnosis: 3 incidents and 10-18 calls for `forgotten-transaction-blocks-writes`, 31 calls for 5 incidents in
+  `web-metrics-port-renamed`, with conclusions that sometimes disagreed. Pure service-level incidents (SLO burns, SLI
+  absent, traffic drop, consumer lag) of the same namespace and workload that start within `cascade.window` (15m) of each
+  other are now a group: the earliest is the lead and is diagnosed alone, the others wait, then end report-only with a
+  copy of the lead's diagnosis marked `source: "correlated:<lead id>"` (additive field; no model call, no cost, no fix of
+  its own, symptom annotation `remedy.correlated_with`) and close when their own alert clears. Nothing crosses workloads
+  or namespaces, object-state symptoms (crash, not ready) never take part, and when the lead ends (resolved, rejected,
+  not effective) while a sibling's alert still fires the sibling is diagnosed on its own. `cascade.correlate: false`
+  turns it off. `e2e/zoo/score` counts a correlated sibling as a duplicate incident (0 tokens). Offline simulation over
+  the recorded alert sets (v5 run 1 and the evidence on/off runs, correlation off vs on): diagnoses 3 -> 1
+  (forgotten-transaction, ddl), 5 -> 1 (web-metrics, runs-api), 2 -> 1 (db-password, egress); unchanged for
+  single-incident scenarios, for cross-target pairs (hand-made-api-copy: api and web both diagnosed) and for mixed
+  crash + SLO groups (api-pods-fail-chaos, sticky).
+
 - **Rule conclusions carry where / origin, and a revert is chosen by what the commit is.** From the v5 error analysis
   (R4, 7 scenarios): a rule's conclusion had no where or origin (so it could not be scored or reported by the two
   axes), `config_drift` had no where at all, and `decide.Decide` reverted only for an enumerated set of places.

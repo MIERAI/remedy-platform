@@ -742,6 +742,8 @@ remedy-platform
 
 插件协议沿用 handover-platform §5.1 的做法：独立可执行文件、先回答 `capabilities`、凭据只写引用不进契约。
 
+**同一 workload 的同类告警共用一次诊断**（2026-12-07，`internal/server/correlate.go`）：一个故障常让同一个 workload 响好几条 SLO 告警（可用性、延迟、SLI 缺失），各开一个 incident、各做一次完整诊断（证据一样，结论有时还互相矛盾）。同 namespace、同 workload、都是纯服务级（SLO 烧、SLI 缺失、流量掉、消费滞后）、起点相差不超过 `cascade.window` 的 incident 成一组：最早的是 lead，单独诊断；其余的等它，之后以 report-only 收尾，`Diagnosis` 是 lead 的拷贝，`source: "correlated:<lead id>"`（没有模型调用、没有成本、没有自己的修法），自己的告警消除时关闭。不跨 workload、不跨 namespace（调用方和被调用方证据不同）；对象状态类症状（crash、not ready）不参与；lead 结束（resolved / rejected / not-effective）而兄弟的告警还在响 → 兄弟单独诊断。`cascade.correlate: false` 关闭。
+
 ### 7.1 和现有平台的分工
 
 | 平台 | 在这个闭环里的角色 |

@@ -280,15 +280,15 @@ func (s *Server) Once(ctx context.Context) (Report, error) {
 
 	// 6. no-fix incidents (and, in report-only mode, reported ones) end when their symptom is gone
 	if complete && len(s.d.Scanners) > 0 {
-		states := []string{StateNoFix}
-		if s.o.ReportOnly {
-			states = append(states, StateReportOnly)
-		}
+		states := []string{StateNoFix, StateReportOnly} // report-only: reported ones in report-only mode, correlated ones always
 		todo, err := s.d.Store.ListByState(ctx, states...)
 		if err != nil {
 			return r, fmt.Errorf("store: %w", err)
 		}
 		for _, inc := range todo {
+			if inc.State == StateReportOnly && !s.o.ReportOnly && !correlatedSibling(inc) {
+				continue
+			}
 			if fromCompleteScanner(inc.Symptom) && !active[inc.Symptom.Fingerprint] {
 				s.symptomGone(ctx, &r, inc, now, i18n.T("srv.symptom-gone"))
 			}
@@ -670,9 +670,12 @@ func (s *Server) symptomGone(ctx context.Context, r *Report, inc port.Incident, 
 	switch {
 	case inc.State == StateNoFix:
 		s.finishNoFix(ctx, r, inc, now, note)
-	case inc.State == StateReportOnly && s.o.ReportOnly:
+	case inc.State == StateReportOnly && (s.o.ReportOnly || correlatedSibling(inc)):
 		inc.State, inc.UpdatedAt = StateResolved, now
 		if s.put(ctx, r, inc) {
+			if correlatedSibling(inc) { // never reported on its own: the lead's report covers it
+				return
+			}
 			if err := s.d.Reporter.Closed(ctx, inc, now, note); err != nil {
 				r.fail(fmt.Errorf("report %s: %w", inc.ID, err))
 			}
