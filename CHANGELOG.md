@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Rule conclusions carry where / origin, and a revert is chosen by what the commit is.** From the v5 error analysis
+  (R4, 7 scenarios): a rule's conclusion had no where or origin (so it could not be scored or reported by the two
+  axes), `config_drift` had no where at all, and `decide.Decide` reverted only for an enumerated set of places.
+  (1) `diagnose` now passes a rule's conclusion through `decide.ResolveFull` like a model's; a `config_drift` where comes
+  from the drift items (`decide.WhereOfDrift`: replicas, image, resources, probes, env, scheduling, selectors); the rule's
+  action is unchanged. (2) A gitops revert (`revert-change`) is proposed when the commit is a single-workload change
+  (new label `remedy_repo_commit_others`: objects it changed besides the workload and its referenced ConfigMaps; a
+  Secret, a NetworkPolicy, another workload block it) whose changed fields are in the fix surface of the conclusion's where
+  (`decide.revertable`); image / code faults whose commit changed the image stay with the rollback mitigation, but an
+  image-pull-policy commit is now reverted; without the commit's fields the old set of places is the fallback.
+  (3) Per the action policy, credentials join database, network, dependency, stray objects and load imbalance as
+  report-only (no plugin has an object-level revert yet); `Expected(observability, gitops_change)` is `pr`.
+
 - **db_state compares objects by their own labels, adds rules and a baseline, and says when it is blind.** From the v5
   error analysis (R2): every incident with database data carried "3 constraints added and gone" and 300-550
   rollbacks per 10 minutes, and a rule that makes every UPDATE a no-op was invisible, so the model blamed "the primary

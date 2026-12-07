@@ -136,7 +136,7 @@ type RepoChange struct {
 	// (FieldPaths); empty when the commit's render could not be compared. Others: the other rendered objects the
 	// commit changed in this environment ("Kind/name"); the workload alone is a single-workload change.
 	Paths  []string
-	Others []string
+	Others []string // blocking: see blockingOthers
 }
 
 // RecentChange: the newest commit of the workload's application, committed at or before until, after which the
@@ -192,7 +192,7 @@ func RecentChange(workdir, namespace, name string, until time.Time) (RepoChange,
 	}
 	if after, err := h.render(culprit); err == nil {
 		rc.Paths = FieldPaths(pick(before, loc), pick(after, loc))
-		rc.Others = changedOthers(before, after, loc)
+		rc.Others = blockingOthers(before, after, loc)
 	}
 	return rc, true, nil
 }
@@ -352,6 +352,22 @@ func indexObjects(objs []map[string]any) map[string]map[string]any {
 		m[objectKey(o)] = o
 	}
 	return m
+}
+
+// blockingOthers: the objects the commit changed besides the workload that make it more than the workload's own change:
+// everything except the ConfigMaps the workload references (revert-change takes those along). Empty = a clean
+// single-workload change (what revert-change can undo).
+func blockingOthers(before, after []map[string]any, loc *location) []string {
+	refs := configMapRefs(pick(before, loc), pick(after, loc))
+	var out []string
+	for _, o := range changedOthers(before, after, loc) {
+		kind, name, _ := strings.Cut(o, "/")
+		if kind == "ConfigMap" && refs[name] {
+			continue
+		}
+		out = append(out, o)
+	}
+	return out
 }
 
 // changedOthers: the rendered objects other than the target workload that differ between two renders ("Kind/name").

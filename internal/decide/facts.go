@@ -29,6 +29,10 @@ type Facts struct {
 	// CommitPaths: the workload fields the repository commit changed (contract.LabelRepoCommitPaths); nil = not known
 	// (no paths recorded, or the list was cut).
 	CommitPaths []string
+	// CommitOthers: other objects the commit changed that a revert of the workload would also have to undo (a Secret,
+	// a NetworkPolicy, another workload); empty while CommitPaths is known = a single-workload change. Only meaningful
+	// with CommitPaths.
+	CommitOthers []string
 }
 
 // RepoFact: what the repository history says about a gitops change.
@@ -64,6 +68,9 @@ func FactsOfTarget(name string, labels map[string]string) Facts {
 	}
 	if p := labels[contract.LabelRepoCommitPaths]; p != "" && !strings.HasSuffix(p, "…") {
 		f.CommitPaths = strings.Split(p, ",")
+		if o := labels[contract.LabelRepoCommitOthers]; o != "" {
+			f.CommitOthers = strings.Split(o, ",")
+		}
 	}
 	switch labels[contract.LabelChangeGitops] {
 	case "1":
@@ -242,4 +249,38 @@ func pathFits(path string, surface []string) bool {
 		}
 	}
 	return false
+}
+
+// WhereOfDrift: the place a drift finding is about, from the drift check's diff text (kube_state label
+// remedy_k8s_drift_diffs: "replicas 0 (desired 2)", "container web image A (desired B)", "container api limits.cpu …",
+// "container api readinessProbe path …", "nodeSelector …", "selector …"). The first recognised diff decides; "" when
+// none is.
+func WhereOfDrift(diffs string) Where {
+	for _, d := range strings.Split(diffs, ";") {
+		d = strings.TrimSpace(d)
+		switch {
+		case strings.HasPrefix(d, "replicas"):
+			return Capacity
+		case strings.HasPrefix(d, "nodeSelector"), strings.HasPrefix(d, "affinity"), strings.HasPrefix(d, "tolerations"):
+			return Scheduling
+		case strings.HasPrefix(d, "selector"), strings.HasPrefix(d, "port "):
+			return Network
+		case strings.HasPrefix(d, "container "):
+			f := strings.Fields(d)
+			if len(f) < 3 {
+				continue
+			}
+			switch {
+			case f[2] == "image":
+				return Image
+			case strings.HasPrefix(f[2], "limits.") || strings.HasPrefix(f[2], "requests."):
+				return Resources
+			case strings.Contains(f[2], "Probe"):
+				return Probe
+			case f[2] == "env":
+				return RuntimeConfig
+			}
+		}
+	}
+	return ""
 }

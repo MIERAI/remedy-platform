@@ -114,6 +114,7 @@ func RepoFacts(dir, namespace, name string, startsAt time.Time) map[string]strin
 	}
 	if len(rc.Paths) > 0 {
 		out[contract.LabelRepoCommitPaths] = truncatePaths(rc.Paths, maxPathsLabel)
+		out[contract.LabelRepoCommitOthers] = truncatePaths(rc.Others, maxPathsLabel)
 	}
 	return out
 }

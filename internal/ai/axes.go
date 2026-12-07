@@ -19,7 +19,8 @@ func (d *Diagnoser) applyAxes(diag *contract.Diagnosis, s contract.Symptom) {
 	if c == nil {
 		return
 	}
-	res := decide.ResolveFull(c.Category, c.Where, c.Origin, decide.FactsOfTarget(s.Target.Name, s.Target.Labels))
+	facts := decide.FactsOfTarget(s.Target.Name, s.Target.Labels)
+	res := decide.ResolveFull(c.Category, c.Where, c.Origin, facts)
 	a := res.Axes
 	cc := *c
 	cc.Where, cc.Origin = string(a.Where), string(a.Origin)
@@ -37,7 +38,7 @@ func (d *Diagnoser) applyAxes(diag *contract.Diagnosis, s contract.Symptom) {
 		diag.Reason = joinReason(diag.Reason, i18n.T("ai.origin-unsupported", c.Origin))
 	}
 	tpl := diag.Fix != nil && diag.Fix.Plugin == "gitops" && templateOp(diag.Fix.Op) && diag.Fix.Op != "restore-probe"
-	dec := decide.Decide(decide.Input{Category: cc.Category, Axes: a, Fix: diag.Fix, Template: tpl, Mode: d.TemplateFixes})
+	dec := decide.Decide(decide.Input{Category: cc.Category, Axes: a, Fix: diag.Fix, Template: tpl, Mode: d.TemplateFixes, Facts: facts})
 	if dec.Suggest && diag.Fix != nil {
 		diag.Reason = joinReason(diag.Reason, i18n.T("ai.template-suggest", fixText(*diag.Fix)))
 	}

@@ -178,6 +178,10 @@ const (
 	// LabelRepoCommitPaths: the workload fields it changed (names only: "containers[web].env[WORK_TIME]", "replicas";
 	// comma-separated, at most 300 characters). Absent = the commit's render could not be compared.
 	LabelRepoCommitPaths = "remedy_repo_commit_paths"
+	// LabelRepoCommitOthers: the other objects it changed that a revert of the workload's change would also have to
+	// undo ("Kind/name", comma-separated, at most 300 characters; a Secret, a NetworkPolicy, another workload ...).
+	// Empty with the paths label present = a single-workload change.
+	LabelRepoCommitOthers = "remedy_repo_commit_others"
 	// LabelChangeGitops (recentchange, from the labels above and its own rollout finding): "1" = a commit changed the
 	// target, a rollout followed it and both lie within the lookback before the symptom; "0" = the repository was looked
 	// at and that does not hold; absent = no repository fact.

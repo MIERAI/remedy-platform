@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/rule"
 	"github.com/MIERAI/remedy-platform/internal/source/casesrc"
 )
@@ -75,5 +76,23 @@ func TestManualRule(t *testing.T) {
 		if d.Fix != nil || d.Conclusion == nil || d.Conclusion.Layer != "L1" || !strings.Contains(d.Reason, "需要人工修改: "+want) {
 			t.Errorf("%s: fix %v conclusion %+v reason %q", id, d.Fix, d.Conclusion, d.Reason)
 		}
+	}
+}
+
+// A rule's conclusion carries the two axes, settled by the same Resolve as a model's: a config_drift conclusion takes its
+// where from the drift items, its origin is out_of_band; a repository commit that the drift outranks does not make it
+// gitops_change.
+func TestRuleConclusionAxes(t *testing.T) {
+	s := contract.Symptom{Target: contract.Target{Name: "web", Labels: map[string]string{
+		"remedy_k8s_drift": "1", "remedy_k8s_drift_objects": "Deployment/web", "remedy_k8s_drift_kind": "Deployment", "remedy_k8s_drift_name": "web",
+		"remedy_k8s_drift_diffs": "container web image remedy-zoo/api:1 (desired remedy-zoo/web:1)",
+		contract.LabelChange:     "restart", contract.LabelChangeGitops: "1"}}}
+	c := ruleAxes(&contract.Conclusion{Category: "config_drift", Layer: contract.L1Config}, s)
+	if c.Where != "image" || c.Origin != "out_of_band" || c.OriginSource != "drift" {
+		t.Errorf("%+v", c)
+	}
+	c = ruleAxes(&contract.Conclusion{Category: "traffic_spike"}, contract.Symptom{})
+	if c.Where != "capacity" || c.Origin != "external" || c.OriginSource != "category" {
+		t.Errorf("%+v", c)
 	}
 }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/MIERAI/remedy-platform/internal/ai"
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/rule"
@@ -204,6 +205,7 @@ func (e *Engine) fromRule(s contract.Symptom, rr *RuleResult) (contract.Diagnosi
 		Target:     rr.rendered.Target,
 		At:         e.now(),
 	}
+	d.Conclusion = ruleAxes(d.Conclusion, s)
 	if rr.rendered.Manual != "" {
 		d.Reason = i18n.T("dg.manual", r.ID, rr.rendered.Manual)
 	}
@@ -220,6 +222,21 @@ func (e *Engine) fromRule(s contract.Symptom, rr *RuleResult) (contract.Diagnosi
 		}
 	}
 	return d, nil
+}
+
+// ruleAxes: the two axes of a rule's conclusion, through the same decide.Resolve a model's conclusion goes through
+// (the category implies the where and origin where it can; a config_drift rule has no where of its own: it comes from
+// the drift items). The platform's facts then settle the origin (repository commit, drift). The rule's action is
+// unchanged; the axes are the record the diagnosis is scored and reported by.
+func ruleAxes(c *contract.Conclusion, s contract.Symptom) *contract.Conclusion {
+	where := ""
+	if c.Category == "config_drift" {
+		where = string(decide.WhereOfDrift(s.Target.Labels["remedy_k8s_drift_diffs"]))
+	}
+	res := decide.ResolveFull(c.Category, where, "", decide.FactsOfTarget(s.Target.Name, s.Target.Labels))
+	cc := *c
+	cc.Where, cc.Origin, cc.OriginSource = string(res.Where), string(res.Origin), res.Source
+	return &cc
 }
 
 // ruleFixTemplate: a rule's fix for a category with fix templates (design §6.8) goes through the same template

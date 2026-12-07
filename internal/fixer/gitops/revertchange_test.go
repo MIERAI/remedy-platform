@@ -181,3 +181,31 @@ func TestRecentChange(t *testing.T) {
 		t.Errorf("before every commit: %v %v", ok, err)
 	}
 }
+
+// RecentChange says what else the commit changed: another workload blocks a clean revert, a ConfigMap the workload
+// references does not.
+func TestRecentChangeOthers(t *testing.T) {
+	if kustomizeBin() == nil {
+		t.Skip("no kustomize / kubectl")
+	}
+	wd := gitRepo(t,
+		[3]string{apiFile, apiEnvGood, "env: [{ name: FAULTS_DIR, value: /tmp }]"},
+		[3]string{"storefront/base/web.yaml", "replicas: 2", "replicas: 3"})
+	rc, ok, err := RecentChange(wd, "storefront-prod", "web", time.Now().Add(time.Hour))
+	if err != nil || !ok || len(rc.Others) != 0 || strings.Join(rc.Paths, ",") != "replicas" {
+		t.Fatalf("web alone: %+v %v %v", rc, ok, err)
+	}
+	wd = gitRepo(t, [3]string{apiFile, apiEnvGood, "env: [{ name: FAULTS_DIR, value: /tmp }]"})
+	edit := func(file, old, new string) {
+		p := filepath.Join(wd, file)
+		b, _ := os.ReadFile(p)
+		os.WriteFile(p, []byte(strings.Replace(string(b), old, new, 1)), 0o644)
+	}
+	edit("storefront/base/api.yaml", "/tmp", "/var")
+	edit("storefront/base/web.yaml", "replicas: 2", "replicas: 4")
+	gitCommit(t, wd, "two workloads")
+	rc, ok, err = RecentChange(wd, "storefront-prod", "api", time.Now().Add(time.Hour))
+	if err != nil || !ok || len(rc.Others) != 1 || rc.Others[0] != "Deployment/web" {
+		t.Fatalf("api + web: %+v %v %v", rc, ok, err)
+	}
+}
