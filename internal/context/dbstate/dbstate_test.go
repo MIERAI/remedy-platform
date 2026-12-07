@@ -310,7 +310,6 @@ func TestRecreatedObjects(t *testing.T) {
 		sm(1, "table", "orders", "name", "orders_amount_check", "def", "bbbb"), sm(1, "table", "orders", "name", "new_fk", "def", "1111")}
 	f.by["remedy_pg_constraint_info{namespace=\"shop\"} offset 2h unless"] = []prometheus.Sample{
 		sm(1, "table", "orders", "name", "orders_amount_check", "def", "aaaa"), sm(1, "table", "orders", "name", "old_uq", "def", "2222")}
-	f.by["count(remedy_pg_rule_info"] = []prometheus.Sample{sm(0)} // rules had no series at the baseline: unknown
 	s := enrich(t, f, "shop")
 	txt := s.Annotations[AnnotationState]
 	for _, want := range []string{"constraints that did not exist 2h0m0s earlier: orders.new_fk", "existed 2h0m0s earlier and are gone: orders.old_uq",
@@ -320,7 +319,7 @@ func TestRecreatedObjects(t *testing.T) {
 		}
 	}
 	l := s.Target.Labels
-	if l[LabelConsAdded] != "1" || l[LabelConsRemoved] != "1" || l[LabelConsChanged] != "1" || l[LabelRuleAdded] != "" {
+	if l[LabelConsAdded] != "1" || l[LabelConsRemoved] != "1" || l[LabelConsChanged] != "1" || l[LabelRuleAdded] != "0" {
 		t.Errorf("labels %v", l)
 	}
 }
@@ -328,7 +327,6 @@ func TestRecreatedObjects(t *testing.T) {
 // A rewrite rule that appeared (a rule can turn every UPDATE into a no-op) is listed like a constraint.
 func TestRuleAdded(t *testing.T) {
 	f := healthy()
-	f.by["count(remedy_pg_rule_info"] = []prometheus.Sample{sm(1)}
 	f.by["remedy_pg_rule_info{namespace=\"shop\"} unless"] = []prometheus.Sample{sm(1, "table", "public.orders", "name", "orders_freeze", "def", "cafe")}
 	s := enrich(t, f, "shop")
 	if txt := s.Annotations[AnnotationState]; !strings.Contains(txt, "[remedy_pg_rule_info] rules that did not exist 2h0m0s earlier: public.orders.orders_freeze") {

@@ -329,8 +329,8 @@ func (p *Provider) Collect(ctx context.Context, ns string, t time.Time) (Facts, 
 		return uniq(out), nil
 	}
 	// objects: new / gone / recreated since the baseline; "" key → the series of that kind
-	objects := func(kind string) (base bool, add, gone, re []string, err error) {
-		if base, err = p.has(ctx, q[kind+"_base"], t); err != nil || !base {
+	objects := func(kind string, base bool) (_ bool, add, gone, re []string, err error) {
+		if !base {
 			return
 		}
 		if add, err = names(kind+"_add", "table", "name"); err != nil {
@@ -342,13 +342,22 @@ func (p *Provider) Collect(ctx context.Context, ns string, t time.Time) (Facts, 
 		add, gone, re = split(add, gone)
 		return
 	}
-	if f.ConsBase, f.ConsAdd, f.ConsGone, f.ConsRe, err = objects("cons"); err != nil {
+	if f.ConsBase, err = p.has(ctx, q["cons_base"], t); err != nil {
 		return f, err
 	}
-	if f.TrigBase, f.TrigAdd, f.TrigGone, f.TrigRe, err = objects("trig"); err != nil {
+	if _, f.ConsAdd, f.ConsGone, f.ConsRe, err = objects("cons", f.ConsBase); err != nil {
 		return f, err
 	}
-	if f.RuleBase, f.RuleAdd, f.RuleGone, f.RuleRe, err = objects("rule"); err != nil {
+	if f.TrigBase, err = p.has(ctx, q["trig_base"], t); err != nil {
+		return f, err
+	}
+	if _, f.TrigAdd, f.TrigGone, f.TrigRe, err = objects("trig", f.TrigBase); err != nil {
+		return f, err
+	}
+	// rules: usually none at all at the baseline, so their own series cannot say the exporter ran then; the
+	// constraint / trigger series do (a first rule appearing is the case worth seeing)
+	f.RuleBase = f.ConsBase || f.TrigBase
+	if _, f.RuleAdd, f.RuleGone, f.RuleRe, err = objects("rule", f.RuleBase); err != nil {
 		return f, err
 	}
 	if f.Rollback, err = scalar("rollbacks"); err != nil {
