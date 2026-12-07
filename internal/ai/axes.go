@@ -19,14 +19,21 @@ func (d *Diagnoser) applyAxes(diag *contract.Diagnosis, s contract.Symptom) {
 	if c == nil {
 		return
 	}
-	a, note := decide.Resolve(c.Category, c.Where, c.Origin, decide.FactsOf(s.Target.Labels))
+	res := decide.ResolveFull(c.Category, c.Where, c.Origin, decide.FactsOfTarget(s.Target.Name, s.Target.Labels))
+	a := res.Axes
 	cc := *c
 	cc.Where, cc.Origin = string(a.Where), string(a.Origin)
+	cc.OriginModel, cc.OriginSource = c.Origin, res.Source
 	diag.Conclusion = &cc
 	switch {
-	case note != "" && a.Origin == decide.GitopsChange:
+	case res.Note == "":
+	case res.Source == decide.SourceRepo:
 		diag.Reason = joinReason(diag.Reason, i18n.T("ai.origin-from-repo", c.Origin))
-	case note != "":
+	case res.Source == decide.SourceDrift:
+		diag.Reason = joinReason(diag.Reason, i18n.T("ai.origin-from-drift", c.Origin))
+	case res.Unverified:
+		diag.Reason = joinReason(diag.Reason, i18n.T("ai.origin-unverified", c.Origin))
+	default:
 		diag.Reason = joinReason(diag.Reason, i18n.T("ai.origin-unsupported", c.Origin))
 	}
 	tpl := diag.Fix != nil && diag.Fix.Plugin == "gitops" && templateOp(diag.Fix.Op) && diag.Fix.Op != "restore-probe"

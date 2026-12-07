@@ -17,6 +17,7 @@ var start = time.Date(2026, 12, 1, 9, 4, 0, 0, time.UTC)
 type fakeProm struct {
 	current, window []prometheus.Sample
 	minutes, last   []prometheus.Sample // health queries (several earlier images)
+	replicasets     []prometheus.Sample // ReplicaSet creation times of the target (RolloutQuery)
 	err             error
 	asked           []string
 	at              []time.Time
@@ -26,6 +27,9 @@ func (f *fakeProm) Vector(_ context.Context, expr string, at time.Time) ([]prome
 	f.asked, f.at = append(f.asked, expr), append(f.at, at)
 	if f.err != nil {
 		return nil, f.err
+	}
+	if strings.HasPrefix(expr, "max by (replicaset)") {
+		return f.replicasets, nil
 	}
 	if strings.HasPrefix(expr, "min by") {
 		return f.current, nil
@@ -91,7 +95,7 @@ func TestImageChange(t *testing.T) {
 		t.Fatal(txt)
 	}
 	// queries: evaluated at the symptom start; the pod selector keeps api-worker out
-	if len(f.asked) != 4 || !f.at[0].Equal(start) || !strings.Contains(f.asked[0], `pod=~"api-([a-z0-9]+-[a-z0-9]+|[0-9]+)"`) ||
+	if len(f.asked) != 5 || !f.at[0].Equal(start) || !strings.Contains(f.asked[0], `pod=~"api-([a-z0-9]+-[a-z0-9]+|[0-9]+)"`) ||
 		!strings.Contains(f.asked[1], "[2h]") {
 		t.Fatalf("%v %v", f.asked, f.at)
 	}
@@ -261,12 +265,91 @@ func TestGitopsFact(t *testing.T) {
 		{"history shows no change", repo("none", ""), restart, "0"},
 		{"repository not looked at", map[string]string{}, restart, ""},
 	} {
-		got, line := GitopsFact(c.labels, c.ch, lb)
+		got, line := GitopsFact(c.labels, c.ch, lb, DefaultSyncWindow)
 		if got != c.want || (got != "") != (line != "") {
 			t.Errorf("%s: %q %q, want %q", c.name, got, line, c.want)
 		}
 		if got == "1" && !strings.Contains(line, "abcdef123456") {
 			t.Errorf("%s: line %q", c.name, line)
 		}
+	}
+}
+
+func rsAt(name string, lead time.Duration) prometheus.Sample {
+	return prometheus.Sample{Labels: map[string]string{"replicaset": name}, Value: float64(start.Add(-lead).Unix())}
+}
+
+// With ReplicaSet series the rollout is the pod template's change, not a pod's start time: the first ReplicaSet
+// within the sync window after the commit, and no later one.
+func TestGitopsFactReplicaSets(t *testing.T) {
+	lb := 2 * time.Hour
+	repo := func(lead string) map[string]string {
+		return map[string]string{contract.LabelRepoCommit: "abcdef123456", contract.LabelRepoCommitLead: lead,
+			contract.LabelRepoCommitSubject: "api: add a startup probe", contract.LabelRepoCommitFiles: "storefront/base/api.yaml",
+			contract.LabelRepoCommitPaths: "containers[api].startupProbe"}
+	}
+	rs := func(leads ...time.Duration) Change {
+		// the pods' start time is deliberately unhelpful (an old pod of the same image: before the commit)
+		return Change{Kind: "restart", Lead: 90 * time.Second, RolloutsSeen: true, RolloutLeads: leads}
+	}
+	sec := time.Second
+	for _, c := range []struct {
+		name   string
+		labels map[string]string
+		ch     Change
+		want   string
+		text   string
+	}{
+		{"ReplicaSet right after the commit, pods older than the commit", repo("24"), rs(20 * sec), "1", "gitops_change"},
+		{"ReplicaSet seconds before the commit time (clock skew)", repo("24"), rs(50 * sec), "1", "gitops_change"},
+		{"ReplicaSet within the sync window", repo("400"), rs(150 * sec), "1", "gitops_change"},
+		{"ReplicaSet created long before the commit", repo("24"), rs(900 * sec), "0", "No rollout"},
+		{"no ReplicaSet in the lookback", repo("24"), rs(), "0", "No rollout"},
+		{"first rollout after the sync window", repo("800"), rs(100 * sec), "0", "outside the sync window"},
+		{"template changed again after the commit's rollout", repo("400"), rs(80*sec, 390*sec), "0", "changed 2 times"},
+		{"the older ReplicaSet of an earlier change does not count", repo("100"), rs(60*sec, 3000*sec), "1", "gitops_change"},
+	} {
+		got, line := GitopsFact(c.labels, c.ch, lb, DefaultSyncWindow)
+		if got != c.want || !strings.Contains(line, c.text) {
+			t.Errorf("%s: %q %q, want %q / %q", c.name, got, line, c.want, c.text)
+		}
+		if !strings.Contains(line, "Fields it changed: containers[api].startupProbe") {
+			t.Errorf("%s: no field paths in %q", c.name, line)
+		}
+	}
+	// a shorter configured window
+	if got, _ := GitopsFact(repo("400"), rs(150*sec), lb, time.Minute); got != "0" {
+		t.Errorf("sync window 1m: %q", got)
+	}
+}
+
+// Find reads the ReplicaSets of the target through RolloutQuery; Enrich turns them into the fact.
+func TestEnrichUsesReplicaSets(t *testing.T) {
+	podStart := float64(start.Add(-90 * time.Second).Unix())
+	f := &fakeProm{
+		current:     []prometheus.Sample{smp("api", "ghcr.io/x/api:1", podStart)},
+		window:      []prometheus.Sample{smp("api", "ghcr.io/x/api:1", 1)},
+		replicasets: []prometheus.Sample{rsAt("api-69f8f595f6", 20*time.Second), rsAt("api-6684484779", 5*time.Hour)},
+	}
+	s := sym()
+	s.Target.Labels = map[string]string{contract.LabelRepoCommit: "abcdef123456", contract.LabelRepoCommitLead: "24",
+		contract.LabelRepoCommitSubject: "api: add a startup probe", contract.LabelRepoCommitFiles: "storefront/base/api.yaml"}
+	if err := New(f, 0).Enrich(context.Background(), &s); err != nil {
+		t.Fatal(err)
+	}
+	if s.Target.Labels[contract.LabelChangeGitops] != "1" {
+		t.Fatalf("gitops fact %q\n%s", s.Target.Labels[contract.LabelChangeGitops], s.Annotations[contract.AnnotationRecentChange])
+	}
+	var asked bool
+	for _, q := range f.asked {
+		if q == RolloutQuery("storefront-prod", "api") {
+			asked = true
+		}
+	}
+	if !asked {
+		t.Errorf("queries %v", f.asked)
+	}
+	if !strings.Contains(RolloutQuery("storefront-prod", "api"), `owner_name="api"`) {
+		t.Error(RolloutQuery("storefront-prod", "api"))
 	}
 }

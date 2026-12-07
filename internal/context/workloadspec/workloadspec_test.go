@@ -113,7 +113,19 @@ func TestRepoFacts(t *testing.T) {
 		f[contract.LabelRepoCommitFiles] != "storefront/base/api.yaml" {
 		t.Fatalf("api: %v", f)
 	}
+	if f[contract.LabelRepoCommitPaths] != "containers[api].env[FAULTS_DIR]" {
+		t.Fatalf("paths: %v", f)
+	}
 	if f := RepoFacts(dir, "storefront-dev", "web", start); f[contract.LabelRepoCommit] != "none" {
 		t.Fatalf("web: %v", f)
+	}
+}
+
+func TestTruncatePaths(t *testing.T) {
+	if got := truncatePaths([]string{"a", "bb", "ccc"}, 100); got != "a,bb,ccc" {
+		t.Error(got)
+	}
+	if got := truncatePaths([]string{"aaaa", "bbbb", "cccc"}, 10); got != "aaaa,bbbb,…" {
+		t.Error(got)
 	}
 }

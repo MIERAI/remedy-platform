@@ -1,6 +1,7 @@
 package decide
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
@@ -13,14 +14,14 @@ func TestFactsOf(t *testing.T) {
 	}{
 		{nil, Facts{}},
 		{map[string]string{contract.LabelChange: "image"}, Facts{Rollout: true}},
-		{map[string]string{contract.LabelChange: "restart", labelDrift: "1"}, Facts{Rollout: true, Drift: true}},
+		{map[string]string{contract.LabelChange: "restart", labelDrift: "1"}, Facts{Rollout: true, Drift: true, DriftOnTarget: true}},
 		{map[string]string{contract.LabelChange: "none", labelDrift: "0"}, Facts{}},
-		{map[string]string{labelDrift: "2"}, Facts{Drift: true}},
+		{map[string]string{labelDrift: "2"}, Facts{Drift: true, DriftOnTarget: true}},
 		{map[string]string{contract.LabelChange: "restart", contract.LabelChangeGitops: "1"}, Facts{Rollout: true, Repo: RepoYes}},
 		{map[string]string{contract.LabelChangeGitops: "0"}, Facts{Repo: RepoNo}},
 		{map[string]string{contract.LabelChangeGitops: ""}, Facts{}},
 	} {
-		if got := FactsOf(c.l); got != c.want {
+		if got := FactsOf(c.l); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("FactsOf(%v) = %+v, want %+v", c.l, got, c.want)
 		}
 	}
@@ -127,6 +128,82 @@ func TestExpected(t *testing.T) {
 		}
 		if got := Expected(c.a, false); got != c.sg {
 			t.Errorf("Expected(%+v, suggest) = %s, want %s", c.a, got, c.sg)
+		}
+	}
+}
+
+func TestFactsOfTarget(t *testing.T) {
+	l := map[string]string{labelDrift: "2", labelDriftObjects: "Deployment/web+Service/api", labelPodMutated: "1",
+		contract.LabelRepoCommitPaths: "replicas,containers[web].image"}
+	got := FactsOfTarget("web", l)
+	if !got.Drift || !got.DriftOnTarget || !got.PodMutated || !reflect.DeepEqual(got.CommitPaths, []string{"replicas", "containers[web].image"}) {
+		t.Errorf("%+v", got)
+	}
+	if got := FactsOfTarget("worker", l); !got.Drift || got.DriftOnTarget {
+		t.Errorf("another workload's drift is not the target's: %+v", got)
+	}
+	// a cut list is not a list
+	if got := FactsOfTarget("web", map[string]string{contract.LabelRepoCommitPaths: "replicas,…"}); got.CommitPaths != nil {
+		t.Errorf("cut paths: %+v", got.CommitPaths)
+	}
+}
+
+// The repository fact is causal: it does not override the model when the commit cannot be the cause, and a live
+// difference of the target outranks it.
+func TestResolveCausality(t *testing.T) {
+	repo := func(paths ...string) Facts { return Facts{Rollout: true, Repo: RepoYes, CommitPaths: paths} }
+	for _, c := range []struct {
+		name      string
+		cat, w, o string
+		f         Facts
+		want      Axes
+		source    string
+		unver     bool
+	}{
+		{"commit fields fit the place", "crash_loop_bad_config", "runtime_config", "out_of_band", repo("containers[worker].env[TX_TIMEOUT]"), Axes{RuntimeConfig, GitopsChange}, SourceRepo, false},
+		{"commit only scaled, the fault is a credential", "auth_credential_failure", "credentials", "out_of_band", repo("replicas"), Axes{Credentials, OutOfBand}, SourceModel, true},
+		{"commit cannot cause a database fault", "db_internal", "db_internal", "out_of_band", repo("containers[w].env[X]"), Axes{DBInternal, OutOfBand}, SourceModel, false},
+		{"commit cannot cause a database fault: model says gitops", "db_internal", "db_internal", "gitops_change", repo("containers[w].env[X]"), Axes{DBInternal, UnknownO}, SourceFacts, false},
+		{"image place, commit changed the image", "image_config_error", "image", "", repo("containers[api].image"), Axes{Image, GitopsChange}, SourceRepo, false},
+		{"resources place, commit changed the image only", "resource_limit_misconfiguration", "resources", "gitops_change", repo("containers[api].image"), Axes{Resources, UnknownO}, SourceFacts, false},
+		{"no paths recorded: the commit counts as before", "resource_limit_misconfiguration", "resources", "", repo(), Axes{Resources, GitopsChange}, SourceRepo, false},
+		{"a whole container added fits everything", "resource_limit_misconfiguration", "resources", "", repo("containers[sidecar]"), Axes{Resources, GitopsChange}, SourceRepo, false},
+		{"a place without a surface", "hotspot", "load_imbalance", "", repo("containers[w].image"), Axes{LoadImbalance, GitopsChange}, SourceRepo, false},
+		{"pods changed in place: not a rollout of the repository", "bad_deployment", "image", "gitops_change", Facts{Rollout: true, Repo: RepoYes, PodMutated: true}, Axes{Image, UnknownO}, SourceFacts, false},
+		{"pods changed in place: the model's external stands", "dependency_failure", "dependency", "external", Facts{Rollout: true, Repo: RepoYes, PodMutated: true}, Axes{Dependency, External}, SourceModel, false},
+		{"drift on the target outranks the commit", "crash_loop_bad_config", "image", "gitops_change", Facts{Rollout: true, Repo: RepoYes, Drift: true, DriftOnTarget: true}, Axes{Image, OutOfBand}, SourceDrift, false},
+		{"drift of another object does not", "crash_loop_bad_config", "image", "", Facts{Rollout: true, Repo: RepoYes, Drift: true}, Axes{Image, GitopsChange}, SourceRepo, false},
+		{"drift present: out_of_band is confirmed, not unverified", "crash_loop_bad_config", "runtime_config", "out_of_band", Facts{Drift: true, DriftOnTarget: true}, Axes{RuntimeConfig, OutOfBand}, SourceModel, false},
+		{"fields the drift check does not compare: kept, unverified", "crash_loop_bad_config", "runtime_config", "out_of_band", Facts{}, Axes{RuntimeConfig, OutOfBand}, SourceModel, true},
+		{"a field it compares: no drift, no out_of_band", "resource_limit_misconfiguration", "resources", "out_of_band", Facts{}, Axes{Resources, UnknownO}, SourceFacts, false},
+		{"the category's origin", "config_drift", "probe", "", Facts{Drift: true, DriftOnTarget: true}, Axes{Probe, OutOfBand}, SourceCategory, false},
+	} {
+		r := ResolveFull(c.cat, c.w, c.o, c.f)
+		if r.Axes != c.want || r.Source != c.source || r.Unverified != c.unver {
+			t.Errorf("%s: %+v source %q unverified %v, want %+v %q %v (note %q)", c.name, r.Axes, r.Source, r.Unverified, c.want, c.source, c.unver, r.Note)
+		}
+	}
+}
+
+func TestPathFits(t *testing.T) {
+	for _, c := range []struct {
+		path    string
+		surface []string
+		want    bool
+	}{
+		{"containers[web].env[WORK_TIME]", fixSurface[RuntimeConfig], true},
+		{"containers[web].env[WORK_TIME]", fixSurface[Resources], false},
+		{"containers[web].resources.limits.cpu", fixSurface[Resources], true},
+		{"containers[web].livenessProbe.httpGet.path", fixSurface[Probe], true},
+		{"volumes[tls]", fixSurface[StartupConfig], true},
+		{"template.metadata.labels.app", fixSurface[Network], true},
+		{"template.metadata.labels.app", fixSurface[Resources], false},
+		{"replicas", fixSurface[Capacity], true},
+		{"replicasets", fixSurface[Capacity], false},
+		{"…", fixSurface[Probe], true},
+	} {
+		if got := pathFits(c.path, c.surface); got != c.want {
+			t.Errorf("pathFits(%q, %v) = %v", c.path, c.surface, got)
 		}
 	}
 }

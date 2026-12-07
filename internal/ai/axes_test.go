@@ -77,3 +77,36 @@ func TestApplyAxes(t *testing.T) {
 		t.Errorf("not a fault: %+v", d)
 	}
 }
+
+// The conclusion keeps the model's own origin and says where the final one comes from, so the two can be scored apart.
+func TestApplyAxesRecordsOriginSource(t *testing.T) {
+	label := func(kv ...string) contract.Symptom {
+		l := map[string]string{contract.LabelChange: "restart"}
+		for i := 0; i+1 < len(kv); i += 2 {
+			l[kv[i]] = kv[i+1]
+		}
+		return contract.Symptom{Target: contract.Target{Name: "worker", Labels: l}}
+	}
+	for _, c := range []struct {
+		name, cat, w, o string
+		s               contract.Symptom
+		origin, source  string
+		reason          string
+	}{
+		{"repo overrides", "crash_loop_bad_config", "runtime_config", "out_of_band",
+			label(contract.LabelChangeGitops, "1", contract.LabelRepoCommitPaths, "containers[worker].env[X]"), "gitops_change", "repo", "out_of_band"},
+		{"the commit cannot be the cause", "db_latency", "db_internal", "out_of_band",
+			label(contract.LabelChangeGitops, "1", contract.LabelRepoCommitPaths, "containers[worker].env[X]"), "out_of_band", "model", ""},
+		{"drift outranks the repository", "crash_loop_bad_config", "image", "gitops_change",
+			label(contract.LabelChangeGitops, "1", "remedy_k8s_drift", "1", "remedy_k8s_drift_objects", "Deployment/worker"), "out_of_band", "drift", "gitops_change"},
+		{"unverified", "crash_loop_bad_config", "runtime_config", "out_of_band", label(), "out_of_band", "model", "未验证"},
+		{"unsupported", "resource_limit_misconfiguration", "resources", "gitops_change", label(contract.LabelChangeGitops, "0"), "unknown", "facts", "gitops_change"},
+	} {
+		d := &contract.Diagnosis{Conclusion: &contract.Conclusion{Category: c.cat, Layer: contract.L1Config, Where: c.w, Origin: c.o}}
+		(&Diagnoser{}).applyAxes(d, c.s)
+		k := d.Conclusion
+		if k.Origin != c.origin || k.OriginSource != c.source || k.OriginModel != c.o || !strings.Contains(d.Reason, c.reason) {
+			t.Errorf("%s: %+v reason %q", c.name, k, d.Reason)
+		}
+	}
+}

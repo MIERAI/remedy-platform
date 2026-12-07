@@ -175,6 +175,9 @@ const (
 	LabelRepoCommitLead    = "remedy_repo_commit_lead_seconds" // symptom start − commit time, whole seconds (≥ 0)
 	LabelRepoCommitSubject = "remedy_repo_commit_subject"      // the commit's subject line
 	LabelRepoCommitFiles   = "remedy_repo_commit_files"        // files it changed, comma-separated
+	// LabelRepoCommitPaths: the workload fields it changed (names only: "containers[web].env[WORK_TIME]", "replicas";
+	// comma-separated, at most 300 characters). Absent = the commit's render could not be compared.
+	LabelRepoCommitPaths = "remedy_repo_commit_paths"
 	// LabelChangeGitops (recentchange, from the labels above and its own rollout finding): "1" = a commit changed the
 	// target, a rollout followed it and both lie within the lookback before the symptom; "0" = the repository was looked
 	// at and that does not hold; absent = no repository fact.
@@ -234,6 +237,12 @@ type Conclusion struct {
 	// working, and the category of a two-axis conclusion maps to a 1.1 category (decide.LegacyNameFor, by its where).
 	Where  string `json:"where,omitempty"`
 	Origin string `json:"origin,omitempty"`
+	// OriginModel / OriginSource (the platform's record of how Origin came about): the origin the model wrote ("" =
+	// none) and where the final Origin comes from — model, category, repo (the repository commit and its rollout),
+	// drift (a live object differs from the repository), facts (the model's value was not supported: unknown). Origin
+	// is the platform's resolved value; these two keep the model's own, so the two can be scored apart.
+	OriginModel  string `json:"origin_model,omitempty"`
+	OriginSource string `json:"origin_source,omitempty"`
 }
 
 // AICall: one model call made for an incident (design §5「费用」).

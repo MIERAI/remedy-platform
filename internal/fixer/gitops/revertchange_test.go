@@ -169,6 +169,9 @@ func TestRecentChange(t *testing.T) {
 	if err != nil || !ok || rc.Subject != "release a" || len(rc.Files) != 1 || rc.Files[0] != apiFile || rc.At.IsZero() {
 		t.Fatalf("%+v %v %v", rc, ok, err)
 	}
+	if strings.Join(rc.Paths, ",") != "containers[api].env[FAULTS_DIR]" || len(rc.Others) != 0 {
+		t.Errorf("paths %v others %v", rc.Paths, rc.Others)
+	}
 	// web never changed
 	if _, ok, err := RecentChange(wd, "storefront-prod", "web", time.Now().Add(time.Hour)); ok || err != nil {
 		t.Errorf("web: %v %v", ok, err)
