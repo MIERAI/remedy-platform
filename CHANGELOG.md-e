@@ -1,0 +1,390 @@
+# Changelog
+
+## Unreleased
+
+<<<<<<< HEAD
+- **`zoo.sh score`: one scoring command for zoo result directories.** Replaces the one-off scoring scripts that were
+  rewritten for every exam. Input: labelled result directories (a label given several times = repeats of one arm) and
+  a private KEY.tsv given by path (answers are never stored in the repository). Output: a per-scenario table and
+  summary in Markdown plus a JSON file. It picks the root incident of a cascade instead of the first one; takes W / O
+  from the rule path (the axes the category implies, the place of a config drift from its diff) when the model has no
+  conclusion; sums actions over every PR of a scenario (retries, mitigations, undo apart); tells `undetected` from
+  `no-conclusion`; scores controls (no PR, no action, no conclusion but not_a_fault); lists wrong actions apart from
+  diagnosis; reports duplicate incidents, tokens and the tokens they wasted, MTTR, retries; skips invalid reruns.
+  Repeats give a per-scenario pass rate and how many scenarios flipped; arms are compared pairwise (improved /
+  regressed / same plus an exact sign test). Counts first; tables with n < 30 say so. Offline, no cluster or model.
+=======
+- **`remedy bench`: one command to measure a model endpoint.** Replaces the hand-written speed and thinking-switch
+  probes. For any OpenAI-compatible endpoint it streams a short-input/long-output prompt and long synthetic-log inputs
+  (time to first token, generation and prefill tokens/s, median/min/max over repeats), probes which of the known
+  switches (`reasoning_effort=none`, `enable_thinking=false`, `chat_template_kwargs.enable_thinking=false`,
+  `thinking.type=disabled`) gives zero reasoning tokens, runs a 1/2/4/8 parallel probe (429/5xx, `Retry-After`,
+  latency growth) and a prompt-caching hint, and prints one Markdown table plus JSON. Hard caps on total tokens and
+  requests; the key is read from a named environment variable and never printed or written. See docs/model-bench.md.
+>>>>>>> origin/main
+
+- **A change that is already in the repository is a terminal no-op, and a held child binds to its resolved root.**
+  When an alert fan-out opens several incidents for one problem, the root's fix resolves it and the held children,
+  once released, used to apply the very same proposal again: the fixer saw an unchanged checkout ("reported success
+  but changed nothing"), which was a plain error, so the incident was retried every pass and stayed `diagnosed`
+  forever. Now (1) a held incident whose diagnosis leads to the proposal its resolved root already applied ends
+  `resolved`, bound to the root's outcome (not applied again, no second ledger record); (2) "changed nothing" is a
+  terminal `Refusal` (`NoOp`): no revision turn (a revised change would not help), the incident ends report-only for
+  a human at once and is not retried. Model inputs are unchanged. Not done: merging same-target same-window alert
+  incidents into one (it changes incident identity and intake; left as a follow-up).
+
+- **A claim that cannot be evaluated no longer voids the hypothesis; the model gets one repair turn.** The re-check
+  now tells "evaluated and false" from "could not be evaluated" (a PromQL parse error, an invalid log regex, a source
+  error, an expectation that does not apply). Only a false claim refutes. Before anything is asked of the model, a
+  PromQL selector with unquoted label values (`up{job=api}`) is re-checked in its quoted form; that is kept in the AI
+  run (`repairs`), and the corrected query is the one recorded. Otherwise, when the chosen hypothesis has unevaluable
+  claims and nothing else is wrong with it, the model is sent the exact error and the failing claim and may conclude
+  again with the claim corrected or removed. The repair turn is an ordinary turn (it counts against `max_turns`, uses no
+  query and no revision) and happens at most once per run. A claim still unevaluable after that, or on the last turn,
+  is "unverified": it never supports the hypothesis (a hypothesis needs a claim that held, and logs alone still do not
+  suffice), it is kept in the run (`unverified`, `repair_turns`, `recheck_failures[].unevaluable`), it is left out of the
+  proposal's evidence, and the conclusion's confidence is capped at 0.5. The first model input is unchanged. Effect on
+  diagnosis accuracy: not measured.
+
+- **`eval/openai-model.py`: a model command for OpenAI-compatible servers** (llama.cpp's `llama-server`, vLLM, LM
+  Studio). The twin of `ollama-model.py`: the same arguments, temperature 0.2, answer cap (`OPENAI_MAX_TOKENS`, default
+  2048) and `tokens prompt=N out=M secs=S [truncated]` line on stderr; thinking off by default
+  (`chat_template_kwargs.enable_thinking=false`). `reasoning_content` in a reply is ignored. Lets the zoo and the eval
+  measure a model that Ollama cannot run (for example one that needs `--n-cpu-moe` offload tuning).
+
+- **Protocol repair: a where value in the category field.** When the model writes a where value (e.g.
+  `runtime_config`) as its category, the platform takes the category that where stands for (the table
+  `config_regression` is scored by: startup/runtime config, resources, probe, scheduling, image) instead of
+  rejecting the conclusion. A valid `where` field wins over the value in `category`. The repair is kept in the AI run
+  (`repairs`). Any other unknown category is still rejected.
+
+- **The platform establishes `origin: gitops_change` from the repository.** `workload_spec` looks up the newest
+  commit, at or before the symptom start, that changed how the target renders (`remedy_repo_commit`, `_lead_seconds`,
+  `_subject`, `_files`). `recent_change` adds it to its record and sets `remedy_change_gitops`: `1` when a rollout of
+  the target followed the commit, both within the lookback before the symptom; `0` when the repository was looked at
+  and that does not hold. With `1` the origin is `gitops_change` whatever the model said; with `0` the model cannot
+  raise it to `gitops_change`; without a repository fact (no `workload_spec`, a shallow checkout) the model's origin
+  stands under the existing checks.
+- **`revert-change` takes referenced ConfigMaps**: a commit that changes the workload together with ConfigMaps it
+  references (env, envFrom, volumes) is reverted as a whole, and those ConfigMaps must render as before afterwards. A
+  Secret (referenced or not) or any other object in the commit is still left to a human.
+- Zoo replay: the gitops commits are dated before the recorded rollout, so the repository fact works in replay.
+- **activity context: what the target's own work is doing** (`internal/context/activity`, config
+  `activity: {source, errors?, throughput?, lag?, exclude?, baseline?, gap?}`). For "pods healthy, work not moving"
+  faults. Through an existing prometheus source it finds, per target and by convention only (OTel spanmetrics / HTTP
+  server / RPC families, `*_errors_total` / `*_failures_total` / `*_timeouts_total` counters, `*_processed_total`
+  counters, `*_lag` / `*_backlog` gauges; no application names), and reports only what moved against the usual hour: the
+  failed share of requests, a collapsed request or processed rate, a climbing error counter, a growing backlog. Document
+  `workload_activity` (at most 8 lines, metric names and numbers only) exists only when something is abnormal; labels
+  `remedy_work_*` are always set ("" = no metric found). One discovery query per symptom, then two per metric found.
+- **logs context: repeated error lines first.** When the `logs` document is shown, error-like lines that repeat
+  (same line with timestamps, numbers and ids masked) are listed first as at most 5 `×count  latest example` rows (most
+  frequent first, 160 characters each, already redacted); the raw tail follows unchanged. An error that appears once adds
+  nothing, and a document with no repeated error shape is byte-identical to before. Logs still cannot support a
+  hypothesis alone.
+
+- Detection gaps from the heldout-v4 and AIOpsLab runs (alert rules and intake mappings only; nothing the model sees
+  changes):
+  - `KubeJobPodsStuck` (`deploy/alerts/kube-job-failures-repeated.yaml`): a Job whose pod cannot start (image pull,
+    bad image name, missing ConfigMap / Secret key) for 3m, named by its owner (the CronJob; the Job itself without
+    one). Before, nothing fired within the hour: the Job never fails (KubeJobFailed), KubePodNotReady skips Job pods,
+    and KubeContainerWaiting keeps the reason label, so its `for` restarts whenever ErrImagePull and ImagePullBackOff
+    alternate. Intake preset kube-prometheus maps it to the owner (job-failed).
+  - `RemedyNamespaceTrafficDrop` (`service-red.yaml`): more than half of a namespace's services lost their traffic at
+    once (users cut off upstream: network, DNS, ingress) — the case the per-service alert deliberately stays silent on
+    — now raises one alert, on the entry service, for 3m. The entry is a dropped service no other service of the
+    namespace called in the hour before (new record `remedy:service_calls:rate5m` from the OTel service graph, or an
+    environment's own family), else the one with the most usual traffic. This replaces the incident-level grouping of
+    the shelved #52 with one alert, so only one incident opens. The entry must still report (near-zero) requests: series
+    that vanish altogether mean the telemetry broke (seen live: a collector restart drops every span-metric series). Intake preset service-red maps it (traffic-drop).
+  - `RemedyServiceErrorRatio` relative to the usual level: ≥ 5 points above its usual error ratio (75th percentile of the hour before: intermittent background errors are in it, a past incident of a few minutes is not),
+    more than twice it, and more errors in the last ~15 min than that ratio explains at that traffic (expected + 3 standard
+    deviations + 2), counting the errors of a service's own outgoing calls (CLIENT spans) as well — a quiet service that starts failing a few calls a minute fires, a busy one with a steady
+    background does not. Series without an hour of history keep the fixed floor. Span metrics now count CONSUMER spans
+    with SERVER spans (message handlers).
+  - `RemedyServiceLatencyHigh` also needs p95 above 1.5 × the 90th percentile of the hour before: a quiet service whose
+    p95 kept jumping (pending for long stretches with no fault) no longer turns firing by chance.
+  - Traffic drops count services, not metric families: a service whose other family is still at its usual level is
+    not dropped (seen live: the collector exporting the HTTP-server family restarted, its series vanished, while span
+    metrics showed normal traffic).
+  - Load generators (`load-generator`, `locust`) join the exclude list: their calls fail whenever anything behind the
+    entry fails, and they are not a service to fix.
+  - Consumer lag / consumption read the OTel kafkametrics names with the unit suffix newer collectors add
+    (`kafka_consumer_group_lag_ratio`, `kafka_consumer_group_offset_ratio`).
+  - Fault zoo: `cluster/service-red-family.yaml` maps storefront's `http_requests_total` / `upstream_requests_total` into
+    the RED records (requests and calls only; errors and latency stay with the zoo's SLOs), so traffic drops show in the
+    zoo; scenarios `users-cut-off-from-web` and `report-image-tag-typo`.
+- **db_state context: database internals from postgres-exporter metrics** (`internal/context/dbstate`, config
+  `db_state: {source, selector?, baseline?, window?, seq_low?}`). The platform never connects to the database: through an
+  existing prometheus source it reads who waits for a lock and what holds it, transactions open for more than 30 s and
+  the oldest "idle in transaction" session, sequences with less than 20% of their range left, constraints and triggers
+  that appeared or disappeared since a baseline (default 2h; no baseline series = unknown, never "all new"), and
+  rolled-back transactions / deadlocks in a window. The AI gets them as document `db_state` (only when something is
+  abnormal; at most 5 rows per section, query texts cut to 120 characters, quoted literals replaced, credentials
+  redacted); target labels `remedy_db_*` are always set (empty = no exporter data). The series come from the
+  exporter's stock collectors plus the new `deploy/postgres-exporter-queries.yaml`. **Needs a postgres-exporter**
+  with that query file next to the database; without one the provider does nothing (one query per symptom).
+
+- **kube_state: objects the repository does not declare.** With a desired state, the context now lists live
+  Deployments, StatefulSets, Services, CronJobs and Jobs that the repository does not declare, have no owner and were
+  never written by a gitops applier (a hand-made copy, a leftover CronJob), with what they run (image, command with
+  credentials redacted, schedule), who created them and when. At most 5 are listed (recent ones first; old ones only
+  next to something else abnormal). New target labels `remedy_k8s_stray` and `remedy_k8s_stray_objects`. They are not
+  drift labels: the resync rule is untouched. `kube_state` now also reads `jobs.batch` and `cronjobs.batch`: the
+  read-only role needs `get` / `list` on them.
+
+- **kube_state: why a scheduled pod does not run.** A pod stuck in ContainerCreating (FailedMount, FailedAttachVolume,
+  FailedCreatePodSandBox), with an image that cannot be pulled (ErrImagePull / ImagePullBackOff) or in a crash loop used to
+  add no `k8s_state` text at all (only unschedulable / init / config-error pods counted), so the model saw "Pending"
+  and nothing else. Such pods are now listed, folded over the workload's pods, with the container's waiting reason and
+  message, its last termination, and the pod's Warning events (reason, count, last time, message). Bounds: 4 groups,
+  3 events per group, 240 characters per message, about 1500 characters in all; credentials are redacted. New target
+  labels `remedy_k8s_blocked` (pods) and `remedy_k8s_blocked_reason` (`image_pull`, `mount`, `sandbox`, `crashloop`,
+  `other`). Replay has no kube_state, so recorded fixtures are unchanged.
+
+- **`config_regression` maps to a 1.1 category by its `where`** (`decide.LegacyNameFor`): startup_config and
+  runtime_config → `crash_loop_bad_config`, resources → `resource_limit_misconfiguration`, probe →
+  `probe_misconfiguration`, scheduling → `scheduling_failure`, image → `image_config_error`; any other where stays
+  `bad_deployment`. This changes old-label scoring and the verify-default fallback (a `config_regression` proposal
+  with one of these wheres no longer falls back to a `bad_deployment` default); the action is unchanged.
+  `remedy taxonomy legacy` prints the where-specific mappings.
+
+- **Two axes drive the action** (step 2 of the two-axis taxonomy). The model now also gives `where` and `origin` in
+  its conclusion, and the vocabulary gains `runtime_config_value`, `config_regression`, `load_imbalance`,
+  `db_internal` and `stray_object` (new `where` value, contract enum). The platform checks `origin` against its own
+  facts: `gitops_change` needs a recent rollout, `out_of_band` needs a drift finding (except inside the database or for
+  an undeclared object). Otherwise `origin` becomes `unknown`. `internal/decide` then derives the action:
+  - a cause a human fixes (dependency, network, database internals, a stray object, load imbalance) is report-only,
+    no longer an L0 "no fix";
+  - a configuration cause rolled out through the repository gets the new gitops op `revert-change`. Only the
+    platform proposes it: the plugin renders the application's history, finds the newest commit that changed the
+    workload, and reverts it. It refuses commits that touch files outside the application, change other objects of
+    the environment, carry a platform marker, or do not revert cleanly to the earlier render;
+  - `ai.template_fixes: suggest` (default `pr`) turns a model-filled template fix into a suggestion in the report.
+  `remedy taxonomy expect` prints the expected action for labeled scenarios.
+
+- **Contract version 1.2** (additive; schema ids unchanged): `diagnosis.conclusion.where` and `.origin` (optional),
+  the two axes of a cause — where the fault is (`startup_config`, `runtime_config`, `resources`, `probe`,
+  `scheduling`, `image`, `capacity`, `load_imbalance`, `credentials`, `dependency`, `network`, `db_internal`, `code`,
+  `spec`, `observability`, `not_a_fault`) and how it got there (`gitops_change`, `out_of_band`, `external`,
+  `no_change`, `unknown`). `category` stays required. Nothing fills the axes yet.
+- New package `internal/decide`: the platform's action per category. The former tables of `internal/ai`
+  (fix templates, platform mitigations, manual categories, the drift resync fix) moved there unchanged (ai keeps
+  read-only views); the axes each 1.1 category implies, and the new category names with the 1.1 category each is
+  scored as (`runtime_config_value` → `crash_loop_bad_config`, `config_regression` → `bad_deployment`,
+  `load_imbalance` → `hotspot`, `db_internal` → `db_latency`; not offered to the model yet). No behavior change.
+
+- A change the fixer plugin refuses is explained where people look: in PR mode with `reports:` set (optional there),
+  an incident that ends report-only after the proposer gets its Markdown report, whose "why report only" section
+  gives the incident's end reason (the refusal) instead of the report-only-mode text, and a refused mitigation reads
+  "the fixer plugin refused this mitigation, no PR: <reason>" instead of "mitigation gate closed". The incident record
+  (outcome note, ledger) carries the refusal reason (now covered by a test).
+- gitops rollback of images pinned by digest: a kustomize `images:` entry with only `digest` (no `newTag`) goes back to
+  the previous known-good digest (repository history, checked against the platform's record, whose versions are then
+  digests); a workload `image:` written `repo@sha256:…` works the same. Helm: a values digest key the environment sets,
+  else the tag key, else one key holding the whole reference (`repo@sha256:…` / `repo:tag`). Refused: digest-pinned
+  with a tag record (changing the tag would not change the image), a Helm key of the other kind. The plan accepts a
+  digest for `from` / `to`. History-derived summaries show `repo@digest` instead of the internal `name|tag|digest`.
+- Service RED / consumer alerts hardened from a live check (a demo's background noise fired them): telemetry and
+  infrastructure services (collector, flagd, jaeger, prometheus, grafana, opensearch, loki, tempo) are excluded by default
+  (one `service!~` regex to edit); `RemedyServiceErrorRatio` needs ≥ 0.2 req/s AND ≥ 10 errors in 5 min; latency,
+  traffic-drop and consumer-throughput alerts stay silent until the series is ~75 min old (warm-up) and hold 10 min;
+  a traffic drop of more than half of a namespace's services at once (load generator stopped) raises no per-service
+  alert. Consumer lag / consumption also from Java Kafka client metrics (`kafka_consumer_records_lag_max`,
+  `kafka_consumer_records_consumed_total`, JMX-exporter `kafka_consumer_fetch_manager_metrics_*` names); one of the
+  three exporter families must be deployed. Error alerts need server-side error status: a fault answered with success
+  codes (gRPC 0, no error spans) does not show. New promtool cases: low-traffic service with background 5xx,
+  collector / flagd errors, a fresh system without history, a namespace-wide drop, Java-client-only lag; the lag test
+  no longer depends on rule-group alignment (it flaked).
+- Detection for systems without an SLO on every service: `deploy/alerts/service-red.yaml` — per-service RED alerts from
+  whichever OpenTelemetry semconv family exists (span metrics `traces_span_metrics_*`, `http_server_request_duration_seconds_*`,
+  `rpc_server_duration_milliseconds_*`): error ratio > 5 %, p95 > 2× its median of the hour before, requests below
+  20 % of usual or gone (traffic disappeared); `deploy/alerts/consumer-lag.yaml` — a Kafka consumer group whose lag keeps
+  growing or whose consumption stopped (kafka-exporter or OTel kafkametrics names). Intake preset `service-red` maps
+  them (new kinds `traffic-drop`, `consumer-lag`, service-level for the cascade hold). promtool tests include steady
+  services that raise nothing; the zoo applies the rules and the preset. AIOpsLab TEST: 11 of 12 astronomy fault
+  families raised no incident.
+- `ai.runs_dir`: every AI diagnosis run (turns: the model's replies, the queries with their results, the claims with the
+  platform's re-check) is also written as `<dir>/<symptom id>-<time>.json`, so a miss can be traced. The zoo config sets
+  it; replay copies the runs next to each fixture's remedy.log in the results.
+- `eval/ollama-model.py` caps one answer at `OLLAMA_NUM_PREDICT` tokens (default 2048; 0 = no cap) and logs
+  `truncated` when Ollama stops on the cap. Without it a model that loops generated until the context was full (11k–26k
+  tokens, 5–10 minutes per call), blocking the GPU for everyone. Over 1312 recorded zoo calls the median answer was
+  147 tokens, p99 1249. No repeat penalty (not shown to leave normal answers unchanged).
+- Resync removes fields set out of band explicitly: a server-side-apply sync (Argo CD / Flux) keeps fields another
+  manager owns, so re-applying left an undeclared nodeSelector in place. kube_state records the drifted object's
+  undeclared fields (`remedy_k8s_drift_undeclared`); a resync of that object gets `fields.remove`, and the gitops plugin
+  then also marks the object for a replacing sync (`REMEDY_GITOPS_REPLACE_ANNOTATION`, default Argo CD's
+  `argocd.argoproj.io/sync-options: Replace=true`). Verification checks those fields are gone from the live object
+  (re-read through kube_state); the alert gone with the fields still there is mitigated, not resolved; when they are
+  gone `outcome.verified` includes `k8s_state`. AIOpsLab feedback (assign_node re-run).
+- Continuous admission (design §6.18): a pass's diagnoses are no longer one batch. Workers pull from a root-first
+  queue that a re-scan of the alerts rebuilds every `diagnosis.rescan` (default 20s) while diagnoses run: a root
+  candidate that fires mid-pass goes ahead of every symptom incident not yet started and holds those of its namespace
+  and window; in-flight diagnoses are not cancelled. `diagnosis.pass_max` (30m) is a hard bound on a pass's
+  diagnoses (bounds `remedy once`): no admission after it, and diagnoses still running are cancelled and retried on
+  the next pass. Between passes `serve` re-scans every `rescan` too and starts the next pass at once when an
+  alert has no open incident. ITBench feedback (s20: the root's not-ready alert waited 16 minutes behind a pass).
+- `deploy/alerts/kube-job-failures-repeated.yaml`: alert KubeJobFailuresRepeated — 3 or more distinct Jobs of one owner
+  (a CronJob, or any controller that re-creates Jobs) failed within 15 minutes. KubeJobFailed (`for: 1m`) never fires
+  when each failed Job is replaced within a minute. The kube-prometheus intake preset maps it to the owner (kind
+  job-failed); the zoo applies it. promtool unit test in `deploy/alerts/tests` (`run.sh`, promtool or docker).
+  heldout-v2 (DEV) feedback.
+- gitops `set-resources`: `limits.ephemeral-storage` / `requests.ephemeral-storage` (4Mi … 1Ti), also in the AI
+  template. The one-step growth bound is max(10 × the current value, a floor of 100m CPU / 128Mi memory / 1Gi
+  ephemeral storage), so a starved limit (5m CPU → 90m) can be fixed; the absolute ceilings stay. heldout-v2 (DEV)
+  feedback.
+- Traces as evidence (design §6.21, `traces:` in remedy.yaml, off by default): a read-only Jaeger or Tempo source.
+  The AI may query and claim `traces:<service>:p50|p95|p99|error_ratio|calls` and one hop
+  `traces:<caller>-><callee>:…`; claims are re-checked by running the same expression at the same time, like PromQL.
+  The document `traces` lists the hops of the symptom service's failing requests (errors, or the slowest 10%).
+  AIOpsLab feedback (network_delay / network_loss: no per-service latency metrics).
+- An out-of-band change is not a bad deployment (`ai.ReconcileDrift`, rule and AI diagnoses alike): a
+  `bad_deployment` conclusion about a workload the drift check found changed out of band shortly before becomes
+  `config_drift` with the resync of that workload and no git rollback mitigation (the change did not come through the
+  pipeline; rolling back git changes nothing). A bad deploy that is in git stays `bad_deployment`. The drift finding
+  already reaches the AI through `k8s_state`. AIOpsLab feedback.
+- Drift: scheduling fields on a workload's pod template that the repository does not declare at all (nodeSelector,
+  affinity, tolerations) are drift whoever wrote them — also when an out-of-band writer shares the deployer's field
+  manager; a declared nodeSelector is compared by value. The tolerations the cluster defaults (not-ready /
+  unreachable, NoExecute) are not drift. Value first: a declared field equal to the repository is never drift
+  whoever wrote it (an applier switch, CSA → SSA, moves ownership only); managers only matter for undeclared fields.
+  `kube_state.appliers` defaults to GitOps controllers only (Argo CD, Flux) — no longer kubectl client-side apply or
+  the helm CLI, which is how humans change things out of band; a warning is logged when no write in a namespace comes
+  from a configured applier. The zoo names its applier. AIOpsLab feedback (assign_to_non_existent_node).
+- Rule causes are expanded: a rule's `cause` template ($name, $label_…) went into diagnoses, reports and PR bodies
+  verbatim (seen on drift-resync: "$label_remedy_k8s_drift_kind/$label_remedy_k8s_drift_name …"). It is now rendered
+  with the rule's other templates and linted like them; a test fails on any unexpanded `$label_` / `$name` / `${` in a
+  diagnosis, report or PR title / body of any shipped rule case. kube_state adds `remedy_k8s_drift_diffs` (what differs on
+  the one drifted object). AIOpsLab feedback.
+- Drift sees out-of-band additions (`kubestate/drift_owned.go`): behaviour fields (replicas the repository does not
+  declare, set by hand through the scale subresource or an edit — e.g. scaled to 0 — unless an HPA scales the workload;
+  pod-template nodeSelector, affinity,
+  tolerations; per container image, env per variable, resources per quantity, probes; an undeclared container;
+  Service selector and undeclared ports) written by a field manager other than the gitops applier
+  (`kube_state.appliers`; `ignore_managers` for the cluster's own writers) are drift and eligible for resync, also
+  when the repository does not declare them. Not drift: subresource writes (HPA-owned replicas), defaulted fields,
+  webhook additions recorded under the applier. AIOpsLab feedback (a nodeSelector added live was invisible).
+- Category `auth_credential_failure` (L1, report-only): credentials rejected (wrong, expired, rotated user / password /
+  token / certificate). No automatic fix or mitigation — a model's fix for it is ignored and the diagnosis names the
+  human action (check or restore the credentials; the platform never sees secret values). Rule `auth-failure-manual`
+  now concludes it instead of `crash_loop_bad_config`; configuration errors unrelated to credentials stay
+  `crash_loop_bad_config` (negative case `logs-config-error-crash`, AuthPattern test). AIOpsLab feedback.
+- Cascades (design §6.18): open incidents are diagnosed likely-root first (object-state symptoms before pure
+  service-level ones, a known dependency before its callers, earlier onset first). `cascade:` (hold on by default):
+  a pure service-level incident waits while an open root candidate of the same namespace started within `window`
+  (15m); its alert clearing meanwhile closes it as resolved by that root without a model call; the root ending or
+  `hold_timeout` (10m from creation) releases it to a normal diagnosis. `diagnosis.workers` (default 1): concurrent
+  diagnoses; the steps after a diagnosis (ledger, reports, fixtures) are serialized, each diagnosis's model calls are
+  attributed through its own context, and proposals keep a per-object lock (one change in flight per object).
+- `proposal.target` is the object the change edits (`propose.ChangedTarget`): a resync of another object (fields
+  kind / name — e.g. a drifted Service while the symptom is on its caller) targets that object in the symptom's
+  namespace and repository; the proposal id, the PR text and the fixer's target follow it. Every other change keeps the
+  symptom's target. AIOpsLab feedback (a resync PR changing a Service carried the caller as its target).
+- **Contract version 1.1** (`contract.ContractVersion`; every `contracts/*.schema.json` states it in `$comment`).
+  Additive only — the wire schema ids stay `symptom/v1`, `diagnosis/v1`, `outcome/v1`, `rule/v1`:
+  - `outcome.verified` (optional): the checks the verifier actually ran (symptom, workload health, cause, regression
+    watch), so a "resolved" can be told apart from "the alert went quiet".
+  - `outcome.state` gets the value `regressed`: after the fix went live the namespace got worse (new alerts held for
+    the hold window); the incident is re-diagnosed and a revert of the fix is proposed.
+  - `diagnosis.target` and `rule.target` (optional): the entity the cause is in when it is not the symptom's target.
+  - Symptom annotations `remedy.eval_at` / `remedy.eval_pinned` (in the existing free-form `annotations` map).
+
+  **Older consumers**: ignore unknown fields, and treat an unknown `outcome.state` (for a 1.0 consumer: `regressed`)
+  as **unresolved** — the incident is not closed, the fix does not count as effective, nothing is captured as a
+  finished case. The platform's own readers follow the same rule: op precision counts `regressed` as a not-effective
+  sample, the ledger recognises `-regressed` branches and names the state.
+
+- gitops `restore-probe` / template `restore-probe` (probe_misconfiguration): put one probe back to the environment's
+  last different revision, found by rendering the repository's history, written as a set-probe of this environment
+  only (timings the old probe did not set get Kubernetes defaults). A probe the old revision lacked, a non-httpGet one
+  or a shallow clone is refused. ITBench feedback; not yet evaluated in the zoo.
+- `deploy/alerts/kube-scaled-to-zero.yaml`: alert KubeDeploymentScaledToZero — a Deployment at 0 replicas that was
+  above 0 within the last hour and has a same-named Service (KubeDeploymentReplicasMismatch is quiet at desired =
+  available = 0). Intentionally idle (0 for over an hour) or Service-less Deployments do not alert. Applied by the zoo
+  on up / start. AIOpsLab feedback.
+- `diagnosis.target` / rule `target`: the entity the cause is in when it is not the symptom's target (a misrouting
+  Service, a drifted dependency), recorded with every diagnosis and shown in reports — report-only consumers no longer
+  see only the symptom's service (AIOpsLab feedback). Set by drift-resync, service-misrouted, service-port-suspect and
+  by the platform-built resync of an AI config_drift conclusion.
+- gitops rollback restores the whole previous image reference of a kustomize `images:` entry (newName, newTag,
+  digest), not only the tag: a bad release that also changed the repository kept the wrong repository (found via the
+  ITBench benchmark). Helm values still roll back the tag key only.
+- kube_state: a Service targetPort that only disagrees with the pods' DECLARED ports while its endpoints are Ready is
+  `port_suspect`, informational (declared container ports are documentation; found via the AIOpsLab benchmark, where
+  such a harmless mismatch pulled every diagnosis to the wrong Service). Only an unresolvable named targetPort stays
+  `port_mismatch`. New rule `service-port-suspect`: a suspect port AND the workload's requests collapsed (< 10% of
+  30 minutes before). One counter-example and one hit case.
+- Fault zoo: one shared lock (`$W/zoo.lock`) for every `zoo.sh` command that changes the cluster (up, run, start, stop,
+  lanes, down); a busy lock is waited for (`ZOO_LOCK_TIMEOUT`), then exit 75. The scheduled eval runs "when idle": the
+  LaunchAgent checks every 30 minutes and starts a full eval only when the lock is free and main has an unevaluated
+  commit or the last eval is older than 24h (no start window, no 08:00 cutoff, no GPU-sharing wait). Each run records
+  `run.json` (model, commit, start, end, status, trigger); a second run on the same day gets `zoo/<date>/eval-<HHMM>/`.
+- Logs as evidence (design §6.17, `logs:`): read-only `kubectl logs` of the target's containers (last N lines, the
+  previous instance when it restarted, up to 3 pods), secrets-like strings redacted before anything leaves the source.
+  The AI may query `logs:<ns>/<workload>[/<container>]:grep:<regex>`; a hypothesis whose holding claims are all log
+  claims is still never accepted. The document `logs` only when a container restarted / waits / logged errors. Rule
+  `auth-failure-manual`: authentication-failure lines AND a metric / state fact → report-only, a human checks the
+  credentials.
+- Drift and resync (design §6.16): with `kube_state` and `workload_spec`, the live objects of the namespace are compared
+  field by field with the gitops repository's rendered environment (replicas unless an HPA scales them, images,
+  resources by value, probe paths / ports, Service selector / targetPort, missing objects); recent drift becomes
+  labels and a `k8s_state` line. Rule `drift-resync` (exactly one object drifted shortly before the symptom, alert still
+  firing → `config_drift` L1) proposes gitops `resync`: an inline patch adding `remedy.io/resync: <id>` to that object
+  so the gitops controller re-applies the declared state on merge. Category `config_drift` in the AI vocabulary; its fix
+  is built by the platform from the drift labels. Five synthetic cases.
+- Context `siblings` (design §6.15): error counters rising and throughput collapsing in the OTHER workloads of the
+  symptom's namespace, found by configurable name patterns (infrastructure counters excluded), per workload from the
+  pod name, at fixed times (evaluation time / start − 15m). Labels always; the AI document `siblings` only when some
+  other workload shows trouble.
+- Verification checks the workload's health (design §6.3, `verify.workload_health`, on with `verify.trigger`): a root
+  fix of a Kubernetes workload is resolved only when, besides its verify query and the triggering alert, the workload
+  has no container restarts since the fix went live, no container waiting in a failure state and no other alert
+  firing for its pods or itself. Symptom gone but the workload still unhealthy for the hold window → `mitigated`
+  (partly fixed), re-diagnosed with the observed symptoms (a CPU fix that cleared CPUThrottlingHigh while the same
+  container crash-looped on a too-low memory limit was recorded resolved).
+- `outcome.verified` records which checks held at `resolved` (symptom, trigger, cause, workload_health). Regression
+  fixtures take `verified-resolved` as an answer only when the check went beyond the symptom (cause signal or
+  workload health); older verified-resolved labels show as `needs-recheck` and are not scored.
+- Post-merge regression watch (`verify.regression_watch`, on with `verify.trigger`): alerts in the namespace that were
+  not firing before the fix went live and hold for the hold window → outcome `regressed`; the incident is
+  re-diagnosed and the platform proposes a revert of the fix (gitops `revert`: `git revert` of the commit carrying
+  the fix's `# remedy:` marker) as a mitigation, through every mitigation gate.
+- Evidence at diagnosis time (design §4.2): the server stamps each diagnosis with an evaluation time
+  (`remedy.eval_at`); AI queries and claims are evaluated then instead of at the alert start (a pod-not-ready alert
+  starts seconds after the pod, before the fault shows). `"at":"start"` evaluates one query / claim at the alert start
+  (a claim about change = the same expression at both). A symptom handed in with `eval_at` (replay, manual) is
+  pinned for its first diagnosis, so replays see the live instant. `signals` probe results fall back to the window
+  before the evaluation time when none failed before the start.
+- Context `kube_state` (read-only `kubectl get`, design §6.14): Pending pods with the scheduler's reason, pods a
+  ResourceQuota keeps from being created, init containers that crash or hang, Services whose selector / targetPort
+  reach no Ready pod, an HPA at its maxReplicas, recently changed NetworkPolicies and dnsPolicy None — as target labels
+  for rules and, only when something is abnormal, as the AI document `k8s_state`.
+- Rules `pod-unschedulable`, `pod-create-quota`, `service-misrouted`, `traffic-spike-hpa-max`; `rule/v1` gets `manual`
+  (a change no fixer plugin makes: the incident is reported with what a human has to change).
+- Output language: `language: zh | ja | en` in remedy.yaml (default zh, unchanged output). Reports, PR titles and
+  bodies (fix and mitigation), issue drafts, runbook drafts, diagnosis / gate / verification reasons, the gitops
+  plugin's change summaries and the fault zoo summaries come from one catalog (`internal/i18n`); fixer plugins inherit
+  it (`REMEDY_LANGUAGE`), the zoo takes `ZOO_LANGUAGE`. With a language set, the AI prompt asks for the model's free
+  text in that language; without one the prompt is unchanged.
+
+## v0.1.0 — 2026-12-03
+
+First public release. Experimental.
+
+- The loop: alert intake (Prometheus `ALERTS`, Alertmanager webhook, presets for slo-platform and
+  kube-prometheus) → diagnosis (rule catalog first, then an AI model with read-only PromQL, every claim re-checked)
+  → proposal (fix layers L0–L4, mitigation track) → one PR per fix (forges: local git, GitHub; never merged by
+  remedy) → effect verification (`verify` queries, hold / within windows) → outcome in a private git ledger.
+- Modes: `report-only` (reports only, nothing written) and `pr`. `mode` is required — there is no implicit default.
+- Accuracy gate per category × model from labeled outcomes; per-operation precision gate; lab-only bypass.
+- Fixer plugins: GitOps (kustomize overlays incl. Rollout JSON patches, Helm values; set-resources / set-probe /
+  set-replicas / rollback / scale-out), slo-platform definitions, api-factory specs.
+- Context: alert rules, recent changes, request rate vs baseline and kubelet probe results, rendered workload spec,
+  api-factory manifests.
+- Experience: `remedy learn` (rule drafts from confirmed AI diagnoses), regression fixtures from closed incidents,
+  horizontal scans after a verified fix, SLI-gap classification, runbook drafts from repeated incidents
+  (`remedy runbook`; target = the workload's own repository by default, `runbook.repos` in remedy.yaml).
+- Fault zoo (`e2e/zoo`): one-command k3d test bed with 12 scenarios + 18 held-out ones, scoring, replay from
+  recorded TSDB copies, two lanes, optional nightly run; model and Ollama endpoint configurable (`ZOO_MODEL`,
+  `OLLAMA_URL`, `$REMEDY_ZOO_DIR/zoo.env`).
