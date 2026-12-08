@@ -874,3 +874,33 @@ func TestSyncRefreshesPinsOfUnstartedJobs(t *testing.T) {
 		t.Errorf("a started job keeps its placement: %v", got)
 	}
 }
+
+func TestSyncRefreshesLanesForNextBatches(t *testing.T) {
+	cfg := testCfg(t)
+	st := NewState()
+	led, _ := LoadLedger(cfg.StateDir)
+	scen := func(string) ([]ScItem, error) { return []ScItem{{"a1", "ca", false}}, nil }
+	st.Sync(cfg, []Job{job("p", "main", nil)}, led, scen)
+	st.Jobs["p"].Tasks[0].Attempt = 1 // started
+	st.Sync(cfg, []Job{job("p", "main", func(j *Job) { j.Lanes = 2 })}, led, scen)
+	if st.Jobs["p"].Job.Lanes != 2 {
+		t.Errorf("lanes %d", st.Jobs["p"].Job.Lanes)
+	}
+}
+
+func TestLanesFallBackToOneBelowTheGuard(t *testing.T) {
+	cfg := testCfg(t)
+	e := newEngine(t, cfg, &fakeTr{}, "2026-12-08 23:00")
+	m, cl := &cfg.Machines[0], &cfg.Machines[0].Clusters[0] // cluster has 2 lanes
+	m.Guard.Lane2FreeMemMB = 9000
+	j := job("p", "main", func(j *Job) { j.Lanes = 2 })
+	if got := e.lanesFor(j, m, cl, &MachineState{FreeMB: 9500}); got != 2 {
+		t.Errorf("enough memory: %d", got)
+	}
+	if got := e.lanesFor(j, m, cl, &MachineState{FreeMB: 8000}); got != 1 {
+		t.Errorf("below the guard the task runs on 1 lane (it is not refused): %d", got)
+	}
+	if got := e.lanesFor(job("q", "main", func(j *Job) { j.Lanes = 5 }), m, cl, &MachineState{FreeMB: 99999}); got != 2 {
+		t.Errorf("never more than the cluster has: %d", got)
+	}
+}
