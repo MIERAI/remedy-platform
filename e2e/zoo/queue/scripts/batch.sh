@@ -52,6 +52,7 @@ cp "$B/zoo.env.new" "$W/zoo.env"
 G=$W/gitops
 git -C "$G" checkout -q -f main && git -C "$G" reset -q --hard "$ZQ_TAG" && git -C "$G" clean -qfd || { log "gitops reset failed"; finish 9; }
 for b in $(git -C "$G" for-each-ref --format='%(refname:short)' refs/heads/remedy); do git -C "$G" branch -q -D "$b"; done
+prune_pr_meta "$G" "$B/pr-meta-removed.txt"   # stale PR metadata of the branches just deleted (not touched while a scenario runs: batch start)
 if [ -n "${ZQ_LEDGER_BASE:-}" ]; then
   [ -d "$W/$ZQ_LEDGER_BASE" ] || { log "ledger base $ZQ_LEDGER_BASE missing"; finish 9; }
   rm -rf "$W/ledger" && cp -R "$W/$ZQ_LEDGER_BASE" "$W/ledger"

@@ -436,6 +436,15 @@ func (e *Engine) eligibleHere(j Job, m *Machine, cl *Cluster) bool {
 			return false
 		}
 	}
+	if len(j.Clusters) > 0 {
+		ok := false
+		for _, x := range j.Clusters {
+			ok = ok || x == clusterKey(m.Label, cl.Name)
+		}
+		if !ok {
+			return false
+		}
+	}
 	if j.Arm.None {
 		return cl.NoModelConfig != ""
 	}

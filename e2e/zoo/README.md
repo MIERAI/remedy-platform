@@ -306,8 +306,8 @@ zoo-queue stop [-no-wait]                           # 不再开新批次；在�
 
 **作业**（`jobs.yaml`）：`id`、`set`（`main` / scenarios 子目录 / 配置里定义的集合）、`arm`（`{backend,url,model,
 reasoning_effort,max_tokens,key}` 或 `none` = 不带 `ai:` 的 zoo 配置）、`env`（覆盖项，写进批次的 `zoo.env`）、
-`ref`（跑哪份代码：提交 sha 或 tag，不接受 `main` / `HEAD` / `latest` 这类会动的名字；空 = 机器上 `repo` 原样）、`repeat`、`shards`、`priority`（小的先）、`window`（`any` | `night`）、`depends_on`、`unit`、`max_reruns`、`machines`
-（可选白名单）、`lanes`、`exam`、`disabled`。任务 = 作业 × repeat × shard；场景集按 zoo-split 规则确定性切分
+`ref`（跑哪份代码：提交 sha 或 tag，不接受 `main` / `HEAD` / `latest` 这类会动的名字；空 = 机器上 `repo` 原样）、`repeat`、`shards`、`priority`（小的先）、`window`（`any` | `night`）、`depends_on`、`unit`、`max_reruns`、`machines` / `clusters`
+（可选白名单；`clusters` 写 `机器/集群`，把作业钉在一个集群上）、`lanes`、`exam`、`disabled`。任务 = 作业 × repeat × shard；场景集按 zoo-split 规则确定性切分
 （按 `category` 分组，组按名排序，组内按 id 排序，轮流分，第 k 组从第 k mod N 份开始；每份内按类别轮转、独占场景最后），
 N 份就是 N 个分片，没有随机。**同一个 `unit` 同一个分片的所有任务落在同一台机器上**（第一个任务开跑时钉住），所以同一对 on/off、
 同一个比较单元的各次重复可比；同一遍里的不同分片可以落在不同机器上（机器空出来就来领下一个分片，分片内容不变，每个场景实际在哪台机器跑会记录下来）。
@@ -344,3 +344,6 @@ chunk 跑的时候 hold 文件出现过（GPU / 资源争用）、没有结果�
 
 **结果留存**：每个批次结束后，小文件（`results.json`、每个场景的 `incidents.json`、`timeline.jsonl`、`remedy.log`、`prs/` 等，不含 `state/` 和 TSDB）被拉到控制器的
 `state/results/<task>/aN/`，并在 `state/results/README.md` 追加一行：作业、任务、尝试号、机器/集群、集合、臂、请求的 ref、批次 meta（gitops 提交数、实际代码 sha）。
+
+**批次开头的清理**：gitops 复位时删掉 `remedy/*` 分支，同时把 `.git/remedy-prs/*/*.json` 里「分支已不存在」的 PR 元数据也删掉（否则旧的元数据会让同一对象的后续提案报 `pr-open`）；
+只在批次开始、集群归队列且没有场景在跑时做，删掉的清单写在批次目录的 `pr-meta-removed.txt`（随结果一起留存）。

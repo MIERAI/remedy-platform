@@ -91,6 +91,7 @@ type Job struct {
 	Unit      string            `yaml:"unit" json:"unit,omitempty"` // comparison unit: all tasks of a unit run on one machine (default: the job id)
 	MaxReruns int               `yaml:"max_reruns" json:"max_reruns"`
 	Machines  []string          `yaml:"machines" json:"machines,omitempty"` // optional allow-list
+	Clusters  []string          `yaml:"clusters" json:"clusters,omitempty"` // optional allow-list of machine/cluster (pins a job to one cluster)
 	Lanes     int               `yaml:"lanes" json:"lanes,omitempty"`
 	Exam      bool              `yaml:"exam" json:"exam,omitempty"`
 	Disabled  bool              `yaml:"disabled" json:"disabled,omitempty"`

@@ -781,3 +781,54 @@ func TestAddKeepsArmNone(t *testing.T) {
 		t.Fatalf("%v %+v", err, jobs)
 	}
 }
+
+func TestPrunePRMeta(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("no bash")
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	g := t.TempDir()
+	run := func(args ...string) {
+		c := exec.Command("git", append([]string{"-C", g}, args...)...)
+		c.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	run("init", "-q", "-b", "main")
+	run("commit", "-q", "--allow-empty", "-m", "x")
+	run("branch", "remedy/live-one")
+	d := filepath.Join(g, ".git", "remedy-prs", "remedy")
+	must(t, os.MkdirAll(d, 0o755))
+	must(t, os.WriteFile(filepath.Join(d, "live-one.json"), []byte("{\n  \"branch\": \"remedy/live-one\",\n  \"title\": \"t\"\n}\n"), 0o644))
+	must(t, os.WriteFile(filepath.Join(d, "gone-two.json"), []byte("{\n  \"branch\": \"remedy/gone-two\",\n  \"title\": \"t\"\n}\n"), 0o644))
+	out := filepath.Join(t.TempDir(), "removed.txt")
+	c := exec.Command(bash, "-c", script("common.sh")+"\nprune_pr_meta "+shq(g)+" "+shq(out))
+	if b, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, b)
+	}
+	if _, err := os.Stat(filepath.Join(d, "live-one.json")); err != nil {
+		t.Error("metadata of an existing branch must stay")
+	}
+	if _, err := os.Stat(filepath.Join(d, "gone-two.json")); err == nil {
+		t.Error("metadata of a missing branch must go")
+	}
+	if b, _ := os.ReadFile(out); !strings.Contains(string(b), "gone-two.json branch=remedy/gone-two") {
+		t.Errorf("removal list: %q", b)
+	}
+}
+
+func TestJobPinnedToCluster(t *testing.T) {
+	cfg := testCfg(t)
+	cfg.Machines[0].Clusters = append(cfg.Machines[0].Clusters, Cluster{Name: "c2", WorkDir: "~/w1b", Lanes: 1, NoModelConfig: "~/nm.yaml", GitopsTag: "baseline"})
+	cfg.JobsFile = filepath.Join(t.TempDir(), "jobs.yaml")
+	must(t, os.WriteFile(cfg.JobsFile, []byte("jobs:\n - {id: p, set: main, arm: none, clusters: [m1/c2]}\n"), 0o644))
+	e := newEngine(t, cfg, &fakeTr{}, "2026-12-08 23:00")
+	_, _ = e.Tick(context.Background())
+	if tk := e.ownTask("m1", "c2"); tk == nil || e.ownTask("m1", "c1") != nil || e.ownTask("m2", "c1") != nil {
+		t.Fatal("the job must run on m1/c2 and nowhere else")
+	}
+}
