@@ -37,6 +37,8 @@ type Input struct {
 	Fix      *contract.FixSpec
 	Template bool
 	Mode     TemplateMode
+	// Facts: the platform's facts about the repository commit (its fields, whether it is a single-workload change).
+	Facts Facts
 }
 
 // Decision: what the platform does.
@@ -48,11 +50,47 @@ type Decision struct {
 	Suggest bool
 }
 
-// configWheres: the places a gitops revert can undo.
+// configWheres: where a revert is the usual fix when the platform does not know which fields the commit changed (older
+// data, a commit that could not be compared). With the commit's fields, revertable decides instead. (Image and
+// Observability are in revertable's fallback with their own conditions, not here: Expected reads this map too.)
 var configWheres = map[Where]bool{StartupConfig: true, RuntimeConfig: true, Resources: true, Probe: true, Scheduling: true}
 
-// humanWheres: causes a human fixes (outside what the platform's plugins change); reported, never "no fix".
-var humanWheres = map[Where]bool{Dependency: true, Network: true, DBInternal: true, StrayObject: true, LoadImbalance: true}
+// humanWheres: causes a human fixes (outside what the platform's plugins change); reported, never "no fix". Policy
+// (ACTION-POLICY 3): database objects, credentials, network policies, nodes and cluster-level objects are not changed
+// automatically until a plugin has an object-level revert.
+var humanWheres = map[Where]bool{Dependency: true, Network: true, DBInternal: true, StrayObject: true, LoadImbalance: true, Credentials: true}
+
+// revertable: whether undoing the repository commit (revert-change) is the fix for a fault of place w that came in
+// through it. It is decided by what the commit is, not by listing places: a single-workload commit (nothing but the
+// workload and the ConfigMaps it references) whose changed fields are in the fix surface of w. A place without a field
+// surface never; image / code faults whose commit changed the image are the rollback mitigation's. Without the
+// commit's fields: the configWheres fallback, and two places with a condition of their own: observability (a revert
+// cannot make a monitoring fault worse; the plugin refuses what it cannot undo cleanly) and image when the repository
+// commit is known (RepoYes) and the target's recent change is not an image change (nothing to roll back to).
+func revertable(w Where, f Facts) bool {
+	if _, ok := fixSurface[w]; !ok {
+		return false
+	}
+	if len(f.CommitPaths) == 0 {
+		return configWheres[w] || w == Observability || (w == Image && f.Repo == RepoYes && !f.ImageChanged)
+	}
+	if len(f.CommitOthers) > 0 {
+		return false
+	}
+	if w == Image || w == Code {
+		for _, p := range f.CommitPaths {
+			if pathFits(p, []string{"image"}) {
+				return false // an image change is the rollback mitigation's
+			}
+		}
+	}
+	for _, p := range f.CommitPaths {
+		if pathFits(p, fixSurface[w]) {
+			return true
+		}
+	}
+	return false
+}
 
 // Decide applies the axis rules in order:
 //  1. manual categories and not_a_fault keep their action (a human action / L0 no fix);
@@ -72,7 +110,7 @@ func Decide(in Input) Decision {
 	}
 	tpl := in.Template && in.Fix != nil
 	suggest := tpl && in.Mode == TemplateSuggest
-	if in.Axes.Origin == GitopsChange && configWheres[in.Axes.Where] && (!tpl || suggest) {
+	if in.Axes.Origin == GitopsChange && revertable(in.Axes.Where, in.Facts) && (!tpl || suggest) {
 		return Decision{Kind: Revert, Fix: &contract.FixSpec{Plugin: "gitops", Op: OpRevertChange, Fields: map[string]any{}}, Suggest: suggest}
 	}
 	if suggest {
@@ -88,7 +126,9 @@ func Expected(a Axes, templatePR bool) string {
 	switch {
 	case a.Where == NotAFault:
 		return "no-fix"
-	case humanWheres[a.Where], a.Where == Credentials, a.Where == Observability:
+	case a.Where == Observability && a.Origin == GitopsChange:
+		return "pr" // revert-change: a port renamed in the repository
+	case humanWheres[a.Where], a.Where == Observability:
 		return "report-only"
 	case a.Where == Spec:
 		return "pr" // api-factory design book

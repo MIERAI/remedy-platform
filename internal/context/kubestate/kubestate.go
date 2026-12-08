@@ -72,6 +72,9 @@ const (
 	// … and its fields the repository does not declare at all, "+"-joined ("" = none)
 	LabelDriftUndeclared = "remedy_k8s_drift_undeclared"
 	LabelDriftDiffs      = "remedy_k8s_drift_diffs" // … and what differs ("; "-joined, at most 200 characters)
+	// pods of the target whose container image is not the one of the ReplicaSet template they were created from (an
+	// in-place change of the pod: a chaos / fault-injection tool, a debugging patch — not a rollout, not the repository)
+	LabelPodMutated = "remedy_k8s_pod_mutated"
 	// undeclared objects (stray.go; only with a desired state): live, owned by nobody, written by no gitops applier,
 	// not in the repository. Not part of the drift labels: there is nothing to resync a stray to.
 	LabelStray        = "remedy_k8s_stray"         // such objects created shortly before the symptom
@@ -462,6 +465,9 @@ type ReplicaSet struct {
 	Metadata meta `json:"metadata"`
 	Spec     struct {
 		Replicas *int `json:"replicas"`
+		Template struct {
+			Spec podSpec `json:"spec"`
+		} `json:"template"`
 	} `json:"spec"`
 	Status struct {
 		Conditions []condition `json:"conditions"`
@@ -686,10 +692,17 @@ type WorkloadFacts struct {
 	BlockedClasses []string
 	DNS            string // dnsPolicy None / custom nameservers, as text
 	Events         []string
+	// Mutated: pods whose container image differs from their ReplicaSet's template ("pod container: image (template
+	// image)"), at most mutatedMax.
+	Mutated  []string
+	NMutated int
 }
 
+// mutatedMax: how many mutated pods are listed in the text.
+const mutatedMax = 3
+
 func (w WorkloadFacts) troubled() bool {
-	return len(w.Unschedulable) > 0 || w.CreateFailed != "" || len(w.Init) > 0 || len(w.Config) > 0 || len(w.Blocked) > 0
+	return len(w.Unschedulable) > 0 || w.CreateFailed != "" || len(w.Init) > 0 || len(w.Config) > 0 || len(w.Blocked) > 0 || w.NMutated > 0
 }
 
 // HPAFacts: the HPA that scales the target.
@@ -880,12 +893,40 @@ func (s *Snapshot) Analyze(namespace, target string, since, now time.Time) Facts
 	return f
 }
 
+// mutatedImage: "<pod> <container>: <image> (template <image>)" when a container of the pod runs another image than the
+// pod template of the ReplicaSet that owns it; "" otherwise (also without the ReplicaSet in the snapshot).
+func (s *Snapshot) mutatedImage(p Pod) string {
+	kind, owner := p.Metadata.owner()
+	if kind != "ReplicaSet" {
+		return ""
+	}
+	for _, rs := range s.ReplicaSets {
+		if rs.Metadata.Name != owner {
+			continue
+		}
+		for _, c := range p.Spec.Containers {
+			for _, tc := range rs.Spec.Template.Spec.Containers {
+				if tc.Name == c.Name && tc.Image != "" && c.Image != "" && normImage(tc.Image) != normImage(c.Image) {
+					return fmt.Sprintf("%s %s: %s (template %s)", p.Metadata.Name, c.Name, c.Image, tc.Image)
+				}
+			}
+		}
+	}
+	return ""
+}
+
 func (s *Snapshot) workloadFacts(w *Workload, since, now time.Time, events bool) WorkloadFacts {
 	wf := WorkloadFacts{Kind: w.Kind, Name: w.Metadata.Name, Found: true, Desired: w.desired(), Ready: w.Status.ReadyReplicas}
 	pods := s.podsOf(w)
 	podNames := map[string]bool{}
 	for _, p := range pods {
 		podNames[p.Metadata.Name] = true
+		if m := s.mutatedImage(p); m != "" {
+			wf.NMutated++
+			if len(wf.Mutated) < mutatedMax {
+				wf.Mutated = append(wf.Mutated, truncate(redact(m), 200))
+			}
+		}
 		if p.Status.Phase == "Pending" {
 			wf.Pending++
 		}
@@ -1310,6 +1351,7 @@ func (f Facts) Labels() map[string]string {
 			mis = append(mis, s.Name)
 		}
 	}
+	out[LabelPodMutated] = strconv.Itoa(w.NMutated)
 	out[LabelSvcMisrouted], out[LabelSvcMisroutedNames] = strconv.Itoa(len(mis)), orNoneJoin(mis)
 	var sus []string
 	for _, s := range f.Services {
@@ -1377,6 +1419,9 @@ func (f Facts) Text() string {
 		}
 		for _, u := range w.Config {
 			fmt.Fprintf(&b, "  pod %s cannot start a container: %s\n", u.Pod, u.Detail)
+		}
+		for _, m := range w.Mutated {
+			fmt.Fprintf(&b, "  pod %s: changed in place — its container image is not its ReplicaSet template's (a pod_mutated fact: not a rollout, not a repository change)\n", m)
 		}
 		if w.DNS != "" {
 			fmt.Fprintf(&b, "  %s\n", w.DNS)

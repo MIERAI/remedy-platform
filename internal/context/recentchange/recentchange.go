@@ -52,7 +52,14 @@ type Provider struct {
 	// MinHealthy: with several earlier images in the window, the previous version is the newest image that
 	// was healthy (≥ 1 ready container) for at least this long; default DefaultMinHealthy.
 	MinHealthy time.Duration
+	// SyncWindow: how long after a repository commit the rollout it causes may start (the gitops controller's sync
+	// delay); default DefaultSyncWindow. A rollout of the commit's change that starts later is not taken as its
+	// rollout.
+	SyncWindow time.Duration
 }
+
+// DefaultSyncWindow: how long after a commit the first ReplicaSet of its change may be created.
+const DefaultSyncWindow = 5 * time.Minute
 
 // DefaultMinHealthy: how long an earlier image must have run ready to count as a healthy revision.
 const DefaultMinHealthy = 10 * time.Minute
@@ -73,6 +80,13 @@ type Change struct {
 	Lead      time.Duration
 	Others    []string // other earlier images when the previous one is ambiguous
 	Note      string
+	// RolloutLeads: symptom start − creation time of each ReplicaSet of the target created within the lookback
+	// (kube_replicaset_created; the pod template changed: an image, env, resources, a probe … — not a scale or a
+	// restart of a pod). Newest first (smallest lead first). RolloutsSeen: the ReplicaSet series exist at all
+	// (kube-state-metrics exports them, the target is a Deployment / Rollout): without them the pods' start times
+	// stand in for the rollout.
+	RolloutLeads []time.Duration
+	RolloutsSeen bool
 }
 
 func (p *Provider) lookback() time.Duration {
@@ -94,6 +108,14 @@ func Queries(namespace, name string, lookback time.Duration) (current, window st
 	current = fmt.Sprintf(`min by (container, image) (kube_pod_container_info{%s} * on(namespace, pod) group_left() kube_pod_start_time{%s})`, sel, sel)
 	window = fmt.Sprintf(`count by (container, image) (max_over_time(kube_pod_container_info{%s}[%s]))`, sel, promDuration(lookback))
 	return current, window
+}
+
+// RolloutQuery: the creation times of the ReplicaSets that belong to the target (a Deployment or an Argo
+// Rollout) — one series per ReplicaSet; a ReplicaSet exists once per pod template, so a creation time is the moment
+// the template changed (a scale does not create one; a pod restarting does not).
+func RolloutQuery(namespace, name string) string {
+	return fmt.Sprintf(`max by (replicaset) (kube_replicaset_created{namespace=%q,replicaset=~%q} * on(namespace, replicaset) kube_replicaset_owner{namespace=%q,owner_kind=~"Deployment|Rollout",owner_name=%q})`,
+		namespace, regexp.QuoteMeta(name)+"-[a-z0-9]+", namespace, name)
 }
 
 func promDuration(d time.Duration) string {
@@ -130,7 +152,7 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 		labels[contract.LabelChangeImage] = "1"
 	}
 	text := c.Text(ns, name, s.StartsAt, p.lookback())
-	if g, line := GitopsFact(labels, c, p.lookback()); g != "" {
+	if g, line := GitopsFact(labels, c, p.lookback(), p.syncWindow()); g != "" {
 		labels[contract.LabelChangeGitops] = g
 		text += line
 	}
@@ -149,9 +171,12 @@ const clockSkew = time.Minute
 
 // GitopsFact: whether the fault came in through the repository, from the repository commit labels (workloadspec,
 // contract.LabelRepoCommit*) and the rollout found here: "1" when a commit changed the target within the lookback
-// before the symptom and a rollout of the target followed it (still before the symptom); "0" when the repository
-// was looked at and that does not hold; "" when it was not looked at. line: the finding for the AI (and reports).
-func GitopsFact(labels map[string]string, c Change, lookback time.Duration) (fact, line string) {
+// before the symptom and the rollout of that change followed it — the target's first new ReplicaSet within
+// syncWindow of the commit, and no other ReplicaSet after it (the pod template did not change again by another
+// hand) — still before the symptom; "0" when the repository was looked at and that does not hold; "" when it was
+// not looked at. Without ReplicaSet series the pods' start time stands in for the rollout. line: the finding for the
+// AI (and reports).
+func GitopsFact(labels map[string]string, c Change, lookback, syncWindow time.Duration) (fact, line string) {
 	commit, ok := labels[contract.LabelRepoCommit]
 	if !ok || commit == "" {
 		return "", ""
@@ -167,17 +192,67 @@ func GitopsFact(labels map[string]string, c Change, lookback time.Duration) (fac
 	var b strings.Builder
 	fmt.Fprintf(&b, "  repository: commit %s %q changed this workload's rendered manifest %s before the symptom (files: %s).",
 		commit, labels[contract.LabelRepoCommitSubject], cl.Round(time.Second), labels[contract.LabelRepoCommitFiles])
-	rolled := (c.Kind == "image" || c.Kind == "restart") && c.Lead >= 0 && c.Lead <= cl+clockSkew
-	switch {
-	case cl < 0 || cl > lookback:
+	if paths := labels[contract.LabelRepoCommitPaths]; paths != "" {
+		fmt.Fprintf(&b, " Fields it changed: %s.", paths)
+	}
+	if cl < 0 || cl > lookback {
 		b.WriteString(" It is outside the lookback: not taken as the change behind the symptom.\n")
 		return "0", b.String()
-	case !rolled:
+	}
+	var delay time.Duration // commit → the rollout of its change
+	var after int           // rollouts since the commit
+	if c.RolloutsSeen {
+		// A ReplicaSet created after the commit (lead <= cl) is a rollout of it. One created up to clockSkew before the
+		// commit time counts only when none exists after it (the clocks differ, the rollout is that one); otherwise it
+		// is an earlier change of the template (the previous sync) and is not this commit's rollout, nor a second
+		// change after it.
+		first, skewed := time.Duration(-1), time.Duration(-1)
+		var nSkewed int
+		for _, l := range c.RolloutLeads {
+			switch {
+			case l < 0:
+			case l <= cl:
+				after++
+				if l > first {
+					first = l
+				}
+			case l <= cl+clockSkew:
+				nSkewed++
+				if l > skewed {
+					skewed = l
+				}
+			}
+		}
+		if after == 0 && nSkewed > 0 {
+			after, first = nSkewed, skewed
+		}
+		if after > 0 {
+			delay = cl - first
+		}
+	} else if (c.Kind == "image" || c.Kind == "restart") && c.Lead >= 0 && c.Lead <= cl+clockSkew {
+		after, delay = 1, cl-c.Lead
+	}
+	switch {
+	case after == 0:
 		b.WriteString(" No rollout of the workload followed it before the symptom: not taken as the change behind the symptom.\n")
+		return "0", b.String()
+	case delay > syncWindow:
+		fmt.Fprintf(&b, " The first rollout after it started %s later, outside the sync window (%s): not taken as the rollout of that commit.\n",
+			delay.Round(time.Second), syncWindow)
+		return "0", b.String()
+	case after > 1:
+		fmt.Fprintf(&b, " The pod template changed %d times after it (the first %s after the commit): what runs now is not only that commit's change, so the platform does not take the origin as gitops_change.\n", after, delay.Round(time.Second))
 		return "0", b.String()
 	}
 	b.WriteString(" The pods were replaced after it (the rollout above): the platform takes the origin as gitops_change.\n")
 	return "1", b.String()
+}
+
+func (p *Provider) syncWindow() time.Duration {
+	if p.SyncWindow > 0 {
+		return p.SyncWindow
+	}
+	return DefaultSyncWindow
 }
 
 type running struct {
@@ -290,8 +365,13 @@ func (p *Provider) Find(ctx context.Context, ns, name string, at time.Time) (Cha
 		}
 	}
 	if best == nil {
-		return Change{Kind: "none"}, nil
+		best = &Change{Kind: "none"}
 	}
+	rs, err := p.Src.Vector(ctx, RolloutQuery(ns, name), at)
+	if err != nil {
+		return Change{}, err
+	}
+	best.RolloutLeads, best.RolloutsSeen = rolloutLeads(rs, at, lb)
 	return *best, nil
 }
 
@@ -415,4 +495,21 @@ func (p *Provider) healthy(ctx context.Context, ns, name, container string, at t
 		}
 	}
 	return best, nil
+}
+
+// rolloutLeads: the ReplicaSet creation times (samples of RolloutQuery) within the lookback before at, as leads
+// (smallest first); seen: there was at least one ReplicaSet series.
+func rolloutLeads(samples []prometheus.Sample, at time.Time, lookback time.Duration) (leads []time.Duration, seen bool) {
+	for _, s := range samples {
+		if s.Labels["replicaset"] == "" || math.IsNaN(s.Value) || s.Value <= 0 {
+			continue
+		}
+		seen = true
+		l := at.Sub(time.Unix(int64(s.Value), 0))
+		if l >= 0 && l <= lookback {
+			leads = append(leads, l)
+		}
+	}
+	sort.Slice(leads, func(i, j int) bool { return leads[i] < leads[j] })
+	return leads, seen
 }

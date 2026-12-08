@@ -132,6 +132,8 @@ var verifyByWhere = map[Where]string{
 	Probe:         "probe_misconfiguration",
 	Scheduling:    "scheduling_failure",
 	Capacity:      "traffic_spike",
+	Image:         "image_config_error",
+	Observability: "observability_gap",
 }
 
 // VerifyCategories: the categories whose verify default applies to a proposal, in order: the category itself, its

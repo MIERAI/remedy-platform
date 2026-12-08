@@ -202,6 +202,25 @@ ZOO_EVIDENCE=off ZOO_SET=evidence ZOO_OUT=$W/results/evidence-off e2e/zoo/zoo.sh
   （回滚规则写的是生产尺度 15m / 2h）。
 - `-only-failing <run 目录>`、`-deadline HH:MM`（之后不再开始新场景）。
 
+## 评分（score）
+
+`zoo.sh score`（`go run ./e2e/zoo/score`）把一个或多个结果目录（runner 写的 `results.json` + 每个场景的 `incidents.json`）按**标准答案文件**打分。不需要集群、模型或锁，只读结果目录。
+
+```bash
+e2e/zoo/zoo.sh score -key KEY.tsv -md score.md -json score.json \
+  baseline=results/nomodel  flash=results/flash-r1  flash=results/flash-r2  [-policy POLICY.tsv] [-ref baseline]
+```
+
+- **输入**：`LABEL=DIR` 每个一次运行；**同一个 LABEL 出现多次 = 同一个臂的重复运行**。`-key` 是标准答案 TSV，**私有数据，只用路径传入，不要放进本仓库，结果目录也一样**。
+  列：`id`、`W`、`W_alt`、`O`、`O_alt`、`expected_action`（`rollback` / `pr` / `resync` / `report-only` / `no-fix`），可选 `root`（级联里根因 workload 的 target 名，逗号分隔）。`W == not_a_fault` 的是对照场景。KEY 里没有的场景按 runner 自己的期望评，单独标 `unkeyed`。
+- **动作策略**：默认见 `score/policy.go`（只有可逆、可校验的动作才自动做：回滚引起故障的变更、单对象漂移的 resync；其他一律只出报告；对照不动作）。`-policy` 可覆盖：`expected_action<TAB>kind(fix|report|none)<TAB>ops`（`*` 任意，`-x` 排除）。
+- **逐题表**：状态（`undetected` 从未有告警 / `no-incident` / `no-conclusion` 有 incident 但没有结论 / `concluded`）、根 incident（不是总取第一个：先看根目标、再看谁的修法把它修好、再看有没有结论）、W / O 对不对（模型结论里没有时按规则路径取：类别隐含的轴；`config_drift` 的 W 从漂移差异取；`[any inc ok]` 表示别的 incident 对了）、动作（汇总场景内**所有** PR，含重试、缓解、撤销）、类别对不对 vs 精确动作对不对、是否修好（`recovered` 且有合并的根修法）、错误动作、MTTR、重复 incident 数、模型调用、tokens。
+- **错误动作**单独列出：合并了但没起作用（not-effective / regressed），或答案是人工动作 / 不动作时合并了任何东西。撤销 PR 单独计，不算动作。
+- **对照场景**：不开 PR、不动作、没有 `not_a_fault` 以外的结论才算对。
+- **重复运行**：每题 `k/n` 通过率和「翻转」数（同一个臂重复之间结果不一样的场景数）= 这个臂自己的噪声；作废的运行（`invalid`）列出但不计分。
+- **臂与臂比较**（无模型基线 vs 模型、证据开 vs 关）：以第一个 LABEL（或 `-ref`）为参照，逐题差异表 + 配对计数（变好 / 变差 / 不变）+ 精确符号检验。
+- **小样本**：所有表先给计数；n < 30 的表会写明「只是场景计数，不是总体比率」。差异不超过重复之间的翻转数就不是发现。
+
 ## 回放（replay）
 
 只重跑告警之后：上下文 → 诊断（规则 + AI）→ 提案 → 闸门 / 修复插件检查 → 事件的终态。不用集群，几十分钟给出反馈。

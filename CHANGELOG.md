@@ -12,6 +12,102 @@
   `start / stop / status / add / report / plan / probe / check`; accounting of tokens, wall time, reruns and window class
   per scenario, no prices. Documented in `e2e/zoo/README.md`; nothing instance-specific lives in the repository.
 
+- **Diagnosis right, no candidate action: three gaps closed.** From the v5 run with qwen3.8-flash after R4 (web-metrics-port-renamed,
+  api-image-pull-always, web-pod-affinity-missing-peer ended report-only although the diagnosis was right):
+  (1) the repository fact `remedy_change_gitops` was `0` for a commit whose rollout was right after it, because a
+  ReplicaSet of the previous sync created up to the clock-skew allowance (1m) before the commit was counted as a second
+  template change after it ("changed 2 times"): a ReplicaSet before the commit time now counts only when none exists
+  after it (the skew case); otherwise it is the earlier change and is ignored. This was the cause for image-pull
+  (a commit that only added `imagePullPolicy`) and affinity. (2) `decide.revertable` without the commit's field paths:
+  observability reverts like the configuration places, and image reverts when the commit is known (RepoYes) and the
+  target's recent change is not an image change (new `Facts.ImageChanged`: nothing to roll back to); with the paths the
+  surface rule of R4 stands; credentials, network, database, dependency, stray objects and load imbalance stay
+  report-only (action policy 3). (3) A rule conclusion that brings no action of its own (manual rules such as
+  `pod-unschedulable`) now goes through `decide.Decide` too: only a revert is added (same conditions as for a model's
+  conclusion); rules with their own fix or mitigation, human-only places (network rules) and cases without a repository
+  fact are unchanged. (4) A revert-change needs a verify spec to become a PR: `verifyByWhere` maps image and
+  observability to `image_config_error` / `observability_gap`, and the zoo configs and `deploy/remedy.pr.example.yaml`
+  give `image_config_error`, `scheduling_failure` and `observability_gap` default verify specs.
+
+- **Alerts of one workload share one diagnosis.** From the evidence runs and v5: one fault alerts the same workload
+  several times (availability, latency and SLI-absent of `web` for one lock), each its own incident and a full model
+  diagnosis: 3 incidents and 10-18 calls for `forgotten-transaction-blocks-writes`, 31 calls for 5 incidents in
+  `web-metrics-port-renamed`, with conclusions that sometimes disagreed. Pure service-level incidents (SLO burns, SLI
+  absent, traffic drop, consumer lag) of the same namespace and workload that start within `cascade.window` (15m) of each
+  other are now a group: the earliest is the lead and is diagnosed alone, the others wait, then end report-only with a
+  copy of the lead's diagnosis marked `source: "correlated:<lead id>"` (additive field; no model call, no cost, no fix of
+  its own, symptom annotation `remedy.correlated_with`) and close when their own alert clears. Nothing crosses workloads
+  or namespaces, object-state symptoms (crash, not ready) never take part, and when the lead ends (resolved, rejected,
+  not effective) while a sibling's alert still fires the sibling is diagnosed on its own. `cascade.correlate: false`
+  turns it off. `e2e/zoo/score` counts a correlated sibling as a duplicate incident (0 tokens). Offline simulation over
+  the recorded alert sets (v5 run 1 and the evidence on/off runs, correlation off vs on): diagnoses 3 -> 1
+  (forgotten-transaction, ddl), 5 -> 1 (web-metrics, runs-api), 2 -> 1 (db-password, egress); unchanged for
+  single-incident scenarios, for cross-target pairs (hand-made-api-copy: api and web both diagnosed) and for mixed
+  crash + SLO groups (api-pods-fail-chaos, sticky).
+
+- **Rule conclusions carry where / origin, and a revert is chosen by what the commit is.** From the v5 error analysis
+  (R4, 7 scenarios): a rule's conclusion had no where or origin (so it could not be scored or reported by the two
+  axes), `config_drift` had no where at all, and `decide.Decide` reverted only for an enumerated set of places.
+  (1) `diagnose` now passes a rule's conclusion through `decide.ResolveFull` like a model's; a `config_drift` where comes
+  from the drift items (`decide.WhereOfDrift`: replicas, image, resources, probes, env, scheduling, selectors); the rule's
+  action is unchanged. (2) A gitops revert (`revert-change`) is proposed when the commit is a single-workload change
+  (new label `remedy_repo_commit_others`: objects it changed besides the workload and its referenced ConfigMaps; a
+  Secret, a NetworkPolicy, another workload block it) whose changed fields are in the fix surface of the conclusion's where
+  (`decide.revertable`); image / code faults whose commit changed the image stay with the rollback mitigation, but an
+  image-pull-policy commit is now reverted; without the commit's fields the old set of places is the fallback.
+  (3) Per the action policy, credentials join database, network, dependency, stray objects and load imbalance as
+  report-only (no plugin has an object-level revert yet); `Expected(observability, gitops_change)` is `pr`.
+
+- **db_state compares objects by their own labels, adds rules and a baseline, and says when it is blind.** From the v5
+  error analysis (R2): every incident with database data carried "3 constraints added and gone" and 300-550
+  rollbacks per 10 minutes, and a rule that makes every UPDATE a no-op was invisible, so the model blamed "the primary
+  key was dropped". (1) Constraints, triggers and the new rules (`remedy_pg_rule_info`, from `pg_rules`) are matched on
+  `(table, name, def)` where `def` is a short hash of the definition (new label in `deploy/postgres-exporter-queries.yaml`;
+  an exporter without it still works): the exporter's own instance / pod / job labels, which change with its pod, no
+  longer make everything look removed and re-added; a name in both the added and gone lists is reported as re-created
+  with another definition. (2) The rollback count is shown next to the same window a baseline earlier. (3) No series now
+  but series within the baseline window: the document says "db metrics unavailable" (the exporter is down or its queries
+  wait behind the very lock that is the fault) and `remedy_db_metrics_unavailable` is 1; a namespace that never had an
+  exporter still gets nothing (one more query for it). New labels: `remedy_db_constraints_recreated`,
+  `remedy_db_triggers_recreated`, `remedy_db_rules_added/_removed/_recreated`, `remedy_db_metrics_unavailable`.
+- **The repository fact is causal: it no longer overrides the model's origin when the commit cannot be the cause.**
+  From the v5 error analysis (9 scenarios): `remedy_change_gitops` was `1` for any commit that changed the workload's
+  render plus any pod restart in the two hours before, so a leftover commit from an earlier run, or the rollout a live
+  edit caused, was taken as the origin and replaced a correct `out_of_band`. Now (1) the rollout is located by the
+  target's ReplicaSets (`kube_replicaset_created` / `_owner`: one per pod template; a scale or a pod restart creates
+  none), not by the oldest pod's start time, and counts only when the first ReplicaSet after the commit appears within
+  a configurable `recent_change.sync_window` (default 5m) and no other ReplicaSet follows it (the template did not
+  change again by another hand); without ReplicaSet series the pods' start time stands in, with the same window;
+  (2) the commit's changed field paths (`containers[web].env[WORK_TIME]`, `replicas`, ...; names only, at most 300
+  characters, label `remedy_repo_commit_paths`) are in the recent-change text for the model and go to `decide`: the
+  platform sets `gitops_change` only when a path is in the fix surface of the conclusion's where (a commit cannot
+  cause a database / downstream / undeclared-object fault), otherwise the model's value is kept or, when it says
+  `gitops_change`, dropped to `unknown`; (3) a live difference of the target workload (drift) outranks the repository
+  commit; (4) pods whose image is not their ReplicaSet's template's (new label `remedy_k8s_pod_mutated`, in the
+  kube_state text) are a change in place: never `gitops_change`; (5) where the drift check cannot see the fault
+  (credentials, network objects, downstream, env values, volumes, args, taints) a model `out_of_band` is kept and the
+  reason says it is unverified (the drift check covering these fields is the next change); (6) the conclusion records
+  `origin_model` (what the model wrote) and `origin_source` (`model` | `category` | `repo` | `drift` | `facts`), contract
+  1.2 additive. Model inputs of scenarios without a repository commit are unchanged.
+- **`zoo.sh score`: one scoring command for zoo result directories.** Replaces the one-off scoring scripts that were
+  rewritten for every exam. Input: labelled result directories (a label given several times = repeats of one arm) and
+  a private KEY.tsv given by path (answers are never stored in the repository). Output: a per-scenario table and
+  summary in Markdown plus a JSON file. It picks the root incident of a cascade instead of the first one; takes W / O
+  from the rule path (the axes the category implies, the place of a config drift from its diff) when the model has no
+  conclusion; sums actions over every PR of a scenario (retries, mitigations, undo apart); tells `undetected` from
+  `no-conclusion`; scores controls (no PR, no action, no conclusion but not_a_fault); lists wrong actions apart from
+  diagnosis; reports duplicate incidents, tokens and the tokens they wasted, MTTR, retries; skips invalid reruns.
+  Repeats give a per-scenario pass rate and how many scenarios flipped; arms are compared pairwise (improved /
+  regressed / same plus an exact sign test). Counts first; tables with n < 30 say so. Offline, no cluster or model.
+
+- **`remedy bench`: one command to measure a model endpoint.** Replaces the hand-written speed and thinking-switch
+  probes. For any OpenAI-compatible endpoint it streams a short-input/long-output prompt and long synthetic-log inputs
+  (time to first token, generation and prefill tokens/s, median/min/max over repeats), probes which of the known
+  switches (`reasoning_effort=none`, `enable_thinking=false`, `chat_template_kwargs.enable_thinking=false`,
+  `thinking.type=disabled`) gives zero reasoning tokens, runs a 1/2/4/8 parallel probe (429/5xx, `Retry-After`,
+  latency growth) and a prompt-caching hint, and prints one Markdown table plus JSON. Hard caps on total tokens and
+  requests; the key is read from a named environment variable and never printed or written. See docs/model-bench.md.
+
 - **A change that is already in the repository is a terminal no-op, and a held child binds to its resolved root.**
   When an alert fan-out opens several incidents for one problem, the root's fix resolves it and the held children,
   once released, used to apply the very same proposal again: the fixer saw an unchanged checkout ("reported success

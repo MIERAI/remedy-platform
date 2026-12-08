@@ -89,6 +89,19 @@
           ],
           "type": "string"
         },
+        "origin_model": {
+          "type": "string"
+        },
+        "origin_source": {
+          "enum": [
+            "model",
+            "category",
+            "repo",
+            "drift",
+            "facts"
+          ],
+          "type": "string"
+        },
         "where": {
           "enum": [
             "startup_config",
@@ -408,6 +421,9 @@
     },
     "schema": {
       "const": "diagnosis/v1"
+    },
+    "source": {
+      "type": "string"
     },
     "symptom": {
       "type": "string"
