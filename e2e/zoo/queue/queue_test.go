@@ -768,3 +768,16 @@ func tarGz2(dir string) (string, error) {
 	b, err := c.Output()
 	return string(b), err
 }
+
+func TestAddKeepsArmNone(t *testing.T) {
+	cfg := testCfg(t)
+	cfg.JobsFile = filepath.Join(t.TempDir(), "jobs.yaml")
+	must(t, os.WriteFile(cfg.JobsFile, []byte("jobs:\n - {id: a, set: main, arm: none}\n"), 0o644))
+	add := filepath.Join(t.TempDir(), "add.yaml")
+	must(t, os.WriteFile(add, []byte("jobs:\n - {id: b, set: main, arm: none}\n"), 0o644))
+	cmdAdd(cfg, []string{add})
+	jobs, err := LoadJobs(cfg.JobsFile)
+	if err != nil || len(jobs) != 2 || !jobs[0].Arm.None || !jobs[1].Arm.None {
+		t.Fatalf("%v %+v", err, jobs)
+	}
+}

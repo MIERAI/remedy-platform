@@ -125,6 +125,15 @@ func (a *Arm) UnmarshalYAML(n *yaml.Node) error {
 	return nil
 }
 
+// MarshalYAML writes `none` back as the scalar it was read from (`add` rewrites the jobs file).
+func (a Arm) MarshalYAML() (any, error) {
+	if a.None {
+		return "none", nil
+	}
+	type plain Arm
+	return plain(a), nil
+}
+
 // Label names the arm in reports.
 func (a Arm) Label() string {
 	if a.None {
