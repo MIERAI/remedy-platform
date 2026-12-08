@@ -320,7 +320,7 @@ func (s *Server) bindToRoot(ctx context.Context, r *Report, inc *port.Incident, 
 		return false
 	}
 	p, err := propose.Build(inc.ID, inc.Symptom, *inc.Diagnosis, inc.PreviousFixes, now)
-	if err != nil || p.ID != root.Proposal.ID {
+	if err != nil || !propose.SameProposal(p.ID, root.Proposal.ID) {
 		return false
 	}
 	o := *root.Outcome
