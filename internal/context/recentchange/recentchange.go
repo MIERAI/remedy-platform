@@ -202,14 +202,29 @@ func GitopsFact(labels map[string]string, c Change, lookback, syncWindow time.Du
 	var delay time.Duration // commit → the rollout of its change
 	var after int           // rollouts since the commit
 	if c.RolloutsSeen {
-		first := time.Duration(-1)
+		// A ReplicaSet created after the commit (lead <= cl) is a rollout of it. One created up to clockSkew before the
+		// commit time counts only when none exists after it (the clocks differ, the rollout is that one); otherwise it
+		// is an earlier change of the template (the previous sync) and is not this commit's rollout, nor a second
+		// change after it.
+		first, skewed := time.Duration(-1), time.Duration(-1)
+		var nSkewed int
 		for _, l := range c.RolloutLeads {
-			if l >= 0 && l <= cl+clockSkew {
+			switch {
+			case l < 0:
+			case l <= cl:
 				after++
 				if l > first {
 					first = l
 				}
+			case l <= cl+clockSkew:
+				nSkewed++
+				if l > skewed {
+					skewed = l
+				}
 			}
+		}
+		if after == 0 && nSkewed > 0 {
+			after, first = nSkewed, skewed
 		}
 		if after > 0 {
 			delay = cl - first

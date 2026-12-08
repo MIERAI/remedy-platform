@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **Diagnosis right, no candidate action: three gaps closed.** From the v5 run with qwen3.8-flash after R4 (web-metrics-port-renamed,
+  api-image-pull-always, web-pod-affinity-missing-peer ended report-only although the diagnosis was right):
+  (1) the repository fact `remedy_change_gitops` was `0` for a commit whose rollout was right after it, because a
+  ReplicaSet of the previous sync created up to the clock-skew allowance (1m) before the commit was counted as a second
+  template change after it ("changed 2 times"): a ReplicaSet before the commit time now counts only when none exists
+  after it (the skew case); otherwise it is the earlier change and is ignored. This was the cause for image-pull
+  (a commit that only added `imagePullPolicy`) and affinity. (2) `decide.revertable` without the commit's field paths:
+  observability reverts like the configuration places, and image reverts when the commit is known (RepoYes) and the
+  target's recent change is not an image change (new `Facts.ImageChanged`: nothing to roll back to); with the paths the
+  surface rule of R4 stands; credentials, network, database, dependency, stray objects and load imbalance stay
+  report-only (action policy 3). (3) A rule conclusion that brings no action of its own (manual rules such as
+  `pod-unschedulable`) now goes through `decide.Decide` too: only a revert is added (same conditions as for a model's
+  conclusion); rules with their own fix or mitigation, human-only places (network rules) and cases without a repository
+  fact are unchanged. (4) A revert-change needs a verify spec to become a PR: `verifyByWhere` maps image and
+  observability to `image_config_error` / `observability_gap`, and the zoo configs and `deploy/remedy.pr.example.yaml`
+  give `image_config_error`, `scheduling_failure` and `observability_gap` default verify specs.
+
 - **Alerts of one workload share one diagnosis.** From the evidence runs and v5: one fault alerts the same workload
   several times (availability, latency and SLI-absent of `web` for one lock), each its own incident and a full model
   diagnosis: 3 incidents and 10-18 calls for `forgotten-transaction-blocks-writes`, 31 calls for 5 incidents in

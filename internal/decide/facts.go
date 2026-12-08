@@ -23,6 +23,10 @@ type Facts struct {
 	// DriftOnTarget: Drift, and one of the drifted objects is the target workload itself (or the target is not
 	// known): the live workload differs from the repository.
 	DriftOnTarget bool
+	// ImageChanged: the recent change of the target is a change of its image (contract.LabelChange image): a version
+	// to roll back to exists. Without it a gitops fault of an image place came in by another field (an
+	// imagePullPolicy, a pull secret): the rollback mitigation has nothing to go back to, the revert does.
+	ImageChanged bool
 	// PodMutated: pods of the target run an image other than their ReplicaSet's template (kube_state
 	// remedy_k8s_pod_mutated ≥ 1): changed in place, whatever rolled out and whatever the repository says.
 	PodMutated bool
@@ -54,6 +58,7 @@ func FactsOfTarget(name string, labels map[string]string) Facts {
 	case "image", "restart":
 		f.Rollout = true
 	}
+	f.ImageChanged = labels[contract.LabelChange] == "image"
 	if n, err := strconv.Atoi(labels[labelDrift]); err == nil && n >= 1 {
 		f.Drift = true
 		f.DriftOnTarget = name == ""

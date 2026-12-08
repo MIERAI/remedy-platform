@@ -186,7 +186,9 @@ func TestExampleConfigScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, cat := range []string{"probe_misconfiguration", "resource_limit_misconfiguration", "cpu_saturation"} {
+	for _, cat := range []string{"probe_misconfiguration", "resource_limit_misconfiguration", "cpu_saturation",
+		// the places a revert-change reaches without a template fix of its own
+		"image_config_error", "scheduling_failure", "observability_gap"} {
 		if _, ok := c.Verify.Defaults[cat]; !ok {
 			t.Errorf("example has no verify default for %s", cat)
 		}

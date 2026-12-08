@@ -206,6 +206,7 @@ func (e *Engine) fromRule(s contract.Symptom, rr *RuleResult) (contract.Diagnosi
 		At:         e.now(),
 	}
 	d.Conclusion = ruleAxes(d.Conclusion, s)
+	own := d.Fix != nil || d.Mitigation != nil // the rule brings its own action: nothing for decide to add
 	if rr.rendered.Manual != "" {
 		d.Reason = i18n.T("dg.manual", r.ID, rr.rendered.Manual)
 	}
@@ -221,7 +222,32 @@ func (e *Engine) fromRule(s contract.Symptom, rr *RuleResult) (contract.Diagnosi
 			return contract.Diagnosis{}, fmt.Errorf("rule %s: %w", r.ID, err)
 		}
 	}
+	if !own && d.Fix == nil {
+		ruleDecide(&d, s)
+	}
 	return d, nil
+}
+
+// ruleDecide: a rule conclusion that brings no action of its own (a manual rule: the scheduler or the Service says what
+// is wrong, no plugin changes it) goes through decide.Decide like a model's conclusion. Only a revert changes anything:
+// when the conclusion's origin is the repository (the commit changed the target, a rollout followed it, it is a
+// single-workload change whose fields this kind of fault can come from), the platform's candidate is to revert that
+// commit. A cause the action policy leaves to a human (network, credentials, database internals, dependency, stray
+// objects, load imbalance) decides to report-only, which is what a rule without a fix already is: nothing is added. A
+// rule with its own fix or mitigation (template fixes, drift resync, rollback) is never touched here, and without a
+// repository fact nothing changes.
+func ruleDecide(d *contract.Diagnosis, s contract.Symptom) {
+	c := d.Conclusion
+	if c == nil || c.Layer == contract.L0NoFix {
+		return
+	}
+	facts := decide.FactsOfTarget(s.Target.Name, s.Target.Labels)
+	dec := decide.Decide(decide.Input{Category: c.Category, Axes: decide.Axes{Where: decide.Where(c.Where), Origin: decide.Origin(c.Origin)}, Facts: facts})
+	if dec.Kind != decide.Revert {
+		return
+	}
+	d.Fix = dec.Fix
+	d.Reason = joinReason(d.Reason, i18n.T("ai.axis-revert", c.Where))
 }
 
 // ruleAxes: the two axes of a rule's conclusion, through the same decide.Resolve a model's conclusion goes through

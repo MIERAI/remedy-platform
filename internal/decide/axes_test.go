@@ -13,7 +13,7 @@ func TestFactsOf(t *testing.T) {
 		want Facts
 	}{
 		{nil, Facts{}},
-		{map[string]string{contract.LabelChange: "image"}, Facts{Rollout: true}},
+		{map[string]string{contract.LabelChange: "image"}, Facts{Rollout: true, ImageChanged: true}},
 		{map[string]string{contract.LabelChange: "restart", labelDrift: "1"}, Facts{Rollout: true, Drift: true, DriftOnTarget: true}},
 		{map[string]string{contract.LabelChange: "none", labelDrift: "0"}, Facts{}},
 		{map[string]string{labelDrift: "2"}, Facts{Drift: true, DriftOnTarget: true}},
@@ -230,6 +230,12 @@ func TestRevertableBySurfaceNotByPlace(t *testing.T) {
 		{"a place without a surface", LoadImbalance, f("replicas", ""), false},
 		{"no fields known: the usual places", Probe, Facts{}, true},
 		{"no fields known: image is not one", Image, Facts{}, false},
+		{"no fields known: observability is one", Observability, Facts{}, true},
+		{"no fields known, commit is known, no image change: revert the image-place fault", Image, Facts{Repo: RepoYes}, true},
+		{"no fields known, commit is known, image changed: the rollback's", Image, Facts{Repo: RepoYes, ImageChanged: true}, false},
+		{"no fields known, commit unknown: image is not one", Image, Facts{Repo: RepoSilent}, false},
+		{"no fields known: code never", Code, Facts{Repo: RepoYes}, false},
+		{"no fields known: credentials never", Credentials, Facts{Repo: RepoYes}, false},
 	} {
 		if got := revertable(c.w, c.f); got != c.want {
 			t.Errorf("%s: %v", c.name, got)
@@ -263,5 +269,48 @@ func TestWhereOfDrift(t *testing.T) {
 		if got := WhereOfDrift(in); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)
 		}
+	}
+}
+
+// The places the v5 error analysis found without a candidate: image (a commit that only changed imagePullPolicy) and
+// observability (a renamed port) are reverted when the commit is a single-workload change that came in through the
+// repository; what the action policy keeps with a human, and every case without that repository fact, is unchanged.
+func TestDecideRevertsImageAndObservabilityByTheCommit(t *testing.T) {
+	facts := func(paths, others string) Facts {
+		return FactsOfTarget("api", map[string]string{contract.LabelRepoCommitPaths: paths, contract.LabelRepoCommitOthers: others,
+			contract.LabelChange: "restart", contract.LabelChangeGitops: "1"})
+	}
+	for _, c := range []struct {
+		name string
+		in   Input
+		want Kind
+	}{
+		{"image pull policy only", Input{Category: "image_config_error", Axes: Axes{Image, GitopsChange}, Facts: facts("containers[api].imagePullPolicy", "")}, Revert},
+		{"renamed metrics port", Input{Category: "observability_gap", Axes: Axes{Observability, GitopsChange}, Facts: facts("containers[web].ports[metrics],containers[web].ports[prom]", "")}, Revert},
+		{"image pull policy, the commit also changed a Secret", Input{Category: "image_config_error", Axes: Axes{Image, GitopsChange}, Facts: facts("containers[api].imagePullPolicy", "Secret/db")}, Keep},
+		{"image tag changed: the rollback mitigation", Input{Category: "image_config_error", Axes: Axes{Image, GitopsChange}, Facts: facts("containers[api].image", "")}, Keep},
+		{"observability, origin not gitops", Input{Category: "observability_gap", Axes: Axes{Observability, OutOfBand}, Facts: facts("containers[web].ports[prom]", "")}, Keep},
+		{"observability without any repository fact", Input{Category: "observability_gap", Axes: Axes{Observability, NoChange}}, Keep},
+		{"image without any repository fact", Input{Category: "image_config_error", Axes: Axes{Image, NoChange}}, Keep},
+		// the policy's human places stay reports, whatever the commit says
+		{"network policy commit", Input{Category: "network_issue", Axes: Axes{Network, GitopsChange}, Facts: facts("ports[http]", "")}, ReportOnly},
+		{"credentials commit", Input{Category: "crash_loop_bad_config", Axes: Axes{Credentials, GitopsChange}, Facts: facts("containers[api].env[X]", "")}, ReportOnly},
+		{"database internals commit", Input{Category: "db_internal", Axes: Axes{DBInternal, GitopsChange}, Facts: facts("containers[api].env[X]", "")}, ReportOnly},
+		{"dependency commit", Input{Category: "dependency_failure", Axes: Axes{Dependency, GitopsChange}, Facts: facts("containers[api].env[X]", "")}, ReportOnly},
+		{"load imbalance commit", Input{Category: "load_imbalance", Axes: Axes{LoadImbalance, GitopsChange}, Facts: facts("replicas", "")}, ReportOnly},
+		{"stray object commit", Input{Category: "stray_object", Axes: Axes{StrayObject, GitopsChange}, Facts: facts("replicas", "")}, ReportOnly},
+	} {
+		if got := Decide(c.in).Kind; got != c.want {
+			t.Errorf("%s: %s, want %s", c.name, got, c.want)
+		}
+	}
+	// no commit fields, the commit is known (the list was cut): image reverts unless the image changed
+	known := Facts{Repo: RepoYes, Rollout: true}
+	if got := Decide(Input{Category: "image_config_error", Axes: Axes{Image, GitopsChange}, Facts: known}).Kind; got != Revert {
+		t.Errorf("image, commit known, no fields: %s", got)
+	}
+	known.ImageChanged = true
+	if got := Decide(Input{Category: "image_config_error", Axes: Axes{Image, GitopsChange}, Facts: known}).Kind; got != Keep {
+		t.Errorf("image, commit known, image changed: %s", got)
 	}
 }

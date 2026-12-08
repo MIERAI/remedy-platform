@@ -125,6 +125,25 @@ verify:
       expect: '< 0.5'
       within: 12m
       hold: 2m
+    # A revert-change (gitops) of these places has no template fix to bring its own check: the symptom is the check.
+    image_config_error:            # image / pull policy reverted: no container waits on an image pull, no pod unready
+      source: prometheus
+      query: '(sum(kube_pod_container_status_waiting_reason{namespace="$namespace",pod=~"$name-.*",reason=~"ErrImagePull|ImagePullBackOff|InvalidImageName"}) or vector(0)) + (sum(kube_pod_status_ready{namespace="$namespace",pod=~"$name-.*",condition="false"}) or vector(0))'
+      expect: '== 0'
+      within: 12m
+      hold: 2m
+    scheduling_failure:            # placement constraint reverted: no pod of the workload is unschedulable or Pending
+      source: prometheus
+      query: '(sum(kube_pod_status_unschedulable{namespace="$namespace",pod=~"$name-.*"}) or vector(0)) + (sum(kube_pod_status_phase{namespace="$namespace",pod=~"$name-.*",phase="Pending"}) or vector(0))'
+      expect: '== 0'
+      within: 12m
+      hold: 2m
+    observability_gap:             # port / scrape change reverted: the workload's pods are scraped again
+      source: prometheus
+      query: 'count(up{namespace="$namespace",pod=~"$name-.*"}) or vector(0)'
+      expect: '>= 1'
+      within: 12m
+      hold: 2m
   # 止血(design §6.7)的确认条件, zoo 缩短为 hold 2m / within 12m(默认 15m / 2h)
   mitigation:
     "*":
