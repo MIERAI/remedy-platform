@@ -816,7 +816,7 @@ func TestPrunePRMeta(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(d, "gone-two.json")); err == nil {
 		t.Error("metadata of a missing branch must go")
 	}
-	if b, _ := os.ReadFile(out); !strings.Contains(string(b), "gone-two.json branch=remedy/gone-two") {
+	if b, _ := os.ReadFile(out); !strings.HasPrefix(string(b), "before=2 after=1 removed=1\n") || !strings.Contains(string(b), "gone-two.json branch=remedy/gone-two") {
 		t.Errorf("removal list: %q", b)
 	}
 }
@@ -919,5 +919,21 @@ func TestSharedRefsLetClustersRunDifferentRefs(t *testing.T) {
 		if second != shared {
 			t.Errorf("shared_refs=%v: second cluster busy = %v", shared, second)
 		}
+	}
+}
+
+func TestPrunePRMetaWritesCountsEvenWhenNothingIsRemoved(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("no bash")
+	}
+	g := t.TempDir()
+	out := filepath.Join(t.TempDir(), "removed.txt")
+	c := exec.Command(bash, "-c", script("common.sh")+"\nprune_pr_meta "+shq(g)+" "+shq(out))
+	if b, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, b)
+	}
+	if b, _ := os.ReadFile(out); string(b) != "before=0 after=0 removed=0\n" {
+		t.Errorf("%q", b)
 	}
 }
