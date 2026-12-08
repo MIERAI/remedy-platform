@@ -206,6 +206,9 @@ func TestVerifyCategoriesByWhere(t *testing.T) {
 		{"config_regression", "startup_config", []string{"config_regression", "crash_loop_bad_config"}},
 		{"config_regression", "image", []string{"config_regression", "image_config_error"}},
 		{"config_regression", "code", []string{"config_regression", "bad_deployment"}},
+		{"bad_deployment", "image", []string{"bad_deployment", "image_config_error"}},
+		{"config_regression", "observability", []string{"config_regression", "bad_deployment", "observability_gap"}},
+		{"observability_gap", "observability", []string{"observability_gap"}},
 		{"runtime_config_value", "resources", []string{"runtime_config_value", "crash_loop_bad_config", "resource_limit_misconfiguration"}},
 		{"probe_misconfiguration", "probe", []string{"probe_misconfiguration"}},
 	} {

@@ -308,6 +308,12 @@ func TestGitopsFactReplicaSets(t *testing.T) {
 		{"first rollout after the sync window", repo("800"), rs(100 * sec), "0", "outside the sync window"},
 		{"template changed again after the commit's rollout", repo("400"), rs(80*sec, 390*sec), "0", "changed 2 times"},
 		{"the older ReplicaSet of an earlier change does not count", repo("100"), rs(60*sec, 3000*sec), "1", "gitops_change"},
+		// the previous sync's ReplicaSet lies within the clock-skew allowance before the commit (api-image-pull-always,
+		// web-pod-affinity-missing-peer): it is an earlier change, not a second one after the commit
+		{"ReplicaSet of the previous sync seconds before the commit", repo("10"), rs(5*sec, 60*sec), "1", "gitops_change"},
+		{"ReplicaSet of the previous sync, the commit's own ReplicaSet later", repo("30"), rs(20*sec, 42*sec), "1", "gitops_change"},
+		{"two ReplicaSets after the commit still count as changed again", repo("400"), rs(80*sec, 390*sec, 430*sec), "0", "changed 2 times"},
+		{"two ReplicaSets only in the skew window: ambiguous, not taken", repo("24"), rs(50*sec, 70*sec), "0", "changed 2 times"},
 	} {
 		got, line := GitopsFact(c.labels, c.ch, lb, DefaultSyncWindow)
 		if got != c.want || !strings.Contains(line, c.text) {

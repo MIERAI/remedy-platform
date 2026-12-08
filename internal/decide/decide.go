@@ -51,7 +51,8 @@ type Decision struct {
 }
 
 // configWheres: where a revert is the usual fix when the platform does not know which fields the commit changed (older
-// data, a commit that could not be compared). With the commit's fields, revertable decides instead.
+// data, a commit that could not be compared). With the commit's fields, revertable decides instead. (Image and
+// Observability are in revertable's fallback with their own conditions, not here: Expected reads this map too.)
 var configWheres = map[Where]bool{StartupConfig: true, RuntimeConfig: true, Resources: true, Probe: true, Scheduling: true}
 
 // humanWheres: causes a human fixes (outside what the platform's plugins change); reported, never "no fix". Policy
@@ -63,13 +64,15 @@ var humanWheres = map[Where]bool{Dependency: true, Network: true, DBInternal: tr
 // through it. It is decided by what the commit is, not by listing places: a single-workload commit (nothing but the
 // workload and the ConfigMaps it references) whose changed fields are in the fix surface of w. A place without a field
 // surface never; image / code faults whose commit changed the image are the rollback mitigation's. Without the
-// commit's fields: the configWheres fallback.
+// commit's fields: the configWheres fallback, and two places with a condition of their own: observability (a revert
+// cannot make a monitoring fault worse; the plugin refuses what it cannot undo cleanly) and image when the repository
+// commit is known (RepoYes) and the target's recent change is not an image change (nothing to roll back to).
 func revertable(w Where, f Facts) bool {
 	if _, ok := fixSurface[w]; !ok {
 		return false
 	}
 	if len(f.CommitPaths) == 0 {
-		return configWheres[w]
+		return configWheres[w] || w == Observability || (w == Image && f.Repo == RepoYes && !f.ImageChanged)
 	}
 	if len(f.CommitOthers) > 0 {
 		return false

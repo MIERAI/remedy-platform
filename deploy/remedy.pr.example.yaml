@@ -76,6 +76,25 @@ verify:
       expect: '< 0.25'
       within: 3d
       hold: 6h
+    # A revert-change (gitops) of these places has no template fix to bring its own check: the symptom is the check.
+    image_config_error:            # image / pull policy reverted: no container waits on an image pull, no pod unready
+      source: prometheus
+      query: '(sum(kube_pod_container_status_waiting_reason{namespace="$namespace",pod=~"$name-.*",reason=~"ErrImagePull|ImagePullBackOff|InvalidImageName"}) or vector(0)) + (sum(kube_pod_status_ready{namespace="$namespace",pod=~"$name-.*",condition="false"}) or vector(0))'
+      expect: '== 0'
+      within: 3d
+      hold: 6h
+    scheduling_failure:            # placement constraint reverted: no pod of the workload is unschedulable or Pending
+      source: prometheus
+      query: '(sum(kube_pod_status_unschedulable{namespace="$namespace",pod=~"$name-.*"}) or vector(0)) + (sum(kube_pod_status_phase{namespace="$namespace",pod=~"$name-.*",phase="Pending"}) or vector(0))'
+      expect: '== 0'
+      within: 3d
+      hold: 6h
+    observability_gap:             # port / scrape change reverted: the workload's pods are scraped again
+      source: prometheus
+      query: 'count(up{namespace="$namespace",pod=~"$name-.*"}) or vector(0)'
+      expect: '>= 1'
+      within: 3d
+      hold: 6h
     # memory_leak 在词表里是 L3(代码): 根因只出报告(不开 PR)。「先调大 limit 止血」现在走止血轨道
     # (design §6.7, 下面的 verify.mitigation); 这里的默认值只给把调大 limit 当成 fix 的旧规则用:
     # 调大 limits.memory 会自动标 mitigation(最好的结果是 mitigated, 之后重新诊断根因);
