@@ -70,6 +70,7 @@ type Cluster struct {
 	WorkDir       string `yaml:"work_dir"`       // REMEDY_ZOO_DIR of this cluster
 	Lanes         int    `yaml:"lanes"`          // lanes the cluster has (>=1)
 	BusyCmd       string `yaml:"busy_cmd"`       // run on the machine; exit 0 = somebody else is using / about to use the cluster
+	HealthCmd     string `yaml:"health_cmd"`     // run on the machine; non-zero exit = the cluster is unhealthy (e.g. node under pressure), not taken
 	BusyLocal     string `yaml:"busy_local"`     // same, run on the controller
 	LedgerBase    string `yaml:"ledger_base"`    // dir in work_dir restored to ledger before every batch
 	NoModelConfig string `yaml:"nomodel_config"` // zoo config without ai: (arm none)

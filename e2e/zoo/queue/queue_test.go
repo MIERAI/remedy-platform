@@ -366,6 +366,7 @@ func TestDispatchHonorsBusyHoldAndGuards(t *testing.T) {
 		{Probe{FreeMB: 8000, Runners: 1}, false, "busy"},
 		{Probe{FreeMB: 8000, Locks: 1}, false, "busy"},
 		{Probe{FreeMB: 8000, BusyCmd: true}, false, "busy"},
+		{Probe{FreeMB: 8000, Unhealthy: true}, false, "unhealthy"},
 		{Probe{FreeMB: 8000}, true, "busy"},
 		{Probe{FreeMB: 8000, Hold: true}, false, "hold"},
 		{Probe{FreeMB: 500}, false, "memory"},
