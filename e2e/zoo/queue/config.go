@@ -41,16 +41,17 @@ type SetDef struct {
 }
 
 type Machine struct {
-	Label    string         `yaml:"label"`
-	SSH      string         `yaml:"ssh"`     // ssh target; empty = this machine
-	Shell    string         `yaml:"shell"`   // command that reads a script on stdin (default "bash -s"); e.g. through a WSL wrapper
-	Prelude  string         `yaml:"prelude"` // shell run first on the machine (PATH setup)
-	Arch     string         `yaml:"arch"`
-	Repo     string         `yaml:"repo"`   // remedy-platform checkout on the machine (the object store for the per-ref worktrees)
-	WtDir    string         `yaml:"wt_dir"` // where the per-ref worktrees live on the machine (default ~/zoo-queue-wt)
-	Keys     map[string]Key `yaml:"keys"`   // arm key name -> private key file on THIS machine
-	Guard    Guard          `yaml:"guard"`
-	Clusters []Cluster      `yaml:"clusters"`
+	Label      string         `yaml:"label"`
+	SSH        string         `yaml:"ssh"`     // ssh target; empty = this machine
+	Shell      string         `yaml:"shell"`   // command that reads a script on stdin (default "bash -s"); e.g. through a WSL wrapper
+	Prelude    string         `yaml:"prelude"` // shell run first on the machine (PATH setup)
+	Arch       string         `yaml:"arch"`
+	Repo       string         `yaml:"repo"`        // remedy-platform checkout on the machine (the object store for the per-ref worktrees)
+	SharedRefs bool           `yaml:"shared_refs"` // clusters of this machine may run different refs at the same time (their bin/ and Go caches are per cluster)
+	WtDir      string         `yaml:"wt_dir"`      // where the per-ref worktrees live on the machine (default ~/zoo-queue-wt)
+	Keys       map[string]Key `yaml:"keys"`        // arm key name -> private key file on THIS machine
+	Guard      Guard          `yaml:"guard"`
+	Clusters   []Cluster      `yaml:"clusters"`
 }
 
 type Key struct {

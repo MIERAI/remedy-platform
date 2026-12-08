@@ -904,3 +904,20 @@ func TestLanesFallBackToOneBelowTheGuard(t *testing.T) {
 		t.Errorf("never more than the cluster has: %d", got)
 	}
 }
+
+func TestSharedRefsLetClustersRunDifferentRefs(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		cfg := testCfg(t)
+		cfg.Machines[0].SharedRefs = shared
+		cfg.Machines[0].Clusters = append(cfg.Machines[0].Clusters, Cluster{Name: "c2", WorkDir: "~/w1b", Lanes: 1, NoModelConfig: "~/nm.yaml", GitopsTag: "baseline"})
+		cfg.JobsFile = filepath.Join(t.TempDir(), "jobs.yaml")
+		must(t, os.WriteFile(cfg.JobsFile, []byte("jobs:\n - {id: a, set: main, arm: none, ref: aaaaaaa, machines: [m1]}\n - {id: b, set: main, arm: none, ref: bbbbbbb, machines: [m1], priority: 2}\n"), 0o644))
+		e := newEngine(t, cfg, &fakeTr{}, "2026-12-08 23:00")
+		_, _ = e.Tick(context.Background())
+		_, _ = e.Tick(context.Background())
+		second := e.ownTask("m1", "c2") != nil
+		if second != shared {
+			t.Errorf("shared_refs=%v: second cluster busy = %v", shared, second)
+		}
+	}
+}

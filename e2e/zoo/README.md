@@ -340,7 +340,7 @@ chunk 跑的时候 hold 文件出现过（GPU / 资源争用）、没有结果�
 
 **代码版本（`ref`）**：有 `ref` 的作业在机器上用 `wt_dir`（默认 `~/zoo-queue-wt`）下的一个分离 worktree（从该机器的 `repo` 取对象，缺的 ref 从 `origin` 拉），
 `zoo.sh` 就从这个 worktree 编译（runner 和 remedy 编到各集群自己的 `bin/`）。**一台机器同一时间只跑一个 ref**：这台机器上已有别的 ref 的任务在跑时，
-不会再接另一个 ref 的任务（同一个 ref 的第二个集群可以加入）。
+不会再接另一个 ref 的任务（同一个 ref 的第二个集群可以加入）。机器配置里 `shared_refs: true` 表示这台机器的各集群互相独立（每个集群有自己的 `bin/` 和 Go 缓存），可以同时跑不同的 ref。
 
 **结果留存**：每个批次结束后，小文件（`results.json`、每个场景的 `incidents.json`、`timeline.jsonl`、`remedy.log`、`prs/` 等，不含 `state/` 和 TSDB）被拉到控制器的
 `state/results/<task>/aN/`，并在 `state/results/README.md` 追加一行：作业、任务、尝试号、机器/集群、集合、臂、请求的 ref、批次 meta（gitops 提交数、实际代码 sha）。

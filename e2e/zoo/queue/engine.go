@@ -419,10 +419,11 @@ func (e *Engine) pick(m *Machine, cl *Cluster) (*JobState, *Task, string) {
 
 // eligibleHere: the machine may run the job (allow-list, key for a model arm, nomodel config for arm none).
 func (e *Engine) eligibleHere(j Job, m *Machine, cl *Cluster) bool {
-	// one code ref per machine at a time: a second cluster of the machine only joins a run of the same ref
+	// one code ref per machine at a time (unless the machine says its clusters are independent): a second cluster of the
+	// machine only joins a run of the same ref
 	for _, js := range e.st.Jobs {
 		for _, t := range js.Tasks {
-			if t.Status == TaskRunning && t.Machine == m.Label && js.Job.Ref != j.Ref {
+			if !m.SharedRefs && t.Status == TaskRunning && t.Machine == m.Label && js.Job.Ref != j.Ref {
 				return false
 			}
 		}
