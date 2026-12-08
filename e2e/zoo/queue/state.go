@@ -131,7 +131,8 @@ func (s *State) Sync(cfg *Config, jobs []Job, ledger *Ledger, scen func(set stri
 			s.Jobs[j.ID] = js
 		} else {
 			js.Job.Priority, js.Job.Window, js.Job.Disabled, js.Job.DependsOn = j.Priority, j.Window, j.Disabled, j.DependsOn
-			if !js.started() { // where a job may run can still change before its first batch (e.g. a field added by a newer build)
+			js.Job.Lanes = j.Lanes // read when a batch is launched: a running batch keeps its lanes, the next one uses the new value
+			if !js.started() {     // where a job may run can still change before its first batch (e.g. a field added by a newer build)
 				js.Job.Machines, js.Job.Clusters = j.Machines, j.Clusters
 			}
 		}
