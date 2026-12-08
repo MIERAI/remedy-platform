@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Fix: repeated proposals of an op without fields no longer share an id, and stale PR metadata no longer swallows a
+  proposal.** (1) `revert-change` and `restart` carry no path, value or fields, so their change hash, proposal id and
+  branch name (`remedy/config_regression-web-f4538366`) were the same for every proposal on a target: a second revert
+  or an undo collided with the first branch, and the PR could not be merged. The id of such a change now ends in the
+  short hash of the repository commit the symptom's facts name (`remedy_repo_commit`), and a proposal whose branch
+  already has a merged PR is numbered as a new round (`-r2`, `-r3`, ...). The same proposal repeated while its PR is
+  open is still one PR (a comment); a closed PR keeps its id (rejection memory); a fix an incident already tried is
+  recognised across rounds (`propose.BaseID` / `SameProposal`). Changes with fields keep their ids. (2) localgit: PR
+  metadata that says `open` but whose branch no longer exists (the repo was reset and the remedy/* branches deleted) is
+  read as closed, with the reason and a warning, so `FindOpen` no longer turns the proposal into a comment on a PR
+  nobody can merge; `localgit.PruneStale` removes such metadata, and the zoo runner's reset calls it (idempotent with the
+  queue prologue's own prune).
+
 - **zoo-queue: a job queue for the fault zoo (`e2e/zoo/queue`).** Jobs (scenario set x model arm x repeats, with
   priority, `any` / `night` window, `depends_on`, reruns, one-shot blind-exam ledger) are run on whichever machine /
   cluster of a private config is idle, so no machine sits unused and token-heavy jobs wait for the cheap night window.

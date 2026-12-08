@@ -24,6 +24,27 @@ func FindOpen(ctx context.Context, f port.Forge, repo, id string) (*port.PR, err
 	return pr, nil
 }
 
+// maxRounds: how many rounds of one fieldless proposal freeRound looks through.
+const maxRounds = 50
+
+// freeRound: the id a fieldless proposal (base) is made under: the base id while its branch has no merged PR, else the
+// first round (base-r2, -r3, ...) whose branch has none. A merged PR is history: the same op on the same target
+// again is a new proposal and gets its own branch; an open PR of a round is that round's (the caller comments on it),
+// a closed one keeps its id (rejection memory, and Open replaces the closed branch).
+func freeRound(ctx context.Context, f port.Forge, repo, base string) (string, error) {
+	for n := 1; n < maxRounds; n++ {
+		id := roundID(base, n)
+		pr, err := f.FindByBranch(ctx, repo, Branch(id))
+		if err != nil {
+			return "", err
+		}
+		if pr == nil || pr.State != "merged" {
+			return id, nil
+		}
+	}
+	return roundID(base, maxRounds), nil
+}
+
 // EvidenceSimilar: every numeric evidence value now is within ±tol (relative) of the value with the
 // same name at rejection time. A numeric value with no counterpart counts as changed. Non-numeric
 // evidence is ignored.

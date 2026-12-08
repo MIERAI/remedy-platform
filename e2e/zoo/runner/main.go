@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MIERAI/remedy-platform/internal/forge/localgit"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/server"
@@ -611,6 +612,21 @@ func (r *runner) reset(ctx context.Context) error {
 	return err
 }
 
+// pruneStalePRMeta: forget the PR metadata (.git/remedy-prs) of branches the gitops repo no longer has. A reset that
+// rolls the repo back and deletes the remedy/* branches (the queue's batch prologue does) leaves it behind, and a
+// leftover "open" PR on a branch name makes every later proposal under that id only comment on a PR nobody can merge
+// (2026-12-08, web-secret-key-renamed). Idempotent: with the metadata already gone (the prologue's own prune) it finds
+// nothing. Never fatal: the proposer treats a PR without its branch as closed anyway. Caller holds gitMu.
+func (r *runner) pruneStalePRMeta(ctx context.Context) {
+	gone, err := localgit.PruneStale(ctx, r.gitops())
+	if err != nil {
+		log.Printf("reset: PR metadata prune: %v", err)
+	}
+	for _, b := range gone {
+		log.Printf("reset: removed stale PR metadata of %s (branch no longer exists)", b)
+	}
+}
+
 // resetAt: back to the baseline — the gitops repo's storefront/ as at tag baseline (a commit on main); the volume
 // workloads (the database) rebuilt from empty volumes; no chaos objects, no fault ConfigMaps, no spike; applied;
 // everything the overlay does not declare deleted (clean.go); no database session left; every workload restarted
@@ -619,6 +635,7 @@ func (r *runner) reset(ctx context.Context) error {
 func (r *runner) resetAt(ctx context.Context) (time.Time, error) {
 	r.gitMu.Lock()
 	err := func() error {
+		r.pruneStalePRMeta(ctx)
 		paths := r.lane.paths()
 		if _, err := r.git(ctx, append([]string{"diff", "--quiet", "baseline", "--"}, paths...)...); err == nil {
 			return nil

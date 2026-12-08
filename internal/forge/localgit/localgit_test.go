@@ -193,3 +193,84 @@ func TestCommitDefault(t *testing.T) {
 		t.Fatalf("dirty: %v", err)
 	}
 }
+
+// the metadata says open but the branch is gone (the repo was reset and the branch deleted): the PR is closed, with
+// the reason, and a proposal on the same branch name opens a new PR instead of being deduplicated against it
+func TestOpenMetadataWithoutBranchIsClosed(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestRepo(t, map[string]string{"a.yaml": "x: 1\n"})
+	f := New()
+	openOne(t, f, repo, "remedy/stale-one")
+	if pr, err := f.FindByBranch(ctx, repo, "remedy/stale-one"); err != nil || pr.State != "open" {
+		t.Fatalf("before: %+v %v", pr, err)
+	}
+	if _, err := git(ctx, repo, "branch", "-D", "remedy/stale-one"); err != nil {
+		t.Fatal(err)
+	}
+	pr, err := f.FindByBranch(ctx, repo, "remedy/stale-one")
+	if err != nil || pr == nil || pr.State != "closed" || !strings.Contains(pr.Reason, "no longer exists") {
+		t.Fatalf("after: %+v %v", pr, err)
+	}
+	if g, err := f.Get(ctx, repo, "remedy/stale-one"); err != nil || g.State != "closed" {
+		t.Fatalf("get: %+v %v", g, err)
+	}
+	openOne(t, f, repo, "remedy/stale-one") // the same branch name again: a new PR, the old one in History
+	m, err := f.Show(ctx, repo, "remedy/stale-one")
+	if err != nil || m.State != "open" || len(m.History) != 1 {
+		t.Fatalf("reopened: %+v %v", m, err)
+	}
+}
+
+// a merged PR whose branch was deleted afterwards stays merged (not "closed")
+func TestMergedPRWithoutBranchStaysMerged(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestRepo(t, map[string]string{"a.yaml": "x: 1\n"})
+	f := New()
+	openOne(t, f, repo, "remedy/done-one")
+	if err := f.Merge(ctx, repo, "remedy/done-one"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git(ctx, repo, "branch", "-D", "remedy/done-one"); err != nil {
+		t.Fatal(err)
+	}
+	if pr, err := f.FindByBranch(ctx, repo, "remedy/done-one"); err != nil || pr.State != "merged" {
+		t.Fatalf("%+v %v", pr, err)
+	}
+}
+
+func TestPruneStale(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestRepo(t, map[string]string{"a.yaml": "x: 1\n"})
+	f := New()
+	openOne(t, f, repo, "remedy/live-one")
+	openOne(t, f, repo, "remedy/gone-two")
+	openOne(t, f, repo, "remedy/gone-one")
+	for _, b := range []string{"remedy/gone-two", "remedy/gone-one"} {
+		if _, err := git(ctx, repo, "branch", "-D", b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := PruneStale(ctx, repo)
+	if err != nil || strings.Join(got, ",") != "remedy/gone-one,remedy/gone-two" {
+		t.Fatalf("pruned %v %v", got, err)
+	}
+	if _, err := f.Show(ctx, repo, "remedy/gone-one"); err == nil {
+		t.Fatal("metadata of a deleted branch is still there")
+	}
+	if pr, err := f.FindByBranch(ctx, repo, "remedy/live-one"); err != nil || pr == nil || pr.State != "open" {
+		t.Fatalf("live PR touched: %+v %v", pr, err)
+	}
+	if again, err := PruneStale(ctx, repo); err != nil || len(again) != 0 { // idempotent
+		t.Fatalf("second call: %v %v", again, err)
+	}
+	if _, err := PruneStale(ctx, "relative/path"); err == nil {
+		t.Fatal("a relative repo id is refused")
+	}
+}
+
+func TestPruneStaleWithoutMetadata(t *testing.T) {
+	repo := newTestRepo(t, map[string]string{"a.yaml": "x: 1\n"})
+	if got, err := PruneStale(context.Background(), repo); err != nil || len(got) != 0 {
+		t.Fatalf("%v %v", got, err)
+	}
+}

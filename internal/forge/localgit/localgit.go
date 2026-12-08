@@ -3,7 +3,8 @@
 // The repo id is the repository's absolute path. A "PR" is a branch plus a metadata JSON file at
 // <git-common-dir>/remedy-prs/<branch>.json holding title, body, comments and state. A PR counts as
 // merged when its head commit is an ancestor of the default branch (or the metadata says so), and as
-// closed when the metadata says so. Admin helpers (Merge, Close, Edit, List) simulate the human side.
+// closed when the metadata says so (or when it says open but the branch no longer exists in the repo: a reset or a
+// deleted branch left the metadata behind, see PruneStale). Admin helpers (Merge, Close, Edit, List) simulate the human side.
 package localgit
 
 import (
@@ -12,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -244,10 +246,57 @@ func (f *Forge) toPR(ctx context.Context, repo string, m *Meta) (port.PR, error)
 			pr.State, pr.MergedAt = "merged", at
 		}
 	}
+	if pr.State == "open" && !branchExists(ctx, repo, m.Branch) {
+		// the metadata says open, the branch is gone (the repo was reset / the branch deleted): nothing can be merged
+		// or commented on any more, and a proposal on this branch must not be deduplicated against it
+		pr.State, pr.Reason = "closed", fmt.Sprintf("branch %s no longer exists in the repository (stale PR metadata)", m.Branch)
+		slog.Warn("localgit: PR metadata points at a branch that no longer exists; treating the PR as closed", "repo", repo, "branch", m.Branch)
+	}
 	if pr.State == "closed" && pr.Reason == "" && len(m.Comments) > 0 {
 		pr.Reason = m.Comments[len(m.Comments)-1].Body
 	}
 	return pr, nil
+}
+
+// branchExists: refs/heads/<branch> exists in repo.
+func branchExists(ctx context.Context, repo, branch string) bool {
+	_, err := git(ctx, repo, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+	return err == nil
+}
+
+// PruneStale removes the PR metadata whose branch no longer exists in repo (a reset to an earlier commit that also
+// deleted the remedy/* branches leaves it behind). Metadata of PRs whose branch exists is never touched, and nothing
+// else is: a second call finds nothing. Returns the branches whose metadata was removed, sorted.
+func PruneStale(ctx context.Context, repo string) ([]string, error) {
+	if err := checkRepo(repo); err != nil {
+		return nil, err
+	}
+	p, err := metaPath(ctx, repo, "x")
+	if err != nil {
+		return nil, err
+	}
+	root := filepath.Dir(p)
+	var removed []string
+	err = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if errors.Is(err, os.ErrNotExist) {
+			return filepath.SkipDir
+		}
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".json") {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		branch := strings.TrimSuffix(filepath.ToSlash(rel), ".json")
+		if branchExists(ctx, repo, branch) {
+			return nil
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		removed = append(removed, branch)
+		return nil
+	})
+	sort.Strings(removed)
+	return removed, err
 }
 
 // mergedInto: the PR head is an ancestor of the default branch (merged by plain git, outside Merge).

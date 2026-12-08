@@ -112,7 +112,7 @@ func (p *Proposer) Handle(ctx context.Context, in Input) (Result, error) {
 		}
 	}
 	for _, f := range in.PreviousFixes {
-		if f == prop.ID {
+		if SameProposal(f, prop.ID) {
 			return Result{Action: ActionNone, Proposal: &prop,
 				Reason: i18n.T("prop.tried", prop.ID)}, nil
 		}
@@ -137,6 +137,11 @@ func (p *Proposer) Handle(ctx context.Context, in Input) (Result, error) {
 	repo := prop.Target.Repo
 	if repo == "" {
 		return Result{}, fmt.Errorf("propose: %s: target has no repo", prop.ID)
+	}
+	if in.Track != contract.TrackMitigation && Fieldless(prop.Change) {
+		if prop.ID, err = freeRound(ctx, p.Forge, repo, prop.ID); err != nil {
+			return Result{}, err
+		}
 	}
 	open, err := FindOpen(ctx, p.Forge, repo, prop.ID)
 	if err != nil {
