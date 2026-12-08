@@ -832,3 +832,45 @@ func TestJobPinnedToCluster(t *testing.T) {
 		t.Fatal("the job must run on m1/c2 and nowhere else")
 	}
 }
+
+func TestStopNoWaitLeavesBatchesAlone(t *testing.T) {
+	cfg := testCfg(t)
+	cfg.JobsFile = filepath.Join(t.TempDir(), "jobs.yaml")
+	must(t, os.WriteFile(cfg.JobsFile, []byte("jobs:\n - {id: j, set: main, arm: none, ids: [a1, a2]}\n"), 0o644))
+	tr := &fakeTr{}
+	e := newEngine(t, cfg, tr, "2026-12-08 23:00")
+	_, _ = e.Tick(context.Background())
+	tk := e.ownTask("m1", "c1")
+	must(t, os.MkdirAll(cfg.StateDir, 0o755))
+	must(t, os.WriteFile(filepath.Join(cfg.StateDir, "STOP-NOWAIT"), nil, 0o644))
+	before := len(tr.scripts)
+	done, _ := e.Tick(context.Background())
+	if !done {
+		t.Fatal("-no-wait exits at once")
+	}
+	for _, s := range tr.scripts[before:] {
+		if strings.Contains(s, "/stop") {
+			t.Fatalf("-no-wait wrote a stop marker: %s", s)
+		}
+	}
+	if e.stopMk[tk.ID] || tk.Status != TaskRunning {
+		t.Errorf("the batch must be left running: %v %s", e.stopMk, tk.Status)
+	}
+}
+
+func TestSyncRefreshesPinsOfUnstartedJobs(t *testing.T) {
+	cfg := testCfg(t)
+	st := NewState()
+	led, _ := LoadLedger(cfg.StateDir)
+	scen := func(string) ([]ScItem, error) { return []ScItem{{"a1", "ca", false}}, nil }
+	st.Sync(cfg, []Job{job("p", "main", nil)}, led, scen)
+	st.Sync(cfg, []Job{job("p", "main", func(j *Job) { j.Clusters = []string{"m1/c1"} })}, led, scen)
+	if got := st.Jobs["p"].Job.Clusters; len(got) != 1 {
+		t.Fatalf("unstarted job should pick up the pin: %v", got)
+	}
+	st.Jobs["p"].Tasks[0].Attempt = 1
+	st.Sync(cfg, []Job{job("p", "main", func(j *Job) { j.Clusters = []string{"m2/c1"} })}, led, scen)
+	if got := st.Jobs["p"].Job.Clusters; got[0] != "m1/c1" {
+		t.Errorf("a started job keeps its placement: %v", got)
+	}
+}

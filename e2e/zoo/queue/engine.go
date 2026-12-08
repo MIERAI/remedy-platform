@@ -90,7 +90,7 @@ func (e *Engine) Tick(ctx context.Context) (done bool, err error) {
 			if t.Status != TaskRunning {
 				continue
 			}
-			if stop > 0 {
+			if stop == 1 { // -no-wait leaves the batches alone: a restart adopts them as they are
 				e.sendStop(ctx, t)
 			}
 			if stop == 2 {

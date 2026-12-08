@@ -131,6 +131,9 @@ func (s *State) Sync(cfg *Config, jobs []Job, ledger *Ledger, scen func(set stri
 			s.Jobs[j.ID] = js
 		} else {
 			js.Job.Priority, js.Job.Window, js.Job.Disabled, js.Job.DependsOn = j.Priority, j.Window, j.Disabled, j.DependsOn
+			if !js.started() { // where a job may run can still change before its first batch (e.g. a field added by a newer build)
+				js.Job.Machines, js.Job.Clusters = j.Machines, j.Clusters
+			}
 		}
 		js.Refuse = ""
 		if err := cfg.CheckJob(js.Job, ledger); err != nil {
@@ -151,6 +154,16 @@ func (s *State) Sync(cfg *Config, jobs []Job, ledger *Ledger, scen func(set stri
 			js.Refuse = "no scenarios"
 		}
 	}
+}
+
+// started: some task of the job has begun (a batch was launched).
+func (js *JobState) started() bool {
+	for _, t := range js.Tasks {
+		if t.Attempt > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // PlanTasks: repeat x shards tasks; each holds its deterministic share of scenarios.
