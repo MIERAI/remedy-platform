@@ -279,3 +279,71 @@ Linux：cron / systemd timer 每 30 分钟调 `e2e/zoo/nightly.sh`）：
 namespace 的其他 workload 有没有同样的缺陷，报告写到场景的 `state/scan/scan-<事件>.md`（`results.json` 的 `scans`）；有机械修法
 的发现开成事件，走正常的提案路径（闸门照旧）。验证题：`ZOO_SET=scan zoo.sh run`（`scenarios/scan/`，不进定期评测）。
 手动、只读：`remedy scan --config … --repo … --namespace … --workload … --category … --op … [--fields JSON]`。
+
+## 作业队列（`e2e/zoo/queue`，zoo-queue）
+
+把「场景集 × 模型臂 × 重复次数」排成作业，让所有机器 / 集群不闲着，token 重的模型作业放在便宜的夜间窗口跑。
+Go 写的控制器（一台机器上常驻），通过 ssh 把脚本从 stdin 送到各机器执行，不在仓库里放任何机器名、地址、路径、密钥：
+机器清单和作业文件都在私有配置里（示例见 `queue/example/`）。
+
+```sh
+go build -o bin/zoo-queue ./e2e/zoo/queue          # 或 go run ./e2e/zoo/queue
+export ZOO_QUEUE_CONFIG=queue.yaml                  # 或 -config
+zoo-queue check                                     # 校验配置和作业文件（拒绝的作业会写明原因）
+zoo-queue probe                                     # 只读：每个集群现在能不能被队列接手，不能的话为什么
+zoo-queue plan JOB                                  # 一个作业的场景分片（按 zoo-split 规则）
+zoo-queue start                                     # 启动控制器（后台）；-foreground 前台
+zoo-queue status                                    # 什么在哪跑、队列、ETA（-json）
+zoo-queue add more-jobs.yaml                        # 追加作业，运行中的控制器下一轮就会看到
+zoo-queue report                                    # 按作业 / 模型 / 窗口 / 机器汇总 token、耗时、重跑（-json）
+zoo-queue stop [-no-wait]                           # 不再开新批次；在跑的批次在当前 chunk 结束后停下
+```
+
+**机器**（配置里的 `machines`）：标签、ssh 目标（空 = 本机）、`shell`（读 stdin 的 shell 命令，WSL 之类可以包一层）、
+`repo`（跑 zoo 用的检出）、`keys`（臂的 key 名 → 这台机器上的 600 文件；只有跑模型作业的机器需要）、`guard`
+（空闲内存 / 负载门槛；`lane2_free_mem_mb` 不够时只用 1 个 lane）、`clusters`（每个集群：`work_dir`、`lanes`、
+`ledger_base`、`nomodel_config`）。一个集群同一时间只有一个任务。
+
+**作业**（`jobs.yaml`）：`id`、`set`（`main` / scenarios 子目录 / 配置里定义的集合）、`arm`（`{backend,url,model,
+reasoning_effort,max_tokens,key}` 或 `none` = 不带 `ai:` 的 zoo 配置）、`env`（覆盖项，写进批次的 `zoo.env`）、
+`ref`（跑哪份代码：提交 sha 或 tag，不接受 `main` / `HEAD` / `latest` 这类会动的名字；空 = 机器上 `repo` 原样）、`repeat`、`shards`、`priority`（小的先）、`window`（`any` | `night`）、`depends_on`、`unit`、`max_reruns`、`machines` / `clusters`
+（可选白名单；`clusters` 写 `机器/集群`，把作业钉在一个集群上）、`lanes`、`exam`、`disabled`。任务 = 作业 × repeat × shard；场景集按 zoo-split 规则确定性切分
+（按 `category` 分组，组按名排序，组内按 id 排序，轮流分，第 k 组从第 k mod N 份开始；每份内按类别轮转、独占场景最后），
+N 份就是 N 个分片，没有随机。**同一个 `unit` 同一个分片的所有任务落在同一台机器上**（第一个任务开跑时钉住），所以同一对 on/off、
+同一个比较单元的各次重复可比；同一遍里的不同分片可以落在不同机器上（机器空出来就来领下一个分片，分片内容不变，每个场景实际在哪台机器跑会记录下来）。
+
+**接手规则**（只在空闲时接手）：集群同时满足下面几条、并且连续 `quiet_probes` 次探测都满足，才会被接手：
+没有 `zoo-runner` / `zoo.lock` 持有者（探测用 `[b]in/zoo-runner` 写法，不会匹配到自己）、没有 `~/.zoo-hold`、
+内存 / 负载在门槛内、`busy_cmd`（在机器上跑）和 `busy_local`（在控制器上跑）都不返回 0。
+和别的驱动（例如一个自己认领单元的矩阵驱动）并存的约定：对方保留自己的认领；在 `busy_cmd` / `busy_local` 里写
+「对方还在用或还可能认领这个集群」的判断（退出码 0 = 忙），队列只接手对方不用的机器 / 集群。
+
+**夜间窗口**：`night`（默认 22:00–08:00 Asia/Tokyo，可配）。`window: night` 的任务只在窗口内开始，已经在跑的允许跑出窗口；
+`window: any` 随时跑。白天只剩夜间作业时，空闲的机器接 `any` 作业，没有就空转（日志里记一行原因）。
+
+**可靠性**：每个批次开始前 gitops 历史复位到基线 tag、经验库从 `ledger_base` 恢复，并记录 gitops 提交数；
+批次按 chunk（= lane 数个场景）跑，chunk 之间检查停止标记和 hold 文件（hold 存在就等，不打断在跑的场景）。
+场景无效的判据：runner 自己标的 `invalid`（资源闸门、注入失败等）、模型调用被 429 / 5xx / 超时 / 连接错误打断（模型臂）、
+chunk 跑的时候 hold 文件出现过（GPU / 资源争用）、没有结果；无效的不计分，在**同一台机器同一个集群**上重跑，最多 `max_reruns` 次，
+仍无效记为 `final_invalid`（任务 `incomplete`）。key 只从机器上自己的文件读进 `OPENAI_API_KEY`，不进命令行、日志、`zoo.env`，
+控制器日志里形如密钥的内容会被遮掉。
+
+**盲考**：配置里 `blind: true` 的集合只允许 `exam: true` 的作业，并且只允许一个作业用；开跑前写入 `exam-ledger.json`，
+同一个集合第二次（别的作业）会被拒绝。
+
+**记账**（`status` / `report`）：每个场景记 API 用量的 tokens in / out、调用次数、墙钟时间、尝试次数、被丢弃的重跑里花掉的 tokens，
+以及这次有效运行落在夜间窗口（`night` 全在窗口内 / `day` / `mixed`）。不假设任何价格。
+
+`stop`：只写停止标记；批次是分离的进程，在当前 chunk 结束后自己停下，不会在场景中间被杀，集群留在干净状态
+（下一次 run 会复位）；控制器在批次都结束后退出。`stop -no-wait` 立即退出，之后 `start` 会接着管这些批次。
+暂停的任务保留进度，在原机器上继续。
+
+**代码版本（`ref`）**：有 `ref` 的作业在机器上用 `wt_dir`（默认 `~/zoo-queue-wt`）下的一个分离 worktree（从该机器的 `repo` 取对象，缺的 ref 从 `origin` 拉），
+`zoo.sh` 就从这个 worktree 编译（runner 和 remedy 编到各集群自己的 `bin/`）。**一台机器同一时间只跑一个 ref**：这台机器上已有别的 ref 的任务在跑时，
+不会再接另一个 ref 的任务（同一个 ref 的第二个集群可以加入）。
+
+**结果留存**：每个批次结束后，小文件（`results.json`、每个场景的 `incidents.json`、`timeline.jsonl`、`remedy.log`、`prs/` 等，不含 `state/` 和 TSDB）被拉到控制器的
+`state/results/<task>/aN/`，并在 `state/results/README.md` 追加一行：作业、任务、尝试号、机器/集群、集合、臂、请求的 ref、批次 meta（gitops 提交数、实际代码 sha）。
+
+**批次开头的清理**：gitops 复位时删掉 `remedy/*` 分支，同时把 `.git/remedy-prs/*/*.json` 里「分支已不存在」的 PR 元数据也删掉（否则旧的元数据会让同一对象的后续提案报 `pr-open`）；
+只在批次开始、集群归队列且没有场景在跑时做，删掉的清单写在批次目录的 `pr-meta-removed.txt`（随结果一起留存）。

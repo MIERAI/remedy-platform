@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **zoo-queue: a job queue for the fault zoo (`e2e/zoo/queue`).** Jobs (scenario set x model arm x repeats, with
+  priority, `any` / `night` window, `depends_on`, reruns, one-shot blind-exam ledger) are run on whichever machine /
+  cluster of a private config is idle, so no machine sits unused and token-heavy jobs wait for the cheap night window.
+  A cluster is taken only after consecutive probes show no runner / lock / hold file / external driver and the memory
+  guard holds; one comparison `unit` stays on one machine; the set is split with the zoo-split rule for any N. Per batch:
+  gitops history reset to the baseline tag, ledger restored, the key read from the machine's own file. Invalid
+  scenarios (runner invalid, model outage, hold contention) are rerun on the same cluster and not scored. Commands:
+  `start / stop / status / add / report / plan / probe / check`; accounting of tokens, wall time, reruns and window class
+  per scenario, no prices. Documented in `e2e/zoo/README.md`; nothing instance-specific lives in the repository.
+
 - **Diagnosis right, no candidate action: three gaps closed.** From the v5 run with qwen3.8-flash after R4 (web-metrics-port-renamed,
   api-image-pull-always, web-pod-affinity-missing-peer ended report-only although the diagnosis was right):
   (1) the repository fact `remedy_change_gitops` was `0` for a commit whose rollout was right after it, because a
