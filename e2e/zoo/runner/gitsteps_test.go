@@ -155,6 +155,17 @@ func TestCommitDates(t *testing.T) {
 	if !d[0].Equal(start.Add(-24*time.Hour)) || !d[2].Equal(start.Add(-150*time.Second)) || !d[1].Before(d[2]) {
 		t.Fatalf("%v", d)
 	}
+	// the live run's repository fact wins: the commit is dated where the live platform saw it (2026-12-09: affinity
+	// change, repo commit 12 s and pod change 68 s before the symptom; dated from the pod change the rollout no longer
+	// followed the commit within the sync window, and the live revert-change did not replay)
+	sym.Target.Labels = map[string]string{contract.LabelChangeLead: "68", contract.LabelRepoCommitLead: "12"}
+	if d := commitDates(sym, 2); !d[1].Equal(start.Add(-12 * time.Second)) {
+		t.Fatalf("repo commit lead: %v", d)
+	}
+	sym.Target.Labels = map[string]string{contract.LabelRepoCommitLead: "x", contract.LabelChangeLead: "120"}
+	if d := commitDates(sym, 2); !d[1].Equal(start.Add(-150 * time.Second)) {
+		t.Fatalf("bad repo lead falls back to the change lead: %v", d)
+	}
 	sym.Target.Labels = nil
 	if d := commitDates(sym, 2); !d[1].Equal(start.Add(-5 * time.Minute)) {
 		t.Fatalf("no lead: %v", d)
