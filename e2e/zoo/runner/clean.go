@@ -602,6 +602,38 @@ func (r *runner) oldEvents(ctx context.Context, t time.Time) (int, error) {
 	return n, nil
 }
 
+// onlyPending: every problem is an alert in state pending (nothing firing, nothing else unclean).
+func onlyPending(ps []string) bool {
+	if len(ps) == 0 {
+		return false
+	}
+	for _, p := range ps {
+		if !strings.HasPrefix(p, "alert ") || !strings.HasSuffix(p, " (pending)") {
+			return false
+		}
+	}
+	return true
+}
+
+// settle gives a gate that failed only on pending alerts up to gateSettle to clear before it counts (2026-12-09: the
+// zoo's report CronJob makes a pod every minute; while its container is created for a second or two
+// KubeContainerWaiting is pending, and a gate that happened to look then cost a whole reset, twice in a row = an
+// invalid scenario, about 1 run in 70). A pending alert that is real stays pending or fires, and still fails the gate.
+func (r *runner) settle(ctx context.Context, swept time.Time, ps []string) []string {
+	for deadline := time.Now().Add(gateSettle); onlyPending(ps) && time.Now().Before(deadline); {
+		log.Printf("gate: only pending alerts (%s), checking again", strings.Join(ps, "; "))
+		select {
+		case <-ctx.Done():
+			return ps
+		case <-time.After(gateSettlePoll):
+		}
+		ps = r.gate(ctx, swept)
+	}
+	return ps
+}
+
+var gateSettle, gateSettlePoll = 60 * time.Second, 15 * time.Second
+
 // GateRecord: one reset + gate of a scenario (clean.json in its directory).
 type GateRecord struct {
 	Attempt  int       `json:"attempt"`
@@ -631,7 +663,7 @@ func (r *runner) resetClean(ctx context.Context, dir string) error {
 		if err != nil {
 			rec.ResetErr = err.Error()
 			last = []string{"reset: " + err.Error()}
-		} else if last = r.gate(ctx, swept); len(last) == 0 {
+		} else if last = r.settle(ctx, swept, r.gate(ctx, swept)); len(last) == 0 {
 			recs = append(recs, rec)
 			log.Printf("gate: clean (attempt %d)", attempt)
 			return nil
