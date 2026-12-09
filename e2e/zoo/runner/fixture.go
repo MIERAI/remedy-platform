@@ -159,8 +159,41 @@ func renderWorkloads(ctx context.Context, tree map[string]string, l lane) (map[s
 
 func recordedOf(d *contract.Diagnosis) map[string]contract.Recorded { return regress.RecordedOf(d) }
 
-// tsdbCovers: the TSDB copy holds samples from before t (its oldest block starts at or before t).
+// copyMetaFile: written by recordFixtures into a TSDB copy — what the copy holds beyond its compacted blocks.
+const copyMetaFile = "remedy-copy.json"
+
+// copyMeta: HeadMinTimeMs is the oldest sample of the Prometheus head (in the copy's WAL) when the copy was made,
+// unix ms (data.headStats.minTime of /api/v1/status/tsdb). A young Prometheus (< ~2-3 h, or just restarted) has
+// all its samples in the head and no block yet.
+type copyMeta struct {
+	HeadMinTimeMs int64 `json:"head_min_time_ms"`
+}
+
+// writeCopyMeta records the head's oldest sample time into the copy directory.
+func writeCopyMeta(dir string, headMinMs int64) error {
+	b, err := json.Marshal(copyMeta{HeadMinTimeMs: headMinMs})
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, copyMetaFile), append(b, '\n'), 0o644)
+}
+
+// headCovers: the copy's recorded head holds samples from at or before t.
+func headCovers(dir string, t time.Time) bool {
+	b, err := os.ReadFile(filepath.Join(dir, copyMetaFile))
+	if err != nil {
+		return false
+	}
+	var m copyMeta
+	return json.Unmarshal(b, &m) == nil && m.HeadMinTimeMs > 0 && !time.UnixMilli(m.HeadMinTimeMs).After(t)
+}
+
+// tsdbCovers: the TSDB copy holds samples from before t — its oldest block starts at or before t, or (no such
+// block) the head recorded at copy time does.
 func tsdbCovers(dir string, t time.Time) bool {
+	if headCovers(dir, t) {
+		return true
+	}
 	ms, _ := filepath.Glob(filepath.Join(dir, "*", "meta.json"))
 	for _, m := range ms {
 		b, err := os.ReadFile(m)

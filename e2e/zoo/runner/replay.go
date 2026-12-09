@@ -933,6 +933,11 @@ func replayMain(r *runner, mkFix string, doReplay bool, fixtures, replayDir, tsd
 func (r *runner) recordFixtures(ctx context.Context, catalog []*Scenario) {
 	id := time.Now().Format("2006-01-02-1504")
 	dst := filepath.Join(r.work, "replay", "tsdb", id)
+	// the head's oldest sample, read before the copy: a young Prometheus has no block yet, only the WAL
+	headMin, herr := r.headMinTime()
+	if herr != nil {
+		log.Printf("record fixtures: tsdb head min time: %v (coverage judged by blocks only)", herr)
+	}
 	uid, err := r.kubectl(ctx, "-n", "monitoring", "get", "pod", "prometheus-kps-prometheus-0", "-o", "jsonpath={.metadata.uid}")
 	if err == nil && uid != "" {
 		src := "/var/lib/kubelet/pods/" + uid + "/volumes/kubernetes.io~empty-dir/prometheus-kps-prometheus-db"
@@ -949,6 +954,11 @@ func (r *runner) recordFixtures(ctx context.Context, catalog []*Scenario) {
 		id = ""
 	} else {
 		log.Printf("record fixtures: tsdb copy %s", dst)
+		if herr == nil {
+			if e := writeCopyMeta(dst, headMin); e != nil {
+				log.Printf("record fixtures: tsdb copy meta: %v", e)
+			}
+		}
 		pruneTSDB(filepath.Join(r.work, "replay", "tsdb"), 7)
 	}
 	made, err := makeFixtures(ctx, r.out, filepath.Join(r.out, "fixtures"), r.gitops(), filepath.Join(r.work, "replay"), id, catalog, 3)
@@ -959,6 +969,46 @@ func (r *runner) recordFixtures(ctx context.Context, catalog []*Scenario) {
 	if id != "" {
 		r.captureMisses(ctx, catalog)
 	}
+}
+
+// headMinTime: data.headStats.minTime of the zoo Prometheus (/api/v1/status/tsdb), unix ms.
+func (r *runner) headMinTime() (int64, error) {
+	if err := r.ensurePF(); err != nil {
+		return 0, err
+	}
+	cl := &http.Client{Timeout: 20 * time.Second}
+	resp, err := cl.Get(r.promURL() + "/api/v1/status/tsdb")
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	return parseHeadMinTime(resp.Body)
+}
+
+// parseHeadMinTime reads data.headStats.minTime from a /api/v1/status/tsdb response. An empty head reports
+// MaxInt64 (or nothing): no usable time.
+func parseHeadMinTime(rd io.Reader) (int64, error) {
+	var body struct {
+		Status string `json:"status"`
+		Error  string `json:"error"`
+		Data   struct {
+			HeadStats struct {
+				MinTime int64 `json:"minTime"`
+				MaxTime int64 `json:"maxTime"`
+			} `json:"headStats"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(rd).Decode(&body); err != nil {
+		return 0, err
+	}
+	if body.Status != "success" {
+		return 0, fmt.Errorf("prometheus: %s", body.Error)
+	}
+	h := body.Data.HeadStats
+	if h.MinTime <= 0 || h.MaxTime <= 0 || h.MinTime > h.MaxTime {
+		return 0, fmt.Errorf("empty head (minTime %d, maxTime %d)", h.MinTime, h.MaxTime)
+	}
+	return h.MinTime, nil
 }
 
 var runCopyRe = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}(-[0-9]{4})?$`)
