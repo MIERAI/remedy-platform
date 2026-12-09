@@ -22,6 +22,7 @@ type Config struct {
 	DenyModels    []string          `yaml:"deny_models"`  // models no job may use
 	Sets          map[string]SetDef `yaml:"sets"`
 	Machines      []Machine         `yaml:"machines"`
+	RefSource     string            `yaml:"ref_source"` // the controller's repository refs are shipped from to machines that lack them; default: the repo of the first machine without ssh
 	dir           string
 }
 

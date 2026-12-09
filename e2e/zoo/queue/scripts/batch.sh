@@ -30,13 +30,36 @@ if [ -n "${ZQ_REF:-}" ]; then
   REPO=$WT
 fi
 cd "$REPO" || { log "no repo $REPO"; finish 9; }
+# the cluster side of the ref (2026-12-09: a rule added in a ref was never on the clusters, because only `zoo.sh up/start`
+# applied them and the queue runs neither): the alert presets, the SLO rules (+ lane zoob's copy) and the zoo's
+# monitoring objects of THIS ref, applied before the first scenario (idempotent; rules of other refs are left alone)
+sync_cluster() {
+  local K=$W/kubeconfig f fs=()
+  for f in "$REPO"/deploy/alerts/*.yaml; do [ -f "$f" ] && fs+=(-f "$f"); done
+  for f in podmonitor slo-rules service-red-family blackbox; do [ -f "$REPO/e2e/zoo/cluster/$f.yaml" ] && fs+=(-f "$REPO/e2e/zoo/cluster/$f.yaml"); done
+  [ ${#fs[@]} -gt 0 ] || return 0
+  KUBECONFIG=$K kubectl apply "${fs[@]}" >> "$B/log" 2>&1 || return 1
+  if KUBECONFIG=$K kubectl get ns storefront-zoob >/dev/null 2>&1 && [ -f "$REPO/e2e/zoo/cluster/slo-rules.yaml" ]; then
+    sed -e "s/storefront-zoo/storefront-zoob/g" -e "s/name: storefront-slos/name: storefront-slos-zoob/" "$REPO/e2e/zoo/cluster/slo-rules.yaml" \
+      | KUBECONFIG=$K kubectl apply -f - >> "$B/log" 2>&1 || return 1
+  fi
+}
+sync_cluster || { log "cannot apply the ref's alert / SLO rules to the cluster"; finish 9; }
+log "cluster synced to the ref's alert / SLO rules"
 [ -f "$W/zoo.env" ] && cp "$W/zoo.env" "$B/zoo.env.orig"
 KEYS='ZOO_MODEL_BACKEND|ZOO_MODEL|OLLAMA_URL|OPENAI_URL|OPENAI_MAX_TOKENS|OPENAI_REASONING_EFFORT|OPENAI_API_KEY|ZOO_CONFIG|ZOO_NO_MODEL|ZOO_SET|ZOO_OUT|ZOO_LANES'
 if [ -n "${ZQ_ENV_KEYS:-}" ]; then KEYS="$KEYS|$ZQ_ENV_KEYS"; fi
 { [ -f "$W/zoo.env" ] && grep -vE "^($KEYS)=" "$W/zoo.env"; } > "$B/zoo.env.new" || true
 if [ "$ZQ_ARM" = none ]; then
-  [ -f "$(x "$ZQ_NOMODEL_CONFIG")" ] || { log "no nomodel config"; finish 9; }
-  printf 'ZOO_MODEL_BACKEND=ollama\nOLLAMA_URL=http://127.0.0.1:1\nZOO_MODEL=none\nZOO_CONFIG=%s\n' "$(x "$ZQ_NOMODEL_CONFIG")" >> "$B/zoo.env.new"
+  # the no-model config is the ref's own zoo config without its ai: section (2026-12-09: a config made by hand from an
+  # older ref made remedy refuse to start, every scenario "undetected"); nomodel_config is only the fallback
+  NM=$B/remedy.zoo.nomodel.yaml
+  if [ -f "$REPO/e2e/zoo/remedy.zoo.yaml" ]; then
+    awk '/^ai:/{skip=1;next} skip && /^[^ \t#]/{skip=0} !skip' "$REPO/e2e/zoo/remedy.zoo.yaml" > "$NM"
+  elif [ -n "${ZQ_NOMODEL_CONFIG:-}" ] && [ -f "$(x "$ZQ_NOMODEL_CONFIG")" ]; then cp "$(x "$ZQ_NOMODEL_CONFIG")" "$NM"
+  else log "no nomodel config"; finish 9; fi
+  grep -q '^ai:' "$NM" && { log "nomodel config still has ai:"; finish 9; }
+  printf 'ZOO_MODEL_BACKEND=ollama\nOLLAMA_URL=http://127.0.0.1:1\nZOO_MODEL=none\nZOO_CONFIG=%s\n' "$NM" >> "$B/zoo.env.new"
 else
   printf 'ZOO_MODEL_BACKEND=%s\nOPENAI_URL=%s\nZOO_MODEL=%s\n' "$ZQ_BACKEND" "$ZQ_URL" "$ZQ_MODEL" >> "$B/zoo.env.new"
   [ -n "${ZQ_EFFORT:-}" ] && echo "OPENAI_REASONING_EFFORT=$ZQ_EFFORT" >> "$B/zoo.env.new"

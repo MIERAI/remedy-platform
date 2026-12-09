@@ -27,6 +27,7 @@ type Engine struct {
 	busy   func(cmd string) bool // controller-side busy check (exit 0 = busy)
 	idle   map[string]string     // last idle message per cluster (log once per change)
 	stopMk map[string]bool       // batches already told to stop
+	refOK  map[string]bool       // machine@ref known to be present
 }
 
 func NewEngine(cfg *Config, tr Transport, logf func(string, ...any)) (*Engine, error) {
@@ -43,7 +44,7 @@ func NewEngine(cfg *Config, tr Transport, logf func(string, ...any)) (*Engine, e
 		return nil, err
 	}
 	e := &Engine{cfg: cfg, tr: tr, st: st, ledger: led, win: win, now: time.Now, logf: logf,
-		idle: map[string]string{}, stopMk: map[string]bool{}}
+		idle: map[string]string{}, stopMk: map[string]bool{}, refOK: map[string]bool{}}
 	e.scen = func(set string) ([]ScItem, error) { return LoadScenarios(cfg.SetSrc(set)) }
 	e.busy = func(cmd string) bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -247,6 +248,9 @@ func (e *Engine) start(ctx context.Context, js *JobState, t *Task, m *Machine, c
 			e.logf("job %s refused: %v", js.Job.ID, err)
 			return false
 		}
+	}
+	if !e.ensureRef(ctx, m, js.Job.Ref) {
+		return false
 	}
 	p := Plan{Job: js.Job, Task: t, Machine: m, Cluster: cl, IDs: ids, Lanes: lanes}
 	p.Batch = batchSafe.ReplaceAllString(fmt.Sprintf("%s-r%ds%d-a%d", js.Job.ID, t.Repeat, t.Shard, t.Attempt+1), "_")
