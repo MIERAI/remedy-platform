@@ -17,18 +17,19 @@ import (
 // scenarios on the same cluster and keeps the accounting. One goroutine, no shared state: every tick is
 // probe -> poll running -> dispatch -> save.
 type Engine struct {
-	cfg    *Config
-	tr     Transport
-	st     *State
-	ledger *Ledger
-	win    Window
-	now    func() time.Time
-	logf   func(format string, args ...any)
-	scen   func(set string) ([]ScItem, error)
-	busy   func(cmd string) bool // controller-side busy check (exit 0 = busy)
-	idle   map[string]string     // last idle message per cluster (log once per change)
-	stopMk map[string]bool       // batches already told to stop
-	refOK  map[string]bool       // machine@ref known to be present
+	cfg       *Config
+	tr        Transport
+	st        *State
+	ledger    *Ledger
+	win       Window
+	now       func() time.Time
+	logf      func(format string, args ...any)
+	scen      func(set string) ([]ScItem, error)
+	busy      func(cmd string) bool // controller-side busy check (exit 0 = busy)
+	idle      map[string]string     // last idle message per cluster (log once per change)
+	stopMk    map[string]bool       // batches already told to stop
+	refOK     map[string]bool       // machine@ref known to be present
+	refWarned map[string]string     // job -> the edited ref already warned about
 
 	// The config file is re-read when its mtime changes, for its sets only (2026-12-09: a job on a set added after the
 	// start was refused with "no scenarios in <scenarios_root>/<set>" until the controller was restarted).
@@ -50,7 +51,7 @@ func NewEngine(cfg *Config, tr Transport, logf func(string, ...any)) (*Engine, e
 		return nil, err
 	}
 	e := &Engine{cfg: cfg, tr: tr, st: st, ledger: led, win: win, now: time.Now, logf: logf,
-		idle: map[string]string{}, stopMk: map[string]bool{}, refOK: map[string]bool{}}
+		idle: map[string]string{}, stopMk: map[string]bool{}, refOK: map[string]bool{}, refWarned: map[string]string{}}
 	e.scen = func(set string) ([]ScItem, error) { return LoadScenarios(cfg.SetSrc(set)) }
 	e.busy = func(cmd string) bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -122,6 +123,13 @@ func (e *Engine) Tick(ctx context.Context) (done bool, err error) {
 			before[id] = js.Refuse
 		}
 		e.st.Sync(e.cfg, jobs, e.ledger, e.scen)
+		for _, j := range jobs {
+			// a job keeps the ref it was planned with; an edited ref used to be ignored without a word (2026-12-09)
+			if js := e.st.Jobs[j.ID]; js != nil && js.Job.Ref != j.Ref && e.refWarned[j.ID] != j.Ref {
+				e.refWarned[j.ID] = j.Ref
+				e.logf("job %s: the jobs file says ref %s, the job keeps %s (a job's ref is fixed: add a new job for another ref)", j.ID, short(j.Ref), short(js.Job.Ref))
+			}
+		}
 		for id, js := range e.st.Jobs {
 			if js.Refuse != "" && before[id] != js.Refuse {
 				e.logf("job %s refused: %s", id, js.Refuse)

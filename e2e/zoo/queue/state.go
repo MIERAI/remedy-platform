@@ -150,6 +150,9 @@ func (s *State) Sync(cfg *Config, jobs []Job, ledger *Ledger, scen func(set stri
 			js.Refuse = err.Error()
 			continue
 		}
+		if js.Job.ShardsAuto {
+			js.Job.Shards = cfg.autoShards(js.Job) // fixed when the job is planned (a job is planned once)
+		}
 		js.Tasks = PlanTasks(js.Job, items)
 		if len(js.Tasks) == 0 || len(js.Tasks[0].Order) == 0 {
 			js.Tasks = nil
