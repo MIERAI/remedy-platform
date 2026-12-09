@@ -77,6 +77,8 @@ type Scenario struct {
 	Inject struct {
 		How   string `yaml:"how"`
 		Steps []Step `yaml:"steps"`
+		// Verify: how to see that the fault took effect (injectverify.go); not met in time → the run is invalid.
+		Verify *InjectVerify `yaml:"verify,omitempty"`
 	} `yaml:"inject"`
 	// Heal: the fault ends by itself after this long (an outside recovery: the DB is back, the job succeeds).
 	Heal *struct {
@@ -236,6 +238,15 @@ func (s *Scenario) check() error {
 	}
 	if s.DetectWithin < 0 || s.DetectWithin >= s.Timeout {
 		return fmt.Errorf("detect_within %s must be shorter than timeout %s", s.DetectWithin.D(), s.Timeout.D())
+	}
+	if v := s.Inject.Verify; v != nil {
+		dw := defaultDetectWithin
+		if s.DetectWithin > 0 {
+			dw = s.DetectWithin.D()
+		}
+		if err := v.check(dw); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -173,8 +173,18 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 		}
 	}
 	event("inject", s.Inject.How)
+	// inject.verify is polled once per pass from this loop, from the last inject step on; t0 stays the inject time,
+	// so detection is timed as before (the check never shifts the clock)
+	var probe *injectProbe
+	if v := s.Inject.Verify; v != nil {
+		probe = &injectProbe{v: v, query: r.subst(v.Query), start: time.Now()}
+	}
+	verified := func(elapsed time.Duration) {
+		log.Printf("%s: inject verified (%s)", s.ID, elapsed.Round(time.Second))
+		event("inject-verified", elapsed.Round(time.Second).Seconds())
+	}
 	deadline := t0.Add(s.Timeout.D())
-	detectBy := t0.Add(10 * time.Minute)
+	detectBy := t0.Add(defaultDetectWithin)
 	if s.DetectWithin > 0 {
 		detectBy = t0.Add(s.DetectWithin.D())
 	}
@@ -189,8 +199,17 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 	snappedDetect := false
 	var passes []remedyPass // remedy's own health (remedyhealth.go, 2026-12-09)
 	exit := "done"          // how the loop ended: done | remedy-down | invalid (only the invalid endings are acted on below)
+loop:
 	for {
 		now := time.Now()
+		if probe != nil && !probe.done {
+			if ok, el, inv := probe.poll(now, r.scalar); ok {
+				verified(el)
+			} else if inv != "" {
+				res.Invalid, exit = inv, "invalid"
+				break loop
+			}
+		}
 		if healPending && now.Sub(t0) >= s.Heal.After.D() {
 			log.Printf("%s: heal", s.ID)
 			for _, st := range s.Heal.Steps {
@@ -311,6 +330,15 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 		}
 		break
 	}
+	if probe != nil && !probe.done && exit != "remedy-down" { // remedy down: invalid already, its reason stays
+		// the run ended before the check decided (an inject that took long, a quick done): the verdict still decides
+		// whether the run counts
+		if ok, el, inv := probe.await(ctx, r.pass, time.Now, time.Sleep, r.scalar); ok {
+			verified(el)
+		} else {
+			res.Invalid, exit = inv, "invalid"
+		}
+	}
 	res.DurationSec = time.Since(t0).Round(time.Second).Seconds()
 	if exit == "remedy-down" {
 		// remedy did not run: keep the end state as evidence, no observation and no scoring (the run does not count)
@@ -335,6 +363,18 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 	}
 
 	incs, _ := incidents(ctx, db)
+	if exit == "invalid" {
+		// the fault never showed: nothing to score or label (an early end, like a failed inject), only the evidence
+		log.Printf("%s: INVALID %s", s.ID, res.Invalid)
+		event("invalid", res.Invalid)
+		_ = writeJSON(filepath.Join(dir, "incidents.json"), incs)
+		for e := range errs {
+			res.Errors = append(res.Errors, e)
+		}
+		sort.Strings(res.Errors)
+		r.cleanup(ctx, s)
+		return res
+	}
 	_ = writeJSON(filepath.Join(dir, "incidents.json"), incs)
 	r.score(ctx, s, &res, incs, seen, t0, cfg)
 	for e := range errs {

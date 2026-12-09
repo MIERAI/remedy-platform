@@ -144,6 +144,12 @@ inject:
     - create: |                        #   kubectl create -f -：手工创建的对象（创建者 kubectl-create，不是 gitops 的 applier；「仓库没声明的多余副本」）
         ...
     - delete: {kind: StressChaos, name: x}
+  verify:                              # 可选：怎么看出故障真的生效了（PromQL，@NS@ 同样替换；多条序列取最大值，没有数据=不成立）
+    query: 'max(up{namespace="@NS@", pod=~"web-.*"}) or vector(0)'
+    expect: '== 0'                     #   和平台 verify 同一语法：<op> <数字>，op 为 < <= > >= == !=
+    within: 5m                         #   从最后一步注入算起，必须短于 detect_within；每轮查一次，成立时记 `<id>: inject verified (<用时>)`；
+                                       #   到期仍不成立 → 提前结束、清理，场景记为无效（`inject not effective: …`），不计入检测得分
+                                       #   （2026-12-09：NetworkPolicy 只拦新连接，Prometheus 的长连接还在，故障没生效却被记成「未检测到」）；检测用时仍从注入时刻算
 heal: {after: 7m, steps: [...]}        # 可选：故障自己结束（依赖恢复）
 detect_within: 16m                     # 可选：多久没有告警就放弃（默认 10m；Kubernetes 自己要更久才判定的故障用，如滚动更新卡住 = progressDeadlineSeconds 600s）
 cleanup: [...]                         # 可选
