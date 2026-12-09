@@ -626,7 +626,7 @@ func (rp *replayer) prom(ctx context.Context, id string) (string, error) {
 	if u, ok := rp.proms[id]; ok {
 		return u, nil
 	}
-	src := filepath.Join(rp.replayDir, "tsdb", id)
+	src := tsdbDir(rp.replayDir, id)
 	if _, err := os.Stat(src); err != nil {
 		return "", fmt.Errorf("tsdb %s: %w", id, err)
 	}
@@ -648,9 +648,9 @@ func (rp *replayer) prom(ctx context.Context, id string) (string, error) {
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
 	ln.Close()
-	out, err := exec.CommandContext(ctx, "docker", "run", "-d", "--rm", "--name", name, "-p", fmt.Sprintf("127.0.0.1:%d:9090", port),
-		"-v", work+":/prometheus", promImage, "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time=100y",
-		"--config.file=/dev/null").CombinedOutput()
+	args := append([]string{"run", "-d", "--rm", "--name", name, "-p", fmt.Sprintf("127.0.0.1:%d:9090", port)}, dockerUser()...)
+	out, err := exec.CommandContext(ctx, "docker", append(args, "-v", work+":/prometheus", promImage, "--storage.tsdb.path=/prometheus",
+		"--storage.tsdb.retention.time=100y", "--config.file=/dev/null")...).CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("docker run prometheus: %v %s", err, out)
 	}
