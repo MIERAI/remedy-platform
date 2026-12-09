@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **zoo-queue: a batch prepares its machine and cluster, lanes stay busy, jobs can be cancelled.** Before a batch, the
+  controller ships the job's ref to a remote machine that lacks it (a git bundle from `ref_source`), derives the
+  no-model config from the ref's own `e2e/zoo/remedy.zoo.yaml`, and applies the ref's alert / SLO / probe objects to
+  the cluster; `health_cmd` keeps an unhealthy cluster out. A runner that honors `ZOO_STOP_FILE` gets all of a batch's
+  scenarios in one run, so a lane takes the next scenario as soon as it is free (lanes-sized chunks idled a lane while
+  the other ran a 40-minute control). `zoo-queue cancel JOB` kills a job's batches and never restarts it; a disabled
+  job's ended batch is no longer rerun; `shards: auto` gives one shard per cluster; a written `max_reruns: 0` means no
+  rerun; the config's `sets` reload when the file changes; an edited ref of a planned job is reported, not ignored.
+  Each of these replaced a hand step that made whole batches invalid or idle in one day of runs on 4–7 clusters.
+
 ## v0.1.1 — 2026-12-09
 
 The 0.1.x line closes here; further work goes to a 0.2 line. This release is the 0.1.0 platform plus the fixes and
