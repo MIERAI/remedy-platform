@@ -72,6 +72,9 @@ const (
 	// … and its fields the repository does not declare at all, "+"-joined ("" = none)
 	LabelDriftUndeclared = "remedy_k8s_drift_undeclared"
 	LabelDriftDiffs      = "remedy_k8s_drift_diffs" // … and what differs ("; "-joined, at most 200 characters)
+	// declared env values that differ live and were written recently (drift_env.go). Evidence for the diagnosis only:
+	// not counted in LabelDrift, so no resync follows from it (2026-12-09: diagnosis first, the action unchanged).
+	LabelEnvChanged = "remedy_k8s_env_changed"
 	// pods of the target whose container image is not the one of the ReplicaSet template they were created from (an
 	// in-place change of the pod: a chaos / fault-injection tool, a debugging patch — not a rollout, not the repository)
 	LabelPodMutated = "remedy_k8s_pod_mutated"
@@ -209,6 +212,7 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 				}
 			}
 			f.Drift, f.DriftChecked = snap.Drift(desired, since), true
+			f.EnvChanges = snap.EnvChanges(desired, since)
 			if !p.WithoutStrays {
 				f.Strays = snap.Strays(desired, since)
 			}
@@ -283,6 +287,11 @@ type container struct {
 	} `json:"resources"`
 	LivenessProbe  *probe `json:"livenessProbe"`
 	ReadinessProbe *probe `json:"readinessProbe"`
+	Env            []struct {
+		Name      string          `json:"name"`
+		Value     string          `json:"value"`
+		ValueFrom json.RawMessage `json:"valueFrom"`
+	} `json:"env"`
 }
 
 type probe struct {
@@ -755,6 +764,7 @@ type Facts struct {
 	Drift             []DriftFinding // live ≠ gitops desired (DriftChecked: compared at all)
 	DriftChecked      bool
 	Strays            []StrayFinding // live objects the repository does not declare (stray.go; only with a desired state)
+	EnvChanges        []EnvChange    // declared env values that differ live (drift_env.go): evidence only, not drift
 }
 
 // RecentDrift: drifted objects changed after Since.
@@ -1370,6 +1380,9 @@ func (f Facts) Labels() map[string]string {
 			objs = append(objs, d.Kind+"/"+d.Name)
 		}
 		out[LabelDrift], out[LabelDriftObjects] = strconv.Itoa(len(rd)), orNoneJoin(objs)
+		if n := len(f.RecentEnvChanges()); n > 0 { // only when there are some: other incidents' context stays as it was
+			out[LabelEnvChanged] = strconv.Itoa(n) // not part of drift: no resync is derived from it
+		}
 		out[LabelDriftKind], out[LabelDriftName], out[LabelDriftDiffs] = "", "", ""
 		out[LabelDriftUndeclared] = ""
 		rs := f.RecentStrays()
@@ -1394,7 +1407,7 @@ func (f Facts) Notable() bool { return f.notableWithoutStrays() || len(f.RecentS
 
 func (f Facts) notableWithoutStrays() bool {
 	return f.Workload.troubled() || f.Workload.DNS != "" || f.HPA.AtMax() || len(f.Others) > 0 || len(f.Services) > 0 || len(f.NetPols) > 0 ||
-		len(f.RecentDrift()) > 0
+		len(f.RecentDrift()) > 0 || len(f.RecentEnvChanges()) > 0
 }
 
 // Text: the abnormal facts for the AI (document k8s_state).
@@ -1468,6 +1481,9 @@ func (f Facts) Text() string {
 		fmt.Fprintf(&b, "Drift: %s %s differs from the gitops repository's desired state (an out-of-band change%s): %s\n",
 			d.Kind, d.Name, when, strings.Join(d.Diffs, "; "))
 	}
+	for _, e := range f.RecentEnvChanges() {
+		b.WriteString(e.Line() + "\n")
+	}
 	for _, l := range f.strayLines(f.notableWithoutStrays()) {
 		b.WriteString(l + "\n")
 	}
@@ -1483,7 +1499,13 @@ func (f Facts) Text() string {
 		"reaching its dependency is network_issue. An init container that crashes or hangs keeps the pod from starting: read its command — " +
 		"waiting for a dependency points at that dependency, a bad command / configuration is crash_loop_bad_config. A drift is a live object " +
 		"changed outside gitops (kubectl scale / edit / patch) that no longer matches what the repository declares — category config_drift: " +
-		"the fix restores the declared state (resync); changing the repository would not help, it already says the right thing.\n")
+		"the fix restores the declared state (resync); changing the repository would not help, it already says the right thing.")
+	if len(f.RecentEnvChanges()) > 0 { // only beside the facts it explains: no new text in other incidents' context
+		b.WriteString(" An env value that differs from the repository (\"Env changed live\") was set outside gitops (kubectl set env / edit): " +
+			"read what the variable controls (a timeout, a work time, a pool size, an address) — when that explains the symptom, the cause is " +
+			"that live change, category config_drift, origin a live edit.")
+	}
+	b.WriteString("\n")
 	return b.String()
 }
 
