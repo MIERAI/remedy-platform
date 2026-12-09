@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## v0.1.1 — 2026-12-09
+
+The 0.1.x line closes here; further work goes to a 0.2 line. This release is the 0.1.0 platform plus the fixes and
+tooling merged since (R1–R4 evidence and decision fixes, correlated siblings, candidate actions for right diagnoses,
+repeated proposal ids and stale PR metadata, the zoo job queue and the scoring command).
+
+How to read its numbers: it was measured only on the in-repo development scenarios (which were used while building
+it, so they are not held out), two runs of the same ref and model. Run-to-run differences are visible (the origin
+field of a diagnosis is the least stable; model-call counts differ by about 30% between identical runs), and the
+batch conditions around the runs (for example stale PR metadata left in the cluster) changed some results. Treat the
+numbers as a development-stage reference, not as a claim about other environments. Generalisation is to be measured
+on a sealed exam set, not on these scenarios.
+
 - **Fix: repeated proposals of an op without fields no longer share an id, and stale PR metadata no longer swallows a
   proposal.** (1) `revert-change` and `restart` carry no path, value or fields, so their change hash, proposal id and
   branch name (`remedy/config_regression-web-f4538366`) were the same for every proposal on a target: a second revert
