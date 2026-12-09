@@ -100,13 +100,31 @@ func gitopsTree(ctx context.Context, gitops string, s *Scenario, tag string, l l
 		for _, rp := range st.Git.Replace {
 			old := sub.Replace(rp.Old)
 			if strings.Count(text, old) != 1 {
-				return nil, fmt.Errorf("git step: %q occurs %d times in %s", old, strings.Count(text, old), st.Git.File)
+				return nil, fmt.Errorf("git step: %q occurs %d times in %s", old, strings.Count(text, old), file)
 			}
 			text = strings.Replace(text, old, sub.Replace(rp.New), 1)
 		}
-		tree[st.Git.File] = text
+		tree[file] = text
 	}
 	return tree, nil
+}
+
+// laneOf: the lane whose namespace is ns (lane zoo when none is).
+func laneOf(ns string) lane {
+	for _, l := range lanes {
+		if l.ns() == ns {
+			return l
+		}
+	}
+	return lanes[0]
+}
+
+// fixtureLane: the lane a fixture's scenario ran in (its first incident's namespace, as makeFixtures chose it).
+func fixtureLane(f Fixture) lane {
+	if len(f.Incidents) == 0 {
+		return lanes[0]
+	}
+	return laneOf(f.Incidents[0].Symptom.Target.Namespace)
 }
 
 // writeTree writes a path → content map under dir.
@@ -123,7 +141,7 @@ func writeTree(dir string, tree map[string]string) error {
 	return nil
 }
 
-// renderWorkloads: `kubectl kustomize storefront/overlays/zoo` of the tree, one manifest per workload (Deployment /
+// renderWorkloads: `kubectl kustomize storefront/overlays/<lane>` of the tree, one manifest per workload (Deployment /
 // StatefulSet / CronJob) by name.
 func renderWorkloads(ctx context.Context, tree map[string]string, l lane) (map[string]string, error) {
 	dir, err := os.MkdirTemp("", "zoo-render-")
@@ -241,12 +259,7 @@ func makeFixtures(ctx context.Context, runDir, outDir, gitops, replayDir, tsdbID
 		if err := json.Unmarshal(ib, &incs); err != nil || len(incs) == 0 {
 			continue
 		}
-		l := lanes[0] // the lane the scenario ran in (its incidents' namespace)
-		for _, x := range lanes {
-			if incs[0].Symptom.Target.Namespace == x.ns() {
-				l = x
-			}
-		}
+		l := laneOf(incs[0].Symptom.Target.Namespace) // the lane the scenario ran in
 		tree, err := gitopsTree(ctx, gitops, s, run.Tag, l)
 		if err != nil {
 			return made, fmt.Errorf("%s: %w", s.ID, err)
