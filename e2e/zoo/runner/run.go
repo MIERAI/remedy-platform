@@ -187,6 +187,8 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 	errs := map[string]bool{}
 	var lastNew time.Time
 	snappedDetect := false
+	var passes []remedyPass // remedy's own health (remedyhealth.go, 2026-12-09)
+	exit := "done"          // how the loop ended: done | remedy-down | invalid (only the invalid endings are acted on below)
 	for {
 		now := time.Now()
 		if healPending && now.Sub(t0) >= s.Heal.After.D() {
@@ -226,11 +228,18 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 			}
 		}
 		if now.Sub(t0) >= s.RemedyAfter.D() {
+			p := remedyPass{At: time.Now()}
+			off := logSize(remedyLog)
 			rep, err := r.once(ctx, cfg, remedyLog)
 			if err != nil {
 				errs["once: "+err.Error()] = true
 				log.Printf("%s: once: %v", s.ID, err)
+				p.Err = "once: " + err.Error()
+				if l := lastLine(remedyLog, off); l != "" {
+					p.Err += ": " + l
+				}
 			}
+			passes = append(passes, p)
 			for _, e := range rep.Errors {
 				if !errs[e] {
 					log.Printf("%s: remedy error: %s", s.ID, e)
@@ -277,7 +286,13 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 			}
 		}
 		settled := !lastNew.IsZero() && time.Since(lastNew) > 90*time.Second
+		down := remedyDown(passes, time.Now(), remedyDownFails, remedyDownGrace)
 		switch {
+		case down != "":
+			// before the other exits: a scenario remedy did not run in is invalid even when it also timed out
+			exit = "remedy-down"
+			res.Invalid = down
+			log.Printf("%s: INVALID %s", s.ID, res.Invalid)
 		case allTerminal && settled && !healPending && !s.Control:
 			log.Printf("%s: all incidents done", s.ID)
 		case time.Now().After(deadline):
@@ -297,6 +312,16 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 		break
 	}
 	res.DurationSec = time.Since(t0).Round(time.Second).Seconds()
+	if exit == "remedy-down" {
+		// remedy did not run: keep the end state as evidence, no observation and no scoring (the run does not count)
+		r.snapshot(ctx, filepath.Join(dir, "pods-end.txt"))
+		for e := range errs {
+			res.Errors = append(res.Errors, e)
+		}
+		sort.Strings(res.Errors)
+		r.cleanup(ctx, s)
+		return res
+	}
 	for a := range alertsSeen {
 		res.Alerts = append(res.Alerts, a)
 	}
