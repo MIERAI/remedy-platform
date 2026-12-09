@@ -155,6 +155,7 @@ func main() {
 		fmt.Print(md)
 		return
 	}
+	r.set = *set
 	if *mkFix != "" || *replay || *capReg != "" {
 		ro := replayOpts{deadline: *replayDeadline, capture: *capReg, regression: *regDir, origin: *origin}
 		if err := replayMain(r, *mkFix, *replay, *fixtures, *replayDir, *tsdbID, *label, *nRep, *jobs, *maxPer, flag.Args(), ro); err != nil {
@@ -219,12 +220,7 @@ func main() {
 		log.Printf("reset: baseline, clean")
 		return
 	}
-	r.set = *set
-	dir := filepath.Join(r.zoo, "scenarios")
-	if *set != "main" {
-		dir = filepath.Join(dir, *set) // heldout: the ITBench-based held-out set
-	}
-	all, err := loadScenarios(dir)
+	all, err := loadScenarios(scenarioDir(r.zoo, *set))
 	if err != nil {
 		log.Fatal(err)
 	}
