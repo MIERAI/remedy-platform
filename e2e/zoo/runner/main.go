@@ -328,6 +328,7 @@ func main() {
 		var excl sync.RWMutex
 		queue := make(chan *Scenario)
 		var wg sync.WaitGroup
+		pick = exclusiveLast(pick)
 		for i := 0; i < *nLanes; i++ {
 			lr := *r
 			lr.lane, lr.ns, lr.pf, lr.prs = lanes[i], lanes[i].ns(), nil, nil
@@ -866,4 +867,21 @@ func parseDeadline(v string, now time.Time) (time.Time, error) {
 		t = t.Add(24 * time.Hour)
 	}
 	return t, nil
+}
+
+// exclusiveLast keeps the order of the scenarios but moves the exclusive ones to the end. The lanes take scenarios
+// from one queue; a lane that takes an exclusive scenario waits until every other lane is idle, so an exclusive
+// scenario in the middle of the list idled a lane for as long as the other lane's scenario ran (a control observes
+// for its whole timeout, up to 40 minutes). At the end the exclusive scenarios run one after the other anyway.
+func exclusiveLast(pick []*Scenario) []*Scenario {
+	out := make([]*Scenario, 0, len(pick))
+	var excl []*Scenario
+	for _, s := range pick {
+		if s.Exclusive {
+			excl = append(excl, s)
+		} else {
+			out = append(out, s)
+		}
+	}
+	return append(out, excl...)
 }
