@@ -1060,9 +1060,12 @@ func pinnedSymptom(fi FixtureIncident) contract.Symptom {
 }
 
 // commitDates: when the replay's gitops commits are dated, as the zoo made them before the symptom: the baseline a
-// day before; each scenario commit just before the rollout the fixture recorded (the zoo syncs right after a commit;
-// symptom start − remedy_change_lead_seconds − 30 s), or 5 minutes before the symptom when none is recorded. A
-// one-commit tree is the baseline. Zero times without a symptom start (git then uses now).
+// day before; the last scenario commit when the live run saw it (symptom start − remedy_repo_commit_lead_seconds,
+// the repository fact of the live run), else just before the rollout the fixture recorded (the zoo syncs right after
+// a commit; symptom start − remedy_change_lead_seconds − 30 s), else 5 minutes before the symptom. The commit time
+// decides whether the platform takes the commit as the change behind the symptom (its rollout must follow it within
+// the sync window: 2026-12-09, a commit dated from the pod change lead missed it and the live revert-change did not
+// replay). A one-commit tree is the baseline. Zero times without a symptom start (git then uses now).
 func commitDates(sym contract.Symptom, n int) []time.Time {
 	out := make([]time.Time, n)
 	if sym.StartsAt.IsZero() || n == 0 {
@@ -1070,7 +1073,9 @@ func commitDates(sym contract.Symptom, n int) []time.Time {
 	}
 	out[0] = sym.StartsAt.Add(-24 * time.Hour)
 	step := sym.StartsAt.Add(-5 * time.Minute)
-	if lead, err := strconv.ParseInt(sym.Target.Labels[contract.LabelChangeLead], 10, 64); err == nil && lead >= 0 {
+	if lead, err := strconv.ParseInt(sym.Target.Labels[contract.LabelRepoCommitLead], 10, 64); err == nil && lead >= 0 {
+		step = sym.StartsAt.Add(-time.Duration(lead) * time.Second)
+	} else if lead, err := strconv.ParseInt(sym.Target.Labels[contract.LabelChangeLead], 10, 64); err == nil && lead >= 0 {
 		step = sym.StartsAt.Add(-time.Duration(lead)*time.Second - 30*time.Second)
 	}
 	for i := 1; i < n; i++ {
