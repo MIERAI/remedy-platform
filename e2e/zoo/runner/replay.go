@@ -810,7 +810,7 @@ func replayMain(r *runner, mkFix string, doReplay bool, fixtures, replayDir, tsd
 		if ro.regression == "" {
 			return fmt.Errorf("-capture-regression needs -regression (the regression fixture directory)")
 		}
-		catalog, err := loadScenarios(filepath.Join(r.zoo, "scenarios"))
+		catalog, err := loadScenarios(scenarioDir(r.zoo, r.set))
 		if err != nil {
 			return err
 		}
@@ -823,7 +823,7 @@ func replayMain(r *runner, mkFix string, doReplay bool, fixtures, replayDir, tsd
 	if fixtures == "" {
 		return fmt.Errorf("-fixtures is required")
 	}
-	catalog, err := loadScenarios(filepath.Join(r.zoo, "scenarios"))
+	catalog, err := loadScenarios(scenarioDir(r.zoo, r.set))
 	if err != nil {
 		return err
 	}
