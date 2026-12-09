@@ -54,3 +54,21 @@ func TestStartGate(t *testing.T) {
 		t.Error("past deadline: e must be skipped")
 	}
 }
+
+func TestOnlyPending(t *testing.T) {
+	for _, c := range []struct {
+		ps   []string
+		want bool
+	}{
+		{nil, false},
+		{[]string{"alert KubeContainerWaiting pod=report-1 (pending)"}, true},
+		{[]string{"alert KubeContainerWaiting pod=report-1 (pending)", "alert X (pending)"}, true},
+		{[]string{"alert KubeContainerWaiting pod=report-1 (firing)"}, false},
+		{[]string{"alert A (pending)", "leftover object configmap/x (not declared)"}, false},
+		{[]string{"3 events from before the reset"}, false},
+	} {
+		if got := onlyPending(c.ps); got != c.want {
+			t.Errorf("onlyPending(%q) = %v, want %v", c.ps, got, c.want)
+		}
+	}
+}
