@@ -83,4 +83,5 @@ prometheus:
     serviceMonitorSelectorNilUsesHelmValues: false
     podMonitorSelectorNilUsesHelmValues: false
     ruleSelectorNilUsesHelmValues: false
+    probeSelectorNilUsesHelmValues: false   # Probes (SLO web-probe) need no release label
     resources: {requests: {cpu: 100m, memory: 300Mi}, limits: {memory: 1536Mi}}

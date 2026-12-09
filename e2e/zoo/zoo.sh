@@ -205,6 +205,7 @@ cmd_up() {
   for d in postgres postgres-exporter api web worker; do kubectl -n "$NS" rollout status "deploy/$d" --timeout=180s >&2; done
   # constant light load (the SLOs need traffic): the page 4/s, orders 0.5/s (5% with a bad amount: 4xx, not errors)
   kubectl create ns zoo-load --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  kubectl apply -f "$ZOO/cluster/blackbox.yaml" >/dev/null   # the users' side prober (SLO web-probe)
   kubectl apply -f - >/dev/null <<YAML
 apiVersion: apps/v1
 kind: Deployment
@@ -263,6 +264,13 @@ cmd_start() {
   kubectl -n chaos-mesh rollout status deploy/chaos-controller-manager --timeout=180s >&2 || true
   # alert rules that came after `up` (kept in the repo): applied on every start, idempotent
   kubectl apply -f "$REPO/deploy/alerts/kube-scaled-to-zero.yaml" -f "$REPO/deploy/alerts/kube-job-failures-repeated.yaml" -f "$REPO/deploy/alerts/service-red.yaml" -f "$REPO/deploy/alerts/consumer-lag.yaml" -f "$ZOO/cluster/service-red-family.yaml" >/dev/null || log "could not apply deploy/alerts"
+  # SLO rules (+ the Probe of SLO web-probe) and the users' side prober: also re-applied on every start, so a cluster
+  # made before a change to them picks it up (lane zoob: its sed copy, as in cmd_lanes)
+  kubectl create ns zoo-load --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  kubectl apply -f "$ZOO/cluster/blackbox.yaml" -f "$ZOO/cluster/slo-rules.yaml" >/dev/null || log "could not apply the SLO rules"
+  if kubectl get ns storefront-zoob >/dev/null 2>&1; then
+    sed -e "s/storefront-zoo/storefront-zoob/g" -e "s/name: storefront-slos/name: storefront-slos-zoob/" "$ZOO/cluster/slo-rules.yaml" | kubectl apply -f - >/dev/null || log "could not apply the SLO rules of lane zoob"
+  fi
   build_bin
   "$W/bin/zoo-runner" -reset -zoo "$ZOO" -work "$W" -repo "$REPO" -out "$W/start" -tag "$(tag)" -prom-port "$PROM_PORT" >&2
   log "started and reset to baseline"

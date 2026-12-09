@@ -293,13 +293,7 @@ func main() {
 		}
 		log.Printf("deadline %s: no scenario starts after it", stopAt.Format(time.RFC3339))
 	}
-	late := func(s *Scenario) bool {
-		if stopAt.IsZero() || time.Now().Before(stopAt) {
-			return false
-		}
-		log.Printf("=== %s: skipped (deadline %s)", s.ID, stopAt.Format("15:04"))
-		return true
-	}
+	late := startGate(stopAt, os.Getenv("ZOO_STOP_FILE"), os.Getenv("ZOO_UNRUN_FILE"), os.Getenv("ZOO_HOLD_WAIT_FILE"), 30*time.Second)
 	var mu sync.Mutex // run, results.json, summary.md
 	put := func(s *Scenario, res Result) {
 		mu.Lock()
@@ -328,6 +322,7 @@ func main() {
 		var excl sync.RWMutex
 		queue := make(chan *Scenario)
 		var wg sync.WaitGroup
+		pick = exclusiveLast(pick)
 		for i := 0; i < *nLanes; i++ {
 			lr := *r
 			lr.lane, lr.ns, lr.pf, lr.prs = lanes[i], lanes[i].ns(), nil, nil
@@ -866,4 +861,64 @@ func parseDeadline(v string, now time.Time) (time.Time, error) {
 		t = t.Add(24 * time.Hour)
 	}
 	return t, nil
+}
+
+// exclusiveLast keeps the order of the scenarios but moves the exclusive ones to the end. The lanes take scenarios
+// from one queue; a lane that takes an exclusive scenario waits until every other lane is idle, so an exclusive
+// scenario in the middle of the list idled a lane for as long as the other lane's scenario ran (a control observes
+// for its whole timeout, up to 40 minutes). At the end the exclusive scenarios run one after the other anyway.
+func exclusiveLast(pick []*Scenario) []*Scenario {
+	out := make([]*Scenario, 0, len(pick))
+	var excl []*Scenario
+	for _, s := range pick {
+		if s.Exclusive {
+			excl = append(excl, s)
+		} else {
+			out = append(out, s)
+		}
+	}
+	return append(out, excl...)
+}
+
+// startGate says, before each scenario, whether it must be skipped. A queue batch hands all its scenarios to one run
+// and steers it with files (2026-12-09: before, a batch ran lanes-sized chunks and a lane idled until the slowest
+// scenario of its chunk ended, a control up to 40 minutes): stopFile present = start no further scenario; holdFile
+// present = wait (every poll) before the next one until it is gone or the stop file appears; a scenario not started
+// (stop marker, or after stopAt) is logged and appended to unrunFile.
+func startGate(stopAt time.Time, stopFile, unrunFile, holdFile string, poll time.Duration) func(*Scenario) bool {
+	exists := func(f string) bool {
+		if f == "" {
+			return false
+		}
+		_, err := os.Stat(f)
+		return err == nil
+	}
+	var mu sync.Mutex
+	skip := func(s *Scenario, why string) bool {
+		log.Printf("=== %s: skipped (%s)", s.ID, why)
+		if unrunFile != "" {
+			mu.Lock()
+			if f, err := os.OpenFile(unrunFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+				fmt.Fprintln(f, s.ID)
+				f.Close()
+			}
+			mu.Unlock()
+		}
+		return true
+	}
+	return func(s *Scenario) bool {
+		for waited := false; exists(holdFile) && !exists(stopFile); waited = true {
+			if !waited {
+				log.Printf("hold file present: %s waits", s.ID)
+			}
+			time.Sleep(poll)
+		}
+		if exists(stopFile) {
+			return skip(s, "stop marker")
+		}
+		if stopAt.IsZero() || time.Now().Before(stopAt) {
+			return false
+		}
+		return skip(s, "deadline "+stopAt.Format("15:04"))
+	}
 }
