@@ -22,6 +22,7 @@ type Config struct {
 	DenyModels    []string          `yaml:"deny_models"`  // models no job may use
 	Sets          map[string]SetDef `yaml:"sets"`
 	Machines      []Machine         `yaml:"machines"`
+	RefSource     string            `yaml:"ref_source"` // the controller's repository refs are shipped from to machines that lack them; default: the repo of the first machine without ssh
 	dir           string
 }
 
@@ -41,16 +42,17 @@ type SetDef struct {
 }
 
 type Machine struct {
-	Label    string         `yaml:"label"`
-	SSH      string         `yaml:"ssh"`     // ssh target; empty = this machine
-	Shell    string         `yaml:"shell"`   // command that reads a script on stdin (default "bash -s"); e.g. through a WSL wrapper
-	Prelude  string         `yaml:"prelude"` // shell run first on the machine (PATH setup)
-	Arch     string         `yaml:"arch"`
-	Repo     string         `yaml:"repo"`   // remedy-platform checkout on the machine (the object store for the per-ref worktrees)
-	WtDir    string         `yaml:"wt_dir"` // where the per-ref worktrees live on the machine (default ~/zoo-queue-wt)
-	Keys     map[string]Key `yaml:"keys"`   // arm key name -> private key file on THIS machine
-	Guard    Guard          `yaml:"guard"`
-	Clusters []Cluster      `yaml:"clusters"`
+	Label      string         `yaml:"label"`
+	SSH        string         `yaml:"ssh"`     // ssh target; empty = this machine
+	Shell      string         `yaml:"shell"`   // command that reads a script on stdin (default "bash -s"); e.g. through a WSL wrapper
+	Prelude    string         `yaml:"prelude"` // shell run first on the machine (PATH setup)
+	Arch       string         `yaml:"arch"`
+	Repo       string         `yaml:"repo"`        // remedy-platform checkout on the machine (the object store for the per-ref worktrees)
+	SharedRefs bool           `yaml:"shared_refs"` // clusters of this machine may run different refs at the same time (their bin/ and Go caches are per cluster)
+	WtDir      string         `yaml:"wt_dir"`      // where the per-ref worktrees live on the machine (default ~/zoo-queue-wt)
+	Keys       map[string]Key `yaml:"keys"`        // arm key name -> private key file on THIS machine
+	Guard      Guard          `yaml:"guard"`
+	Clusters   []Cluster      `yaml:"clusters"`
 }
 
 type Key struct {
@@ -69,6 +71,7 @@ type Cluster struct {
 	WorkDir       string `yaml:"work_dir"`       // REMEDY_ZOO_DIR of this cluster
 	Lanes         int    `yaml:"lanes"`          // lanes the cluster has (>=1)
 	BusyCmd       string `yaml:"busy_cmd"`       // run on the machine; exit 0 = somebody else is using / about to use the cluster
+	HealthCmd     string `yaml:"health_cmd"`     // run on the machine; non-zero exit = the cluster is unhealthy (e.g. node under pressure), not taken
 	BusyLocal     string `yaml:"busy_local"`     // same, run on the controller
 	LedgerBase    string `yaml:"ledger_base"`    // dir in work_dir restored to ledger before every batch
 	NoModelConfig string `yaml:"nomodel_config"` // zoo config without ai: (arm none)
@@ -77,25 +80,26 @@ type Cluster struct {
 
 // Job is one entry of the jobs file.
 type Job struct {
-	ID        string            `yaml:"id" json:"id"`
-	Set       string            `yaml:"set" json:"set"`
-	Ref       string            `yaml:"ref" json:"ref,omitempty"` // code the zoo runs: a commit sha or tag, never a moving name; empty = the machine's repo as it is
-	IDs       []string          `yaml:"ids" json:"ids,omitempty"` // optional subset of the set
-	Arm       Arm               `yaml:"arm" json:"arm"`
-	Env       map[string]string `yaml:"env" json:"env,omitempty"` // e.g. ZOO_EVIDENCE: "off"
-	Repeat    int               `yaml:"repeat" json:"repeat"`
-	Shards    int               `yaml:"shards" json:"shards"`     // split the set in N shards (zoo-split rule), each an independent task
-	Priority  int               `yaml:"priority" json:"priority"` // smaller runs first
-	Window    string            `yaml:"window" json:"window"`     // any | night
-	DependsOn []string          `yaml:"depends_on" json:"depends_on,omitempty"`
-	Unit      string            `yaml:"unit" json:"unit,omitempty"` // comparison unit: all tasks of a unit run on one machine (default: the job id)
-	MaxReruns int               `yaml:"max_reruns" json:"max_reruns"`
-	Machines  []string          `yaml:"machines" json:"machines,omitempty"` // optional allow-list
-	Clusters  []string          `yaml:"clusters" json:"clusters,omitempty"` // optional allow-list of machine/cluster (pins a job to one cluster)
-	Lanes     int               `yaml:"lanes" json:"lanes,omitempty"`
-	Exam      bool              `yaml:"exam" json:"exam,omitempty"`
-	Disabled  bool              `yaml:"disabled" json:"disabled,omitempty"`
-	Note      string            `yaml:"note" json:"note,omitempty"`
+	ID         string            `yaml:"id" json:"id"`
+	Set        string            `yaml:"set" json:"set"`
+	Ref        string            `yaml:"ref" json:"ref,omitempty"` // code the zoo runs: a commit sha or tag, never a moving name; empty = the machine's repo as it is
+	IDs        []string          `yaml:"ids" json:"ids,omitempty"` // optional subset of the set
+	Arm        Arm               `yaml:"arm" json:"arm"`
+	Env        map[string]string `yaml:"env" json:"env,omitempty"` // e.g. ZOO_EVIDENCE: "off"
+	Repeat     int               `yaml:"repeat" json:"repeat"`
+	Shards     int               `yaml:"shards" json:"shards"` // split the set in N shards (zoo-split rule), each an independent task; `auto` = one per cluster the job may run on
+	ShardsAuto bool              `yaml:"-" json:"shards_auto,omitempty"`
+	Priority   int               `yaml:"priority" json:"priority"` // smaller runs first
+	Window     string            `yaml:"window" json:"window"`     // any | night
+	DependsOn  []string          `yaml:"depends_on" json:"depends_on,omitempty"`
+	Unit       string            `yaml:"unit" json:"unit,omitempty"`         // comparison unit: all tasks of a unit run on one machine (default: the job id)
+	MaxReruns  int               `yaml:"max_reruns" json:"max_reruns"`       // default 2; a written 0 means no rerun (kept as -1 internally, see Job.UnmarshalYAML)
+	Machines   []string          `yaml:"machines" json:"machines,omitempty"` // optional allow-list
+	Clusters   []string          `yaml:"clusters" json:"clusters,omitempty"` // optional allow-list of machine/cluster (pins a job to one cluster)
+	Lanes      int               `yaml:"lanes" json:"lanes,omitempty"`
+	Exam       bool              `yaml:"exam" json:"exam,omitempty"`
+	Disabled   bool              `yaml:"disabled" json:"disabled,omitempty"`
+	Note       string            `yaml:"note" json:"note,omitempty"`
 }
 
 // Arm is the model configuration of a job; `none` (a bare scalar) runs the zoo config without an ai: section.
@@ -141,6 +145,81 @@ func (a Arm) Label() string {
 		return "none"
 	}
 	return a.Model
+}
+
+// UnmarshalYAML reads `shards: auto` and a written `max_reruns: 0` (2026-12-09: 0 was taken for "not written" and
+// became the default 2, so a job could not say "no rerun").
+func (j *Job) UnmarshalYAML(n *yaml.Node) error {
+	auto, noRerun := false, false
+	if n.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k, v := n.Content[i], n.Content[i+1]
+			switch {
+			case k.Value == "shards" && v.Kind == yaml.ScalarNode && strings.EqualFold(v.Value, "auto"):
+				auto = true
+				n.Content[i+1] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: "0"}
+			case k.Value == "max_reruns" && v.Kind == yaml.ScalarNode && v.Value == "0":
+				noRerun = true
+			}
+		}
+	}
+	type plain Job
+	var p plain
+	if err := n.Decode(&p); err != nil {
+		return err
+	}
+	*j = Job(p)
+	j.ShardsAuto = auto
+	if noRerun {
+		j.MaxReruns = -1
+	}
+	return nil
+}
+
+// MarshalYAML writes `shards: auto` and `max_reruns: 0` back as they were read (`add` rewrites the jobs file).
+func (j Job) MarshalYAML() (any, error) {
+	type plain Job
+	var n yaml.Node
+	if err := n.Encode(plain(j)); err != nil {
+		return nil, err
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k, v := n.Content[i], n.Content[i+1]
+		switch {
+		case k.Value == "shards" && j.ShardsAuto:
+			v.Tag, v.Value = "!!str", "auto"
+		case k.Value == "max_reruns" && j.MaxReruns < 0:
+			v.Value = "0"
+		}
+	}
+	return &n, nil
+}
+
+// autoShards: one shard per cluster the job may run on (machines / clusters allow-lists), at least 1. Each cluster then
+// gets one batch that keeps all its lanes busy (2026-12-09: with 13 lanes the shard count was guessed by hand per job).
+func (c *Config) autoShards(j Job) int {
+	n := 0
+	for _, m := range c.Machines {
+		if len(j.Machines) > 0 && !contains(j.Machines, m.Label) {
+			continue
+		}
+		for _, cl := range m.Clusters {
+			if len(j.Clusters) > 0 && !contains(j.Clusters, m.Label+"/"+cl.Name) {
+				continue
+			}
+			n++
+		}
+	}
+	return max(n, 1)
+}
+
+func contains(xs []string, x string) bool {
+	for _, y := range xs {
+		if y == x {
+			return true
+		}
+	}
+	return false
 }
 
 type JobsFile struct {
@@ -306,7 +385,7 @@ func (j *Job) defaults() {
 	if j.Unit == "" {
 		j.Unit = j.ID
 	}
-	if j.MaxReruns == 0 {
+	if j.MaxReruns == 0 { // not written; a written 0 arrives as -1
 		j.MaxReruns = 2
 	}
 	if j.Lanes < 1 {

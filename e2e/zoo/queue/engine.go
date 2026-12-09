@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -16,17 +17,24 @@ import (
 // scenarios on the same cluster and keeps the accounting. One goroutine, no shared state: every tick is
 // probe -> poll running -> dispatch -> save.
 type Engine struct {
-	cfg    *Config
-	tr     Transport
-	st     *State
-	ledger *Ledger
-	win    Window
-	now    func() time.Time
-	logf   func(format string, args ...any)
-	scen   func(set string) ([]ScItem, error)
-	busy   func(cmd string) bool // controller-side busy check (exit 0 = busy)
-	idle   map[string]string     // last idle message per cluster (log once per change)
-	stopMk map[string]bool       // batches already told to stop
+	cfg       *Config
+	tr        Transport
+	st        *State
+	ledger    *Ledger
+	win       Window
+	now       func() time.Time
+	logf      func(format string, args ...any)
+	scen      func(set string) ([]ScItem, error)
+	busy      func(cmd string) bool // controller-side busy check (exit 0 = busy)
+	idle      map[string]string     // last idle message per cluster (log once per change)
+	stopMk    map[string]bool       // batches already told to stop
+	refOK     map[string]bool       // machine@ref known to be present
+	refWarned map[string]string     // job -> the edited ref already warned about
+
+	// The config file is re-read when its mtime changes, for its sets only (2026-12-09: a job on a set added after the
+	// start was refused with "no scenarios in <scenarios_root>/<set>" until the controller was restarted).
+	cfgPath string    // empty = no reload (tests that build a Config in memory)
+	cfgMod  time.Time // mtime of the config file last looked at
 }
 
 func NewEngine(cfg *Config, tr Transport, logf func(string, ...any)) (*Engine, error) {
@@ -43,7 +51,7 @@ func NewEngine(cfg *Config, tr Transport, logf func(string, ...any)) (*Engine, e
 		return nil, err
 	}
 	e := &Engine{cfg: cfg, tr: tr, st: st, ledger: led, win: win, now: time.Now, logf: logf,
-		idle: map[string]string{}, stopMk: map[string]bool{}}
+		idle: map[string]string{}, stopMk: map[string]bool{}, refOK: map[string]bool{}, refWarned: map[string]string{}}
 	e.scen = func(set string) ([]ScItem, error) { return LoadScenarios(cfg.SetSrc(set)) }
 	e.busy = func(cmd string) bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -51,6 +59,43 @@ func NewEngine(cfg *Config, tr Transport, logf func(string, ...any)) (*Engine, e
 		return exec.CommandContext(ctx, "bash", "-c", cmd).Run() == nil
 	}
 	return e, nil
+}
+
+// watchConfig makes Tick reload the sets of the config file at path whenever the file changes.
+func (e *Engine) watchConfig(path string) {
+	e.cfgPath = path
+	if fi, err := os.Stat(path); err == nil {
+		e.cfgMod = fi.ModTime()
+	}
+}
+
+// reloadConfig replaces the sets with those of the config file when the file changed since it was last looked at.
+// Only the sets are taken: machines, clusters, the night window, the state dir and the rest were the basis of the
+// state the controller holds (running batches, probes, the lock), so changing them needs a restart. A config that does
+// not load or validate is logged once per mtime and the current one is kept.
+func (e *Engine) reloadConfig() {
+	if e.cfgPath == "" {
+		return
+	}
+	fi, err := os.Stat(e.cfgPath)
+	if err != nil || fi.ModTime().Equal(e.cfgMod) {
+		return
+	}
+	e.cfgMod = fi.ModTime()
+	nc, err := LoadConfig(e.cfgPath)
+	if err != nil {
+		e.logf("config %s changed but is not valid, keeping the one in use: %v", e.cfgPath, err)
+		return
+	}
+	a, b := *e.cfg, *nc
+	a.Sets, b.Sets = nil, nil
+	if !reflect.DeepEqual(a, b) {
+		e.logf("config %s: only sets are reloaded; restart the controller to apply the other changes", e.cfgPath)
+	}
+	if !reflect.DeepEqual(e.cfg.Sets, nc.Sets) {
+		e.cfg.Sets = nc.Sets // e.scen reads e.cfg, so the next Sync plans the new sets
+		e.logf("config %s: sets reloaded (%s)", e.cfgPath, strings.Join(sortedKeys(nc.Sets), " "))
+	}
 }
 
 func clusterKey(m, c string) string { return m + "/" + c }
@@ -68,6 +113,7 @@ func (e *Engine) stopping() int {
 
 // Tick is one pass. It returns done=true when the controller should exit (stop finished).
 func (e *Engine) Tick(ctx context.Context) (done bool, err error) {
+	e.reloadConfig()
 	jobs, err := LoadJobs(e.cfg.JobsFile)
 	if err != nil {
 		e.logf("jobs file: %v", err)
@@ -77,12 +123,20 @@ func (e *Engine) Tick(ctx context.Context) (done bool, err error) {
 			before[id] = js.Refuse
 		}
 		e.st.Sync(e.cfg, jobs, e.ledger, e.scen)
+		for _, j := range jobs {
+			// a job keeps the ref it was planned with; an edited ref used to be ignored without a word (2026-12-09)
+			if js := e.st.Jobs[j.ID]; js != nil && js.Job.Ref != j.Ref && e.refWarned[j.ID] != j.Ref {
+				e.refWarned[j.ID] = j.Ref
+				e.logf("job %s: the jobs file says ref %s, the job keeps %s (a job's ref is fixed: add a new job for another ref)", j.ID, short(j.Ref), short(js.Job.Ref))
+			}
+		}
 		for id, js := range e.st.Jobs {
 			if js.Refuse != "" && before[id] != js.Refuse {
 				e.logf("job %s refused: %s", id, js.Refuse)
 			}
 		}
 	}
+	e.cancels(ctx)
 	stop := e.stopping()
 	running := 0
 	for _, js := range e.st.Jobs {
@@ -185,6 +239,12 @@ func (e *Engine) poll(ctx context.Context, js *JobState, t *Task, stopping bool)
 		e.logf("task %s %s", t.ID, t.Status)
 		return
 	}
+	if js.Cancel || js.Job.Disabled {
+		// 2026-12-09: a disabled job's killed batch was rerun at once (max_reruns), three times in a row
+		t.Status = TaskIncomplete
+		e.logf("task %s: job %s, %d scenario(s) not rerun", t.ID, map[bool]string{true: "cancelled", false: "disabled"}[js.Cancel], len(todo))
+		return
+	}
 	if stopping || e.stopping() > 0 {
 		e.logf("task %s paused with %d scenario(s) left (resumes on its machine)", t.ID, len(todo))
 		return
@@ -247,6 +307,9 @@ func (e *Engine) start(ctx context.Context, js *JobState, t *Task, m *Machine, c
 			e.logf("job %s refused: %v", js.Job.ID, err)
 			return false
 		}
+	}
+	if !e.ensureRef(ctx, m, js.Job.Ref) {
+		return false
 	}
 	p := Plan{Job: js.Job, Task: t, Machine: m, Cluster: cl, IDs: ids, Lanes: lanes}
 	p.Batch = batchSafe.ReplaceAllString(fmt.Sprintf("%s-r%ds%d-a%d", js.Job.ID, t.Repeat, t.Shard, t.Attempt+1), "_")
@@ -383,7 +446,7 @@ func (e *Engine) pick(m *Machine, cl *Cluster) (*JobState, *Task, string) {
 	waitNight, other, pinned := 0, 0, 0
 	for _, id := range ids {
 		js := e.st.Jobs[id]
-		if js.Refuse != "" || js.Job.Disabled {
+		if js.Refuse != "" || js.Job.Disabled || js.Cancel {
 			continue
 		}
 		deps := true
@@ -419,10 +482,11 @@ func (e *Engine) pick(m *Machine, cl *Cluster) (*JobState, *Task, string) {
 
 // eligibleHere: the machine may run the job (allow-list, key for a model arm, nomodel config for arm none).
 func (e *Engine) eligibleHere(j Job, m *Machine, cl *Cluster) bool {
-	// one code ref per machine at a time: a second cluster of the machine only joins a run of the same ref
+	// one code ref per machine at a time (unless the machine says its clusters are independent): a second cluster of the
+	// machine only joins a run of the same ref
 	for _, js := range e.st.Jobs {
 		for _, t := range js.Tasks {
-			if t.Status == TaskRunning && t.Machine == m.Label && js.Job.Ref != j.Ref {
+			if !m.SharedRefs && t.Status == TaskRunning && t.Machine == m.Label && js.Job.Ref != j.Ref {
 				return false
 			}
 		}

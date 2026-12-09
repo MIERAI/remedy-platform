@@ -31,6 +31,7 @@ const usage = `usage: zoo-queue [-config FILE] <command>
   plan JOB              the scenario shares of a job (the split rule), without running anything
   check                 validate the config and the jobs file
   probe                 read-only look at every cluster: would the queue take it, and if not why not
+  cancel JOB            kill the job's running batches and never start it again (reruns included)
 config: -config, or $ZOO_QUEUE_CONFIG`
 
 func main() {
@@ -52,7 +53,7 @@ func main() {
 	case "start":
 		cmdStart(cfg, *cfgPath, rest)
 	case "run": // internal: the controller itself
-		cmdRun(cfg)
+		cmdRun(cfg, *cfgPath)
 	case "stop":
 		cmdStop(cfg, rest)
 	case "status":
@@ -67,6 +68,14 @@ func main() {
 		cmdCheck(cfg)
 	case "probe":
 		cmdProbe(cfg)
+	case "cancel":
+		if len(rest) != 1 {
+			fatal(fmt.Errorf("cancel JOB"))
+		}
+		if err := RequestCancel(cfg.StateDir, rest[0]); err != nil {
+			fatal(err)
+		}
+		fmt.Printf("cancel requested for %s: the controller kills its running batches and starts nothing of it again\n", rest[0])
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
@@ -113,7 +122,7 @@ func controllerAlive(cfg *Config) bool {
 
 func cmdStart(cfg *Config, cfgPath string, args []string) {
 	if len(args) > 0 && args[0] == "-foreground" {
-		cmdRun(cfg)
+		cmdRun(cfg, cfgPath)
 		return
 	}
 	if controllerAlive(cfg) {
@@ -140,7 +149,7 @@ func cmdStart(cfg *Config, cfgPath string, args []string) {
 	fmt.Printf("controller started (pid %d), log %s\n", c.Process.Pid, logf.Name())
 }
 
-func cmdRun(cfg *Config) {
+func cmdRun(cfg *Config, cfgPath string) {
 	lock, err := lockController(cfg)
 	if err != nil {
 		fatal(err)
@@ -153,6 +162,7 @@ func cmdRun(cfg *Config) {
 	if err != nil {
 		fatal(err)
 	}
+	e.watchConfig(cfgPath)
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
 	logf("controller up: %d machine(s), poll %ds, night %s-%s %s", len(cfg.Machines), cfg.PollSeconds, cfg.Night.Start, cfg.Night.End, cfg.Night.TZ)
@@ -284,6 +294,9 @@ func cmdPlan(cfg *Config, args []string) {
 		items, err := LoadScenarios(cfg.SetSrc(j.Set))
 		if err != nil {
 			fatal(err)
+		}
+		if j.ShardsAuto {
+			j.Shards = cfg.autoShards(j) // as the controller plans it (state.go Sync)
 		}
 		for _, t := range PlanTasks(j, items) {
 			fmt.Printf("%s: %s\n", t.ID, strings.Join(t.Order, " "))

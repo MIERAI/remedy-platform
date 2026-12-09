@@ -35,7 +35,8 @@ type State struct {
 type JobState struct {
 	Seq    int     `json:"seq"` // position in the jobs file when first seen (tie-break after priority)
 	Job    Job     `json:"job"`
-	Refuse string  `json:"refused,omitempty"` // why the job can never run
+	Refuse string  `json:"refused,omitempty"`   // why the job can never run
+	Cancel bool    `json:"cancelled,omitempty"` // zoo-queue cancel: running batches killed, nothing started again
 	Tasks  []*Task `json:"tasks"`
 }
 
@@ -149,6 +150,9 @@ func (s *State) Sync(cfg *Config, jobs []Job, ledger *Ledger, scen func(set stri
 			js.Refuse = err.Error()
 			continue
 		}
+		if js.Job.ShardsAuto {
+			js.Job.Shards = cfg.autoShards(js.Job) // fixed when the job is planned (a job is planned once)
+		}
 		js.Tasks = PlanTasks(js.Job, items)
 		if len(js.Tasks) == 0 || len(js.Tasks[0].Order) == 0 {
 			js.Tasks = nil
@@ -222,6 +226,8 @@ func (s *State) JobStatus(id string) string {
 		return "unknown"
 	case js.Refuse != "":
 		return "refused"
+	case js.Cancel:
+		return "cancelled"
 	case js.Job.Disabled:
 		return "disabled"
 	case js.JobDone():

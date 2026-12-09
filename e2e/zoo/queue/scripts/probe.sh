@@ -17,3 +17,6 @@ echo "other_runner=$(pgrep -f "[b]in/zoo-runner" | wc -l | tr -d ' ')"
 if [ -n "${ZQ_BUSY:-}" ]; then
   if bash -c "$ZQ_BUSY" >/dev/null 2>&1; then echo "busy_cmd=1"; else echo "busy_cmd=0"; fi
 fi
+if [ -n "${ZQ_HEALTH:-}" ]; then
+  if bash -c "$ZQ_HEALTH" >/dev/null 2>&1; then echo "unhealthy=0"; else echo "unhealthy=1"; fi
+fi

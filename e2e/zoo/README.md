@@ -303,16 +303,19 @@ zoo-queue status                                    # 什么在哪跑、队列�
 zoo-queue add more-jobs.yaml                        # 追加作业，运行中的控制器下一轮就会看到
 zoo-queue report                                    # 按作业 / 模型 / 窗口 / 机器汇总 token、耗时、重跑（-json）
 zoo-queue stop [-no-wait]                           # 不再开新批次；在跑的批次在当前 chunk 结束后停下
+zoo-queue cancel JOB                                # 杀掉作业在跑的批次（整个进程树），以后不再开它，重跑也不开
 ```
 
 **机器**（配置里的 `machines`）：标签、ssh 目标（空 = 本机）、`shell`（读 stdin 的 shell 命令，WSL 之类可以包一层）、
 `repo`（跑 zoo 用的检出）、`keys`（臂的 key 名 → 这台机器上的 600 文件；只有跑模型作业的机器需要）、`guard`
 （空闲内存 / 负载门槛；`lane2_free_mem_mb` 不够时只用 1 个 lane）、`clusters`（每个集群：`work_dir`、`lanes`、
-`ledger_base`、`nomodel_config`）。一个集群同一时间只有一个任务。
+`ledger_base`、`nomodel_config`（只作后备，见下）、`health_cmd`（在机器上跑，非 0 = 集群不健康，不接手）），`shared_refs`（这台机器的
+集群可以同时跑不同的 ref）。顶层 `ref_source`：控制器这边的仓库，远端机器缺某个 ref 时从这里打包送过去（默认：第一台没有 ssh 的机器的 `repo`）。
+配置文件改动后，控制器下一轮会重新读其中的 `sets`（其他项要重启控制器才生效，日志会提示）。一个集群同一时间只有一个任务。
 
 **作业**（`jobs.yaml`）：`id`、`set`（`main` / scenarios 子目录 / 配置里定义的集合）、`arm`（`{backend,url,model,
 reasoning_effort,max_tokens,key}` 或 `none` = 不带 `ai:` 的 zoo 配置）、`env`（覆盖项，写进批次的 `zoo.env`）、
-`ref`（跑哪份代码：提交 sha 或 tag，不接受 `main` / `HEAD` / `latest` 这类会动的名字；空 = 机器上 `repo` 原样）、`repeat`、`shards`、`priority`（小的先）、`window`（`any` | `night`）、`depends_on`、`unit`、`max_reruns`、`machines` / `clusters`
+`ref`（跑哪份代码：提交 sha 或 tag，不接受 `main` / `HEAD` / `latest` 这类会动的名字；空 = 机器上 `repo` 原样；作业排好后 ref 固定，作业文件里再改只会在日志里提示，换 ref 要加新作业）、`repeat`、`shards`（`auto` = 作业能用的每个集群一份）、`priority`（小的先）、`window`（`any` | `night`）、`depends_on`、`unit`、`max_reruns`（默认 2；写 0 = 不重跑）、`machines` / `clusters`
 （可选白名单；`clusters` 写 `机器/集群`，把作业钉在一个集群上）、`lanes`、`exam`、`disabled`。任务 = 作业 × repeat × shard；场景集按 zoo-split 规则确定性切分
 （按 `category` 分组，组按名排序，组内按 id 排序，轮流分，第 k 组从第 k mod N 份开始；每份内按类别轮转、独占场景最后），
 N 份就是 N 个分片，没有随机。**同一个 `unit` 同一个分片的所有任务落在同一台机器上**（第一个任务开跑时钉住），所以同一对 on/off、
@@ -327,8 +330,13 @@ N 份就是 N 个分片，没有随机。**同一个 `unit` 同一个分片的�
 **夜间窗口**：`night`（默认 22:00–08:00 Asia/Tokyo，可配）。`window: night` 的任务只在窗口内开始，已经在跑的允许跑出窗口；
 `window: any` 随时跑。白天只剩夜间作业时，空闲的机器接 `any` 作业，没有就空转（日志里记一行原因）。
 
+**开跑前的准备**（每个批次）：远端机器没有作业的 ref 时，控制器先把它打包送过去；不带模型的作业，zoo 配置由这个 ref 自己的
+`e2e/zoo/remedy.zoo.yaml` 去掉 `ai:` 生成（`nomodel_config` 只作后备）；这个 ref 的 `deploy/alerts` 和 `e2e/zoo/cluster` 里的监控对象
+（SLO 规则含 lane zoob 的副本、探测器）先装到集群上，装不上的批次不开跑。
+
 **可靠性**：每个批次开始前 gitops 历史复位到基线 tag、经验库从 `ledger_base` 恢复，并记录 gitops 提交数；
-批次按 chunk（= lane 数个场景）跑，chunk 之间检查停止标记和 hold 文件（hold 存在就等，不打断在跑的场景）。
+ref 的 runner 认停止 / hold / 未跑文件时（`ZOO_STOP_FILE`），批次把所有场景交给一次运行，哪条 lane 空了就领下一个场景；
+更早的 runner 按 chunk（= lane 数个场景）跑，chunk 之间检查停止标记和 hold 文件（hold 存在就等，不打断在跑的场景）。
 场景无效的判据：runner 自己标的 `invalid`（资源闸门、注入失败等）、模型调用被 429 / 5xx / 超时 / 连接错误打断（模型臂）、
 chunk 跑的时候 hold 文件出现过（GPU / 资源争用）、没有结果；无效的不计分，在**同一台机器同一个集群**上重跑，最多 `max_reruns` 次，
 仍无效记为 `final_invalid`（任务 `incomplete`）。key 只从机器上自己的文件读进 `OPENAI_API_KEY`，不进命令行、日志、`zoo.env`，
@@ -346,7 +354,7 @@ chunk 跑的时候 hold 文件出现过（GPU / 资源争用）、没有结果�
 
 **代码版本（`ref`）**：有 `ref` 的作业在机器上用 `wt_dir`（默认 `~/zoo-queue-wt`）下的一个分离 worktree（从该机器的 `repo` 取对象，缺的 ref 从 `origin` 拉），
 `zoo.sh` 就从这个 worktree 编译（runner 和 remedy 编到各集群自己的 `bin/`）。**一台机器同一时间只跑一个 ref**：这台机器上已有别的 ref 的任务在跑时，
-不会再接另一个 ref 的任务（同一个 ref 的第二个集群可以加入）。
+不会再接另一个 ref 的任务（同一个 ref 的第二个集群可以加入）。机器配置里 `shared_refs: true` 表示这台机器的各集群互相独立（每个集群有自己的 `bin/` 和 Go 缓存），可以同时跑不同的 ref。
 
 **结果留存**：每个批次结束后，小文件（`results.json`、每个场景的 `incidents.json`、`timeline.jsonl`、`remedy.log`、`prs/` 等，不含 `state/` 和 TSDB）被拉到控制器的
 `state/results/<task>/aN/`，并在 `state/results/README.md` 追加一行：作业、任务、尝试号、机器/集群、集合、臂、请求的 ref、批次 meta（gitops 提交数、实际代码 sha）。

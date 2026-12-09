@@ -24,6 +24,7 @@ machines:
         nomodel_config: ~/remedy-zoo/remedy.zoo.nomodel.yaml   # zoo config without ai: (arm none)
         # busy_local: ./other-driver-busy.sh m1   # run here, exit 0 = somebody else uses / may still claim this cluster
         # busy_cmd: pgrep -f '[o]ther-driver'     # run on the machine, same meaning
+        # health_cmd: ! kubectl get nodes -o jsonpath='{..taints[*].key}' | grep -q pressure   # non-zero exit = cluster unhealthy, not taken
   - label: m2
     ssh: host-b                # ssh target; commands go to the shell on stdin
     shell: bash -s             # e.g. "wsl -d distro --user zoo -- bash -s" for a WSL host
