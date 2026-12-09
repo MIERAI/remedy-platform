@@ -295,6 +295,9 @@ func cmdPlan(cfg *Config, args []string) {
 		if err != nil {
 			fatal(err)
 		}
+		if j.ShardsAuto {
+			j.Shards = cfg.autoShards(j) // as the controller plans it (state.go Sync)
+		}
 		for _, t := range PlanTasks(j, items) {
 			fmt.Printf("%s: %s\n", t.ID, strings.Join(t.Order, " "))
 		}
