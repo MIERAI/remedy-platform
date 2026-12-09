@@ -379,7 +379,8 @@ func (rp *replayer) replayIncident(ctx context.Context, s *Scenario, f Fixture, 
 		}
 	}
 	_ = os.WriteFile(filepath.Join(ledger, "README.md"), []byte("# replay ledger\n"), 0o644)
-	commits := gitopsHistory(f.Gitops, s, f.Storefront)
+	l := fixtureLane(f) // the lane the scenario ran in: its git steps changed that lane's files
+	commits := gitopsHistory(f.Gitops, s, f.Storefront, l)
 	if commits == nil {
 		commits = []treeCommit{{"replay fixture " + f.Key(), f.Gitops}}
 	}
@@ -425,7 +426,7 @@ func (rp *replayer) replayIncident(ctx context.Context, s *Scenario, f Fixture, 
 	srv := &http.Server{Handler: promProxy(upstream, fi), ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = srv.Serve(ln) }()
 	defer srv.Close()
-	cfg, err := rp.renderConfig(dir, ln.Addr().(*net.TCPAddr).Port, f.TSDB != "")
+	cfg, err := rp.renderConfig(dir, ln.Addr().(*net.TCPAddr).Port, f.TSDB != "", l)
 	if err != nil {
 		return nil, "", []string{err.Error()}
 	}
@@ -518,8 +519,9 @@ func (rp *replayer) once(ctx context.Context, args []string, logPath string) (se
 
 // renderConfig: the zoo's remedy config for one replayed incident — its own gitops repo / ledger / state, the
 // proxy as Prometheus, no alert intake (the symptom comes from the fixture, already enriched: alert rule and
-// recent change are in its annotations), no recent_change / signals lookup without a TSDB (same reason).
-func (rp *replayer) renderConfig(dir string, port int, tsdb bool) (string, error) {
+// recent change are in its annotations), no recent_change / signals lookup without a TSDB (same reason). @NS@ is
+// the namespace of the fixture's lane.
+func (rp *replayer) renderConfig(dir string, port int, tsdb bool, l lane) (string, error) {
 	tpl := rp.config
 	if tpl == "" {
 		tpl = filepath.Join(rp.zoo, "remedy.zoo.yaml")
@@ -531,7 +533,7 @@ func (rp *replayer) renderConfig(dir string, port int, tsdb bool) (string, error
 	if err := os.Symlink(rp.bin, filepath.Join(dir, "bin")); err != nil {
 		return "", err
 	}
-	s := strings.NewReplacer("@W@", dir, "@REPO@", rp.repo, "@STATE@", filepath.Join(dir, "state"), "@PROM@", strconv.Itoa(port), "@MODEL@", rp.model, "@ADAPTER@", modelAdapter(), "@LANG@", rp.language).Replace(string(b))
+	s := strings.NewReplacer("@W@", dir, "@REPO@", rp.repo, "@STATE@", filepath.Join(dir, "state"), "@PROM@", strconv.Itoa(port), "@NS@", l.ns(), "@MODEL@", rp.model, "@ADAPTER@", modelAdapter(), "@LANG@", rp.language).Replace(string(b))
 	var m map[string]any
 	if err := yaml.Unmarshal([]byte(s), &m); err != nil {
 		return "", err
@@ -1086,8 +1088,9 @@ type treeCommit struct {
 // gitopsHistory: the fixture's gitops tree as the zoo's history had it — the baseline (the scenario's git steps
 // undone), then one commit per git step with its message — so a revert of the change that brought the fault in
 // (gitops revert-change) replays as it ran live. nil when the scenario made no git change or its steps do not undo
-// to exactly the fixture's tree (the tree is then replayed as one commit, as before). Fixtures are lane zoo.
-func gitopsHistory(tree map[string]string, s *Scenario, tag string) []treeCommit {
+// to exactly the fixture's tree (the tree is then replayed as one commit, as before). The steps are mapped to the
+// lane the fixture was recorded in (its files, its namespace), as gitopsTree applied them.
+func gitopsHistory(tree map[string]string, s *Scenario, tag string, l lane) []treeCommit {
 	if s == nil {
 		return nil
 	}
@@ -1100,7 +1103,7 @@ func gitopsHistory(tree map[string]string, s *Scenario, tag string) []treeCommit
 	if len(steps) == 0 || len(tree) == 0 {
 		return nil
 	}
-	sub := strings.NewReplacer("@TAG@", tag, "@NS@", "storefront-zoo")
+	sub := strings.NewReplacer("@TAG@", tag, "@NS@", l.ns())
 	copyTree := func(t map[string]string) map[string]string {
 		c := make(map[string]string, len(t))
 		for k, v := range t {
@@ -1110,7 +1113,8 @@ func gitopsHistory(tree map[string]string, s *Scenario, tag string) []treeCommit
 	}
 	// apply / undo one step on t; false when a replacement does not occur exactly once
 	edit := func(t map[string]string, g *GitStep, undo bool) bool {
-		text, ok := t[g.File]
+		file := l.file(g.File)
+		text, ok := t[file]
 		if !ok {
 			return false
 		}
@@ -1127,7 +1131,7 @@ func gitopsHistory(tree map[string]string, s *Scenario, tag string) []treeCommit
 			}
 			text = strings.Replace(text, from, to, 1)
 		}
-		t[g.File] = text
+		t[file] = text
 		return true
 	}
 	base := copyTree(tree)
