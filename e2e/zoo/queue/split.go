@@ -120,6 +120,15 @@ func ShardIDs(items []ScItem, only []string, shards, shard int) []string {
 		}
 		items = f
 	}
+	if shards >= len(items) {
+		// one scenario per task (2026-12-09: with lane-level pull a free lane takes the next pending task, so a task of
+		// one scenario never ties scenarios to a batch; the category round-robin left shards empty and others with 2-3)
+		sort.Slice(items, func(a, b int) bool { return items[a].ID < items[b].ID })
+		if shard < len(items) {
+			return []string{items[shard].ID}
+		}
+		return nil
+	}
 	l := ShardLabels(shards)
 	return Split(items, l)[l[shard]]
 }

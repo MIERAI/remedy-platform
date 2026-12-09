@@ -88,3 +88,27 @@ func TestRefEditWarned(t *testing.T) {
 		t.Errorf("warned %d times, ref %s", warned, e.st.Jobs["j"].Job.Ref)
 	}
 }
+
+// shards >= scenarios: one scenario per task, none empty, none left out
+func TestShardsOnePerTask(t *testing.T) {
+	items := []ScItem{{"a1", "ca", false}, {"a2", "ca", false}, {"b1", "cb", false}, {"b2", "cb", false}, {"c1", "cc", true}}
+	j := job("j", "main", func(j *Job) { j.Shards = 5 })
+	ts := PlanTasks(j, items)
+	if len(ts) != 5 {
+		t.Fatalf("%d tasks, want 5", len(ts))
+	}
+	seen := map[string]bool{}
+	for _, tk := range ts {
+		if len(tk.Order) != 1 {
+			t.Errorf("task %s has %v", tk.ID, tk.Order)
+		}
+		seen[tk.Order[0]] = true
+	}
+	if len(seen) != 5 {
+		t.Errorf("scenarios covered: %v", seen)
+	}
+	j.Shards = 8 // more shards than scenarios: still 5 tasks
+	if n := len(PlanTasks(j, items)); n != 5 {
+		t.Errorf("shards 8: %d tasks, want 5", n)
+	}
+}
