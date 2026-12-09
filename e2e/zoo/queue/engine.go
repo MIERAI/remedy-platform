@@ -84,6 +84,7 @@ func (e *Engine) Tick(ctx context.Context) (done bool, err error) {
 			}
 		}
 	}
+	e.cancels(ctx)
 	stop := e.stopping()
 	running := 0
 	for _, js := range e.st.Jobs {
@@ -184,6 +185,12 @@ func (e *Engine) poll(ctx context.Context, js *JobState, t *Task, stopping bool)
 	e.archive(ctx, js, t, m, cl)
 	if t.Terminal() {
 		e.logf("task %s %s", t.ID, t.Status)
+		return
+	}
+	if js.Cancel || js.Job.Disabled {
+		// 2026-12-09: a disabled job's killed batch was rerun at once (max_reruns), three times in a row
+		t.Status = TaskIncomplete
+		e.logf("task %s: job %s, %d scenario(s) not rerun", t.ID, map[bool]string{true: "cancelled", false: "disabled"}[js.Cancel], len(todo))
 		return
 	}
 	if stopping || e.stopping() > 0 {
@@ -387,7 +394,7 @@ func (e *Engine) pick(m *Machine, cl *Cluster) (*JobState, *Task, string) {
 	waitNight, other, pinned := 0, 0, 0
 	for _, id := range ids {
 		js := e.st.Jobs[id]
-		if js.Refuse != "" || js.Job.Disabled {
+		if js.Refuse != "" || js.Job.Disabled || js.Cancel {
 			continue
 		}
 		deps := true

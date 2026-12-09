@@ -89,6 +89,12 @@ OUTAGE_RE='HTTP Error (429|5[0-9][0-9])|URLError|ConnectionError|timeout after|r
 # shellcheck disable=SC2086
 set -- $ZQ_IDS
 n=0; rc=0
+# lane-level dispatch: a runner that honors the stop / hold / unrun files (ZOO_STOP_FILE) gets every scenario in one
+# run, its lanes take the next one as soon as they are free; an older runner gets lanes-sized chunks as before
+if grep -q ZOO_STOP_FILE "$REPO/e2e/zoo/runner/main.go" 2>/dev/null; then
+  ZQ_CHUNK=$#; export ZOO_STOP_FILE=$B/stop ZOO_UNRUN_FILE=$B/unrun.txt ZOO_HOLD_WAIT_FILE=$HOLD
+  log "one run for all $# scenario(s): lanes take the next as they free up"
+fi
 while [ $# -gt 0 ]; do
   if [ -f "$B/stop" ]; then log "stop marker: $# scenario(s) not started"; printf '%s\n' "$@" >> "$B/unrun.txt"; break; fi
   waited=0; while [ -f "$HOLD" ] && [ ! -f "$B/stop" ]; do [ $waited = 0 ] && log "hold file present: waiting"; waited=1; sleep 30; done

@@ -31,6 +31,7 @@ const usage = `usage: zoo-queue [-config FILE] <command>
   plan JOB              the scenario shares of a job (the split rule), without running anything
   check                 validate the config and the jobs file
   probe                 read-only look at every cluster: would the queue take it, and if not why not
+  cancel JOB            kill the job's running batches and never start it again (reruns included)
 config: -config, or $ZOO_QUEUE_CONFIG`
 
 func main() {
@@ -67,6 +68,14 @@ func main() {
 		cmdCheck(cfg)
 	case "probe":
 		cmdProbe(cfg)
+	case "cancel":
+		if len(rest) != 1 {
+			fatal(fmt.Errorf("cancel JOB"))
+		}
+		if err := RequestCancel(cfg.StateDir, rest[0]); err != nil {
+			fatal(err)
+		}
+		fmt.Printf("cancel requested for %s: the controller kills its running batches and starts nothing of it again\n", rest[0])
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)

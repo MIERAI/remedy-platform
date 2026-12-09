@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -76,4 +77,40 @@ func TestEnsureRefCaches(t *testing.T) {
 
 type transportFunc func(context.Context, *Machine, string) (string, error)
 
-func (f transportFunc) Run(ctx context.Context, m *Machine, s string) (string, error) { return f(ctx, m, s) }
+func (f transportFunc) Run(ctx context.Context, m *Machine, s string) (string, error) {
+	return f(ctx, m, s)
+}
+
+// KillScript terminates the whole process tree of a batch (run.sh -> zoo.sh -> runner), not only run.sh.
+func TestKillScriptKillsTree(t *testing.T) {
+	w := t.TempDir()
+	b := w + "/queue/bt"
+	if err := exec.Command("mkdir", "-p", b).Run(); err != nil {
+		t.Fatal(err)
+	}
+	// parent bash with a child bash with a grandchild sleep
+	cmd := exec.Command("bash", "-c", `bash -c 'sleep 300 & wait' & echo $$ > `+b+`/pid; wait`)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	for i := 0; i < 50; i++ {
+		if out, _ := exec.Command("pgrep", "-f", "sleep 300").Output(); len(out) > 0 {
+			break
+		}
+		exec.Command("sleep", "0.1").Run()
+	}
+	out, err := shellTransport{}.Run(context.Background(), &Machine{Label: "here"}, KillScript(&Cluster{WorkDir: w}, "bt"))
+	if err != nil || !strings.Contains(out, "killed") {
+		t.Fatalf("kill: %v %q", err, out)
+	}
+	<-done
+	exec.Command("sleep", "0.3").Run()
+	if out, _ := exec.Command("pgrep", "-P", strconv.Itoa(cmd.Process.Pid)).Output(); len(out) > 0 {
+		t.Errorf("children left: %s", out)
+	}
+	if err := exec.Command("test", "-f", b+"/stop").Run(); err != nil {
+		t.Error("stop marker not set")
+	}
+}

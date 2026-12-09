@@ -299,6 +299,8 @@ func (f *fakeTr) Run(_ context.Context, m *Machine, s string) (string, error) {
 			return o, nil
 		}
 		return "hold=0\nfree_mb=8000\nload=0.5\nrunners=0\nlocks=0\n", nil
+	case strings.Contains(s, "kill -TERM"):
+		return "killed\n", nil
 	case strings.Contains(s, "queue-sets") || strings.Contains(s, "ZQ_EOF_RUN"):
 		f.launched = append(f.launched, m.Label)
 		return "started\n", nil
@@ -936,5 +938,68 @@ func TestPrunePRMetaWritesCountsEvenWhenNothingIsRemoved(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(out); string(b) != "before=0 after=0 removed=0\n" {
 		t.Errorf("%q", b)
+	}
+}
+
+// cancel: the running batch is killed, the finished attempt's invalid scenarios are not rerun, the job is not picked
+// again; a disabled job's ended batch is not rerun either.
+func TestCancelKillsAndNeverReruns(t *testing.T) {
+	cfg := testCfg(t)
+	cfg.JobsFile = filepath.Join(t.TempDir(), "jobs.yaml")
+	must(t, os.WriteFile(cfg.JobsFile, []byte("jobs:\n - {id: j, set: main, arm: none, ids: [a1, a2]}\n"), 0o644))
+	tr := &fakeTr{}
+	e := newEngine(t, cfg, tr, "2026-12-08 23:00")
+	_, _ = e.Tick(context.Background())
+	tk := e.ownTask("m1", "c1")
+	if tk == nil {
+		t.Fatal("not started")
+	}
+	must(t, RequestCancel(cfg.StateDir, "j"))
+	tr.collect = map[string]string{tk.Batch: collectOut} // the killed batch ended: a1 valid, a2 invalid
+	launched := len(tr.launched)
+	_, _ = e.Tick(context.Background())
+	killed := false
+	for _, s := range tr.scripts {
+		if strings.Contains(s, "kill -TERM") && strings.Contains(s, tk.Batch) {
+			killed = true
+		}
+	}
+	if !killed {
+		t.Error("no kill script sent for the running batch")
+	}
+	if len(tr.launched) != launched || tk.Status != TaskIncomplete {
+		t.Errorf("cancelled job rerun: launched %d->%d status %s", launched, len(tr.launched), tk.Status)
+	}
+	if got := e.st.JobStatus("j"); got != "cancelled" {
+		t.Errorf("status %s", got)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.StateDir, "cancel", "j")); !os.IsNotExist(err) {
+		t.Error("handled cancel request left behind")
+	}
+
+	// disabled (jobs file) while its batch runs: the ended batch is not rerun
+	cfg2 := testCfg(t)
+	cfg2.JobsFile = filepath.Join(t.TempDir(), "jobs.yaml")
+	must(t, os.WriteFile(cfg2.JobsFile, []byte("jobs:\n - {id: k, set: main, arm: none, ids: [a1, a2]}\n"), 0o644))
+	tr2 := &fakeTr{}
+	e2 := newEngine(t, cfg2, tr2, "2026-12-08 23:00")
+	_, _ = e2.Tick(context.Background())
+	tk2 := e2.ownTask("m1", "c1")
+	must(t, os.WriteFile(cfg2.JobsFile, []byte("jobs:\n - {id: k, set: main, arm: none, ids: [a1, a2], disabled: true}\n"), 0o644))
+	tr2.collect = map[string]string{tk2.Batch: collectOut}
+	n := len(tr2.launched)
+	_, _ = e2.Tick(context.Background())
+	if len(tr2.launched) != n || tk2.Status != TaskIncomplete {
+		t.Errorf("disabled job rerun: launched %d->%d status %s", n, len(tr2.launched), tk2.Status)
+	}
+}
+
+// batch.sh hands every scenario to one run when the ref's runner honors the stop file.
+func TestBatchScriptOneRunForLaneDispatch(t *testing.T) {
+	b := script("batch.sh")
+	for _, want := range []string{"grep -q ZOO_STOP_FILE", "ZQ_CHUNK=$#", "ZOO_UNRUN_FILE=$B/unrun.txt", "sync_cluster", "remedy.zoo.nomodel.yaml"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("batch.sh lacks %q", want)
+		}
 	}
 }
