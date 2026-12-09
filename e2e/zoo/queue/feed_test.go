@@ -259,3 +259,59 @@ func TestFeedNeverRepeatsAnIDInOneBatch(t *testing.T) {
 		t.Fatalf("A %s; B %s in batch %q (first %q) host %q", a.Status, b.Status, b.Batch, firstBatch, b.Host)
 	}
 }
+
+// Exclusive scenarios hold every lane of a batch: nothing is fed beside one in flight, and one is fed only when every
+// lane of the batch is idle, alone (2026-12-09: a scenario fed beside a running exclusive one waited 35 minutes).
+func TestFeedRespectsExclusiveScenarios(t *testing.T) {
+	setup := func(t *testing.T, ids string) (*Engine, *fakeTr, *Config) {
+		cfg := testCfg(t)
+		for _, x := range []string{"a0", "x9"} {
+			must(t, os.WriteFile(filepath.Join(cfg.ScenariosRoot, x+".yaml"), []byte("id: "+x+"\ncategory: cx\nexclusive: true\n"), 0o644))
+		}
+		cfg.JobsFile = filepath.Join(t.TempDir(), "jobs.yaml")
+		must(t, os.WriteFile(cfg.JobsFile, []byte("jobs:\n - {id: j, set: main, arm: none, ids: ["+ids+"], shards: 3, clusters: [m1/c1]}\n"), 0o644))
+		tr := &fakeTr{}
+		return newEngine(t, cfg, tr, "2026-12-08 23:00"), tr, cfg
+	}
+	ctx := context.Background()
+
+	t.Run("nothing beside an exclusive one in flight", func(t *testing.T) {
+		e, tr, _ := setup(t, "a0, a1, b1")
+		_, _ = e.Tick(ctx)
+		a := e.ownTask("m1", "c1")
+		if a == nil || !reflect.DeepEqual(a.Cur, []string{"a0"}) {
+			t.Fatalf("the exclusive a0 runs first: %+v", a)
+		}
+		tr.collect = map[string]string{a.Batch: feedCollect(true, 0, 0, 1, false)}
+		_, _ = e.Tick(ctx)
+		if len(tr.feeds) != 0 {
+			t.Fatalf("nothing is fed beside a0: %q", tr.feeds)
+		}
+		tr.collect[a.Batch] = feedCollect(true, 0, 0, 2, false, "a0@23:20")
+		_, _ = e.Tick(ctx)
+		if len(tr.feeds) != 1 || !strings.Contains(tr.feeds[0], "'a1'") || !strings.Contains(tr.feeds[0], "'b1'") {
+			t.Fatalf("a0 done: a1 and b1 fed: %q", tr.feeds)
+		}
+	})
+
+	t.Run("an exclusive one only into an idle batch, alone", func(t *testing.T) {
+		e, tr, _ := setup(t, "a1, b1, x9")
+		_, _ = e.Tick(ctx)
+		a := e.ownTask("m1", "c1")
+		tr.collect = map[string]string{a.Batch: feedCollect(true, 0, 0, 1, false)}
+		_, _ = e.Tick(ctx)
+		if len(tr.feeds) != 1 || !strings.Contains(tr.feeds[0], "'b1'") || strings.Contains(tr.feeds[0], "'x9'") {
+			t.Fatalf("b1 fed, not x9: %q", tr.feeds)
+		}
+		tr.collect[a.Batch] = feedCollect(true, 1, 1, 1, false, "a1@23:05")
+		_, _ = e.Tick(ctx)
+		if len(tr.feeds) != 1 {
+			t.Fatalf("x9 waits while b1 runs: %q", tr.feeds)
+		}
+		tr.collect[a.Batch] = feedCollect(true, 1, 1, 2, false, "a1@23:05", "b1@23:09")
+		_, _ = e.Tick(ctx)
+		if len(tr.feeds) != 2 || !strings.Contains(tr.feeds[1], `printf '%s\n' 'x9' >>`) {
+			t.Fatalf("every lane idle: x9 fed alone: %q", tr.feeds)
+		}
+	})
+}
