@@ -30,6 +30,7 @@ type Engine struct {
 	stopMk    map[string]bool       // batches already told to stop
 	refOK     map[string]bool       // machine@ref known to be present
 	refWarned map[string]string     // job -> the edited ref already warned about
+	coll      map[string]Collected  // collect output per machine/cluster/batch, this tick (tasks fed into one batch share it)
 
 	// The config file is re-read when its mtime changes, for its sets only (2026-12-09: a job on a set added after the
 	// start was refused with "no scenarios in <scenarios_root>/<set>" until the controller was restarted).
@@ -114,6 +115,7 @@ func (e *Engine) stopping() int {
 // Tick is one pass. It returns done=true when the controller should exit (stop finished).
 func (e *Engine) Tick(ctx context.Context) (done bool, err error) {
 	e.reloadConfig()
+	e.coll = map[string]Collected{}
 	jobs, err := LoadJobs(e.cfg.JobsFile)
 	if err != nil {
 		e.logf("jobs file: %v", err)
@@ -208,33 +210,60 @@ func (e *Engine) poll(ctx context.Context, js *JobState, t *Task, stopping bool)
 		e.logf("task %s: machine/cluster %s/%s is gone from the config", t.ID, t.Machine, t.Cluster)
 		return
 	}
-	out, err := e.tr.Run(ctx, m, CollectScript(cl, t.Batch))
-	if err != nil {
-		e.logf("task %s: cannot reach %s: %v (will retry)", t.ID, t.Machine, err)
-		return
-	}
-	c, err := ParseCollect(out)
-	if err != nil {
-		e.logf("task %s: %v", t.ID, err)
-		return
+	ck := clusterKey(m.Label, cl.Name) + "/" + t.Batch
+	c, ok := e.coll[ck]
+	if !ok {
+		out, err := e.tr.Run(ctx, m, CollectScript(cl, t.Batch))
+		if err != nil {
+			e.logf("task %s: cannot reach %s: %v (will retry)", t.ID, t.Machine, err)
+			return
+		}
+		if c, err = ParseCollect(out); err != nil {
+			e.logf("task %s: %v", t.ID, err)
+			return
+		}
+		if e.coll != nil {
+			e.coll[ck] = c
+		}
 	}
 	if c.Meta != "" {
 		t.Gitops = c.Meta
 	}
 	if c.RC == "" && c.Alive {
+		if c.Feed { // lane-level pull: results are folded as they come and idle lanes get more work
+			owner := t.Host == "" // a fed task that finishes here is not the batch's owner
+			e.foldEarly(js, t, c)
+			if owner && !stopping && e.stopping() == 0 {
+				e.feed(ctx, js, t, m, cl, c)
+			}
+		}
 		return
 	}
 	if c.RC == "" {
 		c.RC = "137" // the batch process is gone without writing rc: crashed
 		e.logf("task %s: batch process vanished", t.ID)
 	}
-	ids := append([]string(nil), t.Cur...)
-	res := c.AttemptResults(ids)
-	todo := t.Reconcile(res, !js.Job.Arm.None, js.Job.MaxReruns, e.win)
+	if t.Host != "" {
+		e.endFed(js, t, c)
+		return
+	}
+	var seen map[string]time.Time
+	if c.Feed {
+		seen = e.batchSeen(t)
+		// the tasks fed into this batch end with it, before this task may start a new batch (and a new record of seen
+		// results) on the cluster
+		for _, o := range js.Tasks {
+			if o != t && o.Status == TaskRunning && o.Host == t.ID && o.Batch == t.Batch {
+				e.endFed(js, o, c)
+			}
+		}
+	}
+	todo := t.reconcile(c.AttemptResults(t.Cur), seen, !js.Job.Arm.None, js.Job.MaxReruns, e.win)
 	delete(e.stopMk, t.ID)
 	e.logf("task %s attempt %d finished rc=%s on %s/%s: %d scenario(s) valid, %d to rerun (%s)", t.ID, t.Attempt, c.RC,
 		t.Machine, t.Cluster, countStatus(t, ScOK), len(todo), t.Gitops)
 	e.archive(ctx, js, t, m, cl)
+	t.Fed = nil
 	if t.Terminal() {
 		e.logf("task %s %s", t.ID, t.Status)
 		return
@@ -252,6 +281,18 @@ func (e *Engine) poll(ctx context.Context, js *JobState, t *Task, stopping bool)
 	e.start(ctx, js, t, m, cl, todo, e.lanesFor(js.Job, m, cl, e.st.Machines[clusterKey(m.Label, cl.Name)]))
 }
 
+// endFed settles a task fed into another task's batch when that batch ended: the host archives the batch and reruns
+// on its cluster; what is left of this task waits for the next pick (pinned to this machine) or a later feed.
+func (e *Engine) endFed(js *JobState, t *Task, c Collected) {
+	todo := t.reconcile(c.AttemptResults(t.Cur), e.batchSeen(t), !js.Job.Arm.None, js.Job.MaxReruns, e.win)
+	delete(e.stopMk, t.ID)
+	e.logf("task %s: batch %s (of %s) ended rc=%s: %d scenario(s) valid, %d left", t.ID, t.Batch, t.Host, c.RC, countStatus(t, ScOK), len(todo))
+	t.Host = ""
+	if !t.Terminal() && (js.Cancel || js.Job.Disabled) {
+		t.Status = TaskIncomplete
+	}
+}
+
 // archive pulls the batch's result files to the controller (state/results/<task>/aN) and adds a line to results/README.md
 // with the refs and commits that were used.
 func (e *Engine) archive(ctx context.Context, js *JobState, t *Task, m *Machine, cl *Cluster) {
@@ -263,8 +304,12 @@ func (e *Engine) archive(ctx context.Context, js *JobState, t *Task, m *Machine,
 	if err != nil {
 		e.logf("task %s: archive failed: %v", t.ID, err)
 	}
-	line := fmt.Sprintf("- %s job=%s task=%s attempt=%d machine=%s/%s set=%s arm=%s ref=%s meta=[%s] ids=%d out=%s\n", e.now().Format("2006-01-02 15:04"),
-		js.Job.ID, t.ID, t.Attempt, m.Label, cl.Name, js.Job.Set, js.Job.Arm.Label(), orDash(js.Job.Ref), t.Gitops, len(t.Order), dir)
+	fed := ""
+	if len(t.Fed) > 0 {
+		fed = " fed=" + strings.Join(t.Fed, ",") // tasks whose scenarios ran in this batch too (lane-level pull)
+	}
+	line := fmt.Sprintf("- %s job=%s task=%s attempt=%d machine=%s/%s set=%s arm=%s ref=%s meta=[%s] ids=%d%s out=%s\n", e.now().Format("2006-01-02 15:04"),
+		js.Job.ID, t.ID, t.Attempt, m.Label, cl.Name, js.Job.Set, js.Job.Arm.Label(), orDash(js.Job.Ref), t.Gitops, len(t.Order), fed, dir)
 	if err := os.MkdirAll(filepath.Join(e.cfg.StateDir, "results"), 0o755); err == nil {
 		if f, err := os.OpenFile(filepath.Join(e.cfg.StateDir, "results", "README.md"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
 			_, _ = f.WriteString(line)
@@ -311,7 +356,8 @@ func (e *Engine) start(ctx context.Context, js *JobState, t *Task, m *Machine, c
 	if !e.ensureRef(ctx, m, js.Job.Ref) {
 		return false
 	}
-	p := Plan{Job: js.Job, Task: t, Machine: m, Cluster: cl, IDs: ids, Lanes: lanes}
+	// a feed batch whose lanes have all waited this long without a new line ends by itself (the controller is gone)
+	p := Plan{Job: js.Job, Task: t, Machine: m, Cluster: cl, IDs: ids, Lanes: lanes, FeedIdleSec: max(180, 3*e.cfg.PollSeconds)}
 	p.Batch = batchSafe.ReplaceAllString(fmt.Sprintf("%s-r%ds%d-a%d", js.Job.ID, t.Repeat, t.Shard, t.Attempt+1), "_")
 	if d, ok := e.cfg.Sets[js.Job.Set]; ok && d.Src != "" {
 		p.SetDir = expandHome(d.Src)
@@ -327,6 +373,7 @@ func (e *Engine) start(ctx context.Context, js *JobState, t *Task, m *Machine, c
 	}
 	t.Attempt++
 	t.Batch, t.Machine, t.Cluster, t.Cur, t.Status = p.Batch, m.Label, cl.Name, ids, TaskRunning
+	t.Host, t.Fed, t.Seen = "", nil, nil
 	if t.Started.IsZero() {
 		t.Started = e.now()
 	}
@@ -491,6 +538,11 @@ func (e *Engine) eligibleHere(j Job, m *Machine, cl *Cluster) bool {
 			}
 		}
 	}
+	return fits(j, m, cl)
+}
+
+// fits: the job's allow-lists, and a key (model arm) or a no-model config (arm none) on the machine / cluster.
+func fits(j Job, m *Machine, cl *Cluster) bool {
 	if len(j.Machines) > 0 {
 		ok := false
 		for _, x := range j.Machines {

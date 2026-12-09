@@ -91,6 +91,8 @@ type Plan struct {
 	IDs     []string
 	Lanes   int
 	SetDir  string // local dir shipped to the machine ("" = built-in set)
+
+	FeedIdleSec int // ZOO_FEED_IDLE_TIMEOUT of a feed batch (seconds)
 }
 
 // BatchEnv is the environment of the batch script. It carries no secret: the key stays in its file on the machine.
@@ -99,7 +101,8 @@ func (p Plan) BatchEnv() (map[string]string, error) {
 	e := map[string]string{
 		"ZQ_WORK": p.Cluster.WorkDir, "ZQ_REPO": p.Machine.Repo, "ZQ_PRELUDE": p.Machine.Prelude,
 		"ZQ_IDS": strings.Join(p.IDs, " "), "ZQ_LANES": strconv.Itoa(p.Lanes), "ZQ_CHUNK": strconv.Itoa(p.Lanes),
-		"ZQ_REF": j.Ref, "ZQ_WTDIR": p.Machine.WtDir, "ZQ_TAG": p.Cluster.GitopsTag, "ZQ_LEDGER_BASE": p.Cluster.LedgerBase, "ZQ_SET": j.Set,
+		"ZQ_FEED_IDLE_S": strconv.Itoa(p.FeedIdleSec),
+		"ZQ_REF":         j.Ref, "ZQ_WTDIR": p.Machine.WtDir, "ZQ_TAG": p.Cluster.GitopsTag, "ZQ_LEDGER_BASE": p.Cluster.LedgerBase, "ZQ_SET": j.Set,
 	}
 	if p.SetDir != "" {
 		e["ZQ_SETDIR"] = p.Cluster.WorkDir + "/queue-sets/" + j.Set
@@ -287,7 +290,21 @@ type Collected struct {
 	Meta    string
 	LogTail string
 	Results []runResult
+
+	// a feed batch (lane-level pull, 2026-12-09): the runner's idle lanes wait for ids appended to $B/feed
+	Feed    bool
+	Fed     int  // non-empty lines in the feed (ids and END)
+	FeedEnd bool // END written
+	Idle    int  // lanes waiting (runner's idle file)
+	Lanes   int
+	Taken   int        // feed lines the runner has consumed
+	Holds   []holdSpan // when the hold file was present (feed batches flag scenarios that overlap it)
 }
+
+type holdSpan struct{ From, To time.Time } // To zero = still on
+
+// Unconsumed: lines in the feed the runner has not read yet.
+func (c Collected) Unconsumed() int { return max(c.Fed-c.Taken, 0) }
 
 type ChunkInfo struct {
 	Name string
@@ -323,6 +340,18 @@ func ParseCollect(out string) (Collected, error) {
 					c.RC = strings.TrimSpace(v)
 				case "alive":
 					c.Alive = v == "1"
+				case "feed":
+					c.Feed = v == "1"
+				case "feed_end":
+					c.FeedEnd = v == "1"
+				case "fed":
+					c.Fed, _ = strconv.Atoi(strings.TrimSpace(v))
+				case "idle":
+					c.Idle, _ = strconv.Atoi(strings.TrimSpace(v))
+				case "lanes":
+					c.Lanes, _ = strconv.Atoi(strings.TrimSpace(v))
+				case "taken":
+					c.Taken, _ = strconv.Atoi(strings.TrimSpace(v))
 				}
 			}
 		case "META":
@@ -353,6 +382,24 @@ func ParseCollect(out string) (Collected, error) {
 			for _, l := range body {
 				if s := strings.TrimSpace(l); s != "" {
 					c.Unrun[s] = true
+				}
+			}
+		case "HOLDS":
+			for _, l := range body {
+				f := strings.Fields(l)
+				if len(f) != 2 {
+					continue
+				}
+				n, err := strconv.ParseInt(f[1], 10, 64)
+				if err != nil {
+					continue
+				}
+				at := time.Unix(n, 0)
+				switch {
+				case f[0] == "on":
+					c.Holds = append(c.Holds, holdSpan{From: at})
+				case f[0] == "off" && len(c.Holds) > 0 && c.Holds[len(c.Holds)-1].To.IsZero():
+					c.Holds[len(c.Holds)-1].To = at
 				}
 			}
 		case "RESULTS":
@@ -405,6 +452,9 @@ func (c Collected) AttemptResults(ids []string) map[string]AttemptResult {
 			continue
 		}
 		a.Present, a.Invalid, a.Started, a.DurSec = true, r.Invalid, r.Started, r.DurationSec
+		if c.Feed && c.held(r.Started, r.DurationSec) {
+			a.Hold = true // a feed batch is one long chunk: only the scenarios that overlap the hold file count
+		}
 		for _, in := range r.Incidents {
 			a.TokensIn += in.TokensIn
 			a.TokensOut += in.TokensOut
@@ -414,6 +464,34 @@ func (c Collected) AttemptResults(ids []string) map[string]AttemptResult {
 			}
 		}
 		out[r.ID] = a
+	}
+	return out
+}
+
+// held: the hold file was present at some time during [start, start+dur] (the batch looks every 10 s).
+func (c Collected) held(start time.Time, dur float64) bool {
+	end := start.Add(time.Duration(dur * float64(time.Second)))
+	for _, h := range c.Holds {
+		if h.From.After(end) {
+			continue
+		}
+		if h.To.IsZero() || !h.To.Before(start) {
+			return true
+		}
+	}
+	return false
+}
+
+// FeedScript appends lines (scenario ids, or END) to a batch's feed file; the runner takes complete lines only.
+func FeedScript(cl *Cluster, batch string, lines []string) string {
+	return fmt.Sprintf("F=\"$(x %s)/queue/%s/feed\"; [ -f \"$F\" ] || exit 3\nprintf '%%s\\n' %s >> \"$F\" && echo fed\n",
+		shq(cl.WorkDir), batch, strings.Join(quoteAll(lines), " "))
+}
+
+func quoteAll(ss []string) []string {
+	out := make([]string, len(ss))
+	for i, s := range ss {
+		out[i] = shq(s)
 	}
 	return out
 }

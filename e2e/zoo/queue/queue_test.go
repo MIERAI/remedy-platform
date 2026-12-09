@@ -282,6 +282,7 @@ type fakeTr struct {
 	launched []string          // machine/batch
 	scripts  []string
 	collect  map[string]string // batch -> collect output
+	feeds    []string          // feed scripts sent
 }
 
 func (f *fakeTr) Run(_ context.Context, m *Machine, s string) (string, error) {
@@ -299,6 +300,9 @@ func (f *fakeTr) Run(_ context.Context, m *Machine, s string) (string, error) {
 			return o, nil
 		}
 		return "hold=0\nfree_mb=8000\nload=0.5\nrunners=0\nlocks=0\n", nil
+	case strings.Contains(s, "/feed\"; [ -f"):
+		f.feeds = append(f.feeds, s)
+		return "fed\n", nil
 	case strings.Contains(s, "kill -TERM"):
 		return "killed\n", nil
 	case strings.Contains(s, "queue-sets") || strings.Contains(s, "ZQ_EOF_RUN"):
@@ -997,7 +1001,8 @@ func TestCancelKillsAndNeverReruns(t *testing.T) {
 // batch.sh hands every scenario to one run when the ref's runner honors the stop file.
 func TestBatchScriptOneRunForLaneDispatch(t *testing.T) {
 	b := script("batch.sh")
-	for _, want := range []string{"grep -q ZOO_STOP_FILE", "ZQ_CHUNK=$#", "ZOO_UNRUN_FILE=$B/unrun.txt", "sync_cluster", "remedy.zoo.nomodel.yaml"} {
+	for _, want := range []string{"grep -q ZOO_STOP_FILE", "ZQ_CHUNK=$#", "ZOO_UNRUN_FILE=$B/unrun.txt", "sync_cluster", "remedy.zoo.nomodel.yaml",
+		"grep -q ZOO_FEED_FILE", "ZOO_FEED_FILE=$B/feed ZOO_IDLE_FILE=$B/idle", "ZOO_FEED_IDLE_TIMEOUT=${ZQ_FEED_IDLE_S:-180}s", "$B/holds.txt"} {
 		if !strings.Contains(b, want) {
 			t.Errorf("batch.sh lacks %q", want)
 		}

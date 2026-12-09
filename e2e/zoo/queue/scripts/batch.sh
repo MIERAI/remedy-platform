@@ -84,16 +84,25 @@ echo "gitops=$(git -C "$G" rev-parse --short HEAD)/$(git -C "$G" rev-list --coun
 if [ -n "${ZQ_SETDIR:-}" ]; then
   ZSET=$(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$(x "$ZQ_SETDIR")" "$REPO/e2e/zoo/scenarios")
 else ZSET=$ZQ_SET; fi
-OUTAGE_RE='HTTP Error (429|5[0-9][0-9])|URLError|ConnectionError|timeout after|retry [0-9]+/[0-9]+ after'
 : > "$B/chunks.txt"; : > "$B/outage.txt"; : > "$B/unrun.txt"
 # shellcheck disable=SC2086
 set -- $ZQ_IDS
 n=0; rc=0
+FEED=0
 # lane-level dispatch: a runner that honors the stop / hold / unrun files (ZOO_STOP_FILE) gets every scenario in one
 # run, its lanes take the next one as soon as they are free; an older runner gets lanes-sized chunks as before
 if grep -q ZOO_STOP_FILE "$REPO/e2e/zoo/runner/main.go" 2>/dev/null; then
   ZQ_CHUNK=$#; export ZOO_STOP_FILE=$B/stop ZOO_UNRUN_FILE=$B/unrun.txt ZOO_HOLD_WAIT_FILE=$HOLD
   log "one run for all $# scenario(s): lanes take the next as they free up"
+  # lane-level pull (2026-12-09): a runner that reads ZOO_FEED_FILE keeps its idle lanes waiting for the scenario ids the
+  # controller appends to $B/feed (other tasks of the same job, reruns) and reports idle lanes in $B/idle; the run ends
+  # on a line END. The hold file is then recorded as on/off times (holds.txt) and the controller flags only the
+  # scenarios that overlap it; outage lines are counted per scenario by collect.sh, as soon as a result is there.
+  if grep -q ZOO_FEED_FILE "$REPO/e2e/zoo/runner/main.go" 2>/dev/null; then
+    FEED=1; : > "$B/feed"; : > "$B/holds.txt"
+    export ZOO_FEED_FILE=$B/feed ZOO_IDLE_FILE=$B/idle ZOO_FEED_IDLE_TIMEOUT=${ZQ_FEED_IDLE_S:-180}s
+    log "feed: idle lanes take what the controller appends to $B/feed"
+  fi
 fi
 while [ $# -gt 0 ]; do
   if [ -f "$B/stop" ]; then log "stop marker: $# scenario(s) not started"; printf '%s\n' "$@" >> "$B/unrun.txt"; break; fi
@@ -103,13 +112,18 @@ while [ $# -gt 0 ]; do
   while [ ${#ids[@]} -lt "${ZQ_CHUNK:-1}" ] && [ $# -gt 0 ]; do ids+=("$1"); shift; done
   log "chunk $c: ${ids[*]}"
   ZOO_LOCK_TIMEOUT=600 ZOO_LANES=${ZQ_LANES:-1} ZOO_SET=$ZSET ZOO_OUT=$B/$c "$REPO/e2e/zoo/zoo.sh" run "${ids[@]}" > "$B/$c.log" 2>&1 &
-  zp=$!; held=0
-  while kill -0 $zp 2>/dev/null; do [ -f "$HOLD" ] && held=1; sleep 10; done
+  zp=$!; held=0; hon=0
+  while kill -0 $zp 2>/dev/null; do
+    if [ -f "$HOLD" ]; then held=1; [ $hon = 0 ] && echo "on $(date +%s)" >> "$B/holds.txt"; hon=1
+    elif [ $hon = 1 ]; then echo "off $(date +%s)" >> "$B/holds.txt"; hon=0; fi
+    sleep 10
+  done
+  [ $FEED = 1 ] && held=0   # per scenario from holds.txt instead of the whole run
   wait $zp; crc=$?
   [ $crc -ne 0 ] && rc=$crc
   echo "$c rc=$crc hold=$held ids=$(IFS=,; echo "${ids[*]}")" >> "$B/chunks.txt"
-  if [ "${ZQ_CHECK_OUTAGE:-0}" = 1 ]; then
-    for s in "${ids[@]}"; do echo "$s $(cat "$B/$c/$s"/*.log 2>/dev/null | grep -c -E "$OUTAGE_RE")" >> "$B/outage.txt"; done
+  if [ "${ZQ_CHECK_OUTAGE:-0}" = 1 ] && [ $FEED = 0 ]; then
+    for s in "${ids[@]}"; do echo "$s $(cat "$B/$c/$s"/*.log 2>/dev/null | grep -c -E "$ZQ_OUTAGE_RE")" >> "$B/outage.txt"; done
   fi
 done
 log "batch end rc=$rc"
