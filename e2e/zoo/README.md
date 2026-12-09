@@ -32,7 +32,7 @@
 | 集群 | k3d `remedy-zoo`，1 个 server、无 agent、`--servers-memory 8g`（`ZOO_MEMORY`）。kubeconfig 只写到 `$W/kubeconfig`，**不碰 `~/.kube/config`**；所有命令显式带 `KUBECONFIG` |
 | 被测系统 | storefront **v1**（web → api，订单进 Postgres、worker 处理）+ 一个每分钟跑的报表 CronJob。镜像从 storefront 仓库现编（静态 Go，`FROM scratch`，`k3d image import`，不走 registry）。另编一个「坏版本」api（同一个程序 + 镜像里自带故障开关 `products-errors 0.5`）|
 | 监控 | kube-prometheus-stack（裁剪：只有 Prometheus + operator + kube-state-metrics + kubelet/cAdvisor；只保留 kubernetesApps / kubernetesResources 两组告警，限定在 `storefront-zoo`，`for` 缩短到 1–5 分钟）|
-| SLO | `cluster/slo-rules.yaml`：slo-platform 的形状（`ErrorBudgetBurn{slo,long,short,severity}` + `SLOMetricAbsent`），窗口缩小为 (5m,1m)×14 / (15m,3m)×6；web/api 可用性和延迟、下单可用性和延迟、订单新鲜度 |
+| SLO | `cluster/slo-rules.yaml`：slo-platform 的形状（`ErrorBudgetBurn{slo,long,short,severity}` + `SLOMetricAbsent`），窗口缩小为 (5m,1m)×14 / (15m,3m)×6；web/api 可用性和延迟、下单可用性和延迟、订单新鲜度；外加一个**探测型 SLO** `web-probe`：`cluster/blackbox.yaml` 的 blackbox exporter 放在**用户一侧**（`zoo-load`），每 15 秒 GET web 的 Service，`probe_success` 烧预算。用户被切断（网络分区、Service 端口）时服务端指标没有失败请求可数，这个 SLO 约 1.5–2 分钟响，不依赖一小时的历史 |
 | 流量 | `loadgen`（本目录，Go）：首页 4 req/s、下单 0.5 req/s（少量 400），每个请求新连接（扩容后的 pod 也分到流量）|
 | 故障 | Chaos Mesh 2.8.8（StressChaos / NetworkChaos）+ 普通的 kubectl / git 改动 |
 | gitops 仓库 | `$W/gitops`（forge localgit）：`gitops/` 的拷贝，布局和 gitops-manifests 相同（`storefront/app.yaml` + `base/` + `overlays/zoo/`），tag `baseline` 是每个场景的起点。runner 扮演 Argo CD：`kubectl apply -k storefront/overlays/zoo`（main）|
@@ -144,6 +144,12 @@ inject:
     - create: |                        #   kubectl create -f -：手工创建的对象（创建者 kubectl-create，不是 gitops 的 applier；「仓库没声明的多余副本」）
         ...
     - delete: {kind: StressChaos, name: x}
+  verify:                              # 可选：怎么看出故障真的生效了（PromQL，@NS@ 同样替换；多条序列取最大值，没有数据=不成立）
+    query: 'max(up{namespace="@NS@", pod=~"web-.*"}) or vector(0)'
+    expect: '== 0'                     #   和平台 verify 同一语法：<op> <数字>，op 为 < <= > >= == !=
+    within: 5m                         #   从最后一步注入算起，必须短于 detect_within；每轮查一次，成立时记 `<id>: inject verified (<用时>)`；
+                                       #   到期仍不成立 → 提前结束、清理，场景记为无效（`inject not effective: …`），不计入检测得分
+                                       #   （2026-12-09：NetworkPolicy 只拦新连接，Prometheus 的长连接还在，故障没生效却被记成「未检测到」）；检测用时仍从注入时刻算
 heal: {after: 7m, steps: [...]}        # 可选：故障自己结束（依赖恢复）
 detect_within: 16m                     # 可选：多久没有告警就放弃（默认 10m；Kubernetes 自己要更久才判定的故障用，如滚动更新卡住 = progressDeadlineSeconds 600s）
 cleanup: [...]                         # 可选

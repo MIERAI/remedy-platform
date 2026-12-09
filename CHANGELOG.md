@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **zoo: a black-box probe SLO from the users' side.** Users cut off from web (a network partition between web and the
+  load namespace, a Service port they still call) left web's own metrics with no failed request to count: the
+  namespace traffic-drop alert took about 7.5 minutes and, with less than an hour of history, never fired. A blackbox
+  exporter in `zoo-load` now probes web's Service every 15 s and SLO `web-probe` burns on `probe_success` (intake kind
+  `probe-failure`). Measured on the three users-cut-off scenarios, 3 runs each: alert in 1m21s–2m01s, all 9; the
+  traffic-paused control stayed quiet in 3 of 3; the scenario where web runs the api image (every page 404) now burns
+  in 1m40s instead of only showing an absent SLI. `zoo.sh start` re-applies the SLO rules and the prober.
+- **zoo runner: invalid runs are recognised instead of being scored as misses.** `inject.verify` (a PromQL check with
+  a deadline) marks a run whose fault never took effect invalid; a scenario remedy does not run in (failing passes,
+  no good pass within 2 minutes) is invalid and stopped early. A multi-lane run takes the exclusive scenarios last, and
+  honours stop / hold / unrun files so a queue batch can hand all its scenarios to one run.
 - **zoo-queue: a batch prepares its machine and cluster, lanes stay busy, jobs can be cancelled.** Before a batch, the
   controller ships the job's ref to a remote machine that lacks it (a git bundle from `ref_source`), derives the
   no-model config from the ref's own `e2e/zoo/remedy.zoo.yaml`, and applies the ref's alert / SLO / probe objects to
