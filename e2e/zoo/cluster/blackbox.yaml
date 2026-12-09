@@ -1,0 +1,27 @@
+# The black-box prober of the zoo, on the users' side: in zoo-load, next to the load generators, so it sees what users
+# see. A fault that cuts users off from web (a network partition between web and zoo-load, a Service port users still
+# call) fails its probes at once, while web's own metrics only show the traffic fading (no requests, no errors to
+# count) — the namespace traffic-drop alert needs ~7 minutes and an hour of history. Probes per lane: slo-rules.yaml
+# (Probe web-probe-<namespace>, SLO web-probe). Default module set of the image (http_2xx).
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: blackbox-exporter, namespace: zoo-load, labels: {app: blackbox-exporter}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: blackbox-exporter}}
+  template:
+    metadata: {labels: {app: blackbox-exporter}}
+    spec:
+      containers:
+        - name: blackbox-exporter
+          image: quay.io/prometheus/blackbox-exporter:v0.25.0
+          ports: [{name: http, containerPort: 9115}]
+          readinessProbe: {httpGet: {path: /-/healthy, port: http}, periodSeconds: 10}
+          resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: blackbox-exporter, namespace: zoo-load}
+spec:
+  selector: {app: blackbox-exporter}
+  ports: [{name: http, port: 9115, targetPort: http}]
