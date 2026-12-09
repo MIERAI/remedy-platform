@@ -150,6 +150,12 @@ func (e *Engine) feedPicks(js *JobState, host *Task, m *Machine, cl *Cluster, n 
 			}
 		}
 	}
+	// an id that already ran in this batch is not fed again either: the runner keeps one result directory per id in a
+	// batch, so a second run (a repeat, a rerun) overwrote the first one's incidents and timeline (2026-12-09: the
+	// two repeats of a control in one batch left only the second). It runs in a new batch instead (its own directory).
+	for id := range e.batchSeen(host) {
+		busy[id] = true
+	}
 	var out []feedPick
 	take := func(t *Task) {
 		for _, id := range t.Todo() {

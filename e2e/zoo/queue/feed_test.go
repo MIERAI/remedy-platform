@@ -38,7 +38,7 @@ func TestFeedIdleLanesWithTheSameJob(t *testing.T) {
 	cfg := testCfg(t)
 	cfg.JobsFile = filepath.Join(t.TempDir(), "jobs.yaml")
 	must(t, os.WriteFile(cfg.JobsFile, []byte(`jobs:
- - {id: j, set: main, arm: none, ids: [a1, b1], repeat: 2, clusters: [m1/c1]}
+ - {id: j, set: main, arm: none, ids: [a1, b1, b2], shards: 3, clusters: [m1/c1]}
  - {id: other, set: main, arm: none, ids: [a2], priority: 5, clusters: [m1/c1]}
 `), 0o644))
 	tr := &fakeTr{}
@@ -46,24 +46,20 @@ func TestFeedIdleLanesWithTheSameJob(t *testing.T) {
 	ctx := context.Background()
 	_, _ = e.Tick(ctx)
 	a := e.ownTask("m1", "c1")
-	if a == nil || a.ID != "j#1#0" || !sameSet(a.Cur, "a1", "b1") {
-		t.Fatalf("task A should run first: %+v", a)
+	if a == nil || a.ID != "j#1#0" || !reflect.DeepEqual(a.Cur, []string{"a1"}) {
+		t.Fatalf("task A (a1) should run first: %+v", a)
 	}
-	b := e.st.Jobs["j"].Tasks[1]
+	b, c := e.st.Jobs["j"].Tasks[1], e.st.Jobs["j"].Tasks[2]
 	other := e.st.Jobs["other"].Tasks[0]
 
-	// 1. A runs a1 on lane 1; b1 is done and lane 2 idle: A's b1 is folded at once and B's b1 is fed (B's a1 is not:
-	// a1 is in flight in this batch, and results.json keeps one result per id)
-	tr.collect = map[string]string{a.Batch: feedCollect(true, 0, 0, 1, false, "b1@23:00")}
+	// 1. A runs a1 on lane 1, lane 2 idle: B's b1 is fed (one free lane: not C's b2, not the other job's a2)
+	tr.collect = map[string]string{a.Batch: feedCollect(true, 0, 0, 1, false)}
 	_, _ = e.Tick(ctx)
-	if a.Scenarios["b1"].Status != ScOK || !reflect.DeepEqual(a.Cur, []string{"a1"}) || a.Status != TaskRunning {
-		t.Fatalf("A: b1 folded early, still running: cur %v %+v", a.Cur, a.Scenarios["b1"])
-	}
 	if len(tr.feeds) != 1 || !strings.Contains(tr.feeds[0], "/queue/"+a.Batch+"/feed") {
 		t.Fatalf("one feed script for A's batch: %q", tr.feeds)
 	}
-	if !strings.Contains(tr.feeds[0], "'b1'") || strings.Contains(tr.feeds[0], "'a1'") || strings.Contains(tr.feeds[0], "'a2'") {
-		t.Errorf("b1 of B is fed (a1 is in flight in this batch, a2 is another job's): %q", tr.feeds[0])
+	if !strings.Contains(tr.feeds[0], "'b1'") || strings.Contains(tr.feeds[0], "'b2'") || strings.Contains(tr.feeds[0], "'a2'") {
+		t.Errorf("only b1 of B is fed: %q", tr.feeds[0])
 	}
 	if b.Status != TaskRunning || b.Host != a.ID || b.Batch != a.Batch || b.Machine != "m1" || b.Cluster != "c1" || !reflect.DeepEqual(b.Cur, []string{"b1"}) {
 		t.Fatalf("B runs in A's batch: %+v", b)
@@ -72,45 +68,52 @@ func TestFeedIdleLanesWithTheSameJob(t *testing.T) {
 		t.Errorf("A records the fed task: %v", a.Fed)
 	}
 
-	// 2. the line is not taken yet: nothing more is fed; A's old b1 result is not taken as B's
-	tr.collect[a.Batch] = feedCollect(true, 1, 0, 1, false, "b1@23:00")
+	// 2. the line is not taken yet: nothing more is fed
+	tr.collect[a.Batch] = feedCollect(true, 1, 0, 1, false)
 	_, _ = e.Tick(ctx)
-	if len(tr.feeds) != 1 || b.Scenarios["b1"].Status != ScPending {
-		t.Fatalf("unconsumed line: no more feed (%d) and B's b1 pending (%s)", len(tr.feeds), b.Scenarios["b1"].Status)
+	if len(tr.feeds) != 1 || c.Status != TaskPending {
+		t.Fatalf("unconsumed line: no more feed (%d), C pending (%s)", len(tr.feeds), c.Status)
 	}
 
-	// 3. B's b1 ran (new result) and a1 of A finished, lane free: both folded; B's a1 is fed now
-	tr.collect[a.Batch] = feedCollect(true, 1, 1, 1, false, "b1@23:05", "a1@23:01")
+	// 3. a1 done (B's b1 runs, one lane free): A's a1 is folded early, A stays running; C's b2 is fed
+	tr.collect[a.Batch] = feedCollect(true, 1, 1, 1, false, "a1@23:01")
 	_, _ = e.Tick(ctx)
-	if b.Scenarios["b1"].Status != ScOK || a.Scenarios["a1"].Status != ScOK || a.Status != TaskRunning {
-		t.Fatalf("B b1 %s, A a1 %s, A %s", b.Scenarios["b1"].Status, a.Scenarios["a1"].Status, a.Status)
+	if a.Scenarios["a1"].Status != ScOK || len(a.Cur) != 0 || a.Status != TaskRunning {
+		t.Fatalf("A: a1 folded early, still running: cur %v %+v %s", a.Cur, a.Scenarios["a1"], a.Status)
 	}
-	if len(tr.feeds) != 2 || !strings.Contains(tr.feeds[1], "'a1'") || !reflect.DeepEqual(b.Cur, []string{"a1"}) {
-		t.Fatalf("B's a1 fed: %q cur %v", tr.feeds, b.Cur)
+	if len(tr.feeds) != 2 || !strings.Contains(tr.feeds[1], "'b2'") || c.Status != TaskRunning || c.Host != a.ID {
+		t.Fatalf("C's b2 fed: %q %+v", tr.feeds, c)
 	}
 
-	// 4. B's a1 done while the batch lives: B is done; the other lane is idle too and the job has nothing left: END
-	tr.collect[a.Batch] = feedCollect(true, 2, 2, 2, false, "b1@23:05", "a1@23:07")
+	// 4. b1 done while b2 runs: B is done while A's batch lives; no END while a lane still runs
+	tr.collect[a.Batch] = feedCollect(true, 2, 2, 1, false, "a1@23:01", "b1@23:05")
 	_, _ = e.Tick(ctx)
-	if b.Status != TaskDone || b.Host != "" || b.Scenarios["a1"].Status != ScOK {
-		t.Fatalf("B done while A's batch lives: %s %+v", b.Status, b.Scenarios["a1"])
+	if b.Status != TaskDone || b.Host != "" || b.Scenarios["b1"].Status != ScOK {
+		t.Fatalf("B done while A's batch lives: %s %+v", b.Status, b.Scenarios["b1"])
 	}
-	if len(tr.feeds) != 3 || !strings.Contains(tr.feeds[2], "'END'") {
-		t.Fatalf("END expected: %q", tr.feeds)
+	if len(tr.feeds) != 2 {
+		t.Fatalf("nothing to feed and a lane still runs: no END yet: %q", tr.feeds)
+	}
+
+	// 5. b2 done, both lanes idle, the job has nothing left: END
+	tr.collect[a.Batch] = feedCollect(true, 2, 2, 2, false, "a1@23:01", "b1@23:05", "b2@23:07")
+	_, _ = e.Tick(ctx)
+	if c.Status != TaskDone || len(tr.feeds) != 3 || !strings.Contains(tr.feeds[2], "'END'") {
+		t.Fatalf("C %s; END expected: %q", c.Status, tr.feeds)
 	}
 	if other.Status != TaskPending || other.Attempt != 0 {
 		t.Errorf("another job is never fed: %+v", other)
 	}
 
-	// 5. END taken, the batch ends: A done, archived with B listed; the cluster is free and the other job starts
-	tr.collect[a.Batch] = feedCollect(false, 3, 3, 2, true, "b1@23:05", "a1@23:07")
+	// 6. END taken, the batch ends: A done, archived with B and C listed; the cluster is free and the other job starts
+	tr.collect[a.Batch] = feedCollect(false, 3, 3, 2, true, "a1@23:01", "b1@23:05", "b2@23:07")
 	_, _ = e.Tick(ctx)
-	if a.Status != TaskDone || b.Status != TaskDone {
-		t.Fatalf("A %s B %s", a.Status, b.Status)
+	if a.Status != TaskDone {
+		t.Fatalf("A %s", a.Status)
 	}
 	readme, _ := os.ReadFile(filepath.Join(cfg.StateDir, "results", "README.md"))
-	if !strings.Contains(string(readme), "fed="+b.ID) {
-		t.Errorf("archive line lists the fed task: %s", readme)
+	if !strings.Contains(string(readme), b.ID) || !strings.Contains(string(readme), c.ID) {
+		t.Errorf("archive line lists the fed tasks: %s", readme)
 	}
 	_, _ = e.Tick(ctx)
 	if tk := e.ownTask("m1", "c1"); tk != other {
@@ -213,5 +216,46 @@ func TestFeedAndCollectScriptsOnDisk(t *testing.T) {
 	run(FeedScript(cl, "bt", []string{"END"}))
 	if c, _ = ParseCollect(run(CollectScript(cl, "bt"))); !c.FeedEnd {
 		t.Error("END not seen")
+	}
+}
+
+// A repeat of an id that already ran in a batch is not fed into that batch (the runner keeps one result directory per
+// id in a batch; the second run overwrote the first's): the batch ends and the repeat starts a batch of its own.
+func TestFeedNeverRepeatsAnIDInOneBatch(t *testing.T) {
+	cfg := testCfg(t)
+	cfg.JobsFile = filepath.Join(t.TempDir(), "jobs.yaml")
+	must(t, os.WriteFile(cfg.JobsFile, []byte(`jobs:
+ - {id: j, set: main, arm: none, ids: [a1], repeat: 2, clusters: [m1/c1]}
+`), 0o644))
+	tr := &fakeTr{}
+	e := newEngine(t, cfg, tr, "2026-12-08 23:00")
+	ctx := context.Background()
+	_, _ = e.Tick(ctx)
+	a := e.ownTask("m1", "c1")
+	if a == nil || a.ID != "j#1#0" {
+		t.Fatalf("first repeat runs: %+v", a)
+	}
+	b := e.st.Jobs["j"].Tasks[1]
+	firstBatch := a.Batch
+
+	// a1 done, both lanes idle: B's a1 is not fed here; END ends the batch
+	tr.collect = map[string]string{a.Batch: feedCollect(true, 0, 0, 2, false, "a1@23:00")}
+	_, _ = e.Tick(ctx)
+	if a.Scenarios["a1"].Status != ScOK {
+		t.Fatalf("A's a1 folded: %+v", a.Scenarios["a1"])
+	}
+	if b.Status != TaskPending || b.Batch == firstBatch {
+		t.Fatalf("B must not join A's batch: %+v", b)
+	}
+	if len(tr.feeds) != 1 || !strings.Contains(tr.feeds[0], "'END'") || strings.Contains(tr.feeds[0], "'a1'") {
+		t.Fatalf("END, not a1, expected: %q", tr.feeds)
+	}
+
+	// the batch ends: B starts in a new batch (its own result directory)
+	tr.collect[a.Batch] = feedCollect(false, 1, 1, 2, true, "a1@23:00")
+	_, _ = e.Tick(ctx)
+	_, _ = e.Tick(ctx)
+	if a.Status != TaskDone || b.Status != TaskRunning || b.Batch == firstBatch || b.Host != "" {
+		t.Fatalf("A %s; B %s in batch %q (first %q) host %q", a.Status, b.Status, b.Batch, firstBatch, b.Host)
 	}
 }
