@@ -309,8 +309,23 @@ func main() {
 		log.Printf("=== %s: detected=%v diagnosed=%s (%v) fix=%s pr=%v outcome=%s (want %s) recovered=%v",
 			s.ID, res.Detected, res.Diagnosed, res.DiagnosisCorrect, res.FixProposed, res.PROpened, res.Outcome, res.ExpectedOutcome, res.Recovered)
 	}
+	// the lanes take their scenarios from one feed: the command line's list, then (ZOO_FEED_FILE) what the queue
+	// controller appends while the run lives (2026-12-09)
+	resolve := func(id string) *Scenario {
+		for _, s := range all {
+			if s.ID == id || strings.TrimSuffix(filepath.Base(s.File), ".yaml") == id {
+				return s
+			}
+		}
+		return nil
+	}
+	if *nLanes > 1 {
+		pick = exclusiveLast(pick)
+	}
+	feed := newLaneFeed(pick, *nLanes, os.Getenv("ZOO_FEED_FILE"), os.Getenv("ZOO_IDLE_FILE"), os.Getenv("ZOO_STOP_FILE"), resolve,
+		10*time.Second, feedIdleTimeout())
 	if *nLanes == 1 {
-		for _, s := range pick {
+		for s := feed.next(); s != nil; s = feed.next() {
 			if late(s) {
 				continue
 			}
@@ -320,9 +335,7 @@ func main() {
 	} else {
 		// lanes: each worker runs scenarios in its own namespace; an exclusive scenario holds every lane
 		var excl sync.RWMutex
-		queue := make(chan *Scenario)
 		var wg sync.WaitGroup
-		pick = exclusiveLast(pick)
 		for i := 0; i < *nLanes; i++ {
 			lr := *r
 			lr.lane, lr.ns, lr.pf, lr.prs = lanes[i], lanes[i].ns(), nil, nil
@@ -330,7 +343,7 @@ func main() {
 			go func(lr *runner) {
 				defer wg.Done()
 				defer lr.stopPF()
-				for s := range queue {
+				for s := feed.next(); s != nil; s = feed.next() {
 					if late(s) {
 						continue
 					}
@@ -351,10 +364,6 @@ func main() {
 				}
 			}(&lr)
 		}
-		for _, s := range pick {
-			queue <- s
-		}
-		close(queue)
 		wg.Wait()
 	}
 	if os.Getenv("ZOO_NO_FIXTURES") == "" {

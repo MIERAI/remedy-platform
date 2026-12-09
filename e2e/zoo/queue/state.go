@@ -55,7 +55,15 @@ type Task struct {
 	Started   time.Time           `json:"started,omitempty"`
 	Ended     time.Time           `json:"ended,omitempty"`
 	Gitops    string              `json:"gitops,omitempty"` // gitops head / commit count after the per-batch reset (last batch)
-	Cur       []string            `json:"cur,omitempty"`    // scenario ids of the running batch
+	Cur       []string            `json:"cur,omitempty"`    // scenario ids of the running batch not folded yet
+	// lane-level pull (2026-12-09): a task whose scenarios were fed into another task's batch runs in that batch;
+	// Host is that task's id (empty = the task owns its batch). Fed: the tasks fed into this task's current batch.
+	// Seen (host only): per scenario id, the start of the result last folded from the current batch, by any task. A
+	// feed batch can run an id again (a rerun, or another repeat of the same shard); results.json keeps one result per
+	// id, so until the new run reports, the batch still shows the earlier one.
+	Host string               `json:"host,omitempty"`
+	Fed  []string             `json:"fed,omitempty"`
+	Seen map[string]time.Time `json:"batch_seen,omitempty"`
 }
 
 type ScState struct {
@@ -296,37 +304,59 @@ func (r AttemptResult) InvalidReason(modelArm bool) string {
 // rerun on the same machine while reruns are left (maxReruns), then become final_invalid. Scenarios the batch never
 // reached (stop) use no attempt. It returns the scenarios to rerun (ids still pending or invalid).
 func (t *Task) Reconcile(res map[string]AttemptResult, modelArm bool, maxReruns int, win Window) []string {
+	return t.reconcile(res, nil, modelArm, maxReruns, win)
+}
+
+// reconcile is Reconcile with the batch's seen results (nil = none: a batch that runs each id once).
+func (t *Task) reconcile(res map[string]AttemptResult, seen map[string]time.Time, modelArm bool, maxReruns int, win Window) []string {
 	for _, id := range t.Cur {
-		sc := t.Scenarios[id]
-		if sc == nil {
-			continue
-		}
-		r := res[id]
-		if r.Unrun {
-			continue
-		}
-		sc.Attempts++
-		sc.WallAll += r.DurSec
-		why := r.InvalidReason(modelArm)
-		if why != "" {
-			sc.WastedIn += r.TokensIn
-			sc.WastedOut += r.TokensOut
-			sc.Reasons = append(sc.Reasons, why)
-			if sc.Attempts > maxReruns {
-				sc.Status = ScFinalInvalid
-			} else {
-				sc.Status = ScInvalid
-			}
-			continue
-		}
-		sc.Status = ScOK
-		sc.TokensIn, sc.TokensOut, sc.Calls = r.TokensIn, r.TokensOut, r.Calls
-		sc.WallSec, sc.Started, sc.Model, sc.Machine = r.DurSec, r.Started, r.Model, t.Machine
-		end := r.Started.Add(time.Duration(r.DurSec * float64(time.Second)))
-		sc.NightSec = win.Overlap(r.Started, end).Seconds()
-		sc.Window = win.Class(r.Started, end)
+		t.fold(id, res[id], seen, modelArm, maxReruns, win)
 	}
 	t.Cur = nil
+	return t.settle()
+}
+
+// stale: the result is one already folded from this batch (seen).
+func stale(seen map[string]time.Time, id string, r AttemptResult) bool {
+	at, ok := seen[id]
+	return ok && r.Present && r.Started.Equal(at)
+}
+
+// fold records one scenario's attempt; seen (may be nil) is the batch's record of folded results.
+func (t *Task) fold(id string, r AttemptResult, seen map[string]time.Time, modelArm bool, maxReruns int, win Window) {
+	sc := t.Scenarios[id]
+	if sc == nil || r.Unrun {
+		return
+	}
+	if stale(seen, id, r) {
+		r = AttemptResult{Outage: r.Outage} // the later run never reported
+	} else if r.Present && seen != nil {
+		seen[id] = r.Started
+	}
+	sc.Attempts++
+	sc.WallAll += r.DurSec
+	why := r.InvalidReason(modelArm)
+	if why != "" {
+		sc.WastedIn += r.TokensIn
+		sc.WastedOut += r.TokensOut
+		sc.Reasons = append(sc.Reasons, why)
+		if sc.Attempts > maxReruns {
+			sc.Status = ScFinalInvalid
+		} else {
+			sc.Status = ScInvalid
+		}
+		return
+	}
+	sc.Status = ScOK
+	sc.TokensIn, sc.TokensOut, sc.Calls = r.TokensIn, r.TokensOut, r.Calls
+	sc.WallSec, sc.Started, sc.Model, sc.Machine = r.DurSec, r.Started, r.Model, t.Machine
+	end := r.Started.Add(time.Duration(r.DurSec * float64(time.Second)))
+	sc.NightSec = win.Overlap(r.Started, end).Seconds()
+	sc.Window = win.Class(r.Started, end)
+}
+
+// settle ends the task's run: done / incomplete when nothing is left, else pending; it returns what is left.
+func (t *Task) settle() []string {
 	todo := t.Todo()
 	if len(todo) == 0 {
 		t.Status = TaskDone
