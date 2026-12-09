@@ -32,7 +32,7 @@
 | 集群 | k3d `remedy-zoo`，1 个 server、无 agent、`--servers-memory 8g`（`ZOO_MEMORY`）。kubeconfig 只写到 `$W/kubeconfig`，**不碰 `~/.kube/config`**；所有命令显式带 `KUBECONFIG` |
 | 被测系统 | storefront **v1**（web → api，订单进 Postgres、worker 处理）+ 一个每分钟跑的报表 CronJob。镜像从 storefront 仓库现编（静态 Go，`FROM scratch`，`k3d image import`，不走 registry）。另编一个「坏版本」api（同一个程序 + 镜像里自带故障开关 `products-errors 0.5`）|
 | 监控 | kube-prometheus-stack（裁剪：只有 Prometheus + operator + kube-state-metrics + kubelet/cAdvisor；只保留 kubernetesApps / kubernetesResources 两组告警，限定在 `storefront-zoo`，`for` 缩短到 1–5 分钟）|
-| SLO | `cluster/slo-rules.yaml`：slo-platform 的形状（`ErrorBudgetBurn{slo,long,short,severity}` + `SLOMetricAbsent`），窗口缩小为 (5m,1m)×14 / (15m,3m)×6；web/api 可用性和延迟、下单可用性和延迟、订单新鲜度 |
+| SLO | `cluster/slo-rules.yaml`：slo-platform 的形状（`ErrorBudgetBurn{slo,long,short,severity}` + `SLOMetricAbsent`），窗口缩小为 (5m,1m)×14 / (15m,3m)×6；web/api 可用性和延迟、下单可用性和延迟、订单新鲜度；外加一个**探测型 SLO** `web-probe`：`cluster/blackbox.yaml` 的 blackbox exporter 放在**用户一侧**（`zoo-load`），每 15 秒 GET web 的 Service，`probe_success` 烧预算。用户被切断（网络分区、Service 端口）时服务端指标没有失败请求可数，这个 SLO 约 1.5–2 分钟响，不依赖一小时的历史 |
 | 流量 | `loadgen`（本目录，Go）：首页 4 req/s、下单 0.5 req/s（少量 400），每个请求新连接（扩容后的 pod 也分到流量）|
 | 故障 | Chaos Mesh 2.8.8（StressChaos / NetworkChaos）+ 普通的 kubectl / git 改动 |
 | gitops 仓库 | `$W/gitops`（forge localgit）：`gitops/` 的拷贝，布局和 gitops-manifests 相同（`storefront/app.yaml` + `base/` + `overlays/zoo/`），tag `baseline` 是每个场景的起点。runner 扮演 Argo CD：`kubectl apply -k storefront/overlays/zoo`（main）|
