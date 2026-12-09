@@ -1380,7 +1380,9 @@ func (f Facts) Labels() map[string]string {
 			objs = append(objs, d.Kind+"/"+d.Name)
 		}
 		out[LabelDrift], out[LabelDriftObjects] = strconv.Itoa(len(rd)), orNoneJoin(objs)
-		out[LabelEnvChanged] = strconv.Itoa(len(f.RecentEnvChanges())) // not part of drift: no resync is derived from it
+		if n := len(f.RecentEnvChanges()); n > 0 { // only when there are some: other incidents' context stays as it was
+			out[LabelEnvChanged] = strconv.Itoa(n) // not part of drift: no resync is derived from it
+		}
 		out[LabelDriftKind], out[LabelDriftName], out[LabelDriftDiffs] = "", "", ""
 		out[LabelDriftUndeclared] = ""
 		rs := f.RecentStrays()
@@ -1497,10 +1499,13 @@ func (f Facts) Text() string {
 		"reaching its dependency is network_issue. An init container that crashes or hangs keeps the pod from starting: read its command — " +
 		"waiting for a dependency points at that dependency, a bad command / configuration is crash_loop_bad_config. A drift is a live object " +
 		"changed outside gitops (kubectl scale / edit / patch) that no longer matches what the repository declares — category config_drift: " +
-		"the fix restores the declared state (resync); changing the repository would not help, it already says the right thing. " +
-		"An env value that differs from the repository (\"Env changed live\") was set outside gitops (kubectl set env / edit): " +
-		"read what the variable controls (a timeout, a work time, a pool size, an address) — when that explains the symptom, the cause is " +
-		"that live change, category config_drift, origin a live edit.\n")
+		"the fix restores the declared state (resync); changing the repository would not help, it already says the right thing.")
+	if len(f.RecentEnvChanges()) > 0 { // only beside the facts it explains: no new text in other incidents' context
+		b.WriteString(" An env value that differs from the repository (\"Env changed live\") was set outside gitops (kubectl set env / edit): " +
+			"read what the variable controls (a timeout, a work time, a pool size, an address) — when that explains the symptom, the cause is " +
+			"that live change, category config_drift, origin a live edit.")
+	}
+	b.WriteString("\n")
 	return b.String()
 }
 

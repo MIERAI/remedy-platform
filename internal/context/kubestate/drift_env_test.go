@@ -92,4 +92,17 @@ func TestEnvChanges(t *testing.T) {
 	if !f.Notable() {
 		t.Error("a recent env change is notable")
 	}
+	if !strings.Contains(txt, "was set outside gitops (kubectl set env / edit)") {
+		t.Error("the reading hint goes with env changes")
+	}
+
+	// no env change: the context is exactly what it was before env changes existed (no label, no hint): the hint in
+	// every incident's context changed what the model read in unrelated scenarios (2026-12-09 regression)
+	f0 := Facts{Namespace: "shop", DriftChecked: true, Drift: snap.Drift(desired, since), Strays: []StrayFinding{{Kind: "Deployment", Name: "x", Recent: true}}}
+	if _, ok := f0.Labels()[LabelEnvChanged]; ok {
+		t.Errorf("env label without env changes: %v", f0.Labels())
+	}
+	if t0 := f0.Text(); strings.Contains(t0, "Env changed live") || strings.Contains(t0, "kubectl set env") {
+		t.Errorf("env text without env changes:\n%s", t0)
+	}
 }
