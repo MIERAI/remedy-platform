@@ -86,7 +86,7 @@ func (e *Engine) feed(ctx context.Context, js *JobState, host *Task, m *Machine,
 	case e.betterWaiting(js, m, cl):
 		why = "a job with a better priority waits for this cluster"
 	default:
-		picks = e.feedPicks(js, host, m, cl, free)
+		picks = e.feedPicks(js, host, m, cl, free, free >= c.Lanes)
 		if len(picks) == 0 {
 			if c.Idle < c.Lanes || c.Unconsumed() > 0 {
 				return // a lane still runs: a scenario of it may come back invalid and be rerun here
@@ -127,10 +127,10 @@ func (e *Engine) feed(ctx context.Context, js *JobState, host *Task, m *Machine,
 	}
 }
 
-// feedPicks: up to n scenarios of js that host's batch may run: first what is left of the tasks already in the batch
+// feedPicks: up to n scenarios of js that host's batch may run (allIdle: every lane of it is idle): first what is left of the tasks already in the batch
 // (reruns of invalid scenarios), then pending tasks of the job whose comparison unit is not pinned elsewhere. The
 // window, the dependencies and the cluster's eligibility apply as for a new task (pick).
-func (e *Engine) feedPicks(js *JobState, host *Task, m *Machine, cl *Cluster, n int) []feedPick {
+func (e *Engine) feedPicks(js *JobState, host *Task, m *Machine, cl *Cluster, n int, allIdle bool) []feedPick {
 	if js.Job.Window == "night" && !e.win.Contains(e.now()) {
 		return nil
 	}
@@ -156,13 +156,36 @@ func (e *Engine) feedPicks(js *JobState, host *Task, m *Machine, cl *Cluster, n 
 	for id := range e.batchSeen(host) {
 		busy[id] = true
 	}
+	// exclusive scenarios hold every lane of the batch: nothing is fed next to one in flight (2026-12-09: a scenario
+	// fed beside a running exclusive one waited 35 minutes while other clusters were idle), and one is fed only to a
+	// batch with every lane idle (fed into a busy batch it holds the freed lane until the others drain)
+	excl := e.exclusiveIDs(js.Job.Set)
+	for _, t := range js.Tasks {
+		if inBatch(t) {
+			for _, id := range t.Cur {
+				if excl[id] {
+					return nil
+				}
+			}
+		}
+	}
 	var out []feedPick
 	take := func(t *Task) {
 		for _, id := range t.Todo() {
-			if len(out) < n && !busy[id] {
+			if len(out) >= n || busy[id] {
+				continue
+			}
+			if excl[id] {
+				if !allIdle || len(out) > 0 {
+					continue
+				}
 				busy[id] = true
 				out = append(out, feedPick{t, id})
+				n = len(out) // nothing beside it
+				continue
 			}
+			busy[id] = true
+			out = append(out, feedPick{t, id})
 		}
 	}
 	for _, t := range js.Tasks {
@@ -178,6 +201,24 @@ func (e *Engine) feedPicks(js *JobState, host *Task, m *Machine, cl *Cluster, n 
 			continue
 		}
 		take(t)
+	}
+	return out
+}
+
+// exclusiveIDs: the exclusive scenarios of a set (none when the set cannot be read).
+func (e *Engine) exclusiveIDs(set string) map[string]bool {
+	out := map[string]bool{}
+	if e.scen == nil {
+		return out
+	}
+	items, err := e.scen(set)
+	if err != nil {
+		return out
+	}
+	for _, it := range items {
+		if it.Exclusive {
+			out[it.ID] = true
+		}
 	}
 	return out
 }
