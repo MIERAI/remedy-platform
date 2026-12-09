@@ -88,6 +88,12 @@
   scenario, the valid runs whose `incidents.json` (and `state/ai-runs/*.json` `context_docs`) contain the string, to
   show whether new text reached the model. Checked against the reference implementation on 187 historical
   scenario runs: all identical.
+- Evidence trace in the AI run record (`ai.evidence_trace`, default on; `false` removes it): `context_docs` (name, characters
+  and cut marker of each context document the prompt held; names and lengths only, never content), `prompt_labels`
+  (alert labels shown) and `cited_docs` (documents the model's replies mention, by deterministic name / marker matching;
+  a name match, not proof of sound reasoning). Observation only: the prompt is byte-identical, the calls and the
+  conclusion unchanged. The zoo queue now archives each scenario's `state/ai-runs/*.json` with its results, and
+  `e2e/zoo/evidence_report.py` tabulates documents given vs cited per scenario.
 - **zoo: a black-box probe SLO from the users' side.** Users cut off from web (a network partition between web and the
   load namespace, a Service port they still call) left web's own metrics with no failed request to count: the
   namespace traffic-drop alert took about 7.5 minutes and, with less than an hour of history, never fired. A blackbox

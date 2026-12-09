@@ -409,8 +409,12 @@ chunk 跑的时候 hold 文件出现过（GPU / 资源争用）、没有结果�
 `zoo.sh` 就从这个 worktree 编译（runner 和 remedy 编到各集群自己的 `bin/`）。**一台机器同一时间只跑一个 ref**：这台机器上已有别的 ref 的任务在跑时，
 不会再接另一个 ref 的任务（同一个 ref 的第二个集群可以加入）。机器配置里 `shared_refs: true` 表示这台机器的各集群互相独立（每个集群有自己的 `bin/` 和 Go 缓存），可以同时跑不同的 ref。
 
-**结果留存**：每个批次结束后，小文件（`results.json`、每个场景的 `incidents.json`、`timeline.jsonl`、`remedy.log`、`prs/` 等，不含 `state/` 和 TSDB）被拉到控制器的
+**结果留存**：每个批次结束后，小文件（`results.json`、每个场景的 `incidents.json`、`timeline.jsonl`、`remedy.log`、`prs/` 等，不含 `state/` 和 TSDB；例外：每个场景的 `state/ai-runs/*.json`，即 AI 运行记录，也被留存）被拉到控制器的
 `state/results/<task>/aN/`，并在 `state/results/README.md` 追加一行：作业、任务、尝试号、机器/集群、集合、臂、请求的 ref、批次 meta（gitops 提交数、实际代码 sha）。
 
 **批次开头的清理**：gitops 复位时删掉 `remedy/*` 分支，同时把 `.git/remedy-prs/*/*.json` 里「分支已不存在」的 PR 元数据也删掉（否则旧的元数据会让同一对象的后续提案报 `pr-open`）；
 只在批次开始、集群归队列且没有场景在跑时做，删掉的清单写在批次目录的 `pr-meta-removed.txt`（随结果一起留存）。
+
+**证据追踪**（`ai.evidence_trace`，默认开）：每个 AI 运行记录（`state/ai-runs/*.json`）带 `context_docs`（进入提示词的每份上下文文档的名字、字符数、是否带截断标记；只记名字和长度，不记内容）、
+`prompt_labels`（提示词里告警标签的个数）、`cited_docs`（模型回复里提到的文档名：按文档名或文档里稳定的开头短语做确定性字符串匹配，匹配到名字即算引用，不代表推理正确）。
+纯记录，提示词逐字节不变。`e2e/zoo/evidence_report.py <结果目录> [...]` 按场景列出每次诊断的文档、引用与结论类别，并给出「给了但从未被引用」和「被引用但从未给过」（模型编造或写错的名字）两列。

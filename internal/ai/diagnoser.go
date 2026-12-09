@@ -92,6 +92,9 @@ type Diagnoser struct {
 	// configuration passed its checks (lab, synthetic data, PR mode).
 	PolicyTier decide.Tier
 	Now        func() time.Time
+	// NoEvidenceTrace: do not record Run.ContextDocs / PromptLabels / CitedDocs (ai.evidence_trace: false). The
+	// record is observation only, so the prompt, the calls and the conclusion are the same either way.
+	NoEvidenceTrace bool
 }
 
 // RecheckFailure: a claim whose re-check did not hold.
@@ -140,6 +143,15 @@ type Run struct {
 	// Escalation: set by Escalator when the primary model's outcome matched the escalation policy (this
 	// run is then the escalation model's, with the primary run inside, or the primary's when skipped).
 	Escalation *Escalation `json:"escalation,omitempty"`
+	// ContextDocs: the context documents that went into the prompt (names and lengths, no content), in prompt order.
+	// Absent when the evidence trace is off (Diagnoser.NoEvidenceTrace).
+	ContextDocs []ContextDoc `json:"context_docs,omitempty"`
+	// PromptLabels: how many alert labels the prompt shows (the "labels:" entries of the "alert" document; no values).
+	PromptLabels int `json:"prompt_labels,omitempty"`
+	// CitedDocs: the documents the model's replies mention (any turn), sorted, deduplicated: matched by document name
+	// or by a stable phrase of the document (DocMarkers), so a name found counts as cited; that does not mean the
+	// reasoning about it is right. May hold a name that is not in ContextDocs (not given to the model, or invented).
+	CitedDocs []string `json:"cited_docs,omitempty"`
 }
 
 func (d *Diagnoser) Diagnose(ctx context.Context, s contract.Symptom) (contract.Diagnosis, error) {
@@ -204,6 +216,7 @@ type runState struct {
 	// chosen hypothesis has unevaluable claims and a repair turn is still available (the feedback to send).
 	repairUsed bool
 	repairNote string
+	cited      map[string]bool // documents the model's replies mention (evidence.go)
 }
 
 // Run diagnoses one symptom and returns the full record.
@@ -254,6 +267,7 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 			GateMitigation(ctx, d.Gate, &diag)
 		}
 		st.run.Diagnosis = diag
+		st.run.CitedDocs = st.citedList()
 		if sp, ok := d.Model.(Spender); ok {
 			st.run.CostUSD = sp.Spent() - before
 		}
@@ -374,10 +388,17 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 }
 
 func (st *runState) complete(ctx context.Context, prompt string) (string, error) {
+	var text string
+	var err error
 	if sc, ok := st.d.Model.(SystemCompleter); ok {
-		return sc.CompleteSystem(ctx, st.system, prompt)
+		text, err = sc.CompleteSystem(ctx, st.system, prompt)
+	} else {
+		text, err = st.d.Model.Complete(ctx, st.system+"\n\n"+prompt)
 	}
-	return st.d.Model.Complete(ctx, st.system+"\n\n"+prompt)
+	if err == nil {
+		st.noteCited(text)
+	}
+	return text, err
 }
 
 func (st *runState) renderIncident() string {
@@ -393,11 +414,13 @@ func (st *runState) renderIncident() string {
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
+			st.noteDoc(k, docs[k])
 			sb.WriteString(st.wrap("doc:"+k, docs[k]))
 		}
 	}
 	if t := renderTried(st.s); t != "" {
 		sb.WriteString("\n## Fixes already tried for this incident (platform record: merged, deployed, verified — NOT resolved)\n")
+		st.noteDoc("tried", t)
 		sb.WriteString(st.wrap("tried", t))
 	}
 	return sb.String()

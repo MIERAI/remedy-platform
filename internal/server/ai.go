@@ -240,7 +240,7 @@ func (c *Config) BuildAI() (*AIFallback, func() error, error) {
 	d := &ai.Diagnoser{
 		Model: m, Sources: allowed, Allowed: append([]string(nil), sources...), Docs: AlertDocs,
 		MaxTurns: a.MaxTurns, MaxQueries: a.MaxQueries, MaxExprLen: a.maxQueryLen(),
-		TemplateFixes: decide.TemplateMode(a.TemplateFixes), PolicyTier: c.PolicyTier(),
+		TemplateFixes: decide.TemplateMode(a.TemplateFixes), PolicyTier: c.PolicyTier(), NoEvidenceTrace: a.EvidenceTrace != nil && !*a.EvidenceTrace,
 	}
 	fb := &AIFallback{D: d, Samples: a.Samples, MaxPerDay: a.MaxPerDay, BudgetPerDay: a.BudgetPerDay, RunsDir: c.Path(a.RunsDir)}
 	if a.RunsDir == "" {
@@ -259,7 +259,7 @@ func (c *Config) BuildAI() (*AIFallback, func() error, error) {
 		fb.Escalate = &ai.Diagnoser{
 			Model: em, Sources: allowed, Allowed: append([]string(nil), sources...), Docs: AlertDocs,
 			MaxTurns: turns, MaxQueries: e.maxQueries(), MaxExprLen: a.maxQueryLen(),
-			TemplateFixes: decide.TemplateMode(a.TemplateFixes), PolicyTier: c.PolicyTier(),
+			TemplateFixes: decide.TemplateMode(a.TemplateFixes), PolicyTier: c.PolicyTier(), NoEvidenceTrace: d.NoEvidenceTrace,
 		}
 		fb.EscalatePolicy, fb.EscalateMaxPerDay = e.policy(), e.MaxPerDay
 		fb.EscalateBudgetPerDay, fb.EscalateReserve = e.BudgetPerDay, e.Reserve

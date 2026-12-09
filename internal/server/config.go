@@ -154,6 +154,10 @@ type AIConfig struct {
 	// RunsDir: write every AI diagnosis run (turns: the model's replies, the queries with their results, the claims
 	// with the platform's re-check) as <dir>/<symptom id>-<time>.json, to trace a miss later. "" = not kept.
 	RunsDir string `yaml:"runs_dir,omitempty"`
+	// EvidenceTrace: record in each run which context documents the prompt held (names and lengths only) and which the
+	// model mentioned (context_docs, prompt_labels, cited_docs). Observation only: false removes the fields and
+	// changes nothing else. nil = true.
+	EvidenceTrace *bool `yaml:"evidence_trace,omitempty"`
 	// MaxQueryLen: longest query the model may send (default 600 chars).
 	MaxQueryLen int `yaml:"max_query_len"`
 	// SeriesText: series (with labels) shown per query result (default 5; 0 = the default).
