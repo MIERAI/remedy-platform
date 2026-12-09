@@ -53,7 +53,7 @@ func main() {
 	case "start":
 		cmdStart(cfg, *cfgPath, rest)
 	case "run": // internal: the controller itself
-		cmdRun(cfg)
+		cmdRun(cfg, *cfgPath)
 	case "stop":
 		cmdStop(cfg, rest)
 	case "status":
@@ -122,7 +122,7 @@ func controllerAlive(cfg *Config) bool {
 
 func cmdStart(cfg *Config, cfgPath string, args []string) {
 	if len(args) > 0 && args[0] == "-foreground" {
-		cmdRun(cfg)
+		cmdRun(cfg, cfgPath)
 		return
 	}
 	if controllerAlive(cfg) {
@@ -149,7 +149,7 @@ func cmdStart(cfg *Config, cfgPath string, args []string) {
 	fmt.Printf("controller started (pid %d), log %s\n", c.Process.Pid, logf.Name())
 }
 
-func cmdRun(cfg *Config) {
+func cmdRun(cfg *Config, cfgPath string) {
 	lock, err := lockController(cfg)
 	if err != nil {
 		fatal(err)
@@ -162,6 +162,7 @@ func cmdRun(cfg *Config) {
 	if err != nil {
 		fatal(err)
 	}
+	e.watchConfig(cfgPath)
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
 	logf("controller up: %d machine(s), poll %ds, night %s-%s %s", len(cfg.Machines), cfg.PollSeconds, cfg.Night.Start, cfg.Night.End, cfg.Night.TZ)

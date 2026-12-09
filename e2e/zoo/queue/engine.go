@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -28,6 +29,11 @@ type Engine struct {
 	idle   map[string]string     // last idle message per cluster (log once per change)
 	stopMk map[string]bool       // batches already told to stop
 	refOK  map[string]bool       // machine@ref known to be present
+
+	// The config file is re-read when its mtime changes, for its sets only (2026-12-09: a job on a set added after the
+	// start was refused with "no scenarios in <scenarios_root>/<set>" until the controller was restarted).
+	cfgPath string    // empty = no reload (tests that build a Config in memory)
+	cfgMod  time.Time // mtime of the config file last looked at
 }
 
 func NewEngine(cfg *Config, tr Transport, logf func(string, ...any)) (*Engine, error) {
@@ -54,6 +60,43 @@ func NewEngine(cfg *Config, tr Transport, logf func(string, ...any)) (*Engine, e
 	return e, nil
 }
 
+// watchConfig makes Tick reload the sets of the config file at path whenever the file changes.
+func (e *Engine) watchConfig(path string) {
+	e.cfgPath = path
+	if fi, err := os.Stat(path); err == nil {
+		e.cfgMod = fi.ModTime()
+	}
+}
+
+// reloadConfig replaces the sets with those of the config file when the file changed since it was last looked at.
+// Only the sets are taken: machines, clusters, the night window, the state dir and the rest were the basis of the
+// state the controller holds (running batches, probes, the lock), so changing them needs a restart. A config that does
+// not load or validate is logged once per mtime and the current one is kept.
+func (e *Engine) reloadConfig() {
+	if e.cfgPath == "" {
+		return
+	}
+	fi, err := os.Stat(e.cfgPath)
+	if err != nil || fi.ModTime().Equal(e.cfgMod) {
+		return
+	}
+	e.cfgMod = fi.ModTime()
+	nc, err := LoadConfig(e.cfgPath)
+	if err != nil {
+		e.logf("config %s changed but is not valid, keeping the one in use: %v", e.cfgPath, err)
+		return
+	}
+	a, b := *e.cfg, *nc
+	a.Sets, b.Sets = nil, nil
+	if !reflect.DeepEqual(a, b) {
+		e.logf("config %s: only sets are reloaded; restart the controller to apply the other changes", e.cfgPath)
+	}
+	if !reflect.DeepEqual(e.cfg.Sets, nc.Sets) {
+		e.cfg.Sets = nc.Sets // e.scen reads e.cfg, so the next Sync plans the new sets
+		e.logf("config %s: sets reloaded (%s)", e.cfgPath, strings.Join(sortedKeys(nc.Sets), " "))
+	}
+}
+
 func clusterKey(m, c string) string { return m + "/" + c }
 
 // Stopping reports the stop request: 0 none, 1 drain (finish at the next chunk boundary, then exit), 2 leave at once.
@@ -69,6 +112,7 @@ func (e *Engine) stopping() int {
 
 // Tick is one pass. It returns done=true when the controller should exit (stop finished).
 func (e *Engine) Tick(ctx context.Context) (done bool, err error) {
+	e.reloadConfig()
 	jobs, err := LoadJobs(e.cfg.JobsFile)
 	if err != nil {
 		e.logf("jobs file: %v", err)
