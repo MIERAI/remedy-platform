@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -84,5 +86,70 @@ func TestOpenAIModelEnv(t *testing.T) {
 	}
 	if !strings.HasSuffix(strings.TrimSpace(errOut), "truncated") {
 		t.Errorf("finish_reason=length must log truncated: %q", errOut)
+	}
+}
+
+// A hosted API: reasoning_effort is sent when asked for, and a 429 / 5xx is retried (Retry-After honoured), a 4xx is not.
+func TestOpenAIModelReasoningEffortAndRetry(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+	// The handler runs on the server's goroutines: the counter is atomic and sent is guarded (go test -race).
+	var mu sync.Mutex
+	var sent map[string]any
+	var calls atomic.Int32
+	status := []int{429, 503, 200}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := int(calls.Add(1)) - 1
+		code := 500
+		if n < len(status) {
+			code = status[n]
+		}
+		if code != 200 {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(code)
+			return
+		}
+		var got map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		mu.Lock()
+		sent = got
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{"message": map[string]any{"content": "ok"}, "finish_reason": "stop"}},
+			"usage":   map[string]any{"prompt_tokens": 5, "completion_tokens": 1},
+		})
+	}))
+	defer srv.Close()
+	cmd := exec.Command("python3", "openai-model.py", "--model", "m1")
+	cmd.Env = append(os.Environ(), "OPENAI_URL="+srv.URL, "OPENAI_REASONING_EFFORT=none")
+	cmd.Stdin = strings.NewReader("x")
+	var so, se bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &so, &se
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("openai-model.py: %v\n%s", err, se.String())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if so.String() != "ok" || calls.Load() != 3 || sent["reasoning_effort"] != "none" {
+		t.Errorf("stdout=%q calls=%d sent=%v", so.String(), calls.Load(), sent)
+	}
+	if !strings.Contains(se.String(), "tokens prompt=5 out=1 secs=") || !strings.Contains(se.String(), "retries=2") {
+		t.Errorf("stderr = %q", se.String())
+	}
+}
+
+func TestOpenAIModelNoRetryOn4xx(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); w.WriteHeader(400) }))
+	defer srv.Close()
+	cmd := exec.Command("python3", "openai-model.py", "--model", "m1")
+	cmd.Env = append(os.Environ(), "OPENAI_URL="+srv.URL)
+	cmd.Stdin = strings.NewReader("x")
+	if err := cmd.Run(); err == nil || calls.Load() != 1 {
+		t.Errorf("err=%v calls=%d, want a failure after one call", err, calls.Load())
 	}
 }
