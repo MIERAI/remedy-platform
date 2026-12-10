@@ -3,7 +3,19 @@
 ## Unreleased
 
 - **design: principle 8, role-based permission parity.** Access is decided by duty, role and scope of authorization, not by whether the actor is a person or an AI; under the same role and scope the AI gets the same observation ability a human engineer has, with its own audited identity, and no separate low-privilege system for the AI. Companion clauses: what reaches the model is governed by a data-class policy (conservative by default, a synthetic-data environment may lift the content filtering; secret values are never output), observed content is data and never an instruction, zero trust sits in the architecture (deterministic checks behind every model output, PR-only writes, never auto-merge) and not in trimmed evidence. Evaluation reports state their observation condition.
-
+- **zoo score: wrong actions are judged on the KEY's two action layers, with the legacy verdict beside them.** The
+  scorer read only the legacy column `expected_action`, so an action the action policy allows (a resync of one
+  drifted object, where the legacy answer says `report-only`) was counted as a wrong action. A KEY row that carries
+  `policy_allowed_action` (the T2 KEY format; `technically_preferred_action`, `expected_platform_behavior`, `set`,
+  `root_cause` and `gap` are read too) is now judged on the layers: a merged action is wrong when it did not help or
+  its op is not in `policy_allowed_action`; class, exact action and the policy-right outcome read
+  `expected_platform_behavior`. The same verdicts on `expected_action` alone stay beside them (`legacy_basis` per
+  scenario, `Legacy` per run, `action_basis` in the scorecard, a `(legacy n)` mark, a basis-differences table per run
+  and `## Action basis: layers vs legacy` per arm), so numbers from before the layers compare directly. For these rows
+  the op of a change is the word after the plugin (`gitops set-replicas = 8` was read as the op `8`). Several KEY
+  files, one per scenario set, are loaded with a repeated `-key [SET=]PATH` and a run names its set as
+  `LABEL@SET=DIR`. A KEY without the layer columns gives the same report as before, byte for byte (checked on 73
+  historical run directories, 658 scored scenario results, with three legacy KEY files).
 - **gitops `revert-change`: optional, guarded partial revert (`propose.partial_revert`, default off).** A commit often
   carries changes that have nothing to do with the fault. With the switch on, the proposer sends the plugin the fix
   surface of the conclusion (field names, `remedy_fix_surface`; not part of the proposal id) and the plugin undoes only

@@ -83,7 +83,7 @@ type scenarioScore struct {
 	ExactOk      bool     `json:"exact_ok"`
 	Wrong        []string `json:"wrong,omitempty"` // why the actions were wrong (one entry per wrong action)
 	WrongNoHelp  int      `json:"wrong_no_help"`   // wrong actions that did not help (not-effective / regressed / still open)
-	WrongPolicy  int      `json:"wrong_policy"`    // actions where the answer is a human action or no action
+	WrongPolicy  int      `json:"wrong_policy"`    // actions where the answer is a human action or no action (layered: not allowed)
 	Recovered    bool     `json:"recovered"`
 	Fixed        bool     `json:"fixed"`
 	FixedOp      string   `json:"fixed_op,omitempty"`
@@ -107,6 +107,12 @@ type scenarioScore struct {
 	TokensKnown  bool     `json:"tokens_known"`
 	DurationS    float64  `json:"duration_s"`
 	Notes        []string `json:"notes,omitempty"`
+
+	// Set only for a KEY row with the two action layers (layered.go): the action verdicts above are on the layers,
+	// and Legacy holds the same verdicts read from expected_action alone (the v0.1 reading) for comparison.
+	ActionBasis string         `json:"action_basis,omitempty"`
+	KeyLayers   string         `json:"key_layers,omitempty"`
+	Legacy      *actionVerdict `json:"legacy_basis,omitempty"`
 }
 
 func (s scenarioScore) Tokens() int { return s.TokensIn + s.TokensOut }
@@ -211,7 +217,9 @@ func incTokens(inc incident, byID map[string]runIncRes) (in, out, calls int, kno
 
 // actionsOf: every change merged for the scenario, over ALL its incidents: each retried attempt (Tried; a refused
 // attempt is not an action), each incident's final merged PR, and any PR the runner merged that neither explains.
-func actionsOf(incs []incident, res map[string]runIncRes) []action {
+//
+// opFn reads the op from a stored change text (opOf; opOfChange for rows judged on the layers).
+func actionsOf(incs []incident, res map[string]runIncRes, opFn func(string) string) []action {
 	var out []action
 	seen := map[string]bool{} // proposal/branch key → already an action
 	for _, inc := range incs {
@@ -225,7 +233,7 @@ func actionsOf(incs []incident, res map[string]runIncRes) []action {
 				continue
 			}
 			seen[proposalKey(t.Proposal)] = true
-			out = append(out, action{Incident: inc.ID, Op: opOf(t.Change), Track: t.Track, Outcome: t.Outcome, By: by, Undo: undo})
+			out = append(out, action{Incident: inc.ID, Op: opFn(t.Change), Track: t.Track, Outcome: t.Outcome, By: by, Undo: undo})
 		}
 		runnerPRs := res[inc.ID].PRs
 		p := inc.Proposal
@@ -239,7 +247,7 @@ func actionsOf(incs []incident, res map[string]runIncRes) []action {
 				op = p.Change.Op
 			}
 			if op == "" && inc.Outcome != nil {
-				op = opOf(inc.Outcome.Op)
+				op = opFn(inc.Outcome.Op)
 			}
 			oc := inc.State
 			if inc.Outcome != nil && inc.Outcome.State != "" {
@@ -349,8 +357,13 @@ func scoreScenario(r runResult, incs []incident, k keyRow, hasKey bool, pol map[
 	for _, x := range r.Incidents {
 		res[x.ID] = x
 	}
+	layered := hasKey && k.layered()
+	opFn := opOf
+	if layered {
+		opFn = opOfChange
+	}
 	acts := map[string][]action{}
-	all := actionsOf(incs, res)
+	all := actionsOf(incs, res, opFn)
 	for _, a := range all {
 		acts[a.Incident] = append(acts[a.Incident], a)
 		if a.Undo {
@@ -458,7 +471,7 @@ func scoreScenario(r runResult, incs []incident, k keyRow, hasKey bool, pol map[
 		}
 	}
 
-	// Actions against the policy.
+	// Actions against the policy (expected_action; a layered row is judged again on its layers below).
 	var rootOps []string
 	for _, a := range all {
 		if a.Undo {
@@ -546,6 +559,12 @@ func scoreScenario(r runResult, incs []incident, k keyRow, hasKey bool, pol map[
 		}
 	}
 	s.Pass = passOf(s, rule, haveRule, hasKey)
+	if layered {
+		lv := s.verdict()
+		s.Legacy = &lv
+		s.ActionBasis, s.KeyLayers = basisLayered, keyLayers(k, "|")
+		s.setVerdict(layeredVerdict(s, all, rootOps, k, r.PROpened))
+	}
 	return s
 }
 
