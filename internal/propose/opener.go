@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/fixer"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
@@ -36,6 +38,9 @@ func (r *Refusal) Unwrap() error { return ErrFixerRefused }
 type Opener struct {
 	Forge port.Forge
 	Fixer port.Fixer
+	// PartialRevert: for a revert-change, tell the gitops plugin the fix surface of the conclusion (propose.partial_revert)
+	// so it undoes only the commit's changes inside it. false (default): the whole commit, as always.
+	PartialRevert bool
 }
 
 // Open lands the proposal's change and opens its PR. The body is rendered after the fixer ran, so it
@@ -58,6 +63,11 @@ func (o *Opener) Open(ctx context.Context, p contract.Proposal, in BodyInput) (p
 	change.Fields[ProposalField] = p.ID
 	if p.Track != "" {
 		change.Fields[TrackField] = p.Track
+	}
+	if o.PartialRevert && change.Op == "revert-change" {
+		if surf := decide.FixSurface(decide.Where(p.Where)); len(surf) > 0 {
+			change.Fields[SurfaceField] = strings.Join(surf, ",")
+		}
 	}
 	resp, err := o.Fixer.Apply(ctx, change.Plugin, workdir, p.Target, change)
 	if err != nil && resp.Schema == contract.SchemaPlugin && !resp.OK && resp.Error != "" {

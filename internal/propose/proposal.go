@@ -27,6 +27,10 @@ const ProposalField = "remedy_proposal"
 // plugin then refuses a set-resources that lowers the memory limit).
 const TrackField = "remedy_track"
 
+// SurfaceField: the FixSpec.Fields key carrying the fix surface (field names) to a revert-change when the partial revert
+// is on (gitops.SurfaceField). Added by the Opener only, so it is not part of a proposal's identity.
+const SurfaceField = "remedy_fix_surface"
+
 // ErrNoProposal: the diagnosis does not lead to a PR (report-only, L0, no conclusion, no fix).
 var ErrNoProposal = errors.New("no proposal")
 
