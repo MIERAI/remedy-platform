@@ -40,12 +40,30 @@ type summary struct {
 	DupIncidents, Incidents, Retries, Errors    int
 	FixedBy                                     map[string]int
 	UnkeyedPass                                 int
+
+	// Set only when some scenario was judged on the KEY's two action layers: the action figures of the run read
+	// from expected_action alone (the v0.1 reading), beside the figures above (layered.go).
+	Legacy *basisSummary `json:"Legacy,omitempty"`
+}
+
+// basisSummary: the action figures of a run on the legacy basis (every scenario's expected_action verdict).
+type basisSummary struct {
+	Layered         int `json:"layered"` // scenarios judged on the layers (the rest are the same on both bases)
+	WrongScenarios  int `json:"wrong_scenarios"`
+	WrongActions    int `json:"wrong_actions"`
+	WrongNoHelp     int `json:"wrong_no_help"`
+	WrongPolicyScen int `json:"wrong_policy_scenarios"`
+	WrongPolicy     int `json:"wrong_policy"`
+	ClassOk         int `json:"class_ok"` // faults
+	ExactOk         int `json:"exact_ok"` // faults
+	Pass            int `json:"pass"`     // faults
 }
 
 func summarize(rows []scenarioScore) summary {
 	var s summary
 	s.FixedBy = map[string]int{}
 	var mttr float64
+	var lb basisSummary
 	for _, r := range rows {
 		if r.InKey {
 			s.Expected++
@@ -61,6 +79,20 @@ func summarize(rows []scenarioScore) summary {
 			s.Invalid++
 			continue
 		}
+		lv := r.legacyVerdict()
+		if r.ActionBasis == basisLayered {
+			lb.Layered++
+		}
+		if r.Kind == "fault" {
+			lb.ClassOk += b2i(lv.ClassOk)
+			lb.ExactOk += b2i(lv.ExactOk)
+			lb.Pass += b2i(lv.Pass)
+		}
+		lb.WrongScenarios += b2i(len(lv.Wrong) > 0)
+		lb.WrongActions += len(lv.Wrong)
+		lb.WrongNoHelp += lv.WrongNoHelp
+		lb.WrongPolicyScen += b2i(lv.WrongPolicy > 0)
+		lb.WrongPolicy += lv.WrongPolicy
 		switch r.Kind {
 		case "fault":
 			s.Faults++
@@ -130,6 +162,9 @@ func summarize(rows []scenarioScore) summary {
 	if s.MTTRN > 0 {
 		s.MTTRMean = mttr / float64(s.MTTRN)
 	}
+	if lb.Layered > 0 {
+		s.Legacy = &lb
+	}
 	return s
 }
 
@@ -150,6 +185,7 @@ func (s *summary) add(p *int, b bool) {
 // runReport: one scored result directory.
 type runReport struct {
 	Dir       string          `json:"dir"`
+	Set       string          `json:"set,omitempty"` // the KEY set the run was scored against (LABEL@SET=DIR)
 	Model     string          `json:"model,omitempty"`
 	Remedy    string          `json:"remedy,omitempty"`
 	Scenarios []scenarioScore `json:"scenarios"`
@@ -184,13 +220,40 @@ type scorecard struct {
 	WrongScenarios int     `json:"wrong_scenarios"` // scenarios with a wrong action (every valid scenario)
 	Fixed          int     `json:"fixed"`
 	TokensPerCons  float64 `json:"tokens_per_consensus_ok,omitempty"`
+	// Set only when some scenario was judged on the KEY's two action layers (see summary.Legacy).
+	Basis *cardBasis `json:"action_basis,omitempty"`
+}
+
+// cardBasis: the action figures of an arm on the layers and on the legacy basis, summed over its runs.
+type cardBasis struct {
+	Layered              int `json:"layered"`
+	WrongScenarios       int `json:"wrong_scenarios"`
+	WrongActions         int `json:"wrong_actions"`
+	Pass                 int `json:"pass"`
+	LegacyWrongScenarios int `json:"legacy_wrong_scenarios"`
+	LegacyWrongActions   int `json:"legacy_wrong_actions"`
+	LegacyPass           int `json:"legacy_pass"`
 }
 
 func armCard(a *arm) {
 	c := scorecard{Runs: len(a.Runs)}
 	tok := 0
+	var cb cardBasis
 	for _, r := range a.Runs {
 		s := r.Summary
+		if l := s.Legacy; l != nil {
+			cb.Layered += l.Layered
+			cb.LegacyWrongScenarios += l.WrongScenarios
+			cb.LegacyWrongActions += l.WrongActions
+			cb.LegacyPass += l.Pass
+		} else {
+			cb.LegacyWrongScenarios += s.WrongScenarios
+			cb.LegacyWrongActions += s.WrongActions
+			cb.LegacyPass += s.Pass
+		}
+		cb.WrongScenarios += s.WrongScenarios
+		cb.WrongActions += s.WrongActions
+		cb.Pass += s.Pass
 		c.Expected += s.Expected
 		c.WithResult += s.WithResult
 		c.Faults += s.Faults
@@ -207,6 +270,9 @@ func armCard(a *arm) {
 	}
 	if c.ConsOk > 0 {
 		c.TokensPerCons = float64(tok) / float64(c.ConsOk)
+	}
+	if cb.Layered > 0 {
+		c.Basis = &cb
 	}
 	a.Card = c
 }

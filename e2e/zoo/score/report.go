@@ -107,7 +107,11 @@ func (r *runReport) markdown(b *strings.Builder, title string) {
 			}
 		}
 		if s.ExpectedAct != "" || len(s.ActionOps) > 0 {
-			act = s.ExpectedAct + " -> " + dash(strings.Join(s.ActionOps, "; "))
+			key := s.ExpectedAct
+			if s.ActionBasis == basisLayered {
+				key += " [" + mdLayers(s.KeyLayers) + "]"
+			}
+			act = key + " -> " + dash(strings.Join(s.ActionOps, "; "))
 			if s.NUndo > 0 {
 				act += fmt.Sprintf(" +%d undo", s.NUndo)
 			}
@@ -134,6 +138,9 @@ func (r *runReport) markdown(b *strings.Builder, title string) {
 		wrong := "-"
 		if len(s.Wrong) > 0 {
 			wrong = fmt.Sprint(len(s.Wrong))
+		}
+		if s.Legacy != nil && len(s.Legacy.Wrong) != len(s.Wrong) {
+			wrong += fmt.Sprintf(" (legacy %d)", len(s.Legacy.Wrong))
 		}
 		if s.Kind == "unkeyed" && s.WConsensus != "" {
 			cw = s.WConsensus + " (" + kn(s.ConsensusVotes, s.ConsensusVoter) + ")"
@@ -180,8 +187,16 @@ func (r *runReport) markdown(b *strings.Builder, title string) {
 		fmt.Fprintf(b, "- controls (no PR, no action, no conclusion other than not_a_fault): %s\n", frac(sm.ControlOk, sm.Controls))
 	}
 	nv := sm.Faults + sm.Controls + sm.Unkeyed
-	fmt.Fprintf(b, "- wrong actions: %d scenarios of %d acted wrongly (%d wrong of %d merged actions); of them did not help: %d scenarios / %d actions; acted where the answer is a human action or none: %d scenarios / %d actions (an action can be both); undo PRs %d in %d scenarios\n",
-		sm.WrongScenarios, nv, sm.WrongActions, sm.MergedActions, sm.WrongNoHelpScen, sm.WrongNoHelp, sm.WrongPolicyScen, sm.WrongPolicy, sm.UndoPRs, sm.UndoScenarios)
+	policyWhy := "acted where the answer is a human action or none"
+	if sm.Legacy != nil {
+		policyWhy = "acted outside the allowed actions (layers) or where the answer is a human action or none"
+	}
+	fmt.Fprintf(b, "- wrong actions: %d scenarios of %d acted wrongly (%d wrong of %d merged actions); of them did not help: %d scenarios / %d actions; %s: %d scenarios / %d actions (an action can be both); undo PRs %d in %d scenarios\n",
+		sm.WrongScenarios, nv, sm.WrongActions, sm.MergedActions, sm.WrongNoHelpScen, sm.WrongNoHelp, policyWhy, sm.WrongPolicyScen, sm.WrongPolicy, sm.UndoPRs, sm.UndoScenarios)
+	if l := sm.Legacy; l != nil {
+		fmt.Fprintf(b, "- action basis: %d scenarios judged on the KEY's two action layers (wrong action: op not in policy_allowed_action; class / exact / policy-right outcome: expected_platform_behavior); the figures above use them. On the legacy basis (expected_action only, the v0.1 reading) the same run gives: wrong actions %d scenarios / %d actions (did not help %d; acted where the answer is a human action or none %d scenarios / %d actions); fix class %s; exact action %s; policy-right outcome over faults %s\n",
+			l.Layered, l.WrongScenarios, l.WrongActions, l.WrongNoHelp, l.WrongPolicyScen, l.WrongPolicy, frac(l.ClassOk, nf), frac(l.ExactOk, nf), frac(l.Pass, nf))
+	}
 	if sm.MTTRN > 0 {
 		fmt.Fprintf(b, "- MTTR (injection to recovery, fixed scenarios only): mean %.0fs over n=%d\n", sm.MTTRMean, sm.MTTRN)
 	} else {
@@ -279,9 +294,80 @@ func wrongTable(b *strings.Builder, label string, r *runReport) {
 	}
 	fmt.Fprintf(b, "#### Wrong actions: %s\n\n| scenario | kind | answer | what was merged | why wrong |\n|---|---|---|---|---|\n", label)
 	for _, s := range rows {
-		fmt.Fprintf(b, "| %s | %s | %s | %s | %s |\n", s.ID, s.Kind, s.ExpectedAct, strings.Join(s.ActionOps, "; "), strings.Join(s.Wrong, "; "))
+		ans := s.ExpectedAct
+		if s.ActionBasis == basisLayered {
+			ans = "allowed " + mdList(s.KeyLayers, "allowed") + " (expected_action " + s.ExpectedAct + ")"
+		}
+		fmt.Fprintf(b, "| %s | %s | %s | %s | %s |\n", s.ID, s.Kind, ans, strings.Join(s.ActionOps, "; "), strings.Join(s.Wrong, "; "))
 	}
 	b.WriteString("\n")
+}
+
+// mdLayers: the KEY's action layers ("a|b" lists) readable inside a Markdown table cell.
+func mdLayers(l string) string { return strings.ReplaceAll(l, "|", " or ") }
+
+// mdList: one layer ("allowed" / "expected") out of keyLayers' text, for a Markdown cell.
+func mdList(l, name string) string {
+	for _, f := range strings.Split(l, "; ") {
+		if v, ok := strings.CutPrefix(f, name+"="); ok {
+			return mdLayers(v)
+		}
+	}
+	return "-"
+}
+
+// basisTable: the scenarios of a run whose action verdict differs between the layers and the legacy basis.
+func basisTable(b *strings.Builder, label string, r *runReport) {
+	var rows []scenarioScore
+	for _, s := range r.Scenarios {
+		if s.Missing || s.Invalid != "" || s.Legacy == nil {
+			continue
+		}
+		l := *s.Legacy
+		if len(l.Wrong) != len(s.Wrong) || l.Pass != s.Pass || l.ClassOk != s.ClassOk || l.ExactOk != s.ExactOk {
+			rows = append(rows, s)
+		}
+	}
+	if len(rows) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "#### Action basis differences: %s\n\n| scenario | expected_action | layers | what was merged | wrong (layers / legacy) | class | exact | policy-right |\n|---|---|---|---|---|---|---|---|\n", label)
+	for _, s := range rows {
+		l := *s.Legacy
+		pair := func(a, b bool) string { return mark(a) + " / " + mark(b) }
+		fmt.Fprintf(b, "| %s | %s | %s | %s | %d / %d | %s | %s | %s |\n", s.ID, s.ExpectedAct, mdLayers(s.KeyLayers), dash(strings.Join(s.ActionOps, "; ")),
+			len(s.Wrong), len(l.Wrong), pair(s.ClassOk, l.ClassOk), pair(s.ExactOk, l.ExactOk), pair(s.Pass, l.Pass))
+	}
+	b.WriteString("\n")
+}
+
+// basisMarkdown: per arm, the action figures on the layers beside the legacy basis (only when some row has layers).
+func basisMarkdown(b *strings.Builder, arms []*arm) {
+	have := false
+	for _, a := range arms {
+		have = have || a.Card.Basis != nil
+	}
+	if !have {
+		return
+	}
+	b.WriteString("## Action basis: layers vs legacy\n\n")
+	b.WriteString("| arm | runs | scenarios judged on the layers | wrong-action scenarios (layers / legacy) | wrong actions (layers / legacy) | policy-right faults (layers / legacy) |\n|---|---|---|---|---|---|\n")
+	for _, a := range arms {
+		c := a.Card
+		x := c.Basis
+		if x == nil {
+			x = &cardBasis{}
+			for _, r := range a.Runs {
+				x.WrongScenarios += r.Summary.WrongScenarios
+				x.WrongActions += r.Summary.WrongActions
+				x.Pass += r.Summary.Pass
+			}
+			x.LegacyWrongScenarios, x.LegacyWrongActions, x.LegacyPass = x.WrongScenarios, x.WrongActions, x.Pass
+		}
+		fmt.Fprintf(b, "| %s | %d | %d | %d / %d | %d / %d | %s / %s |\n", a.Label, c.Runs, x.Layered, x.WrongScenarios, x.LegacyWrongScenarios,
+			x.WrongActions, x.LegacyWrongActions, kn(x.Pass, c.Faults), kn(x.LegacyPass, c.Faults))
+	}
+	b.WriteString("\nThe layers are the judging basis; the legacy columns read the same runs by expected_action alone, so numbers from before the layers existed compare with them. Diagnosis, consensus, fixed and cost do not depend on the basis.\n\n")
 }
 
 func render(arms []*arm, cmps []comparison, keyName string) string {
@@ -297,6 +383,9 @@ func render(arms []*arm, cmps []comparison, keyName string) string {
 	b.WriteString("\n\n")
 	b.WriteString("Reading guide: diagnosis (W where, O origin) is a fact reported apart from the action verdict. `class` = a root fix was merged where one is expected; `exact` = its op is an accepted answer; `fixed` = recovered with a merged root fix behind it (else self-recovered). A merged action is wrong when it did not help, or when the answer is a human action / no action. W/O are taken from the model conclusion, else from the rule path (the axes the category implies; config_drift's place from the drift diff), marked `(legacy)` / `(drift-diffs)`.\n\n")
 	fmt.Fprintf(&b, "Consensus (`%s`, the formal main reading of where the root cause is; the root-incident and any-incident readings stay beside it): over all non-auxiliary incidents of a scenario that carry a conclusion, minus those sharing another incident's diagnosis (`/correlated/`), the W with most votes (a tie: the earliest incident's W) is judged against the KEY's W / W_alt. A run in which no incident votes counts as wrong and is counted apart as \"no diagnosis\". The consensus is an evaluation rule, not a confidence of the model: 2 of 3 incidents agreeing is not a 67%% chance of being right.\n\n", yardstickVersion)
+	if anyLayered(arms) {
+		b.WriteString("Action basis: a KEY row with the two action layers is judged on them. A merged action is wrong when it did not help or its op is not in `policy_allowed_action`; class, exact and the policy-right outcome read `expected_platform_behavior`. The `action key -> got` cell shows expected_action with the layers in brackets, and the same verdicts read from expected_action alone (the v0.1 reading) are kept beside them: `wrong` shows `(legacy n)` where they differ, each run lists its basis differences, and `## Action basis` sums them per arm. The `-policy` file applies to expected_action only. For these rows the op of a change is read as the word after the plugin (`gitops set-replicas = 8` is set-replicas).\n\n")
+	}
 	b.WriteString("A scenario the KEY expects but the run directory has no result for is shown as `NO RESULT` (not run or not finished). It is not a miss, not \"nothing found\", and is in no denominator; \"results / expected\" shows how complete a run is.\n\n")
 	b.WriteString("## Runs\n\n")
 	for _, a := range arms {
@@ -307,10 +396,12 @@ func render(arms []*arm, cmps []comparison, keyName string) string {
 			}
 			r.markdown(&b, t)
 			wrongTable(&b, t, r)
+			basisTable(&b, t, r)
 		}
 		a.markdown(&b)
 	}
 	scorecardMarkdown(&b, arms)
+	basisMarkdown(&b, arms)
 	markersMarkdown(&b, arms)
 	if len(cmps) > 0 {
 		b.WriteString("## Arms side by side\n\n")
@@ -404,4 +495,15 @@ func markersMarkdown(b *strings.Builder, arms []*arm) {
 		}
 		b.WriteString("\n")
 	}
+}
+
+func anyLayered(arms []*arm) bool {
+	for _, a := range arms {
+		for _, r := range a.Runs {
+			if r.Summary.Legacy != nil {
+				return true
+			}
+		}
+	}
+	return false
 }

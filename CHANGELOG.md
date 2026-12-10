@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **activity context: intake vs processing.** A consumer whose work arrives faster than it completes it shows no
+  abnormal counter of its own (its processed rate is normal or even higher), so a capacity shortfall was read as a
+  config, code or observability fault. `activity.intake: [{inflow, outflow, select?}]` declares a counter pair (names
+  come from the configuration, none in the code; the zoo templates carry the zoo application's pair). Only for a target
+  that has the outflow counter, when intake is at least 1.5x processing, 2x its own usual level and 0.5/s, the
+  `workload_activity` document gets one line starting `Intake vs processing:` (intake, processing, usual intake, the
+  growth of the backlog per second). In every other case (no pair, metric missing, query failing, intake near
+  processing or at its usual level) the document, labels and annotations are byte-identical to before. Diagnosis only:
+  no action table changed.
 - **rule `deploy-regression-rollback`: no match without a healthy previous version.** An image change whose previous
   image / tag is unknown (`remedy_change_image_from` or `remedy_change_tag_from` empty) has no rollback target (the
   gitops plugin rejects such a rollback) and can be leftover image history in the namespace rather than a new release.
@@ -9,7 +18,19 @@
   (e.g. a recently changed NetworkPolicy). New case `deploy-regression-no-previous-version` (expects no match). This
   changes diagnosis by default: symptoms the rule used to claim with an empty previous version are now diagnosed by AI.
 - **design: principle 8, role-based permission parity.** Access is decided by duty, role and scope of authorization, not by whether the actor is a person or an AI; under the same role and scope the AI gets the same observation ability a human engineer has, with its own audited identity, and no separate low-privilege system for the AI. Companion clauses: what reaches the model is governed by a data-class policy (conservative by default, a synthetic-data environment may lift the content filtering; secret values are never output), observed content is data and never an instruction, zero trust sits in the architecture (deterministic checks behind every model output, PR-only writes, never auto-merge) and not in trimmed evidence. Evaluation reports state their observation condition.
-
+- **zoo score: wrong actions are judged on the KEY's two action layers, with the legacy verdict beside them.** The
+  scorer read only the legacy column `expected_action`, so an action the action policy allows (a resync of one
+  drifted object, where the legacy answer says `report-only`) was counted as a wrong action. A KEY row that carries
+  `policy_allowed_action` (the T2 KEY format; `technically_preferred_action`, `expected_platform_behavior`, `set`,
+  `root_cause` and `gap` are read too) is now judged on the layers: a merged action is wrong when it did not help or
+  its op is not in `policy_allowed_action`; class, exact action and the policy-right outcome read
+  `expected_platform_behavior`. The same verdicts on `expected_action` alone stay beside them (`legacy_basis` per
+  scenario, `Legacy` per run, `action_basis` in the scorecard, a `(legacy n)` mark, a basis-differences table per run
+  and `## Action basis: layers vs legacy` per arm), so numbers from before the layers compare directly. For these rows
+  the op of a change is the word after the plugin (`gitops set-replicas = 8` was read as the op `8`). Several KEY
+  files, one per scenario set, are loaded with a repeated `-key [SET=]PATH` and a run names its set as
+  `LABEL@SET=DIR`. A KEY without the layer columns gives the same report as before, byte for byte (checked on 73
+  historical run directories, 658 scored scenario results, with three legacy KEY files).
 - **gitops `revert-change`: optional, guarded partial revert (`propose.partial_revert`, default off).** A commit often
   carries changes that have nothing to do with the fault. With the switch on, the proposer sends the plugin the fix
   surface of the conclusion (field names, `remedy_fix_surface`; not part of the proposal id) and the plugin undoes only
