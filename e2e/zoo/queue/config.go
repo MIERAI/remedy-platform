@@ -7,23 +7,38 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
 
 // Config is the private queue configuration: machines, sets, the night window. Nothing in it belongs in the repository.
 type Config struct {
-	StateDir      string            `yaml:"state_dir"`      // default: next to the config file
-	JobsFile      string            `yaml:"jobs_file"`      // default: jobs.yaml next to the config file
-	ScenariosRoot string            `yaml:"scenarios_root"` // local scenarios dir (main = its *.yaml, other built-in sets = its subdirs); default: the repo's
-	Night         Night             `yaml:"night"`
-	PollSeconds   int               `yaml:"poll_seconds"`
-	QuietProbes   int               `yaml:"quiet_probes"` // consecutive free probes before a cluster is taken
-	DenyModels    []string          `yaml:"deny_models"`  // models no job may use
-	Sets          map[string]SetDef `yaml:"sets"`
-	Machines      []Machine         `yaml:"machines"`
-	RefSource     string            `yaml:"ref_source"` // the controller's repository refs are shipped from to machines that lack them; default: the repo of the first machine without ssh
-	dir           string
+	StateDir      string `yaml:"state_dir"`      // default: next to the config file
+	JobsFile      string `yaml:"jobs_file"`      // default: jobs.yaml next to the config file
+	ScenariosRoot string `yaml:"scenarios_root"` // local scenarios dir (main = its *.yaml, other built-in sets = its subdirs); default: the repo's
+	Night         Night  `yaml:"night"`
+	PollSeconds   int    `yaml:"poll_seconds"`
+	QuietProbes   int    `yaml:"quiet_probes"` // consecutive free probes before a cluster is taken
+	// QuietSeconds: and the cluster has been free for this long (since the first of those probes). Default
+	// (quiet_probes-1)*poll_seconds, the old behavior; set it lower to take a free cluster sooner (the probes then
+	// run every fast_poll_seconds while a task waits for it).
+	QuietSeconds *int `yaml:"quiet_seconds"`
+	// FastPollSeconds: the poll interval while something is going on (a batch started or ended, a free cluster
+	// waits to become quiet for a task that could run on it). Default 5, never above poll_seconds.
+	FastPollSeconds int `yaml:"fast_poll_seconds"`
+	// HandoffProbes: free probes needed to continue on a cluster this controller itself released a moment ago (its
+	// batch ended): nothing else was on it while the batch held the zoo lock. Default 1, never above quiet_probes.
+	HandoffProbes int `yaml:"handoff_probes"`
+	// RunningPollSeconds: how often the running batches alone are looked at between two full ticks (a light tick: no
+	// probe of the other clusters, no dispatch). 0 = off. A batch that ended is then noticed within this many seconds
+	// instead of within poll_seconds, and its cluster is released (and dispatched) at once.
+	RunningPollSeconds int               `yaml:"running_poll_seconds"`
+	DenyModels         []string          `yaml:"deny_models"` // models no job may use
+	Sets               map[string]SetDef `yaml:"sets"`
+	Machines           []Machine         `yaml:"machines"`
+	RefSource          string            `yaml:"ref_source"` // the controller's repository refs are shipped from to machines that lack them; default: the repo of the first machine without ssh
+	dir                string
 }
 
 // Night is the cheap-window definition. Default 22:00-08:00 Asia/Tokyo.
@@ -453,4 +468,40 @@ func checkRef(r string) error {
 		return fmt.Errorf("ref %q: use a commit sha or a tag name", r)
 	}
 	return nil
+}
+
+func (c *Config) quietProbes() int { return max(c.QuietProbes, 1) }
+
+// quietSeconds: how long a cluster must have been free before it is taken.
+func (c *Config) quietSeconds() time.Duration {
+	if c.QuietSeconds != nil {
+		return time.Duration(max(*c.QuietSeconds, 0)) * time.Second
+	}
+	return time.Duration((c.quietProbes()-1)*max(c.PollSeconds, 1)) * time.Second
+}
+
+// fastPoll: the interval of the next tick while something is going on.
+func (c *Config) fastPoll() time.Duration {
+	poll := time.Duration(max(c.PollSeconds, 1)) * time.Second
+	f := time.Duration(c.FastPollSeconds) * time.Second
+	if f <= 0 {
+		f = 5 * time.Second
+	}
+	return min(f, poll)
+}
+
+func (c *Config) handoffProbes() int {
+	h := c.HandoffProbes
+	if h <= 0 {
+		h = 1
+	}
+	return min(h, c.quietProbes())
+}
+
+// runningPoll: the interval of the light ticks; 0 = none.
+func (c *Config) runningPoll() time.Duration {
+	if c.RunningPollSeconds <= 0 {
+		return 0
+	}
+	return time.Duration(c.RunningPollSeconds) * time.Second
 }

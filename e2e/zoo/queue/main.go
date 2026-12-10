@@ -32,6 +32,8 @@ const usage = `usage: zoo-queue [-config FILE] <command>
   check                 validate the config and the jobs file
   probe                 read-only look at every cluster: would the queue take it, and if not why not
   cancel JOB            kill the job's running batches and never start it again (reruns included)
+  reset CLUSTER|all     reset a cluster (machine/cluster) or every cluster that runs no queue task to the baseline, detached
+                        on its machine (zoo.sh start); -force also resets one the queue is running a task on
 config: -config, or $ZOO_QUEUE_CONFIG`
 
 func main() {
@@ -76,9 +78,58 @@ func main() {
 			fatal(err)
 		}
 		fmt.Printf("cancel requested for %s: the controller kills its running batches and starts nothing of it again\n", rest[0])
+	case "reset":
+		cmdReset(cfg, rest)
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
+	}
+}
+
+// cmdReset starts the reset of one cluster or all, on their machines, and says where each reset logs. A cluster the
+// queue runs a task on is left alone unless -force.
+func cmdReset(cfg *Config, args []string) {
+	force := false
+	var target string
+	for _, a := range args {
+		if a == "-force" {
+			force = true
+		} else {
+			target = a
+		}
+	}
+	if target == "" {
+		fatal(fmt.Errorf("reset CLUSTER|all (machine/cluster), optional -force"))
+	}
+	ts, err := cfg.ResetTargets(target)
+	if err != nil {
+		fatal(err)
+	}
+	st, err := LoadState(cfg.StateDir)
+	if err != nil {
+		fatal(err)
+	}
+	busy := map[string]string{}
+	for _, js := range st.Jobs {
+		for _, t := range js.Tasks {
+			if t.Status == TaskRunning {
+				busy[clusterKey(t.Machine, t.Cluster)] = t.ID
+			}
+		}
+	}
+	tr := shellTransport{}
+	for _, x := range ts {
+		key := clusterKey(x.M.Label, x.Cl.Name)
+		if id, ok := busy[key]; ok && !force {
+			fmt.Printf("%s: skipped, the queue runs %s on it (-force resets it anyway)\n", key, id)
+			continue
+		}
+		out, err := tr.Run(context.Background(), x.M, ResetScript(x.M, x.Cl))
+		if err != nil {
+			fmt.Printf("%s: could not start: %v\n", key, err)
+			continue
+		}
+		fmt.Printf("%s: %s", key, out)
 	}
 }
 
@@ -166,7 +217,9 @@ func cmdRun(cfg *Config, cfgPath string) {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
 	logf("controller up: %d machine(s), poll %ds, night %s-%s %s", len(cfg.Machines), cfg.PollSeconds, cfg.Night.Start, cfg.Night.End, cfg.Night.TZ)
+	wk := newWaker(cfg.JobsFile, cfg.StateDir)
 	for {
+		wk.mark() // before the tick: a change made while it runs wakes the next wait at once
 		done, err := e.Tick(ctx)
 		if err != nil {
 			logf("tick: %v", err)
@@ -174,13 +227,11 @@ func cmdRun(cfg *Config, cfgPath string) {
 		if done {
 			break
 		}
-		select {
-		case <-ctx.Done():
+		if !e.sleepUntilNextTick(ctx, wk) {
 			// a signal never kills running batches: they are detached and end at their chunk boundary; a restart adopts them
 			logf("signal: leaving; running batches continue and are adopted by the next start")
 			_ = e.st.Save(cfg.StateDir)
 			return
-		case <-time.After(time.Duration(cfg.PollSeconds) * time.Second):
 		}
 	}
 	_ = os.Remove(filepath.Join(cfg.StateDir, "STOP"))

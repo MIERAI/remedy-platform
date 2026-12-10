@@ -85,13 +85,15 @@ type ScState struct {
 }
 
 type MachineState struct {
-	At     time.Time `json:"at"`
-	Free   bool      `json:"free"`
-	Quiet  int       `json:"quiet"`
-	Reason string    `json:"reason"` // why not free, or free
-	FreeMB int       `json:"free_mb"`
-	Load   float64   `json:"load"`
-	Task   string    `json:"task,omitempty"` // own running task
+	At    time.Time `json:"at"`
+	Free  bool      `json:"free"`
+	Quiet int       `json:"quiet"`
+	// FreeSince: when the run of free probes that Quiet counts began.
+	FreeSince time.Time `json:"free_since,omitempty"`
+	Reason    string    `json:"reason"` // why not free, or free
+	FreeMB    int       `json:"free_mb"`
+	Load      float64   `json:"load"`
+	Task      string    `json:"task,omitempty"` // own running task
 }
 
 func NewState() *State {

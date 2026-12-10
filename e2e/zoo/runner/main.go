@@ -77,6 +77,7 @@ type runner struct {
 	pfMu                 *sync.Mutex         // the port-forward is shared by the lanes and the watchdog (watchdog.go)
 	prs                  map[string][]string // incident → PR branches the runner merged (this scenario)
 	dirty                bool                // the last scenario used Chaos Mesh: reset replaces the pods
+	lastPhases           []phaseSec          // how long the parts of the last reset took (phases.go)
 	logf                 io.Writer
 	regression           string // regression fixture directory ("" = live misses are not captured)
 	set                  string // scenario set of a live run (main | heldout | …)
@@ -373,13 +374,14 @@ func main() {
 // resetLanes resets the first n lanes (each lane's last scenario leaves its own namespace behind; 2026-12-03 the
 // final reset covered only lane zoo and zoob kept a bad image all day).
 func (r *runner) resetLanes(ctx context.Context, n int) {
-	if err := r.reset(ctx); err != nil {
+	// reset and gate: what the next batch finds is then a stamped, clean room that its first scenario need not reset (stamp.go)
+	if err := r.resetClean(ctx, ""); err != nil {
 		log.Printf("final reset %s: %v", r.ns, err)
 	}
 	for i := 1; i < n && i < len(lanes); i++ {
 		lr := *r
 		lr.lane, lr.ns, lr.pf, lr.prs, lr.dirty = lanes[i], lanes[i].ns(), nil, nil, true // its last scenario is unknown here: replace its pods
-		if err := lr.reset(ctx); err != nil {
+		if err := lr.resetClean(ctx, ""); err != nil {
 			log.Printf("final reset %s: %v", lr.ns, err)
 		}
 		lr.stopPF()
@@ -611,12 +613,6 @@ func (r *runner) firing() ([]string, error) { return r.alertsIn("firing") }
 
 // ---------------------------------------------------------------- reset
 
-// reset: back to the baseline (resetAt).
-func (r *runner) reset(ctx context.Context) error {
-	_, err := r.resetAt(ctx)
-	return err
-}
-
 // pruneStalePRMeta: forget the PR metadata (.git/remedy-prs) of branches the gitops repo no longer has. A reset that
 // rolls the repo back and deletes the remedy/* branches (the queue's batch prologue does) leaves it behind, and a
 // leftover "open" PR on a branch name makes every later proposal under that id only comment on a PR nobody can merge
@@ -638,6 +634,9 @@ func (r *runner) pruneStalePRMeta(ctx context.Context) {
 // (fresh processes, fresh logs); then wait until no alert fires or is pending for the namespace. Returns the time of
 // the sweep (a Job made before it is a leftover).
 func (r *runner) resetAt(ctx context.Context) (time.Time, error) {
+	r.dropStamp() // the room changes now; a finished reset and gate writes a new one (stamp.go)
+	pt := newPhaseTimer()
+	defer func() { pt.mark("quiet"); r.lastPhases = pt.list() }() // the last segment: the quiet polls (or where an error stopped it)
 	r.gitMu.Lock()
 	err := func() error {
 		r.pruneStalePRMeta(ctx)
@@ -658,6 +657,7 @@ func (r *runner) resetAt(ctx context.Context) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
+	pt.mark("git")
 	// Chaos Mesh does not always undo everything when an experiment is deleted (seen 2026-12-01: a stressed api
 	// container kept being throttled, the postgres pod kept its tc delay): after any chaos, give the daemon time
 	// before the pods are replaced (every pod is, below).
@@ -670,28 +670,37 @@ func (r *runner) resetAt(ctx context.Context) (time.Time, error) {
 			log.Printf("reset: %v", err)
 		}
 	}
+	pt.mark("chaos")
 	// undeclared objects first too: a quota or LimitRange left behind would block the pods the rebuild creates
 	r.sweep(ctx, time.Now())
+	pt.mark("sweep1")
 	// the database is rebuilt, not undone: an empty volume, initdb, the apps' migrations (clean.go)
 	vols, err := r.dropVolumes(ctx)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("rebuild: %w", err)
 	}
+	pt.mark("dropvol")
 	if err := r.applyMain(ctx); err != nil {
 		return time.Time{}, err
 	}
+	pt.mark("apply")
 	r.restoreReplicas(ctx, vols)
+	pt.mark("replicas")
 	// declared vs actual: whatever the overlay does not declare (undeclared Jobs, CronJobs, chaos schedules, quotas,
 	// policies, bare pods …) and every Job made before now
 	swept := time.Now()
 	r.sweep(ctx, swept)
+	pt.mark("sweep2")
 	if strings.TrimSpace(chaos) != "" || r.dirty {
 		log.Printf("reset: replacing pods after chaos (%s)", strings.Join(strings.Fields(chaos), " "))
 		time.Sleep(15 * time.Second)
 		r.dirty = false
 	}
+	pt.mark("chaoswait")
 	r.waitRollouts(ctx, 150*time.Second)
+	pt.mark("wait1")
 	r.terminateSessions(ctx)
+	pt.mark("sessions")
 	// every other workload restarts: fresh connection pools on the new database, no log lines of the last scenario
 	isVol := map[string]bool{}
 	for _, v := range vols {
@@ -710,9 +719,12 @@ func (r *runner) resetAt(ctx context.Context) (time.Time, error) {
 			log.Printf("reset: %v", err)
 		}
 	}
+	pt.mark("restart")
 	r.waitRollouts(ctx, 150*time.Second)
+	pt.mark("wait2")
 	// pods that read a Secret / ConfigMap at start and started before it was put back (stale.go)
 	r.replaceStalePods(ctx)
+	pt.mark("stale")
 	// pods with restarts (or not ready) carry the last scenario's history into restart-count queries
 	out, err := r.kubectl(ctx, "-n", r.ns, "get", "pods", "-o", `jsonpath={range .items[*]}{.metadata.name} {.metadata.ownerReferences[0].kind} {range .status.containerStatuses[*]}{.restartCount}{" "}{.ready}{end}{"\n"}{end}`)
 	if err == nil {
@@ -726,28 +738,49 @@ func (r *runner) resetAt(ctx context.Context) (time.Time, error) {
 			}
 		}
 	}
+	pt.mark("podfix")
 	r.waitRollouts(ctx, 120*time.Second)
+	pt.mark("wait3")
 	// quiet: two polls in a row without an alert firing or pending (max 12 min). The multi-window burn alerts clear
 	// within their short window (1m / 3m) once the SLI is good again, so alerts still there after a few minutes mean
 	// the baseline itself is broken (state the reset did not undo): restart every workload once and keep waiting.
 	start := time.Now()
-	quiet, deadline, restarted := 0, start.Add(12*time.Minute), false
+	poll, confirm := quietTimes()
+	var cleanSince time.Time // when the run of clean polls began
+	deadline, restarted := start.Add(12*time.Minute), false
 	var last []string
+	lastKey := "-"
 	for time.Now().Before(deadline) {
+		tp := time.Now()
 		f, err := r.alertsIn("firing|pending")
+		if d := time.Since(tp); d > 2*time.Second {
+			log.Printf("reset: the alert query took %s", d.Round(100*time.Millisecond))
+		}
 		if err != nil {
 			log.Printf("reset: %v", err)
+			cleanSince = time.Time{} // unknown is not clean
 		} else if len(f) == 0 {
-			if quiet++; quiet >= 2 {
+			if lastKey != "" {
+				lastKey = ""
+				log.Printf("reset: no alert firing or pending, %s after the quiet wait began", time.Since(start).Round(time.Second))
+			}
+			if cleanSince.IsZero() {
+				cleanSince = time.Now()
+			}
+			if time.Since(cleanSince) >= confirm {
 				// Kubernetes keeps events for an hour, also of deleted objects: the last scenario's (a Job's image pull
 				// failures) and the reset's own must not be the next scenario's evidence
-				if _, err := r.kubectl(ctx, "-n", r.ns, "delete", "events", "--all"); err != nil {
-					log.Printf("reset: %v", err)
-				}
+				te := time.Now()
+				r.deleteEvents(ctx)
+				log.Printf("reset: events deleted in %s", time.Since(te).Round(100*time.Millisecond))
 				return swept, nil
 			}
 		} else {
-			quiet, last = 0, f
+			cleanSince, last = time.Time{}, f
+			if key := strings.Join(f, ","); key != lastKey {
+				lastKey = key
+				log.Printf("reset: waiting for alerts (%s), %s after the quiet wait began", strings.Join(f, ", "), time.Since(start).Round(time.Second))
+			}
 			if !restarted && time.Since(start) > 4*time.Minute {
 				restarted = true
 				log.Printf("reset: alerts after %s (%s): restarting every workload once", time.Since(start).Round(time.Second), strings.Join(f, ", "))
@@ -757,7 +790,7 @@ func (r *runner) resetAt(ctx context.Context) (time.Time, error) {
 				r.waitRollouts(ctx, 150*time.Second)
 			}
 		}
-		time.Sleep(20 * time.Second)
+		time.Sleep(poll)
 	}
 	return swept, fmt.Errorf("baseline not quiet after 12m: %s", strings.Join(last, ", "))
 }
@@ -931,4 +964,20 @@ func startGate(stopAt time.Time, stopFile, unrunFile, holdFile string, poll time
 		}
 		return skip(s, "deadline "+stopAt.Format("15:04"))
 	}
+}
+
+// quietTimes: how often the reset looks at the alerts, and how long the namespace must have been clean when it looks
+// again. The confirmation has to span at least one evaluation of the alert rules (15 s in the zoo): it is what the old
+// "two clean polls, 20 s apart" guaranteed, and 20 s / 20 s is the default. ZOO_RESET_QUIET_POLL=5s
+// ZOO_RESET_QUIET_CONFIRM=15s polls more often (measured 2026-12-11, 10 resets each: 1.1 s faster on average: the wait is
+// the time the alerts need to clear, not the polling grid).
+func quietTimes() (poll, confirm time.Duration) {
+	poll, confirm = 20*time.Second, 20*time.Second // 5 s / 15 s measured 1.1 s faster on average: not worth a changed default
+	if d, err := time.ParseDuration(os.Getenv("ZOO_RESET_QUIET_POLL")); err == nil && d > 0 {
+		poll = d
+	}
+	if d, err := time.ParseDuration(os.Getenv("ZOO_RESET_QUIET_CONFIRM")); err == nil && d > 0 {
+		confirm = d
+	}
+	return poll, confirm
 }

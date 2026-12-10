@@ -640,6 +640,13 @@ type GateRecord struct {
 	At       time.Time `json:"at"`
 	ResetErr string    `json:"reset_error,omitempty"`
 	Problems []string  `json:"problems,omitempty"`
+	// Skipped: no reset was done, the clean stamp of SkipFrom (stamp.go) held and the gate passed.
+	Skipped  bool      `json:"skipped,omitempty"`
+	SkipFrom time.Time `json:"skip_from,omitempty"`
+	// SkipDenied: ZOO_RESET_SKIP was on and the stamp could not be used; why (the reset then ran in full).
+	SkipDenied string `json:"skip_denied,omitempty"`
+	// Phases: seconds spent in each part of the reset and the gate (phases.go).
+	Phases []phaseSec `json:"phases,omitempty"`
 }
 
 // resetClean: reset and gate, a second reset when the first did not leave the room clean. The error says why the
@@ -655,17 +662,44 @@ func (r *runner) resetClean(ctx context.Context, dir string) error {
 		recs = append(recs, GateRecord{At: time.Now().UTC(), Problems: ps})
 		return fmt.Errorf("host: %s", strings.Join(ps, ", "))
 	}
+	denied := ""
+	if skipEnabled() {
+		if st, why := r.skipCheck(ctx); why == "" {
+			if ps := r.settle(ctx, st.Swept, r.gate(ctx, st.Swept)); len(ps) == 0 {
+				recs = append(recs, GateRecord{Attempt: 0, At: time.Now().UTC(), Skipped: true, SkipFrom: st.At})
+				log.Printf("gate: clean (reset skipped: stamp of %s holds, pods, gitops and overlay unchanged)", st.At.Local().Format("15:04:05"))
+				return nil
+			} else {
+				denied = "gate: " + strings.Join(ps, "; ")
+			}
+		} else {
+			denied = why
+		}
+		log.Printf("reset skip denied: %s", denied)
+	}
 	var last []string
 	for attempt := 1; attempt <= 2; attempt++ {
 		rec := GateRecord{Attempt: attempt}
+		if attempt == 1 {
+			rec.SkipDenied = denied
+		}
+		t0 := time.Now()
 		swept, err := r.resetAt(ctx)
 		rec.At = time.Now().UTC()
+		rec.Phases = r.lastPhases
 		if err != nil {
 			rec.ResetErr = err.Error()
 			last = []string{"reset: " + err.Error()}
-		} else if last = r.settle(ctx, swept, r.gate(ctx, swept)); len(last) == 0 {
+		} else {
+			tg := time.Now()
+			last = r.settle(ctx, swept, r.gate(ctx, swept))
+			rec.Phases = append(rec.Phases, phaseSec{"gate", time.Since(tg).Seconds()})
+		}
+		log.Printf("reset phases (total %.0fs): %s", time.Since(t0).Seconds(), phasesString(rec.Phases))
+		if err == nil && len(last) == 0 {
 			recs = append(recs, rec)
 			log.Printf("gate: clean (attempt %d)", attempt)
+			r.writeStamp(ctx, swept)
 			return nil
 		}
 		rec.Problems = last
@@ -673,4 +707,21 @@ func (r *runner) resetClean(ctx context.Context, dir string) error {
 		log.Printf("gate: not clean (attempt %d): %s", attempt, strings.Join(last, "; "))
 	}
 	return fmt.Errorf("not clean after 2 resets: %s", strings.Join(last, "; "))
+}
+
+// deleteEvents: every event of the namespace, in one request (the API's delete-collection). `kubectl delete events
+// --all` deletes them one by one and took 73 s for 373 events (2026-12-11, measured: the collection delete took 0.3 s
+// and left none). Falls back to the one-by-one way when the collection delete fails.
+func (r *runner) deleteEvents(ctx context.Context) {
+	err := func() error {
+		_, err := r.kubectl(ctx, "delete", "--raw", "/api/v1/namespaces/"+r.ns+"/events")
+		return err
+	}()
+	if err == nil {
+		return
+	}
+	log.Printf("reset: events: collection delete: %v (deleting one by one)", err)
+	if _, err := r.kubectl(ctx, "-n", r.ns, "delete", "events", "--all"); err != nil {
+		log.Printf("reset: %v", err)
+	}
 }
