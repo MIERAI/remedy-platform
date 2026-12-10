@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **activity context: intake vs processing.** A consumer whose work arrives faster than it completes it shows no
+  abnormal counter of its own (its processed rate is normal or even higher), so a capacity shortfall was read as a
+  config, code or observability fault. `activity.intake: [{inflow, outflow, select?}]` declares a counter pair (names
+  come from the configuration, none in the code; the zoo templates carry the zoo application's pair). Only for a target
+  that has the outflow counter, when intake is at least 1.5x processing, 2x its own usual level and 0.5/s, the
+  `workload_activity` document gets one line starting `Intake vs processing:` (intake, processing, usual intake, the
+  growth of the backlog per second). In every other case (no pair, metric missing, query failing, intake near
+  processing or at its usual level) the document, labels and annotations are byte-identical to before. Diagnosis only:
+  no action table changed.
 - **design: principle 8, role-based permission parity.** Access is decided by duty, role and scope of authorization, not by whether the actor is a person or an AI; under the same role and scope the AI gets the same observation ability a human engineer has, with its own audited identity, and no separate low-privilege system for the AI. Companion clauses: what reaches the model is governed by a data-class policy (conservative by default, a synthetic-data environment may lift the content filtering; secret values are never output), observed content is data and never an instruction, zero trust sits in the architecture (deterministic checks behind every model output, PR-only writes, never auto-merge) and not in trimmed evidence. Evaluation reports state their observation condition.
 - **zoo score: wrong actions are judged on the KEY's two action layers, with the legacy verdict beside them.** The
   scorer read only the legacy column `expected_action`, so an action the action policy allows (a resync of one

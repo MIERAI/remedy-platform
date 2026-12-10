@@ -68,7 +68,12 @@ siblings: {source: prometheus}
 # 没有异常时不出文档。ZOO_EVIDENCE=off 的对照配置会去掉它
 db_state: {source: prometheus}
 # 目标自己的工作量(activity): 处理速率 / 失败计数 / 积压相对平时那一小时(「Pod 健康但做不动」)。同上
-activity: {source: prometheus}
+activity:
+  source: prometheus
+  # intake vs processing of the consumer (worker): web counts the orders it takes in, the worker the orders it completes.
+  # The worker only gets the extra line when intake is clearly above processing and above its usual level.
+  intake:
+    - {inflow: orders_created_total, outflow: orders_processed_total, select: 'app="web"'}
 # Kubernetes API 的只读事实(design §6.14): Pending 的原因、建不出来的 pod、init container、Service 指错、HPA 到顶、
 # NetworkPolicy / DNS 的提示 —— 规则 pod-unschedulable / pod-create-quota / service-misrouted / traffic-spike-hpa-max, AI 的文档 k8s_state
 kube_state: {kubeconfig: "@W@/kubeconfig", appliers: [kubectl-client-side-apply]} # the zoo deploys with kubectl apply -k
