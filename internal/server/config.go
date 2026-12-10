@@ -257,6 +257,16 @@ type ActivityConfig struct {
 	Baseline   Duration `yaml:"baseline,omitempty"`   // default 1h
 	Gap        Duration `yaml:"gap,omitempty"`        // default 15m
 	MaxMetrics int      `yaml:"max_metrics,omitempty"`
+	// Intake: counter pairs for "intake vs processing" (see activity.IntakePair); omitted = no such fact.
+	Intake []IntakePairConfig `yaml:"intake,omitempty"`
+}
+
+// IntakePairConfig: the counter of work arriving, the counter of work completed (the target's own), and optional label
+// matchers (`app="x"`) that narrow the inflow series.
+type IntakePairConfig struct {
+	Inflow  string `yaml:"inflow"`
+	Outflow string `yaml:"outflow"`
+	Select  string `yaml:"select,omitempty"`
 }
 
 // SiblingsConfig: where and how the siblings context finds other workloads' error and throughput counters.
@@ -594,6 +604,11 @@ func (c *Config) check() error {
 				return fmt.Errorf("activity: %w", err)
 			}
 		}
+		for _, ip := range ac.Intake {
+			if err := (activity.IntakePair{Inflow: ip.Inflow, Outflow: ip.Outflow, Select: ip.Select}).Valid(); err != nil {
+				return fmt.Errorf("activity: %w", err)
+			}
+		}
 	}
 	if sb := c.Siblings; sb != nil {
 		if _, ok := c.Sources[sb.Source]; !ok {
@@ -842,8 +857,12 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 			Baseline: time.Duration(db.Baseline), Window: time.Duration(db.Window), SeqLow: db.SeqLow})
 	}
 	if ac := c.Activity; ac != nil {
+		var pairs []activity.IntakePair
+		for _, ip := range ac.Intake {
+			pairs = append(pairs, activity.IntakePair{Inflow: ip.Inflow, Outflow: ip.Outflow, Select: ip.Select})
+		}
 		d.Context = append(d.Context, &activity.Provider{Src: proms[ac.Source], Errors: ac.Errors, Throughput: ac.Throughput, Lag: ac.Lag,
-			Exclude: ac.Exclude, Baseline: time.Duration(ac.Baseline), Gap: time.Duration(ac.Gap), MaxMetrics: ac.MaxMetrics})
+			Exclude: ac.Exclude, Baseline: time.Duration(ac.Baseline), Gap: time.Duration(ac.Gap), MaxMetrics: ac.MaxMetrics, Intake: pairs})
 	}
 	if sb := c.Siblings; sb != nil {
 		d.Context = append(d.Context, &siblings.Provider{Src: proms[sb.Source], Errors: sb.Errors, Throughput: sb.Throughput, Exclude: sb.Exclude,

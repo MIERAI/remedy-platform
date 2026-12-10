@@ -148,10 +148,23 @@ func loadRun(dir string) (*loadedRun, error) {
 //
 // root (optional): the target name(s), comma-separated, of the workload whose incident is the root of a cascade;
 // without it the root incident is picked by the rule in rootIncident.
+//
+// Optional two-layer action columns (the T2 KEY format; any of them may be absent): set, root_cause,
+// technically_preferred_action, policy_allowed_action and expected_platform_behavior ("|" lists, any one is
+// acceptable), gap. A row that carries policy_allowed_action is judged on the layers
+// (layered.go) and keeps the expected_action verdict beside it; a row without them is judged by expected_action alone,
+// exactly as before. The same id can occur in two sets, so a KEY is one file per set (see keyStore in main.go).
 type keyRow struct {
 	ID, W, WAlt, O, OAlt, Action string
 	Root                         []string
+
+	Set                       string
+	RootCause, Preferred, Gap string
+	Allowed, Expected         []string // "|" lists: any one is acceptable
 }
+
+// layered: the row carries the allowed-action layer (otherwise expected_action stands for all of the layers).
+func (k keyRow) layered() bool { return len(k.Allowed) > 0 }
 
 func (k keyRow) noFault() bool { return k.W == "not_a_fault" }
 
@@ -200,8 +213,21 @@ func loadKey(path string) (map[string]keyRow, []string, error) {
 				k.Root = append(k.Root, t)
 			}
 		}
+		k.Set, k.RootCause, k.Preferred, k.Gap = get(row, "set"), get(row, "root_cause"), get(row, "technically_preferred_action"), get(row, "gap")
+		k.Allowed, k.Expected = splitList(get(row, "policy_allowed_action")), splitList(get(row, "expected_platform_behavior"))
 		key[id] = k
 		order = append(order, id)
 	}
 	return key, order, nil
+}
+
+// splitList: "a|b" (or "a,b") -> [a b].
+func splitList(s string) []string {
+	var out []string
+	for _, t := range strings.FieldsFunc(s, func(r rune) bool { return r == '|' || r == ',' }) {
+		if t = strings.TrimSpace(t); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
 }

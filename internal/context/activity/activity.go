@@ -30,6 +30,15 @@
 // irrelevant document is not free: facts unrelated to the symptom steered the models off course); the labels are
 // always set so rules can read them ("" = no metric found for the target).
 //
+// Intake vs processing (optional, declared per application in the config as Provider.Intake pairs): a consumer whose
+// work arrives faster than it completes it shows no abnormal counter of its own (the processed rate is even normal or
+// higher). For a pair {inflow counter, outflow counter, optional extra matchers on the inflow series} the provider reads
+// the namespace-wide inflow rate and the target's own outflow rate; only when the target has the outflow counter, the
+// inflow is at least IntakeRatio times the outflow and IntakeRise times its own usual level (and at least MinIntake/s)
+// does the document get one extra line starting with IntakeMarker. Otherwise nothing is added: no pair configured,
+// a metric missing, a query failing, intake not elevated, or intake within reach of processing leave the document, the
+// labels and the queries of the other facts exactly as they were.
+//
 // Output is at most MaxLines lines of metric name + numbers (no label values, so nothing to redact beyond the validated
 // metric names), annotation AnnotationWork (document workload_activity).
 package activity
@@ -60,6 +69,9 @@ const (
 	LabelLagging = "remedy_work_lagging" // backlog gauges that grew
 )
 
+// IntakeMarker starts the line that compares the intake rate with the processing rate (document workload_activity).
+const IntakeMarker = "Intake vs processing:"
+
 // Defaults and bounds.
 const (
 	// DefaultErrors / DefaultThroughput / DefaultLag: metric names (regular expressions over __name__, anchored).
@@ -76,6 +88,10 @@ const (
 	MaxLabelItems     = 5
 	MinRate           = 0.05 // per second: below this "usual" means idle
 	StallRatio        = 0.2
+	IntakeRatio       = 1.5 // intake must exceed processing by this factor
+	IntakeRise        = 2.0 // ... and its own usual level by this factor
+	MinIntake         = 0.5 // per second
+	MaxIntakePairs    = 3
 	MinEvents         = 3.0  // failed requests / counter increments in the now window before a rise counts
 	RatioRise         = 0.05 // failed share must exceed its usual level by this much (and 2x)
 	LagMin            = 50.0
@@ -98,6 +114,27 @@ type Provider struct {
 	Baseline   time.Duration
 	Gap        time.Duration
 	MaxMetrics int
+	// Intake: declared inflow / outflow counter pairs (see the package doc); nil = no such fact.
+	Intake []IntakePair
+}
+
+// IntakePair: the counter of work arriving, the counter of work completed, and optional extra label matchers
+// (e.g. `app="x"`, comma-separated) that narrow the inflow series. The outflow is always the target's own series.
+type IntakePair struct {
+	Inflow, Outflow, Select string
+}
+
+var selectRe = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*(=|!=|=~|!~)"[^"\\{}]*"(,[a-zA-Z_][a-zA-Z0-9_]*(=|!=|=~|!~)"[^"\\{}]*")*$`)
+
+// Valid reports whether the pair can be put into a query.
+func (ip IntakePair) Valid() error {
+	if !metricRe.MatchString(ip.Inflow) || !metricRe.MatchString(ip.Outflow) {
+		return fmt.Errorf("intake: inflow and outflow must be metric names")
+	}
+	if ip.Select != "" && !selectRe.MatchString(ip.Select) {
+		return fmt.Errorf("intake: select %q is not a list of label matchers", ip.Select)
+	}
+	return nil
 }
 
 var dnsRe = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$`)
@@ -230,6 +267,12 @@ type Finding struct {
 	Before           time.Time
 }
 
+// Intake: one pair whose intake exceeds its processing, per second now; Usual = the usual intake.
+type Intake struct {
+	Inflow, Outflow        string
+	InRate, OutRate, Usual float64
+}
+
 // Facts: what the provider found for one symptom.
 type Facts struct {
 	At       time.Time
@@ -240,6 +283,7 @@ type Facts struct {
 	Context        *Finding
 	From, To       time.Time // the usual window
 	Truncated      bool
+	Intakes        []Intake
 	FamiliesUsed   []string
 	CountersUsed   []string
 	BacklogsUsed   []string
@@ -271,7 +315,7 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 		ann[k] = v
 	}
 	delete(ann, Annotation)
-	if len(f.Findings) > 0 {
+	if len(f.Findings) > 0 || len(f.Intakes) > 0 {
 		ann[Annotation] = f.Text(ns, name)
 	}
 	s.Annotations = ann
@@ -323,6 +367,10 @@ func (p *Provider) Facts(ctx context.Context, ns, name string, start, eval time.
 	// The exclusion pattern applies to pattern-found names only (below): a family metric is never filtered by it.
 	all := append([]string{}, famNames...)
 	all = append(all, "("+errRe+")", "("+tpRe+")", "("+lagRe+")")
+	pairs := p.validPairs()
+	for _, ip := range pairs {
+		all = append(all, ip.Outflow)
+	}
 	q := fmt.Sprintf(`group by (__name__) (%s)`, ofTarget(fmt.Sprintf(`{__name__=~%q}`, strings.Join(all, "|")), name))
 	out.UsualQueryLens = len(q)
 	found, err := p.Src.Vector(ctx, q, eval)
@@ -437,6 +485,14 @@ func (p *Provider) Facts(ctx context.Context, ns, name string, start, eval time.
 			}
 		}
 	}
+	for _, ip := range pairs {
+		// best effort: a missing metric or a failing query only means no intake fact
+		if have[ip.Outflow] {
+			if in, ok := p.intake(ctx, ns, name, ip, eval, before, baseline); ok {
+				out.Intakes = append(out.Intakes, in)
+			}
+		}
+	}
 	sort.SliceStable(out.Findings, func(i, j int) bool {
 		a, b := out.Findings[i], out.Findings[j]
 		if a.Kind != b.Kind {
@@ -445,6 +501,51 @@ func (p *Provider) Facts(ctx context.Context, ns, name string, start, eval time.
 		return a.Metric < b.Metric
 	})
 	return out, nil
+}
+
+func (p *Provider) validPairs() []IntakePair {
+	var out []IntakePair
+	for _, ip := range p.Intake {
+		if ip.Valid() == nil && len(out) < MaxIntakePairs {
+			out = append(out, ip)
+		}
+	}
+	return out
+}
+
+func inflowQuery(ns string, ip IntakePair, window string) string {
+	sel := fmt.Sprintf(`namespace=%q`, ns)
+	if ip.Select != "" {
+		sel += "," + ip.Select
+	}
+	return fmt.Sprintf(`sum(rate(%s{%s}[%s]))`, ip.Inflow, sel, window)
+}
+
+// intake: ok only when the target's processing is clearly behind an elevated intake.
+func (p *Provider) intake(ctx context.Context, ns, name string, ip IntakePair, eval, before time.Time, baseline time.Duration) (Intake, bool) {
+	in, ok := p.scalar(ctx, inflowQuery(ns, ip, promDuration(NowWindow)), eval)
+	if !ok || in < MinIntake {
+		return Intake{}, false
+	}
+	qn, _ := counterQueries(name, ip.Outflow, baseline)
+	out, err := p.byKey(ctx, qn, eval, ns)
+	if err != nil || in < IntakeRatio*out {
+		return Intake{}, false
+	}
+	usual, ok := p.scalar(ctx, fmt.Sprintf(`quantile_over_time(0.5, (%s)[%s:1m])`, inflowQuery(ns, ip, "5m"), promDuration(baseline)), before)
+	if !ok || in < IntakeRise*usual {
+		return Intake{}, false
+	}
+	return Intake{Inflow: ip.Inflow, Outflow: ip.Outflow, InRate: in, OutRate: out, Usual: usual}, true
+}
+
+// scalar: the value of a single-sample instant query; ok = false when it failed or returned nothing usable.
+func (p *Provider) scalar(ctx context.Context, q string, at time.Time) (float64, bool) {
+	ss, err := p.Src.Vector(ctx, q, at)
+	if err != nil || len(ss) == 0 || bad(ss[0].Value) {
+		return 0, false
+	}
+	return ss[0].Value, true
 }
 
 func compile3(a, b, c, ex string) (ra, rb, rc *regexp.Regexp, err error) {
@@ -574,6 +675,11 @@ func (f Facts) Text(ns, name string) string {
 		case x.Kind == KindLagging:
 			fmt.Fprintf(&b, "  backlog %s: %s now, %s at %s\n", x.Metric, num(x.Now), num(x.Usual), x.Before.UTC().Format("15:04"))
 		}
+	}
+	for _, x := range f.Intakes {
+		mult := x.InRate / math.Max(x.Usual, MinRate)
+		fmt.Fprintf(&b, "%s intake %s/s (%s) > processing %s/s (%s); usual intake %s/s, now %sx that. Work arrives faster than this workload completes it, so the backlog grows by about %s/s.\n",
+			IntakeMarker, num(x.InRate), x.Inflow, num(x.OutRate), x.Outflow, num(x.Usual), num(math.Round(mult*10)/10), num(x.InRate-x.OutRate))
 	}
 	if c := f.Context; c != nil && !hasFamily(f.Findings, c.Family) {
 		fmt.Fprintf(&b, "  (requests [%s: %s]: %s/s now, usual %s/s)\n", c.Family, c.Metric, num(c.Now), num(c.Usual))

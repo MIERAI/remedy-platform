@@ -219,9 +219,11 @@ e2e/zoo/zoo.sh score -key KEY.tsv -md score.md -json score.json \
 
 - **输入**：`LABEL=DIR` 每个一次运行；**同一个 LABEL 出现多次 = 同一个臂的重复运行**。`-key` 是标准答案 TSV，**私有数据，只用路径传入，不要放进本仓库，结果目录也一样**。
   列：`id`、`W`、`W_alt`、`O`、`O_alt`、`expected_action`（`rollback` / `pr` / `resync` / `report-only` / `no-fix`），可选 `root`（级联里根因 workload 的 target 名，逗号分隔）。`W == not_a_fault` 的是对照场景。KEY 里没有的场景按 runner 自己的期望评，单独标 `unkeyed`。
+- **两层答案列（T2 格式，可选）**：答案文件可以多带 `set`、`root_cause`、`technically_preferred_action`、`policy_allowed_action`、`expected_platform_behavior`、`gap`（后三个动作列用 `|` 分隔，任一即可；动作名用 T2 词表：`revert-change` / `rollback`（只指镜像回退）/ `resync` / `set-resources` / `set-probe` / `restore-probe` / `set-replicas` / `scale-out` / `report-only` / `no-fix` / `human:…`）。**有 `policy_allowed_action` 的行按两层列判**：合并的动作不在允许列里（或没起作用）才算错误动作；类别 / 精确动作 / 策略正确结果按 `expected_platform_behavior`（空则用允许列）判。同一行按旧列 `expected_action` 的判定**并列保留**（JSON 的 `legacy_basis`、每次运行汇总的 `Legacy`、记分卡的 `action_basis`；报告里错误动作列标 `(legacy n)`、每次运行一张「Action basis differences」表、`## Action basis: layers vs legacy` 按臂汇总），v0.1 以来的历史数字可以直接对照。这些行读操作名时取插件后的第一个词（`gitops set-replicas = 8` 记为 `set-replicas`，旧口径会记成 `8`）。`-policy` 只作用于旧列。**没有两层列的答案文件，输出与以前逐字节相同。**
+- **按集合加载答案**：同一个题号可能出现在不同集合里，所以一个集合一个答案文件：`-key` 可重复，写成 `-key [集合=]路径`（集合名取前缀，没有就取文件的 `set` 列，同一文件里必须一致）；运行写成 `LABEL@集合=DIR`。只给一个答案文件时照旧写 `LABEL=DIR`。
 - **动作策略**：默认见 `score/policy.go`（只有可逆、可校验的动作才自动做：回滚引起故障的变更、单对象漂移的 resync；其他一律只出报告；对照不动作）。`-policy` 可覆盖：`expected_action<TAB>kind(fix|report|none)<TAB>ops`（`*` 任意，`-x` 排除）。
 - **逐题表**：状态（`undetected` 从未有告警 / `no-incident` / `no-conclusion` 有 incident 但没有结论 / `concluded`）、根 incident（不是总取第一个：先看根目标、再看谁的修法把它修好、再看有没有结论）、W / O 对不对（模型结论里没有时按规则路径取：类别隐含的轴；`config_drift` 的 W 从漂移差异取；`[any inc ok]` 表示别的 incident 对了）、动作（汇总场景内**所有** PR，含重试、缓解、撤销）、类别对不对 vs 精确动作对不对、是否修好（`recovered` 且有合并的根修法）、错误动作、MTTR、重复 incident 数、模型调用、tokens。
-- **错误动作**单独列出：合并了但没起作用（not-effective / regressed），或答案是人工动作 / 不动作时合并了任何东西。撤销 PR 单独计，不算动作。
+- **错误动作**单独列出：合并了但没起作用（not-effective / regressed），或答案是人工动作 / 不动作时合并了任何东西（有两层列的行：动作不在 `policy_allowed_action` 里）。撤销 PR 单独计，不算动作。
 - **对照场景**：不开 PR、不动作、没有 `not_a_fault` 以外的结论才算对。
 - **重复运行**：每题 `k/n` 通过率和「翻转」数（同一个臂重复之间结果不一样的场景数）= 这个臂自己的噪声；作废的运行（`invalid`）列出但不计分。
 - **臂与臂比较**（无模型基线 vs 模型、证据开 vs 关）：以第一个 LABEL（或 `-ref`）为参照，逐题差异表 + 配对计数（变好 / 变差 / 不变）+ 精确符号检验。
