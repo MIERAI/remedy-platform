@@ -160,6 +160,13 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 		_, _ = timeline.Write(append(b, '\n'))
 	}
 	r.snapshot(ctx, filepath.Join(dir, "pods-before.txt"))
+	if why := r.nodePressure(ctx); why != "" { // a node under pressure evicts what the scenario measures
+		res.Invalid = "precheck: " + why
+		log.Printf("%s: INVALID %s", s.ID, res.Invalid)
+		return res
+	}
+	wd := r.watchProm(ctx)
+	defer wd.stop()
 
 	t0 := time.Now()
 	res.Started = t0.UTC()
@@ -202,6 +209,11 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 loop:
 	for {
 		now := time.Now()
+		if down := wd.downFor(); down > promDownLimit {
+			// the diagnoses would only give up on connection refused: the run does not count
+			res.Invalid, exit = fmt.Sprintf("prometheus unreachable for %s (watchdog)", down.Round(time.Second)), "invalid"
+			break loop
+		}
 		if probe != nil && !probe.done {
 			if ok, el, inv := probe.poll(now, r.scalar); ok {
 				verified(el)
@@ -330,7 +342,7 @@ loop:
 		}
 		break
 	}
-	if probe != nil && !probe.done && exit != "remedy-down" { // remedy down: invalid already, its reason stays
+	if probe != nil && !probe.done && exit == "done" { // remedy down / watchdog: invalid already, its reason stays
 		// the run ended before the check decided (an inject that took long, a quick done): the verdict still decides
 		// whether the run counts
 		if ok, el, inv := probe.await(ctx, r.pass, time.Now, time.Sleep, r.scalar); ok {
@@ -364,7 +376,8 @@ loop:
 
 	incs, _ := incidents(ctx, db)
 	if exit == "invalid" {
-		// the fault never showed: nothing to score or label (an early end, like a failed inject), only the evidence
+		// the fault never showed, or Prometheus was gone (watchdog): nothing to score or label (an early end, like a
+		// failed inject), only the evidence
 		log.Printf("%s: INVALID %s", s.ID, res.Invalid)
 		event("invalid", res.Invalid)
 		_ = writeJSON(filepath.Join(dir, "incidents.json"), incs)

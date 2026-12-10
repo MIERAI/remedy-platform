@@ -17,6 +17,10 @@
   The rule now requires both labels to be non-empty; such symptoms go to the AI diagnoser, which sees the other evidence
   (e.g. a recently changed NetworkPolicy). New case `deploy-regression-no-previous-version` (expects no match). This
   changes diagnosis by default: symptoms the rule used to claim with an empty previous version are now diagnosed by AI.
+- Fault zoo: a Prometheus watchdog during each scenario restarts the port-forward when it is down and aborts the
+  scenario as invalid when Prometheus stays unreachable for more than 60 s (the diagnoses would only give up on
+  connection refused); a node reporting DiskPressure / MemoryPressure / PIDPressure before the injection makes the
+  scenario invalid. Seen 2026-12-04: a live run under docker disk pressure (Prometheus evicted).
 - **design: principle 8, role-based permission parity.** Access is decided by duty, role and scope of authorization, not by whether the actor is a person or an AI; under the same role and scope the AI gets the same observation ability a human engineer has, with its own audited identity, and no separate low-privilege system for the AI. Companion clauses: what reaches the model is governed by a data-class policy (conservative by default, a synthetic-data environment may lift the content filtering; secret values are never output), observed content is data and never an instruction, zero trust sits in the architecture (deterministic checks behind every model output, PR-only writes, never auto-merge) and not in trimmed evidence. Evaluation reports state their observation condition.
 - **zoo score: wrong actions are judged on the KEY's two action layers, with the legacy verdict beside them.** The
   scorer read only the legacy column `expected_action`, so an action the action policy allows (a resync of one
