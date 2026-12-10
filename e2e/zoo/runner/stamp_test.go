@@ -178,3 +178,21 @@ func TestPhaseTimer(t *testing.T) {
 		t.Error("list must return a copy")
 	}
 }
+
+func TestQuietTimes(t *testing.T) {
+	t.Setenv("ZOO_RESET_QUIET_POLL", "")
+	t.Setenv("ZOO_RESET_QUIET_CONFIRM", "")
+	if p, c := quietTimes(); p != 5*time.Second || c != 15*time.Second {
+		t.Errorf("defaults %v %v", p, c)
+	}
+	t.Setenv("ZOO_RESET_QUIET_POLL", "20s")
+	t.Setenv("ZOO_RESET_QUIET_CONFIRM", "20s")
+	if p, c := quietTimes(); p != 20*time.Second || c != 20*time.Second {
+		t.Errorf("the old timing %v %v", p, c)
+	}
+	t.Setenv("ZOO_RESET_QUIET_POLL", "nonsense")
+	t.Setenv("ZOO_RESET_QUIET_CONFIRM", "-3s")
+	if p, c := quietTimes(); p != 5*time.Second || c != 15*time.Second {
+		t.Errorf("bad values must fall back to the defaults: %v %v", p, c)
+	}
+}

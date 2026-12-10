@@ -751,7 +751,9 @@ func (r *runner) resetAt(ctx context.Context) (time.Time, error) {
 	// within their short window (1m / 3m) once the SLI is good again, so alerts still there after a few minutes mean
 	// the baseline itself is broken (state the reset did not undo): restart every workload once and keep waiting.
 	start := time.Now()
-	quiet, deadline, restarted := 0, start.Add(12*time.Minute), false
+	poll, confirm := quietTimes()
+	var cleanSince time.Time // when the run of clean polls began
+	deadline, restarted := start.Add(12*time.Minute), false
 	var last []string
 	lastKey := "-"
 	for time.Now().Before(deadline) {
@@ -762,23 +764,25 @@ func (r *runner) resetAt(ctx context.Context) (time.Time, error) {
 		}
 		if err != nil {
 			log.Printf("reset: %v", err)
+			cleanSince = time.Time{} // unknown is not clean
 		} else if len(f) == 0 {
 			if lastKey != "" {
 				lastKey = ""
 				log.Printf("reset: no alert firing or pending, %s after the quiet wait began", time.Since(start).Round(time.Second))
 			}
-			if quiet++; quiet >= 2 {
+			if cleanSince.IsZero() {
+				cleanSince = time.Now()
+			}
+			if time.Since(cleanSince) >= confirm {
 				// Kubernetes keeps events for an hour, also of deleted objects: the last scenario's (a Job's image pull
 				// failures) and the reset's own must not be the next scenario's evidence
 				te := time.Now()
-				if _, err := r.kubectl(ctx, "-n", r.ns, "delete", "events", "--all"); err != nil {
-					log.Printf("reset: %v", err)
-				}
+				r.deleteEvents(ctx)
 				log.Printf("reset: events deleted in %s", time.Since(te).Round(100*time.Millisecond))
 				return swept, nil
 			}
 		} else {
-			quiet, last = 0, f
+			cleanSince, last = time.Time{}, f
 			if key := strings.Join(f, ","); key != lastKey {
 				lastKey = key
 				log.Printf("reset: waiting for alerts (%s), %s after the quiet wait began", strings.Join(f, ", "), time.Since(start).Round(time.Second))
@@ -792,7 +796,7 @@ func (r *runner) resetAt(ctx context.Context) (time.Time, error) {
 				r.waitRollouts(ctx, 150*time.Second)
 			}
 		}
-		time.Sleep(20 * time.Second)
+		time.Sleep(poll)
 	}
 	return swept, fmt.Errorf("baseline not quiet after 12m: %s", strings.Join(last, ", "))
 }
@@ -966,4 +970,18 @@ func startGate(stopAt time.Time, stopFile, unrunFile, holdFile string, poll time
 		}
 		return skip(s, "deadline "+stopAt.Format("15:04"))
 	}
+}
+
+// quietTimes: how often the reset looks at the alerts, and how long the namespace must have been clean when it looks
+// again. The confirmation has to span at least one evaluation of the alert rules (15 s in the zoo): it is what the old
+// "two clean polls, 20 s apart" guaranteed. ZOO_RESET_QUIET_POLL=20s ZOO_RESET_QUIET_CONFIRM=20s is the old timing.
+func quietTimes() (poll, confirm time.Duration) {
+	poll, confirm = 5*time.Second, 15*time.Second
+	if d, err := time.ParseDuration(os.Getenv("ZOO_RESET_QUIET_POLL")); err == nil && d > 0 {
+		poll = d
+	}
+	if d, err := time.ParseDuration(os.Getenv("ZOO_RESET_QUIET_CONFIRM")); err == nil && d > 0 {
+		confirm = d
+	}
+	return poll, confirm
 }

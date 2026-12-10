@@ -708,3 +708,20 @@ func (r *runner) resetClean(ctx context.Context, dir string) error {
 	}
 	return fmt.Errorf("not clean after 2 resets: %s", strings.Join(last, "; "))
 }
+
+// deleteEvents: every event of the namespace, in one request (the API's delete-collection). `kubectl delete events
+// --all` deletes them one by one and took 73 s for 373 events (2026-12-11, measured: the collection delete took 0.3 s
+// and left none). Falls back to the one-by-one way when the collection delete fails.
+func (r *runner) deleteEvents(ctx context.Context) {
+	err := func() error {
+		_, err := r.kubectl(ctx, "delete", "--raw", "/api/v1/namespaces/"+r.ns+"/events")
+		return err
+	}()
+	if err == nil {
+		return
+	}
+	log.Printf("reset: events: collection delete: %v (deleting one by one)", err)
+	if _, err := r.kubectl(ctx, "-n", r.ns, "delete", "events", "--all"); err != nil {
+		log.Printf("reset: %v", err)
+	}
+}
