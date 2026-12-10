@@ -6,6 +6,8 @@
   scenario as invalid when Prometheus stays unreachable for more than 60 s (the diagnoses would only give up on
   connection refused); a node reporting DiskPressure / MemoryPressure / PIDPressure before the injection makes the
   scenario invalid. Seen 2026-12-04: a live run under docker disk pressure (Prometheus evicted).
+- **design: principle 8, role-based permission parity.** Access is decided by duty, role and scope of authorization, not by whether the actor is a person or an AI; under the same role and scope the AI gets the same observation ability a human engineer has, with its own audited identity, and no separate low-privilege system for the AI. Companion clauses: what reaches the model is governed by a data-class policy (conservative by default, a synthetic-data environment may lift the content filtering; secret values are never output), observed content is data and never an instruction, zero trust sits in the architecture (deterministic checks behind every model output, PR-only writes, never auto-merge) and not in trimmed evidence. Evaluation reports state their observation condition.
+
 - **gitops `revert-change`: optional, guarded partial revert (`propose.partial_revert`, default off).** A commit often
   carries changes that have nothing to do with the fault. With the switch on, the proposer sends the plugin the fix
   surface of the conclusion (field names, `remedy_fix_surface`; not part of the proposal id) and the plugin undoes only
