@@ -99,8 +99,11 @@ func TestGitopsTreeLane(t *testing.T) {
 			t.Fatalf("git %v: %v: %s", args, err, out)
 		}
 	}
-	const zooF, zoobF = "storefront/base/api.yaml", "storefront/base-zoob/api.yaml"
-	files := map[string]string{zooF: "image: api:v1\nns: storefront-zoo\n", zoobF: "image: api:v1\nns: storefront-zoob\n"}
+	const zooF = "storefront/base/api.yaml"
+	files := map[string]string{} // one copy of the file per lane (every lane the runner knows: zoo, zoob, zooc)
+	for _, l := range lanes {
+		files[l.base+"/api.yaml"] = "image: api:v1\nns: " + l.ns() + "\n"
+	}
 	if err := writeTree(dir, files); err != nil {
 		t.Fatal(err)
 	}

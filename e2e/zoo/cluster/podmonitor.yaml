@@ -5,7 +5,7 @@ metadata:
   name: storefront
   namespace: monitoring
 spec:
-  namespaceSelector: {matchNames: [storefront-zoo, storefront-zoob]}   # zoob: the second lane (zoo.sh lanes)
+  namespaceSelector: {matchNames: [storefront-zoo, storefront-zoob, storefront-zooc]}   # zoob, zooc: further lanes (zoo.sh lanes)
   selector: {matchExpressions: [{key: app, operator: In, values: [web, api, worker, postgres-exporter]}]}
   podTargetLabels: [app]
   podMetricsEndpoints:

@@ -12,7 +12,7 @@
 #                             make labeled regression fixtures (scenario catalog + TSDB slice) from a run's fixtures
 #   zoo.sh score -key KEY.tsv [flags] LABEL=DIR…
 #                             score result directories against a private KEY (e2e/zoo/score; no cluster, no lock)
-#   zoo.sh lanes              add the second lane (namespace storefront-zoob, overlay zoob with its own base, SLO
+#   zoo.sh lanes [LANE...]    add lanes (default zoob; zooc for a third): namespace storefront-<lane>, overlay <lane> with its own base, SLO
 #                             rules, load) for parallel runs: ZOO_LANES=2 zoo.sh run (idempotent)
 #   zoo.sh exporter           add postgres-exporter (db_state evidence) to a zoo made before it existed: gitops base(s),
 #                             baseline tag, PodMonitor (idempotent; a fresh `up` already has it)
@@ -311,32 +311,40 @@ cmd_run() {
 cmd_lanes() {
   exists || { log "no cluster: $0 up first"; exit 1; }
   running || cmd_start
-  local g=$W/gitops L=zoob
-  if [ ! -d "$g/storefront/base-$L" ]; then
-    [ -z "$(git -C "$g" status --porcelain)" ] || { log "gitops repo not clean"; exit 1; }
-    cp -R "$g/storefront/base" "$g/storefront/base-$L"
-    mkdir -p "$g/storefront/overlays/$L"
-    sed -e "s|namespace: storefront-zoo|namespace: storefront-$L|" -e "s|resources: \[../../base\]|resources: [../../base-$L]|" \
-      "$g/storefront/overlays/zoo/kustomization.yaml" > "$g/storefront/overlays/$L/kustomization.yaml"
-    python3 - "$g/storefront/app.yaml" "$L" <<'PY'
+  local g=$W/gitops L added=0 lanes_wanted=("$@")
+  [ ${#lanes_wanted[@]} -gt 0 ] || lanes_wanted=(zoob)   # zoo.sh lanes [LANE...]: zoob (default), zooc, ... each lane = one more namespace
+  for L in "${lanes_wanted[@]}"; do
+    case "$L" in zoo[a-z]|zoo[a-z][a-z]) ;; *) log "lane name $L: zoob, zooc, ... (zoo + letters)"; exit 1 ;; esac
+    if [ ! -d "$g/storefront/base-$L" ]; then
+      [ "$added" = 1 ] || [ -z "$(git -C "$g" status --porcelain)" ] || { log "gitops repo not clean"; exit 1; }
+      cp -R "$g/storefront/base" "$g/storefront/base-$L"
+      mkdir -p "$g/storefront/overlays/$L"
+      sed -e "s|namespace: storefront-zoo|namespace: storefront-$L|" -e "s|resources: \[../../base\]|resources: [../../base-$L]|" \
+        "$g/storefront/overlays/zoo/kustomization.yaml" > "$g/storefront/overlays/$L/kustomization.yaml"
+      python3 - "$g/storefront/app.yaml" "$L" <<'PY'
 import sys
 p, l = sys.argv[1], sys.argv[2]
 s = open(p).read()
 if "{ name: %s }" % l not in s:
-    s = s.replace("  - { name: zoo }\n", "  - { name: zoo }\n  - { name: %s }   # the second lane (zoo.sh lanes)\n" % l, 1)
+    s = s.replace("  - { name: zoo }\n", "  - { name: zoo }\n  - { name: %s }   # a further lane (zoo.sh lanes)\n" % l, 1)
 open(p, "w").write(s)
 PY
-    git -C "$g" add -A && git -C "$g" -c user.name="zoo harness" -c user.email="zoo@localhost" commit -qm "zoo: lane $L (storefront-$L)"
+      added=1
+    fi
+  done
+  if [ "$added" = 1 ]; then
+    git -C "$g" add -A && git -C "$g" -c user.name="zoo harness" -c user.email="zoo@localhost" commit -qm "zoo: lanes ${lanes_wanted[*]}"
     git -C "$g" tag -f baseline >/dev/null
-    log "gitops: lane $L added, baseline moved to $(git -C "$g" log -1 --format=%h)"
+    log "gitops: lanes ${lanes_wanted[*]} added, baseline moved to $(git -C "$g" log -1 --format=%h)"
   fi
-  helm upgrade --install kps "$KPS_CHART" ${KPS_REPO:+--repo "$KPS_REPO"} --version "$KPS_VERSION" -n monitoring -f "$ZOO/cluster/kps-values.yaml" --wait --timeout 10m >&2
+  [ -n "${ZOO_SKIP_LANES_HELM:-}" ] || helm upgrade --install kps "$KPS_CHART" ${KPS_REPO:+--repo "$KPS_REPO"} --version "$KPS_VERSION" -n monitoring -f "$ZOO/cluster/kps-values.yaml" --wait --timeout 10m >&2
   kubectl apply -f "$ZOO/cluster/podmonitor.yaml" >/dev/null
-  sed -e "s/storefront-zoo/storefront-$L/g" -e "s/name: storefront-slos/name: storefront-slos-$L/" "$ZOO/cluster/slo-rules.yaml" | kubectl apply -f - >/dev/null
-  kubectl create ns "storefront-$L" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-  kubectl apply -k "$g/storefront/overlays/$L" >/dev/null
-  for d in postgres postgres-exporter api web worker; do kubectl -n "storefront-$L" rollout status "deploy/$d" --timeout=180s >&2; done
-  kubectl apply -f - >/dev/null <<YAML
+  for L in "${lanes_wanted[@]}"; do
+    sed -e "s/storefront-zoo/storefront-$L/g" -e "s/name: storefront-slos/name: storefront-slos-$L/" "$ZOO/cluster/slo-rules.yaml" | kubectl apply -f - >/dev/null
+    kubectl create ns "storefront-$L" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+    kubectl apply -k "$g/storefront/overlays/$L" >/dev/null
+    for d in postgres postgres-exporter api web worker; do kubectl -n "storefront-$L" rollout status "deploy/$d" --timeout=180s >&2; done
+    kubectl apply -f - >/dev/null <<YAML
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: users-$L, namespace: zoo-load, labels: {app: users-$L}}
@@ -352,8 +360,9 @@ spec:
           args: [-t, "GET http://web.storefront-$L:8080/ 4", -t, 'POST http://web.storefront-$L:8080/orders 0.5 {"amount": 1200}', -t, 'POST http://web.storefront-$L:8080/orders 0.03 {"amount": 0}']
           resources: {requests: {cpu: 20m, memory: 16Mi}, limits: {cpu: 200m, memory: 64Mi}}
 YAML
-  kubectl -n zoo-load rollout status "deploy/users-$L" --timeout=120s >&2
-  log "lane $L ready (storefront-$L). ZOO_LANES=2 $0 run"
+    kubectl -n zoo-load rollout status "deploy/users-$L" --timeout=120s >&2
+    log "lane $L ready (storefront-$L). ZOO_LANES=2 $0 run runs two scenarios at once; ZOO_SPARE_LANES=1 keeps one more lane reset in the background"
+  done
 }
 
 # exporter: postgres-exporter for the db_state context, in a zoo whose gitops repo predates it (fresh `up` copies it from
@@ -438,7 +447,7 @@ case "${1:-}" in
   run) shift; cmd_run "$@" ;;
   status) cmd_status ;;
   check) cmd_check ;;
-  lanes) cmd_lanes ;;
+  lanes) shift; cmd_lanes "$@" ;;
   exporter) cmd_exporter ;;
   replay) shift; cmd_replay "$@" ;;
   regress) shift; cmd_regress "$@" ;;

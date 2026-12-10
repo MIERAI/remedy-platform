@@ -39,10 +39,13 @@ sync_cluster() {
   for f in podmonitor slo-rules service-red-family blackbox; do [ -f "$REPO/e2e/zoo/cluster/$f.yaml" ] && fs+=(-f "$REPO/e2e/zoo/cluster/$f.yaml"); done
   [ ${#fs[@]} -gt 0 ] || return 0
   KUBECONFIG=$K kubectl apply "${fs[@]}" >> "$B/log" 2>&1 || return 1
-  if KUBECONFIG=$K kubectl get ns storefront-zoob >/dev/null 2>&1 && [ -f "$REPO/e2e/zoo/cluster/slo-rules.yaml" ]; then
-    sed -e "s/storefront-zoo/storefront-zoob/g" -e "s/name: storefront-slos/name: storefront-slos-zoob/" "$REPO/e2e/zoo/cluster/slo-rules.yaml" \
+  # every further lane (storefront-zoob, -zooc, ...): its copy of the SLO rules
+  local L
+  for L in $(KUBECONFIG=$K kubectl get ns -o name 2>/dev/null | sed -n 's#^namespace/storefront-\(zoo[a-z][a-z]*\)$#\1#p'); do
+    [ -f "$REPO/e2e/zoo/cluster/slo-rules.yaml" ] || break
+    sed -e "s/storefront-zoo/storefront-$L/g" -e "s/name: storefront-slos/name: storefront-slos-$L/" "$REPO/e2e/zoo/cluster/slo-rules.yaml" \
       | KUBECONFIG=$K kubectl apply -f - >> "$B/log" 2>&1 || return 1
-  fi
+  done
 }
 sync_cluster || { log "cannot apply the ref's alert / SLO rules to the cluster"; finish 9; }
 log "cluster synced to the ref's alert / SLO rules"
