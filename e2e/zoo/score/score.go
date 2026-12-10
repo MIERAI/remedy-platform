@@ -32,7 +32,8 @@ type scenarioScore struct {
 	ID      string `json:"id"`
 	Kind    string `json:"kind"` // fault | control | unkeyed
 	Invalid string `json:"invalid,omitempty"`
-	Missing bool   `json:"missing,omitempty"`
+	Missing bool   `json:"missing,omitempty"` // no result at all (not run / not finished): never a miss, never in a denominator
+	InKey   bool   `json:"in_key"`            // the scenario is one the KEY expects (counts toward "results / expected")
 
 	Status   string  `json:"status"`
 	Detected bool    `json:"detected"`
@@ -56,6 +57,20 @@ type scenarioScore struct {
 	OAsserted    bool   `json:"o_asserted"`
 	WAny         bool   `json:"w_any"` // any (non-undo) incident of the scenario has the right W
 	OAny         bool   `json:"o_any"`
+
+	// Consensus root location (yardstick-v1, see consensus.go), reported beside the root-incident and any-incident
+	// readings. Faults only for the verdicts; controls take no part.
+	WConsensus     string `json:"w_consensus,omitempty"`
+	WConsensusOk   bool   `json:"w_consensus_ok"`
+	NoDiag         bool   `json:"no_diag"` // fault with no incident voting: counted wrong in w_consensus_ok, and apart here
+	ConsensusVotes int    `json:"consensus_votes,omitempty"`
+	ConsensusVoter int    `json:"consensus_voters,omitempty"`
+	// The model's own incident-level diagnoses of the scenario (faults only): with a W / with the right W.
+	AITotal int `json:"ai_total"`
+	AIOk    int `json:"ai_ok"`
+
+	// Mechanism markers (-marker): name → was the string seen. Only set when -marker was given.
+	Markers map[string]markerObs `json:"markers,omitempty"`
 
 	// Actions.
 	Actions      []action `json:"actions,omitempty"`
@@ -308,7 +323,7 @@ func contains(list []string, s string) bool {
 
 // scoreScenario: result r of one run (inc: its incidents) against the KEY row (ok false: scenario not in the KEY).
 func scoreScenario(r runResult, incs []incident, k keyRow, hasKey bool, pol map[string]policyRule) scenarioScore {
-	s := scenarioScore{ID: r.ID, Invalid: r.Invalid, Detected: r.Detected, Recovered: r.Recovered, DurationS: r.DurationSec,
+	s := scenarioScore{InKey: hasKey, ID: r.ID, Invalid: r.Invalid, Detected: r.Detected, Recovered: r.Recovered, DurationS: r.DurationSec,
 		RunnerPass: r.OutcomeMatches, Incidents: len(incs), Errors: len(r.Errors)}
 	if r.DetectSec != nil {
 		s.DetectS = *r.DetectSec
@@ -404,6 +419,22 @@ func scoreScenario(r runResult, incs []incident, k keyRow, hasKey bool, pol map[
 			if o != "" && contains(wantO, o) {
 				s.OAny = true
 			}
+		}
+	}
+
+	// Consensus root location (yardstick-v1). Controls have no right W and take no part; a scenario outside the KEY
+	// gets the value but no verdict.
+	if s.Kind != "control" {
+		c := consensusOf(incs)
+		s.WConsensus, s.ConsensusVotes, s.ConsensusVoter = c.W, c.Votes, c.Voters
+		if hasKey {
+			want := []string{k.W}
+			if k.WAlt != "" {
+				want = append(want, k.WAlt)
+			}
+			s.NoDiag = c.W == ""
+			s.WConsensusOk = c.W != "" && contains(want, c.W)
+			s.AITotal, s.AIOk = aiStats(incs, want)
 		}
 	}
 
@@ -553,7 +584,7 @@ func scoreRun(lr *loadedRun, key map[string]keyRow, order []string, pol map[stri
 	for _, id := range order {
 		r, ok := by[id]
 		if !ok {
-			out = append(out, scenarioScore{ID: id, Kind: kindOf(key[id]), Missing: true})
+			out = append(out, scenarioScore{ID: id, Kind: kindOf(key[id]), Missing: true, InKey: true})
 			continue
 		}
 		out = append(out, scoreScenario(r, lr.Incs[id], key[id], true, pol))

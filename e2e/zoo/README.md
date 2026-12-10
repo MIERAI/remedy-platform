@@ -226,6 +226,11 @@ e2e/zoo/zoo.sh score -key KEY.tsv -md score.md -json score.json \
 - **重复运行**：每题 `k/n` 通过率和「翻转」数（同一个臂重复之间结果不一样的场景数）= 这个臂自己的噪声；作废的运行（`invalid`）列出但不计分。
 - **臂与臂比较**（无模型基线 vs 模型、证据开 vs 关）：以第一个 LABEL（或 `-ref`）为参照，逐题差异表 + 配对计数（变好 / 变差 / 不变）+ 精确符号检验。
 - **小样本**：所有表先给计数；n < 30 的表会写明「只是场景计数，不是总体比率」。差异不超过重复之间的翻转数就不是发现。
+- **共识口径（规则版本 `yardstick-v1`，冻结）**：找对根因位置（W）除了「主告警」和「任一告警」，还按一场景一次运行里**所有**事件的共识判。规则：①对象是所有非辅助事件（`baseline-undo` / `regression-watch` 排除）；②诊断编号（`Diagnosis.id`）含 `/correlated/` 的事件是共用诊断的重复，排除；③没有结论（`conclusion.category` 为空）的不计票；④每个事件的 W 取结论的 `where`，没有就按类别查 `decide.AxesOf`，`config_drift` 再按漂移内容推，仍得不到的不计票；⑤得票最多的 W 是共识 W，并列取最早创建（`CreatedAt`，再按事件编号）的事件的 W；⑥没有任何事件计票 = 这次运行算找错，同时单独计为「无结论」（`no_diag`），不和「结论错」混在一起；⑦共识 W 在 KEY 的 {W, W_alt} 里算找对。控制场景不参与。**共识只是评价规则，不是模型的置信度**，也不是「多数表决保证正确」（3 个里 2 个对不等于 67% 概率）。改规则要升版本号并重算全部历史。
+  - 新列（只加不改，旧列数值和含义不变）：每个场景 `w_consensus` / `w_consensus_ok` / `no_diag`（另有 `consensus_votes` / `consensus_voters`、`ai_total` / `ai_ok`）；每次运行汇总 `ConsOk` / `NoDiag`；报告的逐题表加「consensus W」列，重复表、「Arms side by side」表加共识与无结论列，臂对参照臂多一张「diagnosis W by consensus」的配对表；JSON 顶层 `yardstick` 是规则版本。
+  - **记分卡**（不让一个准确率代表整个系统）：`## Scorecard` 每个臂一行：发现、共识正确、无结论、主告警正确、任一告警正确、模型自主诊断（事件级：诊断者为 ai、非辅助、非共用重复、有 W 的事件里 W 对的比例）、有错误动作的场景、自动修好、每个共识正确的诊断花多少 token（全部故障的 tokens in+out ÷ 共识正确数）。错误动作、修好沿用原定义。
+- **完整度检查**：KEY 里的场景是「应有场景」。运行目录里没有结果的场景在报告里写 `NO RESULT (not run or not finished)`，**不是找错、也不是没发现**，不进任何分母；每次运行汇总给出「有结果的场景数 / 应有场景数」（缺了会有 `INCOMPLETE` 提示），重复表标 `(+n NO RESULT)`，JSON 里 `no_result`。作废（`invalid`）的运行仍是另一类，也不计分。
+- **机制标记 `-marker 名称=字符串`**（可重复）：新增的文字有没有到达模型。对每个臂的每个场景统计「有结果的有效运行里，该场景 `incidents.json` 含这个字符串的运行数 / 有结果的有效运行数」，输出 `## Mechanism markers` 表和 JSON 的 `markers`；若场景目录下有 `state/ai-runs/*.json`，另统计其 `context_docs` 里含该字符串的运行数（不是必需）。字符串按原样或 JSON 转义后的形式都匹配。
 
 ## 回放（replay）
 

@@ -339,7 +339,7 @@ func TestRepeatsAndArmComparison(t *testing.T) {
 		"B1": mkRun(t, []m{res("s1", nil), res("s2", rec), res("s3", rec)}, map[string][]m{"s1": failed(), "s2": fixed(), "s3": fixed()}),
 	}
 	key, order := keyOf(row("s1"), row("s2"), row("s3"))
-	arms, err := scoreArms(multi{{"A", dirs["A1"]}, {"A", dirs["A2"]}, {"B", dirs["B1"]}}, key, order, defaultPolicy)
+	arms, err := scoreArms(multi{{"A", dirs["A1"]}, {"A", dirs["A2"]}, {"B", dirs["B1"]}}, key, order, defaultPolicy, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

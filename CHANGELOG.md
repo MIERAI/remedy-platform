@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **zoo score: the consensus root location (`yardstick-v1`), a scorecard, a completeness check and `-marker`.** The root
+  location was judged on one incident the scorer picked, which distorted results where it picked an undiagnosed
+  incident, a victim, or a rule's wrong one. The scorer now also judges the consensus of all of a scenario's
+  non-auxiliary incidents (shared `/correlated/` diagnoses excluded, no-conclusion incidents cast no vote, a tie goes
+  to the earliest incident); a run in which nothing votes counts as wrong and is counted apart as `no_diag`. New
+  columns only: `w_consensus`, `w_consensus_ok`, `no_diag` per scenario, the counts per run and arm, a consensus column
+  in the side-by-side table and a paired consensus comparison; the root-incident and any-incident readings are
+  unchanged. The consensus is an evaluation rule, not a confidence. A `## Scorecard` reports detection, consensus,
+  the model's own incident-level accuracy, wrong actions, fixes and tokens per consensus-right diagnosis side by side.
+  A scenario the KEY expects but a run has no result for is now reported as `NO RESULT` (not run or not finished), is
+  in no denominator, and each run states results / expected scenarios. `-marker NAME=STRING` (repeatable) counts, per
+  scenario, the valid runs whose `incidents.json` (and `state/ai-runs/*.json` `context_docs`) contain the string, to
+  show whether new text reached the model. Checked against the reference implementation on 187 historical
+  scenario runs: all identical.
 - **zoo: a black-box probe SLO from the users' side.** Users cut off from web (a network partition between web and the
   load namespace, a Service port they still call) left web's own metrics with no failed request to count: the
   namespace traffic-drop alert took about 7.5 minutes and, with less than an hour of history, never fired. A blackbox

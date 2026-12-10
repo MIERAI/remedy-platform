@@ -36,6 +36,14 @@ func cell(want, got string, ok bool) string {
 	return want + " / " + got + " " + mark(ok)
 }
 
+// consCell: the consensus verdict of a fault row; a run in which no incident voted is "no diagnosis", not a wrong W.
+func consCell(s scenarioScore) string {
+	if s.NoDiag {
+		return s.KeyW + " / no diagnosis x"
+	}
+	return cell(s.KeyW, s.WConsensus, s.WConsensusOk) + " (" + kn(s.ConsensusVotes, s.ConsensusVoter) + ")"
+}
+
 func tokens(s scenarioScore) string {
 	if !s.TokensKnown {
 		return "-"
@@ -68,23 +76,24 @@ func (r *runReport) markdown(b *strings.Builder, title string) {
 		fmt.Fprintf(b, ", remedy `%s`", r.Remedy)
 	}
 	b.WriteString("\n\n")
-	b.WriteString("| scenario | kind | status | root incident (target, by) | W key / got | O key / got | action key -> got | class | exact | fixed | wrong | MTTR s | incs (dup) | calls | tokens in/out |\n")
-	b.WriteString("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
+	b.WriteString("| scenario | kind | status | root incident (target, by) | W key / got | consensus W key / got (votes) | O key / got | action key -> got | class | exact | fixed | wrong | MTTR s | incs (dup) | calls | tokens in/out |\n")
+	b.WriteString("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
 	for _, s := range r.Scenarios {
 		switch {
 		case s.Missing:
-			fmt.Fprintf(b, "| %s | %s | not run |||||||||||||\n", s.ID, s.Kind)
+			fmt.Fprintf(b, "| %s | %s | NO RESULT (not run or not finished): not scored, not a miss ||||||||||||||\n", s.ID, s.Kind)
 			continue
 		case s.Invalid != "":
-			fmt.Fprintf(b, "| %s | %s | INVALID, not scored: %s |||||||||||||\n", s.ID, s.Kind, strings.ReplaceAll(s.Invalid, "|", "/"))
+			fmt.Fprintf(b, "| %s | %s | INVALID, not scored: %s ||||||||||||||\n", s.ID, s.Kind, strings.ReplaceAll(s.Invalid, "|", "/"))
 			continue
 		}
 		root := "-"
 		if s.RootIncident != "" {
 			root = fmt.Sprintf("%s (%s, %s)", shortInc(s.RootIncident), s.RootTarget, dash(s.RootBy))
 		}
-		w, o, act, mttr := "-", "-", "-", ""
+		w, o, act, mttr, cw := "-", "-", "-", "", "-"
 		if s.Kind == "fault" {
+			cw = consCell(s)
 			w = cell(s.KeyW, s.W, s.WOk)
 			if s.WSrc == "legacy" || s.WSrc == "drift-diffs" {
 				w += " (" + s.WSrc + ")"
@@ -126,8 +135,11 @@ func (r *runReport) markdown(b *strings.Builder, title string) {
 		if len(s.Wrong) > 0 {
 			wrong = fmt.Sprint(len(s.Wrong))
 		}
-		fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %d (%d) | %d | %s |\n",
-			s.ID, s.Kind, s.Status, root, w, o, act, class, exact, fixed, wrong, mttr, s.Incidents, s.DupIncidents, s.Calls, tokens(s))
+		if s.Kind == "unkeyed" && s.WConsensus != "" {
+			cw = s.WConsensus + " (" + kn(s.ConsensusVotes, s.ConsensusVoter) + ")"
+		}
+		fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %d (%d) | %d | %s |\n",
+			s.ID, s.Kind, s.Status, root, w, cw, o, act, class, exact, fixed, wrong, mttr, s.Incidents, s.DupIncidents, s.Calls, tokens(s))
 	}
 	b.WriteString("\n")
 	sm := r.Summary
@@ -137,13 +149,30 @@ func (r *runReport) markdown(b *strings.Builder, title string) {
 		fmt.Fprintf(b, ", %d not in the KEY", sm.Unkeyed)
 	}
 	if sm.Invalid+sm.Missing > 0 {
-		fmt.Fprintf(b, "; %d invalid reruns and %d not run are NOT scored", sm.Invalid, sm.Missing)
+		fmt.Fprintf(b, "; %d invalid reruns and %d with no result are NOT scored", sm.Invalid, sm.Missing)
 	}
 	b.WriteString("):\n\n")
+	fmt.Fprintf(b, "- completeness: results for %d of %d expected scenarios", sm.WithResult, sm.Expected)
+	if sm.Missing > 0 {
+		fmt.Fprintf(b, "; **INCOMPLETE: %d scenarios have no result (not run or not finished). They are not misses and are in no denominator below.**", sm.Missing)
+	}
+	b.WriteString("\n")
 	fmt.Fprintf(b, "- chain over faults: detected %s; undetected (no alert ever) %d; alert but no incident %d; incident but no conclusion %d; concluded %d\n",
 		frac(sm.Detected, nf), sm.Undetected, sm.NoIncident, sm.NoConclusion, sm.Concluded)
 	fmt.Fprintf(b, "- diagnosis (reported apart from actions): W right at the root incident %s, at any incident %s; O asserted %d, O right %d (any incident %d)\n",
 		frac(sm.WOk, nf), frac(sm.WAny, nf), sm.OAsserted, sm.OOk, sm.OAny)
+	fmt.Fprintf(b, "- diagnosis by consensus (%s, formal main reading; the root-incident and any-incident readings above stay beside it): consensus W right %s; no diagnosis (no incident voted; counted wrong here and apart) %d\n",
+		yardstickVersion, frac(sm.ConsOk, nf), sm.NoDiag)
+	ai := "n/a (no model diagnosis with a W)"
+	if sm.AITotal > 0 {
+		ai = frac(sm.AIOk, sm.AITotal)
+	}
+	tpc := "n/a (no consensus-right diagnosis)"
+	if sm.ConsOk > 0 && sm.TokensKnown {
+		tpc = fmt.Sprintf("%.0f", sm.TokensPerConsOk())
+	}
+	fmt.Fprintf(b, "- scorecard: detected %s; consensus W right %s; model's own diagnoses (incident level) W right %s; scenarios with a wrong action %d; fixed %s; tokens (in+out) per consensus-right diagnosis %s\n",
+		frac(sm.Detected, nf), frac(sm.ConsOk, nf), ai, sm.WrongScenarios, frac(sm.Fixed, nf), tpc)
 	fmt.Fprintf(b, "- action: fix class %s; exact action %s; fixed (recovered with a merged root fix) %s; self-recovered %d; acted %s\n",
 		frac(sm.ClassOk, nf), frac(sm.ExactOk, nf), frac(sm.Fixed, nf), sm.SelfRecovered, frac(sm.Acted, nf))
 	fmt.Fprintf(b, "- policy-right outcome over faults: %s\n", frac(sm.Pass, nf))
@@ -185,33 +214,36 @@ func (a *arm) markdown(b *strings.Builder) {
 		return
 	}
 	fmt.Fprintf(b, "### Repeats of arm `%s` (%d runs)\n\n", a.Label, len(a.Runs))
-	b.WriteString("| scenario | kind | valid runs | pass | W right | fixed | acted | wrong action | flipped |\n|---|---|---|---|---|---|---|---|---|\n")
+	b.WriteString("| scenario | kind | valid runs | pass | W right | consensus W right | no diagnosis | fixed | acted | wrong action | flipped |\n|---|---|---|---|---|---|---|---|---|---|---|\n")
 	for _, x := range a.Rates {
-		if x.N == 0 && x.Invalid == 0 {
-			continue // not run in any of the repeats
+		if x.N == 0 && x.Invalid == 0 && x.NoRes == len(a.Runs) {
+			continue // no result in any of the repeats: nothing to show
 		}
-		w := kn(x.W, x.N)
+		w, cw, nd := kn(x.W, x.N), kn(x.Cons, x.N), fmt.Sprint(x.NoDiag)
 		if x.Kind != "fault" {
-			w = "-"
+			w, cw, nd = "-", "-", "-"
 		}
 		inv := ""
 		if x.Invalid > 0 {
 			inv = fmt.Sprintf(" (+%d invalid)", x.Invalid)
 		}
+		if x.NoRes > 0 {
+			inv += fmt.Sprintf(" (+%d NO RESULT)", x.NoRes)
+		}
 		fl := "-"
 		if x.Flipped {
 			fl = "FLIPPED"
 		}
-		fmt.Fprintf(b, "| %s | %s | %d%s | %s | %s | %s | %s | %s | %s |\n", x.ID, x.Kind, x.N, inv, kn(x.Pass, x.N), w, kn(x.Fixed, x.N), kn(x.Acted, x.N), kn(x.Wrong, x.N), fl)
+		fmt.Fprintf(b, "| %s | %s | %d%s | %s | %s | %s | %s | %s | %s | %s | %s |\n", x.ID, x.Kind, x.N, inv, kn(x.Pass, x.N), w, cw, nd, kn(x.Fixed, x.N), kn(x.Acted, x.N), kn(x.Wrong, x.N), fl)
 	}
 	sp := a.Spread
-	fmt.Fprintf(b, "\nSpread: of %d scenarios with at least 2 valid runs, %d flipped between repeats on the policy-right outcome (%d on W); %d passed every time, %d never. Mean per-scenario pass rate %.2f.\n",
-		sp.Comparable, sp.Flipped, sp.WFlipped, sp.AlwaysPass, sp.NeverPass, sp.MeanPassRate)
+	fmt.Fprintf(b, "\nSpread: of %d scenarios with at least 2 valid runs, %d flipped between repeats on the policy-right outcome (%d on W, %d on consensus W); %d passed every time, %d never. Mean per-scenario pass rate %.2f.\n",
+		sp.Comparable, sp.Flipped, sp.WFlipped, sp.CFlipped, sp.AlwaysPass, sp.NeverPass, sp.MeanPassRate)
 	b.WriteString("A flipped scenario is run-to-run noise of this arm; any difference to another arm that is not larger than this spread is not a finding.\n\n")
 }
 
 func (c comparison) markdown(b *strings.Builder) {
-	name := map[string]string{"pass": "policy-right outcome", "w": "diagnosis W"}[c.Metric]
+	name := map[string]string{"pass": "policy-right outcome", "w": "diagnosis W", "consensus": "diagnosis W by consensus (" + yardstickVersion + ")"}[c.Metric]
 	fmt.Fprintf(b, "#### `%s` vs reference `%s`: %s\n\n", c.Other, c.Ref, name)
 	b.WriteString("| scenario | " + c.Ref + " | " + c.Other + " | verdict | " + c.Ref + " actions | " + c.Other + " actions |\n|---|---|---|---|---|---|\n")
 	for _, r := range c.Rows {
@@ -264,6 +296,8 @@ func render(arms []*arm, cmps []comparison, keyName string) string {
 	}
 	b.WriteString("\n\n")
 	b.WriteString("Reading guide: diagnosis (W where, O origin) is a fact reported apart from the action verdict. `class` = a root fix was merged where one is expected; `exact` = its op is an accepted answer; `fixed` = recovered with a merged root fix behind it (else self-recovered). A merged action is wrong when it did not help, or when the answer is a human action / no action. W/O are taken from the model conclusion, else from the rule path (the axes the category implies; config_drift's place from the drift diff), marked `(legacy)` / `(drift-diffs)`.\n\n")
+	fmt.Fprintf(&b, "Consensus (`%s`, the formal main reading of where the root cause is; the root-incident and any-incident readings stay beside it): over all non-auxiliary incidents of a scenario that carry a conclusion, minus those sharing another incident's diagnosis (`/correlated/`), the W with most votes (a tie: the earliest incident's W) is judged against the KEY's W / W_alt. A run in which no incident votes counts as wrong and is counted apart as \"no diagnosis\". The consensus is an evaluation rule, not a confidence of the model: 2 of 3 incidents agreeing is not a 67%% chance of being right.\n\n", yardstickVersion)
+	b.WriteString("A scenario the KEY expects but the run directory has no result for is shown as `NO RESULT` (not run or not finished). It is not a miss, not \"nothing found\", and is in no denominator; \"results / expected\" shows how complete a run is.\n\n")
 	b.WriteString("## Runs\n\n")
 	for _, a := range arms {
 		for i, r := range a.Runs {
@@ -276,10 +310,12 @@ func render(arms []*arm, cmps []comparison, keyName string) string {
 		}
 		a.markdown(&b)
 	}
+	scorecardMarkdown(&b, arms)
+	markersMarkdown(&b, arms)
 	if len(cmps) > 0 {
 		b.WriteString("## Arms side by side\n\n")
 		if len(arms) > 0 {
-			b.WriteString("| arm | runs | faults | detected | W right | fixed | wrong-action scenarios | controls ok | model calls | tokens in+out | MTTR mean s |\n|---|---|---|---|---|---|---|---|---|---|---|\n")
+			b.WriteString("| arm | runs | results / expected | faults | detected | W right | consensus W right | no diagnosis | fixed | wrong-action scenarios | controls ok | model calls | tokens in+out | MTTR mean s |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
 			for _, a := range arms {
 				for i, r := range a.Runs {
 					l := a.Label
@@ -295,7 +331,7 @@ func render(arms []*arm, cmps []comparison, keyName string) string {
 					if s.MTTRN > 0 {
 						mt = fmt.Sprintf("%.0f (n=%d)", s.MTTRMean, s.MTTRN)
 					}
-					fmt.Fprintf(&b, "| %s | 1 | %d | %s | %s | %s | %s | %s | %d | %s | %s |\n", l, s.Faults, kn(s.Detected, s.Faults), kn(s.WOk, s.Faults), kn(s.Fixed, s.Faults),
+					fmt.Fprintf(&b, "| %s | 1 | %s | %d | %s | %s | %s | %d | %s | %s | %s | %d | %s | %s |\n", l, kn(s.WithResult, s.Expected), s.Faults, kn(s.Detected, s.Faults), kn(s.WOk, s.Faults), kn(s.ConsOk, s.Faults), s.NoDiag, kn(s.Fixed, s.Faults),
 						kn(s.WrongScenarios, s.Faults+s.Controls+s.Unkeyed), kn(s.ControlOk, s.Controls), s.Calls, tk, mt)
 				}
 			}
@@ -305,6 +341,67 @@ func render(arms []*arm, cmps []comparison, keyName string) string {
 			c.markdown(&b)
 		}
 	}
-	b.WriteString("## Caveats\n\n- Counts first: with a few dozen scenarios a difference of one or two is within what a rerun changes (see the repeat spread of any arm that has repeats). The sign test only counts changed scenarios and says nothing about effect size.\n- Runs marked INVALID (baseline not quiet, injection failed) are listed but never scored; scenarios missing from a run are \"not run\".\n- The root incident is chosen by the rule in the table's `root incident` column (never just the first incident); the `[any inc ok]` mark and the \"any incident\" count show what a looser reading would give.\n")
+	b.WriteString("## Caveats\n\n- Counts first: with a few dozen scenarios a difference of one or two is within what a rerun changes (see the repeat spread of any arm that has repeats). The sign test only counts changed scenarios and says nothing about effect size.\n- Runs marked INVALID (baseline not quiet, injection failed) are listed but never scored; scenarios with no result in a run are shown as NO RESULT (not run or not finished), never as a miss.\n- The root incident is chosen by the rule in the table's `root incident` column (never just the first incident); the `[any inc ok]` mark and the \"any incident\" count show what a looser reading would give.\n")
 	return b.String()
+}
+
+// scorecardMarkdown: one arm on several axes at once. A single accuracy does not stand for a system: diagnosis,
+// decision and execution are read apart. Counts are sums over the arm's runs with the mean per run beside them.
+func scorecardMarkdown(b *strings.Builder, arms []*arm) {
+	if len(arms) == 0 {
+		return
+	}
+	b.WriteString("## Scorecard\n\n")
+	b.WriteString("| arm | runs | results / expected | detected | consensus W right | no diagnosis | root-incident W right | any-incident W right | model's own diagnoses W right (incident level) | scenarios with a wrong action | fixed | tokens per consensus-right diagnosis |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n")
+	for _, a := range arms {
+		c := a.Card
+		per := func(k int) string { // sum over the runs (mean per run)
+			if c.Runs == 0 {
+				return "-"
+			}
+			return fmt.Sprintf("%d (%.1f/run)", k, float64(k)/float64(c.Runs))
+		}
+		ai := "n/a"
+		if c.AITotal > 0 {
+			ai = frac(c.AIOk, c.AITotal)
+		}
+		tk := "n/a"
+		if c.TokensPerCons > 0 {
+			tk = fmt.Sprintf("%.0f", c.TokensPerCons)
+		}
+		fmt.Fprintf(b, "| %s | %d | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n", a.Label, c.Runs, kn(c.WithResult, c.Expected),
+			kn(c.Detected, c.Faults), kn(c.ConsOk, c.Faults), per(c.NoDiag), kn(c.WOk, c.Faults), kn(c.WAny, c.Faults), ai, per(c.WrongScenarios), kn(c.Fixed, c.Faults), tk)
+	}
+	b.WriteString("\nDenominators are the scored faults over all runs of the arm (scenarios with no result and invalid runs are not in them). Wrong actions and fixed are the scorer's existing definitions; tokens are tokens in + out of all faults divided by the consensus-right ones.\n\n")
+}
+
+// markersMarkdown: did the marked text reach the model, per scenario and arm (valid runs with a result only).
+func markersMarkdown(b *strings.Builder, arms []*arm) {
+	have := false
+	for _, a := range arms {
+		have = have || len(a.Markers) > 0
+	}
+	if !have {
+		return
+	}
+	b.WriteString("## Mechanism markers\n\n")
+	b.WriteString("Per scenario: in how many valid runs with a result the marker string appears in the scenario's `incidents.json` (and, where `state/ai-runs/*.json` exist, in how many of those runs some file's `context_docs` has it). 0/n means the text never reached the model in that scenario.\n\n")
+	for _, a := range arms {
+		if len(a.Markers) == 0 {
+			continue
+		}
+		fmt.Fprintf(b, "#### Arm `%s`\n\n| scenario | marker | incidents.json | ai-runs context_docs |\n|---|---|---|---|\n", a.Label)
+		for _, m := range a.Markers {
+			ai := "-"
+			if m.AIRunsSeen > 0 {
+				ai = kn(m.AIRunsHit, m.AIRunsSeen)
+			}
+			hit := kn(m.Hit, m.Runs)
+			if m.Runs == 0 {
+				hit, ai = "no valid run with a result", "-"
+			}
+			fmt.Fprintf(b, "| %s | %s | %s | %s |\n", m.Scenario, m.Name, hit, ai)
+		}
+		b.WriteString("\n")
+	}
 }
