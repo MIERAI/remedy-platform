@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **gitops `revert-change`: optional, guarded partial revert (`propose.partial_revert`, default off).** A commit often
+  carries changes that have nothing to do with the fault. With the switch on, the proposer sends the plugin the fix
+  surface of the conclusion (field names, `remedy_fix_surface`; not part of the proposal id) and the plugin undoes only
+  the hunks of the commit whose effect on the rendered workload is inside it; the other changes stay and the PR body
+  names both sets of fields (never values). The fix surface comes from the diagnosis, so when the diagnosis names the
+  wrong kind of place, "inside the surface" is the wrong half of the commit and undoing only it would leave the fault
+  in (offline simulation of 128 cases: 27 such runs, none with the whole revert). A change is therefore kept only when
+  it is outside every place's fix surface (`decide.FaultRelated`: deployment metadata, rollout strategy,
+  `minReadySeconds`, ...). A kept field any fault can come from, a kept change to the pod spec in a field no surface
+  names, a changed ConfigMap the workload references, and every case that cannot be told apart reliably (one hunk mixes
+  both kinds, the commit adds / deletes / renames files, a hunk does not render or apply alone, the result is not
+  "before the commit plus the outside fields") revert the whole commit as before, and the PR body says why (the
+  `gx.partial.why.*` and `gx.revert-change.whole*` texts). A commit that changes only fields inside the surface gives
+  the same tree and text as the whole revert. The plugin logs one line per partial request (reason key and field paths,
+  no values); the plugin client forwards a successful plugin's stderr to the log (at most 20 lines of 512 bytes). Off:
+  nothing changes, byte for byte. Not covered: Helm repositories, fields a fault can come from that no place's surface
+  names outside the pod spec, a field changed by several commits, and the second round reverting the platform's own
+  revert commit.
 - **zoo score: the consensus root location (`yardstick-v1`), a scorecard, a completeness check and `-marker`.** The root
   location was judged on one incident the scorer picked, which distorted results where it picked an undiagnosed
   incident, a victim, or a rule's wrong one. The scorer now also judges the consensus of all of a scenario's

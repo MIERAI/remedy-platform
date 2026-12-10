@@ -208,6 +208,38 @@ func TestPathFits(t *testing.T) {
 	}
 }
 
+// FaultRelated: a field of any place's fix surface (the partial revert keeps only the others).
+func TestFaultRelated(t *testing.T) {
+	for path, want := range map[string]bool{
+		"containers[api].env[TX_TIMEOUT]":              true,
+		"containers[sidecar].resources.limits.memory":  true,
+		"containers[api].readinessProbe.periodSeconds": true,
+		"containers[api].startupProbe":                 true,
+		"containers[api].image":                        true,
+		"containers[api].imagePullPolicy":              true,
+		"containers[api].volumeMounts[cache]":          true,
+		"volumes[cache]":                               true,
+		"nodeSelector.kubernetes.io/os":                true,
+		"affinity":                                     true,
+		"tolerations":                                  true,
+		"replicas":                                     true,
+		"template.metadata.annotations.x":              true,
+		"containers[api].ports[metrics]":               true,
+		"containers[sidecar]":                          true, // a whole container
+		"…":                                            true,
+		"(object)":                                     true,
+		"metadata.annotations.team":                    false,
+		"metadata.labels.tier":                         false,
+		"strategy.rollingUpdate.maxSurge":              false,
+		"minReadySeconds":                              false,
+		"revisionHistoryLimit":                         false,
+	} {
+		if got := FaultRelated(path); got != want {
+			t.Errorf("FaultRelated(%q) = %v, want %v", path, got, want)
+		}
+	}
+}
+
 func TestRevertableBySurfaceNotByPlace(t *testing.T) {
 	f := func(paths string, others string) Facts {
 		l := map[string]string{contract.LabelRepoCommitPaths: paths, contract.LabelRepoCommitOthers: others}

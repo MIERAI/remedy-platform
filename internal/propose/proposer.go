@@ -56,6 +56,8 @@ type Proposer struct {
 	// NoIssues: code-level (L3 / L4) conclusions are reported without an issue draft (propose.issues:
 	// false). They never become PRs either way.
 	NoIssues bool
+	// PartialRevert: a revert-change undoes only the commit's changes inside the conclusion's fix surface (propose.partial_revert).
+	PartialRevert bool
 	// MitigationDefaults: verify templates for mitigations by op ("*" = any op), user config
 	// verify.mitigation. Rule mitigations bring their own.
 	MitigationDefaults map[string]contract.VerifySpec
@@ -175,7 +177,7 @@ func (p *Proposer) Handle(ctx context.Context, in Input) (Result, error) {
 	if rej.Found {
 		bi.Rejection = &rej
 	}
-	pr, err := (&Opener{Forge: p.Forge, Fixer: p.Fixer}).Open(ctx, prop, bi)
+	pr, err := (&Opener{Forge: p.Forge, Fixer: p.Fixer, PartialRevert: p.PartialRevert}).Open(ctx, prop, bi)
 	if err != nil {
 		return Result{}, err
 	}

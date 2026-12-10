@@ -199,7 +199,7 @@ func RecentChange(workdir, namespace, name string, until time.Time) (RepoChange,
 
 func revertChange(workdir string, target contract.Target, c contract.FixSpec) ([]string, string, error) {
 	for k := range c.Fields {
-		if k != ProposalField && k != TrackField {
+		if k != ProposalField && k != TrackField && k != SurfaceField {
 			return nil, "", refuse("revert-change 不接受字段 %s(平台从仓库历史里找要撤销的提交)", k)
 		}
 	}
@@ -275,6 +275,28 @@ func revertChange(workdir string, target contract.Target, c contract.FixSpec) ([
 	if len(rest) > 0 {
 		return nil, "", refuse("提交 %s 在这个环境里还改了 %s;不只是 %s 和它引用的 ConfigMap 的改动, 请人撤销", short, strings.Join(rest, ", "), loc.name)
 	}
+	// partial revert (switched on by the platform sending the fix surface): undo only the hunks inside the surface;
+	// when the changes cannot be told apart reliably the whole commit is reverted below, as without the switch
+	var wholeSuffix string
+	if surface := partialSurface(c.Fields); len(surface) > 0 {
+		pr := h.partialRevert(culprit, before, after, surface, cms)
+		logPartial(pr, short)
+		if len(pr.reverted) > 0 {
+			names, err := git("diff", "--cached", "--name-only")
+			if err != nil {
+				return nil, "", err
+			}
+			changed := strings.Fields(names)
+			sort.Strings(changed)
+			note, err := Validate(workdir, loc)
+			if err != nil {
+				return nil, "", err
+			}
+			subject, _ := git("log", "-1", "--format=%s", culprit)
+			return changed, partialSummary(pr, short, truncateRunes(subject, 80), loc.name, changed) + note, nil
+		}
+		wholeSuffix = wholeNote(pr)
+	}
 	if _, err := git("revert", "--no-commit", "--no-edit", culprit); err != nil {
 		_, _ = git("revert", "--abort")
 		return nil, "", refuse("撤销提交 %s 有冲突(之后又有人改过这些行);请人撤销: %v", short, err)
@@ -306,7 +328,7 @@ func revertChange(workdir string, target contract.Target, c contract.FixSpec) ([
 		return nil, "", err
 	}
 	subject, _ := git("log", "-1", "--format=%s", culprit)
-	return changed, i18n.T("gx.revert-change", short, truncateRunes(subject, 80), loc.name, strings.Join(changed, ", ")) + note, nil
+	return changed, i18n.T("gx.revert-change", short, truncateRunes(subject, 80), loc.name, strings.Join(changed, ", ")) + wholeSuffix + note, nil
 }
 
 // configMapRefs: the ConfigMaps a workload object references (env valueFrom, envFrom, volumes, projected volumes),

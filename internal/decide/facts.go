@@ -232,6 +232,25 @@ var fixSurface = map[Where][]string{
 	Network:       {"ports", "template.metadata", "hostNetwork", "dnsPolicy", "dnsConfig"},
 }
 
+// FixSurface: the workload fields a fix of place w edits (a copy; nil = the place has no field surface). The gitops
+// plugin's partial revert (design §6.16) keeps the commit's changes outside it.
+func FixSurface(w Where) []string { return append([]string(nil), fixSurface[w]...) }
+
+// PathFits: whether a changed field path (gitops.FieldPaths) is in a surface (a FixSurface list).
+func PathFits(path string, surface []string) bool { return pathFits(path, surface) }
+
+// FaultRelated: whether a changed field path is in the fix surface of any place (a field some fault can come from:
+// resources, probes, env, volumes, scheduling, image, ports, ...). The partial revert keeps only changes for which
+// this is false; a whole container added or removed, "…" and "(object)" are always fault related.
+func FaultRelated(path string) bool {
+	for _, surface := range fixSurface {
+		if pathFits(path, surface) {
+			return true
+		}
+	}
+	return false
+}
+
 // pathFits: a changed path is in the surface. A whole container added or removed fits every place.
 func pathFits(path string, surface []string) bool {
 	rest := path
