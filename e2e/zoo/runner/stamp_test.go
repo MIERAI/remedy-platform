@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -154,5 +155,26 @@ func TestDiffSummary(t *testing.T) {
 	}
 	if diffSummary("", 10) != "" {
 		t.Error("empty diff")
+	}
+}
+
+func TestPhaseTimer(t *testing.T) {
+	p := newPhaseTimer()
+	time.Sleep(60 * time.Millisecond)
+	p.mark("a")
+	p.mark("b")
+	ps := p.list()
+	if len(ps) != 2 || ps[0].Name != "a" || ps[0].Sec < 0.05 || ps[1].Sec > 0.05 {
+		t.Fatalf("%+v", ps)
+	}
+	if got := phasesString(ps); got != "a="+fmt.Sprintf("%.1f", ps[0].Sec) {
+		t.Errorf("only parts of 0.05 s and more are listed: %q", got)
+	}
+	if phasesString(nil) != "-" {
+		t.Error("empty")
+	}
+	ps[0].Name = "x"
+	if p.list()[0].Name != "a" {
+		t.Error("list must return a copy")
 	}
 }

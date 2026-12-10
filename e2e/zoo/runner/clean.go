@@ -645,6 +645,8 @@ type GateRecord struct {
 	SkipFrom time.Time `json:"skip_from,omitempty"`
 	// SkipDenied: ZOO_RESET_SKIP was on and the stamp could not be used; why (the reset then ran in full).
 	SkipDenied string `json:"skip_denied,omitempty"`
+	// Phases: seconds spent in each part of the reset and the gate (phases.go).
+	Phases []phaseSec `json:"phases,omitempty"`
 }
 
 // resetClean: reset and gate, a second reset when the first did not leave the room clean. The error says why the
@@ -681,12 +683,20 @@ func (r *runner) resetClean(ctx context.Context, dir string) error {
 		if attempt == 1 {
 			rec.SkipDenied = denied
 		}
+		t0 := time.Now()
 		swept, err := r.resetAt(ctx)
 		rec.At = time.Now().UTC()
+		rec.Phases = r.lastPhases
 		if err != nil {
 			rec.ResetErr = err.Error()
 			last = []string{"reset: " + err.Error()}
-		} else if last = r.settle(ctx, swept, r.gate(ctx, swept)); len(last) == 0 {
+		} else {
+			tg := time.Now()
+			last = r.settle(ctx, swept, r.gate(ctx, swept))
+			rec.Phases = append(rec.Phases, phaseSec{"gate", time.Since(tg).Seconds()})
+		}
+		log.Printf("reset phases (total %.0fs): %s", time.Since(t0).Seconds(), phasesString(rec.Phases))
+		if err == nil && len(last) == 0 {
 			recs = append(recs, rec)
 			log.Printf("gate: clean (attempt %d)", attempt)
 			r.writeStamp(ctx, swept)

@@ -77,6 +77,7 @@ type runner struct {
 	pfMu                 *sync.Mutex         // the port-forward is shared by the lanes and the watchdog (watchdog.go)
 	prs                  map[string][]string // incident → PR branches the runner merged (this scenario)
 	dirty                bool                // the last scenario used Chaos Mesh: reset replaces the pods
+	lastPhases           []phaseSec          // how long the parts of the last reset took (phases.go)
 	logf                 io.Writer
 	regression           string // regression fixture directory ("" = live misses are not captured)
 	set                  string // scenario set of a live run (main | heldout | …)
@@ -640,6 +641,8 @@ func (r *runner) pruneStalePRMeta(ctx context.Context) {
 // the sweep (a Job made before it is a leftover).
 func (r *runner) resetAt(ctx context.Context) (time.Time, error) {
 	r.dropStamp() // the room changes now; a finished reset and gate writes a new one (stamp.go)
+	pt := newPhaseTimer()
+	defer func() { pt.mark("quiet"); r.lastPhases = pt.list() }() // the last segment: the quiet polls (or where an error stopped it)
 	r.gitMu.Lock()
 	err := func() error {
 		r.pruneStalePRMeta(ctx)
@@ -660,6 +663,7 @@ func (r *runner) resetAt(ctx context.Context) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
+	pt.mark("git")
 	// Chaos Mesh does not always undo everything when an experiment is deleted (seen 2026-12-01: a stressed api
 	// container kept being throttled, the postgres pod kept its tc delay): after any chaos, give the daemon time
 	// before the pods are replaced (every pod is, below).
@@ -672,28 +676,37 @@ func (r *runner) resetAt(ctx context.Context) (time.Time, error) {
 			log.Printf("reset: %v", err)
 		}
 	}
+	pt.mark("chaos")
 	// undeclared objects first too: a quota or LimitRange left behind would block the pods the rebuild creates
 	r.sweep(ctx, time.Now())
+	pt.mark("sweep1")
 	// the database is rebuilt, not undone: an empty volume, initdb, the apps' migrations (clean.go)
 	vols, err := r.dropVolumes(ctx)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("rebuild: %w", err)
 	}
+	pt.mark("dropvol")
 	if err := r.applyMain(ctx); err != nil {
 		return time.Time{}, err
 	}
+	pt.mark("apply")
 	r.restoreReplicas(ctx, vols)
+	pt.mark("replicas")
 	// declared vs actual: whatever the overlay does not declare (undeclared Jobs, CronJobs, chaos schedules, quotas,
 	// policies, bare pods …) and every Job made before now
 	swept := time.Now()
 	r.sweep(ctx, swept)
+	pt.mark("sweep2")
 	if strings.TrimSpace(chaos) != "" || r.dirty {
 		log.Printf("reset: replacing pods after chaos (%s)", strings.Join(strings.Fields(chaos), " "))
 		time.Sleep(15 * time.Second)
 		r.dirty = false
 	}
+	pt.mark("chaoswait")
 	r.waitRollouts(ctx, 150*time.Second)
+	pt.mark("wait1")
 	r.terminateSessions(ctx)
+	pt.mark("sessions")
 	// every other workload restarts: fresh connection pools on the new database, no log lines of the last scenario
 	isVol := map[string]bool{}
 	for _, v := range vols {
@@ -712,9 +725,12 @@ func (r *runner) resetAt(ctx context.Context) (time.Time, error) {
 			log.Printf("reset: %v", err)
 		}
 	}
+	pt.mark("restart")
 	r.waitRollouts(ctx, 150*time.Second)
+	pt.mark("wait2")
 	// pods that read a Secret / ConfigMap at start and started before it was put back (stale.go)
 	r.replaceStalePods(ctx)
+	pt.mark("stale")
 	// pods with restarts (or not ready) carry the last scenario's history into restart-count queries
 	out, err := r.kubectl(ctx, "-n", r.ns, "get", "pods", "-o", `jsonpath={range .items[*]}{.metadata.name} {.metadata.ownerReferences[0].kind} {range .status.containerStatuses[*]}{.restartCount}{" "}{.ready}{end}{"\n"}{end}`)
 	if err == nil {
@@ -728,28 +744,45 @@ func (r *runner) resetAt(ctx context.Context) (time.Time, error) {
 			}
 		}
 	}
+	pt.mark("podfix")
 	r.waitRollouts(ctx, 120*time.Second)
+	pt.mark("wait3")
 	// quiet: two polls in a row without an alert firing or pending (max 12 min). The multi-window burn alerts clear
 	// within their short window (1m / 3m) once the SLI is good again, so alerts still there after a few minutes mean
 	// the baseline itself is broken (state the reset did not undo): restart every workload once and keep waiting.
 	start := time.Now()
 	quiet, deadline, restarted := 0, start.Add(12*time.Minute), false
 	var last []string
+	lastKey := "-"
 	for time.Now().Before(deadline) {
+		tp := time.Now()
 		f, err := r.alertsIn("firing|pending")
+		if d := time.Since(tp); d > 2*time.Second {
+			log.Printf("reset: the alert query took %s", d.Round(100*time.Millisecond))
+		}
 		if err != nil {
 			log.Printf("reset: %v", err)
 		} else if len(f) == 0 {
+			if lastKey != "" {
+				lastKey = ""
+				log.Printf("reset: no alert firing or pending, %s after the quiet wait began", time.Since(start).Round(time.Second))
+			}
 			if quiet++; quiet >= 2 {
 				// Kubernetes keeps events for an hour, also of deleted objects: the last scenario's (a Job's image pull
 				// failures) and the reset's own must not be the next scenario's evidence
+				te := time.Now()
 				if _, err := r.kubectl(ctx, "-n", r.ns, "delete", "events", "--all"); err != nil {
 					log.Printf("reset: %v", err)
 				}
+				log.Printf("reset: events deleted in %s", time.Since(te).Round(100*time.Millisecond))
 				return swept, nil
 			}
 		} else {
 			quiet, last = 0, f
+			if key := strings.Join(f, ","); key != lastKey {
+				lastKey = key
+				log.Printf("reset: waiting for alerts (%s), %s after the quiet wait began", strings.Join(f, ", "), time.Since(start).Round(time.Second))
+			}
 			if !restarted && time.Since(start) > 4*time.Minute {
 				restarted = true
 				log.Printf("reset: alerts after %s (%s): restarting every workload once", time.Since(start).Round(time.Second), strings.Join(f, ", "))

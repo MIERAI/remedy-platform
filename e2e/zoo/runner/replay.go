@@ -933,6 +933,8 @@ func replayMain(r *runner, mkFix string, doReplay bool, fixtures, replayDir, tsd
 // node: the Prometheus image has no shell) under <work>/replay/tsdb/<id>, and one fixture per scenario under
 // <out>/fixtures. Best effort: a failure is logged, the run's results stand.
 func (r *runner) recordFixtures(ctx context.Context, catalog []*Scenario) {
+	pt := newPhaseTimer()
+	defer func() { pt.mark("rest"); log.Printf("record fixtures phases: %s", phasesString(pt.list())) }()
 	id := time.Now().Format("2006-01-02-1504")
 	dst := filepath.Join(r.work, "replay", "tsdb", id)
 	// the head's oldest sample, read before the copy: a young Prometheus has no block yet, only the WAL
@@ -940,6 +942,7 @@ func (r *runner) recordFixtures(ctx context.Context, catalog []*Scenario) {
 	if herr != nil {
 		log.Printf("record fixtures: tsdb head min time: %v (coverage judged by blocks only)", herr)
 	}
+	pt.mark("head")
 	uid, err := r.kubectl(ctx, "-n", "monitoring", "get", "pod", "prometheus-kps-prometheus-0", "-o", "jsonpath={.metadata.uid}")
 	if err == nil && uid != "" {
 		src := "/var/lib/kubelet/pods/" + uid + "/volumes/kubernetes.io~empty-dir/prometheus-kps-prometheus-db"
@@ -961,12 +964,15 @@ func (r *runner) recordFixtures(ctx context.Context, catalog []*Scenario) {
 				log.Printf("record fixtures: tsdb copy meta: %v", e)
 			}
 		}
+		pt.mark("copy")
 		pruneTSDB(filepath.Join(r.work, "replay", "tsdb"), 7)
+		pt.mark("prune")
 	}
 	made, err := makeFixtures(ctx, r.out, filepath.Join(r.out, "fixtures"), r.gitops(), filepath.Join(r.work, "replay"), id, catalog, 3)
 	if err != nil {
 		log.Printf("record fixtures: %v", err)
 	}
+	pt.mark("make")
 	log.Printf("record fixtures: %d fixtures in %s", len(made), filepath.Join(r.out, "fixtures"))
 	if id != "" {
 		r.captureMisses(ctx, catalog)
