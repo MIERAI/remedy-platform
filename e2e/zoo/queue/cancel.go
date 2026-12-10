@@ -63,7 +63,9 @@ func (e *Engine) cancels(ctx context.Context) {
 				ok = false
 				continue
 			}
-			e.logf("cancel %s: batch of %s on %s/%s killed (the next batch's reset cleans the cluster)", id, t.ID, t.Machine, t.Cluster)
+			e.logf("cancel %s: batch of %s on %s/%s killed", id, t.ID, t.Machine, t.Cluster)
+			// the killed batch leaves its fault in the cluster: reset it now, not at the next batch's start
+			e.startReset(ctx, m, cl, "after the cancel of "+id)
 		}
 		if ok {
 			os.Remove(filepath.Join(cancelDir(e.cfg.StateDir), id))
