@@ -8,7 +8,9 @@ package main
 // those. So a reset may be skipped only when ALL of the following hold, and every other case does the whole reset:
 //
 //  1. a stamp exists that a finished reset+gate of this runner wrote for THIS cluster and namespace (schema version,
-//     cluster, namespace, the baseline commit) and it is not older than ZOO_RESET_SKIP_MAX_AGE (default 2h);
+//     cluster, namespace, the baseline commit) and it is not older than ZOO_RESET_SKIP_MAX_AGE (default 5m: the database
+//     and the pods must not be much older than after a full reset, about 1-3 minutes at the injection, because the load
+//     keeps writing and their age is part of the evidence; a chain of batches uses stamps seconds old);
 //  2. nothing mutated the room since: the stamp is removed by the next reset and by the scenario that takes the room
 //     (a crash in between leaves no stamp), and the gitops tree of the lane equals the baseline and is committed on main;
 //  3. no chaos object, no load spike;
@@ -59,7 +61,7 @@ func skipMaxAge() time.Duration {
 	if d, err := time.ParseDuration(os.Getenv("ZOO_RESET_SKIP_MAX_AGE")); err == nil && d > 0 {
 		return d
 	}
-	return 2 * time.Hour
+	return 5 * time.Minute
 }
 
 func (r *runner) stampPath() string { return filepath.Join(r.work, "clean-stamp-"+r.ns+".json") }

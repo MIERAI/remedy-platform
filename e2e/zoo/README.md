@@ -113,7 +113,7 @@ e2e/zoo/zoo.sh down                           # 删集群 + 本次 up 加的 doc
    用尽的 sequence、多余的约束和拉不到镜像的 Job，后一题的证据里不能有它们）。
    **跳过复位（默认关，`ZOO_RESET_SKIP=on` 打开）**：一次整套复位且门槛通过后，runner 在 `$W/clean-stamp-<namespace>.json`
    写一个「干净印记」（集群、namespace、基线提交、非任务 pod 的名字和 UID）；下一次复位前（例如下一批的第一个场景）先看能不能用它。
-   **全部**满足才跳过：印记有效且不超过 `ZOO_RESET_SKIP_MAX_AGE`（默认 2h）；pod 恰好是印记里的那些（名字和 UID 都相同、没有重启、都就绪）；
+   **全部**满足才跳过：印记有效且不超过 `ZOO_RESET_SKIP_MAX_AGE`（默认 5 分钟：整套复位后注入时数据库和 pod 只有 1–3 分钟的「年龄」，压测一直在写，表大小和 pod 年龄会进证据，所以跳过用的房间不能比这老太多；连着跑的批次用的是几秒前的印记）；pod 恰好是印记里的那些（名字和 UID 都相同、没有重启、都就绪）；
    gitops 提交干净在 main 上、lane 的目录和 `baseline` 一致；没有混沌对象和压力尖峰；`kubectl diff -k` 用 gitops 基线渲染出的
    overlay 和线上逐字段比对结果为空；干净门槛现在通过（用印记里的清扫时间当「之前」）。任何一条不满足就照常整套复位，原因写进日志
    和 `clean.json`（`skip_denied`；跳过时 `skipped: true` 和 `skip_from`）。印记在每次复位开始时、以及场景拿走这个房间时删除，

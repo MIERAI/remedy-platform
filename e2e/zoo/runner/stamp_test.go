@@ -118,7 +118,7 @@ func TestSkipEnabledAndMaxAge(t *testing.T) {
 		}
 	}
 	t.Setenv("ZOO_RESET_SKIP_MAX_AGE", "")
-	if skipMaxAge() != 2*time.Hour {
+	if skipMaxAge() != 5*time.Minute {
 		t.Error("default max age")
 	}
 	t.Setenv("ZOO_RESET_SKIP_MAX_AGE", "30m")
@@ -126,11 +126,11 @@ func TestSkipEnabledAndMaxAge(t *testing.T) {
 		t.Error("max age 30m")
 	}
 	t.Setenv("ZOO_RESET_SKIP_MAX_AGE", "-5m")
-	if skipMaxAge() != 2*time.Hour {
+	if skipMaxAge() != 5*time.Minute {
 		t.Error("a negative max age must fall back to the default")
 	}
 	t.Setenv("ZOO_RESET_SKIP_MAX_AGE", "garbage")
-	if skipMaxAge() != 2*time.Hour {
+	if skipMaxAge() != 5*time.Minute {
 		t.Error("garbage max age must fall back to the default")
 	}
 }
