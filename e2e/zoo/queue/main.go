@@ -176,7 +176,7 @@ func cmdRun(cfg *Config, cfgPath string) {
 		if done {
 			break
 		}
-		if !wk.wait(ctx, e.NextDelay()) {
+		if !e.sleepUntilNextTick(ctx, wk) {
 			// a signal never kills running batches: they are detached and end at their chunk boundary; a restart adopts them
 			logf("signal: leaving; running batches continue and are adopted by the next start")
 			_ = e.st.Save(cfg.StateDir)

@@ -29,12 +29,16 @@ type Config struct {
 	FastPollSeconds int `yaml:"fast_poll_seconds"`
 	// HandoffProbes: free probes needed to continue on a cluster this controller itself released a moment ago (its
 	// batch ended): nothing else was on it while the batch held the zoo lock. Default 1, never above quiet_probes.
-	HandoffProbes int               `yaml:"handoff_probes"`
-	DenyModels    []string          `yaml:"deny_models"` // models no job may use
-	Sets          map[string]SetDef `yaml:"sets"`
-	Machines      []Machine         `yaml:"machines"`
-	RefSource     string            `yaml:"ref_source"` // the controller's repository refs are shipped from to machines that lack them; default: the repo of the first machine without ssh
-	dir           string
+	HandoffProbes int `yaml:"handoff_probes"`
+	// RunningPollSeconds: how often the running batches alone are looked at between two full ticks (a light tick: no
+	// probe of the other clusters, no dispatch). 0 = off. A batch that ended is then noticed within this many seconds
+	// instead of within poll_seconds, and its cluster is released (and dispatched) at once.
+	RunningPollSeconds int               `yaml:"running_poll_seconds"`
+	DenyModels         []string          `yaml:"deny_models"` // models no job may use
+	Sets               map[string]SetDef `yaml:"sets"`
+	Machines           []Machine         `yaml:"machines"`
+	RefSource          string            `yaml:"ref_source"` // the controller's repository refs are shipped from to machines that lack them; default: the repo of the first machine without ssh
+	dir                string
 }
 
 // Night is the cheap-window definition. Default 22:00-08:00 Asia/Tokyo.
@@ -492,4 +496,12 @@ func (c *Config) handoffProbes() int {
 		h = 1
 	}
 	return min(h, c.quietProbes())
+}
+
+// runningPoll: the interval of the light ticks; 0 = none.
+func (c *Config) runningPoll() time.Duration {
+	if c.RunningPollSeconds <= 0 {
+		return 0
+	}
+	return time.Duration(c.RunningPollSeconds) * time.Second
 }

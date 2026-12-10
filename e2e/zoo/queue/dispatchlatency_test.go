@@ -188,16 +188,76 @@ func TestNextDelayAndWaker(t *testing.T) {
 		_ = os.WriteFile(filepath.Join(dir, "KICK"), nil, 0o644)
 	}()
 	t0 := time.Now()
-	if !w.wait(context.Background(), 5*time.Second) || time.Since(t0) > 2*time.Second {
+	if woken, alive := w.wait(context.Background(), 5*time.Second); !woken || !alive || time.Since(t0) > 2*time.Second {
 		t.Errorf("wait did not wake on KICK (%v)", time.Since(t0))
 	}
 	t0 = time.Now()
-	if !w.wait(context.Background(), 60*time.Millisecond) || time.Since(t0) < 50*time.Millisecond {
-		t.Errorf("wait ended early without a wake (%v)", time.Since(t0))
+	if woken, alive := w.wait(context.Background(), 60*time.Millisecond); woken || !alive || time.Since(t0) < 50*time.Millisecond {
+		t.Errorf("wait must run out its time without a wake (woken=%v, %v)", woken, time.Since(t0))
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if w.wait(ctx, time.Second) {
+	if _, alive := w.wait(ctx, time.Second); alive {
 		t.Error("wait must report a done context")
+	}
+}
+
+// A batch that ended is noticed by a light tick, folded in, its cluster released, and the full tick is asked for.
+func TestLightTickFindsTheEndOfABatch(t *testing.T) {
+	cfg := testCfg(t)
+	cfg.Machines = cfg.Machines[:1]
+	cfg.RunningPollSeconds = 5
+	cfg.JobsFile = filepath.Join(t.TempDir(), "jobs.yaml")
+	must(t, os.WriteFile(cfg.JobsFile, []byte("jobs:\n - {id: j, set: main, arm: none, ids: [a1], max_reruns: 0}\n"), 0o644))
+	tr := &fakeTr{}
+	e, _ := clockedEngine(t, cfg, tr)
+	ctx := context.Background()
+	if _, err := e.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	task := e.ownTask("m1", "c1")
+	if task == nil {
+		t.Fatalf("not started: %v", tr.launched)
+	}
+	if !e.hasRunning() {
+		t.Fatal("hasRunning")
+	}
+	// the batch is still running: a light tick changes nothing and does not ask for a full tick
+	tr.collect = map[string]string{task.Batch: feedCollect(true, 0, 0, 0, false, "a1@23:00")}
+	if hot, err := e.TickLight(ctx); err != nil || hot {
+		t.Fatalf("running batch: hot=%v err=%v", hot, err)
+	}
+	if e.ownTask("m1", "c1") == nil {
+		t.Fatal("the task must still be running")
+	}
+	// the batch ended
+	tr.collect = map[string]string{task.Batch: feedCollect(false, 0, 0, 0, false, "a1@23:00")}
+	e.coll = nil
+	hot, err := e.TickLight(ctx)
+	if err != nil || !hot {
+		t.Fatalf("ended batch: hot=%v err=%v", hot, err)
+	}
+	if e.ownTask("m1", "c1") != nil {
+		t.Fatal("the task must have ended")
+	}
+	if ms := e.st.Machines["m1/c1"]; ms == nil || ms.Free || ms.Quiet != cfg.quietProbes()-cfg.handoffProbes() {
+		t.Errorf("the cluster must be released with the handoff credit: %+v", ms)
+	}
+	// a stop request is left to the full tick
+	must(t, os.MkdirAll(cfg.StateDir, 0o755))
+	must(t, os.WriteFile(filepath.Join(cfg.StateDir, "STOP"), nil, 0o644))
+	if hot, _ := e.TickLight(ctx); !hot {
+		t.Error("a stop request must ask for the full tick")
+	}
+}
+
+func TestRunningPollConfig(t *testing.T) {
+	c := &Config{}
+	if c.runningPoll() != 0 {
+		t.Error("off by default")
+	}
+	c.RunningPollSeconds = 7
+	if c.runningPoll() != 7*time.Second {
+		t.Error("7 s")
 	}
 }

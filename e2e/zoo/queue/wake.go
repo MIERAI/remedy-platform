@@ -51,24 +51,53 @@ func (w *waker) pending() bool {
 	return false
 }
 
-// wait sleeps up to d, or until pending() says a tick is wanted. false = ctx is done.
-func (w *waker) wait(ctx context.Context, d time.Duration) bool {
+// wait sleeps up to d, or until pending() says a tick is wanted (woken). alive = false: ctx is done.
+func (w *waker) wait(ctx context.Context, d time.Duration) (woken, alive bool) {
 	end := time.Now().Add(d)
 	for {
 		if ctx.Err() != nil {
-			return false
+			return false, false
 		}
 		if w.pending() {
-			return true
+			return true, true
 		}
 		left := time.Until(end)
 		if left <= 0 {
-			return true
+			return false, true
 		}
 		select {
 		case <-ctx.Done():
-			return false
+			return false, false
 		case <-time.After(min(left, w.step)):
+		}
+	}
+}
+
+// sleepUntilNextTick waits for the next full tick: until NextDelay is over or something wakes the controller. With
+// running_poll_seconds set, the running batches are looked at in between (light ticks); one that ended ends the wait.
+// false = ctx is done.
+func (e *Engine) sleepUntilNextTick(ctx context.Context, w *waker) bool {
+	deadline := time.Now().Add(e.NextDelay())
+	for {
+		step := time.Until(deadline)
+		rp := e.cfg.runningPoll()
+		light := rp > 0 && rp < step && e.hasRunning()
+		if light {
+			step = rp
+		}
+		woken, alive := w.wait(ctx, step)
+		if !alive {
+			return false
+		}
+		if woken || !light {
+			return true
+		}
+		hot, err := e.TickLight(ctx)
+		if err != nil {
+			e.logf("light tick: %v", err)
+		}
+		if hot {
+			return true
 		}
 	}
 }

@@ -445,6 +445,37 @@ func (e *Engine) release(m *Machine, cl *Cluster) {
 	e.hot = true
 }
 
+// hasRunning: a batch of this controller is running somewhere.
+func (e *Engine) hasRunning() bool {
+	for _, js := range e.st.Jobs {
+		for _, t := range js.Tasks {
+			if t.Status == TaskRunning {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// TickLight looks at the running batches only: no jobs file, no probe of the other clusters, no dispatch. A batch
+// that ended is folded in and its cluster released as in a full tick, and hot asks for the full tick right away (the
+// freed cluster may take the next task). A stop request is left to the full tick.
+func (e *Engine) TickLight(ctx context.Context) (hot bool, err error) {
+	e.hot = false
+	e.coll = map[string]Collected{}
+	if e.stopping() != 0 {
+		return true, nil
+	}
+	for _, js := range e.st.Jobs {
+		for _, t := range js.Tasks {
+			if t.Status == TaskRunning {
+				e.poll(ctx, js, t, false)
+			}
+		}
+	}
+	return e.hot, e.st.Save(e.cfg.StateDir)
+}
+
 // NextDelay: how long the controller sleeps before the next tick (it also wakes at once, see wake.go).
 func (e *Engine) NextDelay() time.Duration {
 	if e.hot {
