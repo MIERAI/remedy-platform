@@ -373,13 +373,14 @@ func main() {
 // resetLanes resets the first n lanes (each lane's last scenario leaves its own namespace behind; 2026-12-03 the
 // final reset covered only lane zoo and zoob kept a bad image all day).
 func (r *runner) resetLanes(ctx context.Context, n int) {
-	if err := r.reset(ctx); err != nil {
+	// reset and gate: what the next batch finds is then a stamped, clean room that its first scenario need not reset (stamp.go)
+	if err := r.resetClean(ctx, ""); err != nil {
 		log.Printf("final reset %s: %v", r.ns, err)
 	}
 	for i := 1; i < n && i < len(lanes); i++ {
 		lr := *r
 		lr.lane, lr.ns, lr.pf, lr.prs, lr.dirty = lanes[i], lanes[i].ns(), nil, nil, true // its last scenario is unknown here: replace its pods
-		if err := lr.reset(ctx); err != nil {
+		if err := lr.resetClean(ctx, ""); err != nil {
 			log.Printf("final reset %s: %v", lr.ns, err)
 		}
 		lr.stopPF()
@@ -638,6 +639,7 @@ func (r *runner) pruneStalePRMeta(ctx context.Context) {
 // (fresh processes, fresh logs); then wait until no alert fires or is pending for the namespace. Returns the time of
 // the sweep (a Job made before it is a leftover).
 func (r *runner) resetAt(ctx context.Context) (time.Time, error) {
+	r.dropStamp() // the room changes now; a finished reset and gate writes a new one (stamp.go)
 	r.gitMu.Lock()
 	err := func() error {
 		r.pruneStalePRMeta(ctx)

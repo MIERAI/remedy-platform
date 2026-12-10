@@ -111,6 +111,13 @@ e2e/zoo/zoo.sh down                           # 删集群 + 本次 up 加的 doc
    不够先等，最多 `ZOO_RESOURCE_WAIT` 默认 30m）。不干净 → 再复位一次；仍不干净 → 场景记为无效（`unclean: …`），
    每次复位和门槛的结果写在场景目录的 `clean.json`。`ZOO_SET=reset-check` 是检查复位本身的一对场景（前一题故意留下
    用尽的 sequence、多余的约束和拉不到镜像的 Job，后一题的证据里不能有它们）。
+   **跳过复位（默认关，`ZOO_RESET_SKIP=on` 打开）**：一次整套复位且门槛通过后，runner 在 `$W/clean-stamp-<namespace>.json`
+   写一个「干净印记」（集群、namespace、基线提交、非任务 pod 的名字和 UID）；下一次复位前（例如下一批的第一个场景）先看能不能用它。
+   **全部**满足才跳过：印记有效且不超过 `ZOO_RESET_SKIP_MAX_AGE`（默认 2h）；pod 恰好是印记里的那些（名字和 UID 都相同、没有重启、都就绪）；
+   gitops 提交干净在 main 上、lane 的目录和 `baseline` 一致；没有混沌对象和压力尖峰；`kubectl diff -k` 用 gitops 基线渲染出的
+   overlay 和线上逐字段比对结果为空；干净门槛现在通过（用印记里的清扫时间当「之前」）。任何一条不满足就照常整套复位，原因写进日志
+   和 `clean.json`（`skip_denied`；跳过时 `skipped: true` 和 `skip_from`）。印记在每次复位开始时、以及场景拿走这个房间时删除，
+   所以崩溃之后不会留下一个说谎的印记。最后一个场景之后的复位现在也带门槛，所以它留下的就是下一批可以直接用的印记。
 2. **注入**：`inject.steps`。
 3. **循环**（每 20 秒）：记录告警；到了 `heal.after` 执行恢复步骤；`remedy once`（每个场景一个新的 state 目录）；
    事件进入 `pr-open` → runner 存下 PR（正文 + diff）、合并、apply main、等 rollout（扮演审查人 + Argo CD）。
@@ -333,6 +340,12 @@ N 份就是 N 个分片，没有随机。**同一个 `unit` 同一个分片的�
 内存 / 负载在门槛内、`busy_cmd`（在机器上跑）和 `busy_local`（在控制器上跑）都不返回 0。
 和别的驱动（例如一个自己认领单元的矩阵驱动）并存的约定：对方保留自己的认领；在 `busy_cmd` / `busy_local` 里写
 「对方还在用或还可能认领这个集群」的判断（退出码 0 = 忙），队列只接手对方不用的机器 / 集群。
+**接手的节奏**（`queue.yaml`，都是可选项）：`quiet_probes`（连续几次探测都空闲，默认 3）**并且** `quiet_seconds`（从第一次空闲探测起至少
+这么多秒，默认 `(quiet_probes-1)*poll_seconds`，即原来的行为；可以写小，例如 20）。`poll_seconds`（默认 60）是没有事时的轮询间隔；有事时
+（批次刚开始或刚结束、有任务在等一个还没安静下来的集群）下一轮在 `fast_poll_seconds`（默认 5，不超过 poll_seconds）之后，所以安静窗口被
+真实地、每几秒探测一次地检查。作业文件、`state/KICK`、`STOP` 文件、`cancel` 请求变化时控制器一秒内醒来，不再等满一个轮询间隔。
+**自己放出的集群**：这个控制器的批次刚在集群上结束，批次持有 zoo 锁的整个期间别人跑不进来，所以接着派下一个任务只需要
+`handoff_probes`（默认 1，不超过 quiet_probes）次空闲探测，不用重新等完整的安静窗口。
 
 **夜间窗口**：`night`（默认 22:00–08:00 Asia/Tokyo，可配）。`window: night` 的任务只在窗口内开始，已经在跑的允许跑出窗口；
 `window: any` 随时跑。白天只剩夜间作业时，空闲的机器接 `any` 作业，没有就空转（日志里记一行原因）。

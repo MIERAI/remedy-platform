@@ -386,6 +386,8 @@ func TestDispatchHonorsBusyHoldAndGuards(t *testing.T) {
 	// quiet probes: a cluster must look free N times in a row before it is taken
 	cfg := testCfg(t)
 	cfg.QuietProbes = 2
+	zero := 0
+	cfg.QuietSeconds = &zero // the count alone (the clock of this test is frozen); the seconds are tested in dispatchlatency_test.go
 	cfg.JobsFile = filepath.Join(t.TempDir(), "jobs.yaml")
 	must(t, os.WriteFile(cfg.JobsFile, []byte("jobs:\n - {id: j, set: main, arm: none}\n"), 0o644))
 	tr := &fakeTr{}

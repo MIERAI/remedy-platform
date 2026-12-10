@@ -31,6 +31,7 @@ type Engine struct {
 	refOK     map[string]bool       // machine@ref known to be present
 	refWarned map[string]string     // job -> the edited ref already warned about
 	coll      map[string]Collected  // collect output per machine/cluster/batch, this tick (tasks fed into one batch share it)
+	hot       bool                  // something is going on: the next tick comes after fast_poll_seconds (NextDelay)
 
 	// The config file is re-read when its mtime changes, for its sets only (2026-12-09: a job on a set added after the
 	// start was refused with "no scenarios in <scenarios_root>/<set>" until the controller was restarted).
@@ -115,6 +116,7 @@ func (e *Engine) stopping() int {
 // Tick is one pass. It returns done=true when the controller should exit (stop finished).
 func (e *Engine) Tick(ctx context.Context) (done bool, err error) {
 	e.reloadConfig()
+	e.hot = false
 	e.coll = map[string]Collected{}
 	jobs, err := LoadJobs(e.cfg.JobsFile)
 	if err != nil {
@@ -264,6 +266,7 @@ func (e *Engine) poll(ctx context.Context, js *JobState, t *Task, stopping bool)
 		t.Machine, t.Cluster, countStatus(t, ScOK), len(todo), t.Gitops)
 	e.archive(ctx, js, t, m, cl)
 	t.Fed = nil
+	e.release(m, cl)
 	if t.Terminal() {
 		e.logf("task %s %s", t.ID, t.Status)
 		return
@@ -412,11 +415,42 @@ func (e *Engine) probe(ctx context.Context, m *Machine, cl *Cluster) *MachineSta
 	free, why := Judge(p, m.Guard, busyLocal)
 	ms.FreeMB, ms.Load, ms.Free, ms.Reason = p.FreeMB, p.Load, free, why
 	if free {
+		if ms.Quiet == 0 || ms.FreeSince.IsZero() {
+			ms.FreeSince = e.now()
+		}
 		ms.Quiet++
 	} else {
-		ms.Quiet = 0
+		ms.Quiet, ms.FreeSince = 0, time.Time{}
 	}
 	return ms
+}
+
+// quietEnough: the cluster was free in quiet_probes probes in a row and for quiet_seconds.
+func (e *Engine) quietEnough(ms *MachineState) bool {
+	return ms.Free && ms.Quiet >= e.cfg.quietProbes() && !ms.FreeSince.IsZero() && e.now().Sub(ms.FreeSince) >= e.cfg.quietSeconds()
+}
+
+// release: this controller's batch on the cluster just ended. Nothing else could have run on it meanwhile (the batch
+// held the zoo lock), so the next dispatch needs handoff_probes free probe(s) instead of the whole quiet window.
+func (e *Engine) release(m *Machine, cl *Cluster) {
+	key := clusterKey(m.Label, cl.Name)
+	ms := e.st.Machines[key]
+	if ms == nil {
+		ms = &MachineState{}
+		e.st.Machines[key] = ms
+	}
+	ms.Task, ms.Free = "", false
+	ms.Quiet = e.cfg.quietProbes() - e.cfg.handoffProbes()
+	ms.FreeSince = e.now().Add(-e.cfg.quietSeconds())
+	e.hot = true
+}
+
+// NextDelay: how long the controller sleeps before the next tick (it also wakes at once, see wake.go).
+func (e *Engine) NextDelay() time.Duration {
+	if e.hot {
+		return e.cfg.fastPoll()
+	}
+	return time.Duration(max(e.cfg.PollSeconds, 1)) * time.Second
 }
 
 func firstLine(s string) string {
@@ -445,7 +479,13 @@ func (e *Engine) dispatch(ctx context.Context) {
 				continue
 			}
 			ms := e.probe(ctx, m, cl)
-			if !ms.Free || ms.Quiet < e.cfg.QuietProbes || started {
+			if !ms.Free || started {
+				continue
+			}
+			if !e.quietEnough(ms) {
+				if _, t, _ := e.pick(m, cl); t != nil {
+					e.hot = true // a task waits for this cluster to become quiet: look again soon
+				}
 				continue
 			}
 			js, t, why := e.pick(m, cl)
@@ -458,7 +498,8 @@ func (e *Engine) dispatch(ctx context.Context) {
 			}
 			delete(e.idle, key)
 			if e.start(ctx, js, t, m, cl, t.Todo(), e.lanesFor(js.Job, m, cl, ms)) {
-				started, ms.Quiet, ms.Free = true, 0, false
+				started, ms.Quiet, ms.Free, ms.FreeSince = true, 0, false, time.Time{}
+				e.hot = true
 			}
 		}
 	}

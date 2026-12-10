@@ -166,7 +166,9 @@ func cmdRun(cfg *Config, cfgPath string) {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
 	logf("controller up: %d machine(s), poll %ds, night %s-%s %s", len(cfg.Machines), cfg.PollSeconds, cfg.Night.Start, cfg.Night.End, cfg.Night.TZ)
+	wk := newWaker(cfg.JobsFile, cfg.StateDir)
 	for {
+		wk.mark() // before the tick: a change made while it runs wakes the next wait at once
 		done, err := e.Tick(ctx)
 		if err != nil {
 			logf("tick: %v", err)
@@ -174,13 +176,11 @@ func cmdRun(cfg *Config, cfgPath string) {
 		if done {
 			break
 		}
-		select {
-		case <-ctx.Done():
+		if !wk.wait(ctx, e.NextDelay()) {
 			// a signal never kills running batches: they are detached and end at their chunk boundary; a restart adopts them
 			logf("signal: leaving; running batches continue and are adopted by the next start")
 			_ = e.st.Save(cfg.StateDir)
 			return
-		case <-time.After(time.Duration(cfg.PollSeconds) * time.Second):
 		}
 	}
 	_ = os.Remove(filepath.Join(cfg.StateDir, "STOP"))

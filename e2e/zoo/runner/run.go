@@ -145,6 +145,7 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 		log.Printf("%s: INVALID %s", s.ID, res.Invalid)
 		return res
 	}
+	r.dropStamp()       // the scenario takes the room: from here on nothing vouches for it being clean (stamp.go)
 	waitHold(ctx, s.ID) // the reset can take minutes: look again before the fault goes in
 	cfg, err := r.renderConfig(filepath.Join(dir, "state"))
 	if err != nil {
