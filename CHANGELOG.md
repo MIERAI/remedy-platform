@@ -11,6 +11,12 @@
   growth of the backlog per second). In every other case (no pair, metric missing, query failing, intake near
   processing or at its usual level) the document, labels and annotations are byte-identical to before. Diagnosis only:
   no action table changed.
+- **rule `deploy-regression-rollback`: no match without a healthy previous version.** An image change whose previous
+  image / tag is unknown (`remedy_change_image_from` or `remedy_change_tag_from` empty) has no rollback target (the
+  gitops plugin rejects such a rollback) and can be leftover image history in the namespace rather than a new release.
+  The rule now requires both labels to be non-empty; such symptoms go to the AI diagnoser, which sees the other evidence
+  (e.g. a recently changed NetworkPolicy). New case `deploy-regression-no-previous-version` (expects no match). This
+  changes diagnosis by default: symptoms the rule used to claim with an empty previous version are now diagnosed by AI.
 - Fault zoo: a Prometheus watchdog during each scenario restarts the port-forward when it is down and aborts the
   scenario as invalid when Prometheus stays unreachable for more than 60 s (the diagnoses would only give up on
   connection refused); a node reporting DiskPressure / MemoryPressure / PIDPressure before the injection makes the

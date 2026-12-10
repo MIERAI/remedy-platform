@@ -22,7 +22,9 @@ evidence:
   - name: still_burning
     source: prometheus
     query: 'max(ALERTS{alertname="$label_alertname",alertstate="firing",slo="$label_slo"}) or vector(0)'
-match: image_changed == 1 && change_lead_seconds >= 0 && change_lead_seconds <= 1800 && still_burning >= 1
+# 守卫: 必须有健康的上一个版本 (image_from / tag_from 非空)。没有的话回滚没有目标 (插件会拒绝), 而且「镜像变更」
+# 可能只是同一 namespace 里更早场景留下的镜像历史; 这时不命中, 交给 AI 看完整证据 (例如刚改过的 NetworkPolicy)。
+match: image_changed == 1 && change_lead_seconds >= 0 && change_lead_seconds <= 1800 && still_burning >= 1 && label.remedy_change_image_from != "" && label.remedy_change_tag_from != ""
 cause: "症状在这个 workload 换成新版本之后很快开始: 新版本引入了问题(上线引起的回归)"
 layer: L3
 # 高于 load-beyond-default (10): 刚上线就出问题, 先回滚再谈负载假设; 低于 hotspot-row-lock (20): 等锁的证据更具体。
