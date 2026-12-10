@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **rule `deploy-regression-rollback`: no match without a healthy previous version.** An image change whose previous
+  image / tag is unknown (`remedy_change_image_from` or `remedy_change_tag_from` empty) has no rollback target (the
+  gitops plugin rejects such a rollback) and can be leftover image history in the namespace rather than a new release.
+  The rule now requires both labels to be non-empty; such symptoms go to the AI diagnoser, which sees the other evidence
+  (e.g. a recently changed NetworkPolicy). New case `deploy-regression-no-previous-version` (expects no match). This
+  changes diagnosis by default: symptoms the rule used to claim with an empty previous version are now diagnosed by AI.
 - **design: principle 8, role-based permission parity.** Access is decided by duty, role and scope of authorization, not by whether the actor is a person or an AI; under the same role and scope the AI gets the same observation ability a human engineer has, with its own audited identity, and no separate low-privilege system for the AI. Companion clauses: what reaches the model is governed by a data-class policy (conservative by default, a synthetic-data environment may lift the content filtering; secret values are never output), observed content is data and never an instruction, zero trust sits in the architecture (deterministic checks behind every model output, PR-only writes, never auto-merge) and not in trimmed evidence. Evaluation reports state their observation condition.
 
 - **gitops `revert-change`: optional, guarded partial revert (`propose.partial_revert`, default off).** A commit often

@@ -1,0 +1,44 @@
+{
+  "schema": "case/v1",
+  "id": "deploy-regression-no-previous-version",
+  "note": "合成: 镜像变了但没有健康的上一个版本 (from 为空, 回滚目标不合法) → 规则不命中, 交给 AI (例如同时有 NetworkPolicy 变更)。",
+  "symptom": {
+    "schema": "symptom/v1",
+    "id": "deploy-regression-no-previous-version",
+    "fingerprint": "deploy-regression-no-previous-version",
+    "kind": "latency-burn",
+    "target": {
+      "kind": "k8s-workload",
+      "namespace": "storefront-prod",
+      "name": "api",
+      "labels": {
+        "remedy_change": "image",
+        "remedy_change_image": "1",
+        "remedy_change_lead_seconds": "32",
+        "remedy_change_container": "api",
+        "remedy_change_image_from": "",
+        "remedy_change_image_to": "ghcr.io/example/storefront-api:8583a3a",
+        "remedy_change_tag_from": "",
+        "remedy_change_tag_to": "8583a3a"
+      }
+    },
+    "source": "case",
+    "starts_at": "2026-12-01T09:04:00Z",
+    "summary": "ErrorBudgetBurn storefront-api-availability",
+    "labels": {
+      "alertname": "ErrorBudgetBurn",
+      "slo": "storefront-api-availability",
+      "namespace": "storefront-prod"
+    }
+  },
+  "recorded": {
+    "still_burning": {
+      "source": "prometheus",
+      "query": "max(ALERTS{alertname=\"ErrorBudgetBurn\",alertstate=\"firing\",slo=\"storefront-api-availability\"}) or vector(0)",
+      "value": 1
+    }
+  },
+  "expect": {
+    "no_match": true
+  }
+}
