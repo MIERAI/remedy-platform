@@ -30,6 +30,9 @@ type Config struct {
 	// HandoffProbes: free probes needed to continue on a cluster this controller itself released a moment ago (its
 	// batch ended): nothing else was on it while the batch held the zoo lock. Default 1, never above quiet_probes.
 	HandoffProbes int `yaml:"handoff_probes"`
+	// Env: environment values every batch gets in its zoo.env (e.g. ZOO_RESET_SKIP: "on"); a job's own env overrides
+	// them key by key. Private to the operator, like the rest of this file.
+	Env map[string]string `yaml:"env"`
 	// RunningPollSeconds: how often the running batches alone are looked at between two full ticks (a light tick: no
 	// probe of the other clusters, no dispatch). 0 = off. A batch that ended is then noticed within this many seconds
 	// instead of within poll_seconds, and its cluster is released (and dispatched) at once.
@@ -249,6 +252,11 @@ func LoadConfig(path string) (*Config, error) {
 	var c Config
 	if err := yaml.Unmarshal(b, &c); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	for k, v := range c.Env {
+		if !envKeyRE.MatchString(k) || strings.ContainsAny(v, "\n\r") {
+			return nil, fmt.Errorf("%s: env %q rejected (KEY must be upper case letters, digits and _; no line breaks in the value)", path, k)
+		}
 	}
 	abs, _ := filepath.Abs(path)
 	c.dir = filepath.Dir(abs)

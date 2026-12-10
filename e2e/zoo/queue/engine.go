@@ -360,7 +360,7 @@ func (e *Engine) start(ctx context.Context, js *JobState, t *Task, m *Machine, c
 		return false
 	}
 	// a feed batch whose lanes have all waited this long without a new line ends by itself (the controller is gone)
-	p := Plan{Job: js.Job, Task: t, Machine: m, Cluster: cl, IDs: ids, Lanes: lanes, FeedIdleSec: max(180, 3*e.cfg.PollSeconds)}
+	p := Plan{Job: js.Job, Task: t, Machine: m, Cluster: cl, IDs: ids, Lanes: lanes, FeedIdleSec: max(180, 3*e.cfg.PollSeconds), GlobalEnv: e.cfg.Env}
 	p.Batch = batchSafe.ReplaceAllString(fmt.Sprintf("%s-r%ds%d-a%d", js.Job.ID, t.Repeat, t.Shard, t.Attempt+1), "_")
 	if d, ok := e.cfg.Sets[js.Job.Set]; ok && d.Src != "" {
 		p.SetDir = expandHome(d.Src)

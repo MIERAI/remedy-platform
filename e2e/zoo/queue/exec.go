@@ -93,6 +93,8 @@ type Plan struct {
 	SetDir  string // local dir shipped to the machine ("" = built-in set)
 
 	FeedIdleSec int // ZOO_FEED_IDLE_TIMEOUT of a feed batch (seconds)
+
+	GlobalEnv map[string]string // the config's env: under the job's own env
 }
 
 // BatchEnv is the environment of the batch script. It carries no secret: the key stays in its file on the machine.
@@ -108,11 +110,18 @@ func (p Plan) BatchEnv() (map[string]string, error) {
 		e["ZQ_SETDIR"] = p.Cluster.WorkDir + "/queue-sets/" + j.Set
 	}
 	var lines, keys []string
-	for _, k := range sortedKeys(j.Env) {
-		if !envKeyRE.MatchString(k) || strings.ContainsAny(j.Env[k], "\n\r") {
+	env := map[string]string{}
+	for k, v := range p.GlobalEnv { // the config's env first, the job's own overrides it key by key
+		env[k] = v
+	}
+	for k, v := range j.Env {
+		env[k] = v
+	}
+	for _, k := range sortedKeys(env) {
+		if !envKeyRE.MatchString(k) || strings.ContainsAny(env[k], "\n\r") {
 			return nil, fmt.Errorf("job env %q rejected", k)
 		}
-		lines = append(lines, k+"="+j.Env[k])
+		lines = append(lines, k+"="+env[k])
 		keys = append(keys, k)
 	}
 	e["ZQ_ENV_LINES"], e["ZQ_ENV_KEYS"] = strings.Join(lines, "\n"), strings.Join(keys, "|")
