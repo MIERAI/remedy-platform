@@ -2,6 +2,7 @@ package ai
 
 import (
 	"fmt"
+	"log/slog"
 	"sort"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
@@ -38,7 +39,7 @@ func (d *Diagnoser) applyAxes(diag *contract.Diagnosis, s contract.Symptom) {
 		diag.Reason = joinReason(diag.Reason, i18n.T("ai.origin-unsupported", c.Origin))
 	}
 	tpl := diag.Fix != nil && diag.Fix.Plugin == "gitops" && templateOp(diag.Fix.Op) && diag.Fix.Op != "restore-probe"
-	dec := decide.Decide(decide.Input{Category: cc.Category, Axes: a, Fix: diag.Fix, Template: tpl, Mode: d.TemplateFixes, Facts: facts})
+	dec := decide.Decide(decide.Input{Category: cc.Category, Axes: a, Fix: diag.Fix, Template: tpl, Mode: d.TemplateFixes, Facts: facts, Tier: d.PolicyTier})
 	if dec.Suggest && diag.Fix != nil {
 		diag.Reason = joinReason(diag.Reason, i18n.T("ai.template-suggest", fixText(*diag.Fix)))
 	}
@@ -73,4 +74,14 @@ func fixText(f contract.FixSpec) string {
 		s += " " + k + "=" + truncate(fmt.Sprint(f.Fields[k]), 60)
 	}
 	return s
+}
+
+// labDecision: a platform fix that only the lab tier's difference table allows (a resync of a drift that includes env
+// values changed live) is logged at WARN, every time. Names only: the object, never a value.
+func labDecision(t decide.Tier, f *contract.FixSpec, s contract.Symptom) {
+	if f == nil || f.Op != "resync" || !t.Diff().EnvValueDrift || !decide.EnvDrift(s.Target.Labels) {
+		return
+	}
+	slog.Warn("LAB ONLY: action_policy.tier lab: resync of a drift that includes env values changed live",
+		"tier", t.Name(), "symptom", s.ID, "kind", f.Fields["kind"], "name", f.Fields["name"])
 }

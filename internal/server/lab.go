@@ -103,9 +103,12 @@ func (c *Config) checkExtra() error {
 		if g.Dir == "" {
 			return fmt.Errorf("regression.dir is required")
 		}
-		if g.DataClass != "synthetic" && g.DataClass != "personal" {
-			return fmt.Errorf("regression.data_class %q: synthetic | personal (never on an instance that sees company data)", g.DataClass)
+		if dc := c.regressionDataClass(); dc != "synthetic" && dc != "personal" {
+			return fmt.Errorf("regression.data_class %q: synthetic | personal (never on an instance that sees company data)", dc)
 		}
+	}
+	if err := c.checkPolicyTier(x.Lab); err != nil { // tier.go
+		return err
 	}
 	for i, w := range x.WorkloadRepos {
 		if w.Namespace == "" || w.Repo == "" {

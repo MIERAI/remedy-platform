@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Action policy tiers (stage 1): `data_class`, `action_policy.tier`, env values as drift in the lab tier.** New
+  top-level keys `data_class: synthetic | personal | production` (default production) and `action_policy: {tier: default
+  | lab}` (default default). `tier: lab` is refused unless `lab: true`, `data_class: synthetic` and `mode: pr` are all
+  set, and is logged at WARN on every build and every lab-tier decision; `regression.data_class` may not be wider than
+  a set top-level `data_class` (and defaults to it). `internal/decide` gets a `Tier` type: the existing tables are the
+  default tier, the lab tier is one difference table (`TierDiff`); `Decide` (`Input.Tier`), `Expected` and
+  `PlatformFix` take the tier and their three call sites pass it. The lab tier's only difference: a declared literal
+  env value changed live counts as drift (kube_state, names only, new label `remedy_k8s_drift_env`), so one drifted
+  object gets the usual annotation-only resync; values keep their display rule and secrets never appear. Every incident
+  record now carries `policy_tier`. The default tier is unchanged: a snapshot of 161,046 Decide / Expected /
+  PlatformFix combinations generated on main before this change compares with 0 differences.
 - **activity context: intake vs processing.** A consumer whose work arrives faster than it completes it shows no
   abnormal counter of its own (its processed rate is normal or even higher), so a capacity shortfall was read as a
   config, code or observability fault. `activity.intake: [{inflow, outflow, select?}]` declares a counter pair (names

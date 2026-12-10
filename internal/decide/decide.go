@@ -39,6 +39,9 @@ type Input struct {
 	Mode     TemplateMode
 	// Facts: the platform's facts about the repository commit (its fields, whether it is a single-workload change).
 	Facts Facts
+	// Tier: the action policy tier ("" = default). The lab tier's difference table (TierDiff) changes nothing Decide
+	// reads yet: Decide is the same in both tiers.
+	Tier Tier
 }
 
 // Decision: what the platform does.
@@ -122,7 +125,9 @@ func Decide(in Input) Decision {
 // Expected: the action Decide leads to for a pair of axes when the platform's facts allow it (for scoring labeled
 // scenarios): no-fix, report-only, pr (a fix PR: revert, resync, template), rollback (an image rollback mitigation).
 // templatePR: whether model-filled template fixes are proposed (TemplatePR) — with suggest they are report-only.
-func Expected(a Axes, templatePR bool) string {
+// t: the action policy tier; the lab tier's difference table changes nothing Expected reads yet (an out-of-band
+// configuration fault already expects pr: the resync).
+func Expected(t Tier, a Axes, templatePR bool) string {
 	switch {
 	case a.Where == NotAFault:
 		return "no-fix"

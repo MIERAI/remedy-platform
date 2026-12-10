@@ -22,6 +22,7 @@ import (
 
 	"github.com/MIERAI/remedy-platform/internal/ai"
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/intake"
 	"github.com/MIERAI/remedy-platform/internal/port"
@@ -121,6 +122,8 @@ type Options struct {
 	// PassMax: a pass diagnoses for at most this long (default 30m): no admission after it, running diagnoses are
 	// cancelled and retried on the next pass.
 	PassMax time.Duration
+	// PolicyTier: the action policy tier, written into every incident record (port.Incident.PolicyTier; "" = default).
+	PolicyTier decide.Tier
 }
 
 // Reporter writes the report of a diagnosed incident (report-only mode).
@@ -179,6 +182,7 @@ func New(d Deps, o Options) (*Server, error) {
 	if o.Interval <= 0 {
 		o.Interval = time.Minute
 	}
+	d.Store = tierStore{Store: d.Store, tier: o.PolicyTier.Name()}
 	srv := &Server{d: d, o: o}
 	if d.Verifier != nil && d.Verifier.Concurrent == nil {
 		d.Verifier.Concurrent = srv.concurrentChanges
@@ -799,4 +803,18 @@ func withAnnotation(m map[string]string, k, v string) map[string]string {
 	}
 	out[k] = v
 	return out
+}
+
+// tierStore: every incident the server writes carries the action policy tier (set when the record has none: the tier
+// an incident was first recorded under stays with it).
+type tierStore struct {
+	port.Store
+	tier string
+}
+
+func (t tierStore) PutIncident(ctx context.Context, inc port.Incident) error {
+	if inc.PolicyTier == "" {
+		inc.PolicyTier = t.tier
+	}
+	return t.Store.PutIncident(ctx, inc)
 }

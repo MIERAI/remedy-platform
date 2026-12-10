@@ -88,7 +88,10 @@ type Diagnoser struct {
 	// TemplateFixes: what becomes of a fix whose values the model filled in — decide.TemplatePR ("" = it, the
 	// default) proposes it, decide.TemplateSuggest only writes it into the report.
 	TemplateFixes decide.TemplateMode
-	Now           func() time.Time
+	// PolicyTier: the action policy tier ("" = default; decide.Tier). The lab tier is set only by a server whose
+	// configuration passed its checks (lab, synthetic data, PR mode).
+	PolicyTier decide.Tier
+	Now        func() time.Time
 }
 
 // RecheckFailure: a claim whose re-check did not hold.
@@ -308,8 +311,9 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 					fix, ferr = st.fixTurn(ctx, conc, problem)
 				}
 				if fix == nil && ferr == nil {
-					fix = PlatformFix(conc, s) // categories whose fix comes from platform facts only (config_drift → resync)
+					fix = PlatformFix(st.d.PolicyTier, conc, s) // categories whose fix comes from platform facts only (config_drift → resync)
 					diag.Target = PlatformTarget(fix, s)
+					labDecision(st.d.PolicyTier, fix, s)
 				}
 				switch {
 				case ferr != nil:

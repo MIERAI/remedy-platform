@@ -10,9 +10,10 @@ import (
 // Env values changed live (2026-12-09). The value comparison (drift.go) does not compare env, and the out-of-band
 // check (drift_owned.go) skips fields the repository declares, so `kubectl set env deploy/worker WORK_TIME=45s` on a
 // variable the repository declares was invisible: the worker slowed down and the diagnosis had no fact pointing at it.
-// EnvChanges lists declared literal env values (value:, not valueFrom:) whose live value differs. It is evidence for
-// the diagnosis only — it is not drift: no resync is derived from it (the drift label and PlatformFix stay as they
-// are, so the action does not change with this fact).
+// EnvChanges lists declared literal env values (value:, not valueFrom:) whose live value differs. In the default action
+// policy tier it is evidence for the diagnosis only — it is not drift: no resync is derived from it (the drift label
+// and PlatformFix stay as they are, so the action does not change with this fact). Only a provider with
+// EnvValueDrift (the lab tier, drift_env_lab.go) counts it as drift.
 //
 // Values are evidence too, but an env value can be a secret: a value is shown only when it looks harmless (a number,
 // a duration, a size, true / false); otherwise the line says that it differs and does not show it.
@@ -23,6 +24,7 @@ type EnvChange struct {
 	Live, Desired              string // shown values, or "" when not shown
 	Shown                      bool
 	Unset                      bool // declared, but not set live at all
+	Ref                        bool // the live value is a reference (valueFrom): never compared as a value, never drift
 	ChangedAt                  time.Time
 	Recent                     bool
 }
@@ -87,12 +89,12 @@ func (s *Snapshot) EnvChanges(desired []map[string]any, since time.Time) []EnvCh
 					continue // only literal values are compared
 				}
 				w := fmt.Sprint(want)
-				found, got := false, ""
+				found, ref, got := false, false, ""
 				for _, le := range lc.Env {
 					if le.Name == v {
 						found = true
 						if len(le.ValueFrom) > 0 && string(le.ValueFrom) != "null" {
-							got = "\x00valueFrom" // replaced by a reference: differs
+							ref, got = true, "\x00valueFrom" // replaced by a reference: differs
 						} else {
 							got = le.Value
 						}
@@ -101,7 +103,7 @@ func (s *Snapshot) EnvChanges(desired []map[string]any, since time.Time) []EnvCh
 				if found && got == w {
 					continue
 				}
-				e := EnvChange{Kind: kind, Name: name, Container: cname, Var: v, Unset: !found, ChangedAt: changed, Recent: changed.After(since)}
+				e := EnvChange{Kind: kind, Name: name, Container: cname, Var: v, Unset: !found, Ref: ref, ChangedAt: changed, Recent: changed.After(since)}
 				if found && harmlessValue.MatchString(w) && harmlessValue.MatchString(got) {
 					e.Live, e.Desired, e.Shown = got, w, true
 				}

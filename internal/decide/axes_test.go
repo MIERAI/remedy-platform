@@ -123,10 +123,10 @@ func TestExpected(t *testing.T) {
 		{Axes{LoadImbalance, GitopsChange}, "report-only", "report-only"},
 		{Axes{Network, External}, "report-only", "report-only"},
 	} {
-		if got := Expected(c.a, true); got != c.pr {
+		if got := Expected(TierDefault, c.a, true); got != c.pr {
 			t.Errorf("Expected(%+v, pr) = %s, want %s", c.a, got, c.pr)
 		}
-		if got := Expected(c.a, false); got != c.sg {
+		if got := Expected(TierDefault, c.a, false); got != c.sg {
 			t.Errorf("Expected(%+v, suggest) = %s, want %s", c.a, got, c.sg)
 		}
 	}
@@ -281,7 +281,7 @@ func TestRevertableBySurfaceNotByPlace(t *testing.T) {
 	if d.Kind != Revert {
 		t.Errorf("image pull policy: %s", d.Kind)
 	}
-	if Expected(Axes{Observability, GitopsChange}, true) != "pr" || Expected(Axes{Observability, NoChange}, true) != "report-only" {
+	if Expected(TierDefault, Axes{Observability, GitopsChange}, true) != "pr" || Expected(TierDefault, Axes{Observability, NoChange}, true) != "report-only" {
 		t.Error("Expected observability")
 	}
 }

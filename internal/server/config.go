@@ -112,9 +112,14 @@ type Config struct {
 	// Language of every generated text (reports, PR titles / bodies, issue drafts, runbook drafts, reasons):
 	// zh (default), ja or en. Model prose stays as the model wrote it; the AI prompt asks for this language
 	// only when it is set. Fixer plugins inherit it (REMEDY_LANGUAGE).
-	Language string         `yaml:"language,omitempty"`
-	AI       *AIConfig      `yaml:"ai"`
-	Extra    map[string]any `yaml:",inline"`
+	Language string `yaml:"language,omitempty"`
+	// DataClass: what data this instance sees — synthetic (zoo / test beds) | personal (the user's own clusters) |
+	// production (the default). A component's own data class may not be wider (tier.go).
+	DataClass string `yaml:"data_class,omitempty"`
+	// ActionPolicy: the action policy tier (tier.go; default = the policy as it is, lab = LAB ONLY).
+	ActionPolicy ActionPolicyConfig `yaml:"action_policy,omitempty"`
+	AI           *AIConfig          `yaml:"ai"`
+	Extra        map[string]any     `yaml:",inline"`
 
 	// PR scope (scope.go): propose switches.
 	Propose ProposeConfig `yaml:"propose"`
@@ -802,6 +807,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	fail := func(err error) (*Built, error) { _ = b.Close(); return nil, err }
 	var d Deps
 	d.Log = log
+	c.logPolicyTier(log) // tier.go: LAB ONLY, loudly
 	var mapper *intake.Mapper
 	if a := c.Intake.Alerts; a != nil {
 		if mapper, err = intake.NewMapper(a.MappingConfig); err != nil {
@@ -872,7 +878,8 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		ksProv = &kubestate.Provider{Lookback: time.Duration(ks.Lookback), Desired: desired,
 			Appliers: ks.Appliers, IgnoreManagers: ks.IgnoreManagers,
 			WithoutBlocked: slices.Contains(ks.Without, "blocked"), WithoutStrays: slices.Contains(ks.Without, "strays"),
-			Get: kubestate.Kubectl{Bin: ks.Kubectl, Kubeconfig: c.Path(ks.Kubeconfig), Context: ks.Context, Timeout: time.Duration(ks.Timeout)}}
+			EnvValueDrift: c.PolicyTier().Diff().EnvValueDrift, // lab tier only (tier.go)
+			Get:           kubestate.Kubectl{Bin: ks.Kubectl, Kubeconfig: c.Path(ks.Kubeconfig), Context: ks.Context, Timeout: time.Duration(ks.Timeout)}}
 		d.Context = append(d.Context, ksProv)
 	}
 	if c.Logs != nil {
@@ -927,7 +934,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	}
 	b.closers = append(b.closers, d.Store.Close)
 
-	opts := Options{Interval: time.Duration(c.Interval), ReportOnly: reportOnly, Workers: c.Diagnosis.Workers, Cascade: c.Cascade.options(),
+	opts := Options{Interval: time.Duration(c.Interval), ReportOnly: reportOnly, PolicyTier: c.PolicyTier(), Workers: c.Diagnosis.Workers, Cascade: c.Cascade.options(),
 		Rescan: time.Duration(c.Diagnosis.Rescan), PassMax: time.Duration(c.Diagnosis.PassMax)}
 	if a := c.Intake.Alerts; a != nil {
 		opts.Settle = time.Duration(a.Settle)
@@ -970,7 +977,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		opts.LiveAfter, opts.LiveManual, _ = c.Live()
 	}
 	if g := c.Regression; g != nil {
-		rc := &regress.Capturer{Dir: c.Path(g.Dir), DataClass: g.DataClass, Instance: g.Instance}
+		rc := &regress.Capturer{Dir: c.Path(g.Dir), DataClass: c.regressionDataClass(), Instance: g.Instance}
 		if (g.Gitops == nil || *g.Gitops) && w.Forge != nil {
 			if rc.Forge, err = w.Forge(c); err != nil {
 				return fail(fmt.Errorf("regression: %w", err))
@@ -1039,7 +1046,7 @@ func ruleEngine(c *Config, srcs port.Sources) (*diagnose.Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &diagnose.Engine{Rules: set, Sources: srcs}, nil
+	return &diagnose.Engine{Rules: set, Sources: srcs, PolicyTier: c.PolicyTier()}, nil
 }
 
 // remainingFields: verify.Verifier.Remaining over kube_state — the fields of the resynced object still live and
