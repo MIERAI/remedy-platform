@@ -119,7 +119,7 @@ func runTaxonomy(in io.Reader, out io.Writer, args []string) error {
 			m := map[string]bool{}
 			for _, w := range ws {
 				for _, o := range ors {
-					m[decide.Expected(decide.Axes{Where: decide.Where(w), Origin: decide.Origin(o)}, pr)] = true
+					m[decide.Expected(decide.TierDefault, decide.Axes{Where: decide.Where(w), Origin: decide.Origin(o)}, pr)] = true
 				}
 			}
 			var l []string

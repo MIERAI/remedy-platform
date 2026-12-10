@@ -48,14 +48,14 @@ func TestPoliciesUnchangedForEveryCategory(t *testing.T) {
 			t.Errorf("%s: manual action present = %v", c, got)
 		}
 		for _, l := range []contract.Layer{contract.L0NoFix, contract.L1Config, contract.L3Code} {
-			f := ai.PlatformFix(&contract.Conclusion{Category: c, Layer: l}, drift)
+			f := ai.PlatformFix(decide.TierDefault, &contract.Conclusion{Category: c, Layer: l}, drift)
 			if (f != nil) != wantResync[c] {
 				t.Errorf("%s/%s: platform fix %+v", c, l, f)
 			}
 			if f != nil && (f.Plugin != "gitops" || f.Op != "resync" || f.Fields["kind"] != "Deployment" || f.Fields["name"] != "web") {
 				t.Errorf("%s: platform fix %+v", c, f)
 			}
-			if ai.PlatformFix(&contract.Conclusion{Category: c, Layer: l}, contract.Symptom{}) != nil {
+			if ai.PlatformFix(decide.TierDefault, &contract.Conclusion{Category: c, Layer: l}, contract.Symptom{}) != nil {
 				t.Errorf("%s: platform fix without drift facts", c)
 			}
 		}
@@ -66,7 +66,7 @@ func TestPoliciesUnchangedForEveryCategory(t *testing.T) {
 			t.Errorf("policy for %q, not a category", c)
 		}
 	}
-	if ai.PlatformFix(nil, drift) != nil {
+	if ai.PlatformFix(decide.TierDefault, nil, drift) != nil {
 		t.Error("nil conclusion")
 	}
 	// drift facts must name exactly one object
@@ -75,7 +75,7 @@ func TestPoliciesUnchangedForEveryCategory(t *testing.T) {
 		{"remedy_k8s_drift": "1", "remedy_k8s_drift_name": "web"},
 		{"remedy_k8s_drift": "1", "remedy_k8s_drift_kind": "Deployment"},
 	} {
-		if ai.PlatformFix(&contract.Conclusion{Category: "config_drift"}, contract.Symptom{Target: contract.Target{Labels: l}}) != nil {
+		if ai.PlatformFix(decide.TierDefault, &contract.Conclusion{Category: "config_drift"}, contract.Symptom{Target: contract.Target{Labels: l}}) != nil {
 			t.Errorf("platform fix from %v", l)
 		}
 	}

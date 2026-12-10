@@ -473,9 +473,9 @@ const (
 )
 
 // PlatformFix: the fix of a category the platform builds from its own facts, never from the model's parameters
-// (decide.PlatformFix: config_drift → gitops resync of the one object the drift check found).
-func PlatformFix(c *contract.Conclusion, s contract.Symptom) *contract.FixSpec {
-	return decide.PlatformFix(c, s)
+// (decide.PlatformFix: config_drift → gitops resync of the one object the drift check found), in action policy tier t.
+func PlatformFix(t decide.Tier, c *contract.Conclusion, s contract.Symptom) *contract.FixSpec {
+	return decide.PlatformFix(t, c, s)
 }
 
 // PlatformTarget: the entity a platform-built fix acts on (resync: the drifted object), recorded as the diagnosis's

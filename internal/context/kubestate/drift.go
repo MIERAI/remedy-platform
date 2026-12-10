@@ -31,6 +31,10 @@ type DriftFinding struct {
 	ChangedAt  time.Time
 	Recent     bool
 	Missing    bool // desired, but not in the cluster
+	// EnvVars / Notes: only with Provider.EnvValueDrift (lab tier, drift_env_lab.go): the declared env variables changed
+	// live that are diffs of this finding, and what the Drift line adds after such a diff (harmless values only).
+	EnvVars []string
+	Notes   map[string]string
 	// Undeclared: fields live that the repository does not declare at all ("nodeSelector", "container api env X") —
 	// a re-apply does not remove them under server-side apply (resync adds a replacing sync; verification checks).
 	Undeclared []string

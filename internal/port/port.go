@@ -91,8 +91,12 @@ type Incident struct {
 	PreviousFixes []string
 	Tried         []contract.PreviousFix // details of PreviousFixes: what was changed and what was observed
 	Cost          *contract.Cost         // every model call made for the incident (diagnoses, escalations, revisions)
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	// PolicyTier: the action policy tier the incident was handled under (decide.Tier: default | lab), written by the
+	// server on every store write when it is empty. Scoring picks the expected-action columns by it; a record
+	// without it was written before tiers existed.
+	PolicyTier string `json:"policy_tier,omitempty"`
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
 }
 
 // Store: in-flight state (SQLite). Experience (outcomes, cases) goes to the ledger (git), not here.

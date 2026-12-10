@@ -92,13 +92,17 @@ const (
 
 // PlatformFix: the fix of a category the platform builds from its own facts, never from the model's parameters:
 // config_drift → gitops resync of the one object the drift check found (design §6.16). nil when the facts do not
-// name exactly one object.
-func PlatformFix(c *contract.Conclusion, s contract.Symptom) *contract.FixSpec {
+// name exactly one object. A drift that includes env values changed live (EnvDrift) is resynced only in a tier whose
+// difference table allows it (TierDiff.EnvValueDrift); in the default tier env values are evidence only.
+func PlatformFix(t Tier, c *contract.Conclusion, s contract.Symptom) *contract.FixSpec {
 	if c == nil || !For(c.Category).Resync {
 		return nil
 	}
 	l := s.Target.Labels
 	if l[labelDrift] != "1" || l[labelDriftKind] == "" || l[labelDriftName] == "" {
+		return nil
+	}
+	if EnvDrift(l) && !t.Diff().EnvValueDrift {
 		return nil
 	}
 	return &contract.FixSpec{Plugin: "gitops", Op: "resync", Fields: map[string]any{"kind": l[labelDriftKind], "name": l[labelDriftName]}}

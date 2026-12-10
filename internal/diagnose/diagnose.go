@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"sort"
 	"strconv"
@@ -34,7 +35,10 @@ type Engine struct {
 	Sources  port.Sources
 	Fallback port.Diagnoser // optional (AI); nil = no fallback
 	Gate     Gate           // optional; nil = every non-rule conclusion is report-only
-	Now      func() time.Time
+	// PolicyTier: the action policy tier ("" = default; decide.Tier), set only by a server whose configuration passed
+	// its checks.
+	PolicyTier decide.Tier
+	Now        func() time.Time
 }
 
 var _ port.Diagnoser = (*Engine)(nil)
@@ -223,7 +227,12 @@ func (e *Engine) fromRule(s contract.Symptom, rr *RuleResult) (contract.Diagnosi
 		}
 	}
 	if !own && d.Fix == nil {
-		ruleDecide(&d, s)
+		ruleDecide(&d, s, e.PolicyTier)
+	}
+	if d.Fix != nil && d.Fix.Op == "resync" && e.PolicyTier.Diff().EnvValueDrift && decide.EnvDrift(s.Target.Labels) {
+		// the rule's resync exists only because the lab tier counts env values changed live as drift: logged every time
+		slog.Warn("LAB ONLY: action_policy.tier lab: resync of a drift that includes env values changed live",
+			"tier", e.PolicyTier.Name(), "rule", r.ID, "symptom", s.ID, "kind", d.Fix.Fields["kind"], "name", d.Fix.Fields["name"])
 	}
 	return d, nil
 }
@@ -236,13 +245,13 @@ func (e *Engine) fromRule(s contract.Symptom, rr *RuleResult) (contract.Diagnosi
 // objects, load imbalance) decides to report-only, which is what a rule without a fix already is: nothing is added. A
 // rule with its own fix or mitigation (template fixes, drift resync, rollback) is never touched here, and without a
 // repository fact nothing changes.
-func ruleDecide(d *contract.Diagnosis, s contract.Symptom) {
+func ruleDecide(d *contract.Diagnosis, s contract.Symptom, t decide.Tier) {
 	c := d.Conclusion
 	if c == nil || c.Layer == contract.L0NoFix {
 		return
 	}
 	facts := decide.FactsOfTarget(s.Target.Name, s.Target.Labels)
-	dec := decide.Decide(decide.Input{Category: c.Category, Axes: decide.Axes{Where: decide.Where(c.Where), Origin: decide.Origin(c.Origin)}, Facts: facts})
+	dec := decide.Decide(decide.Input{Category: c.Category, Axes: decide.Axes{Where: decide.Where(c.Where), Origin: decide.Origin(c.Origin)}, Facts: facts, Tier: t})
 	if dec.Kind != decide.Revert {
 		return
 	}

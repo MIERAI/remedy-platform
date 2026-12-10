@@ -733,6 +733,24 @@ Kubernetes 生成名的规则归到 workload（`web` 不会读到 `web-gateway-�
 - **持续接纳**（2026-12-04）：一轮的诊断不是一批定死的。worker 从按根因优先排好的队列里取；只要还有诊断在跑，每 `diagnosis.rescan`（默认 20s）重新扫一次告警，新开事件、重新排队——一轮进行到一半才响的根因候选排到所有**还没开始**的症状事件前面，并让同一 namespace、时间窗里还没开始的服务级事件等它。正在跑的诊断不取消。一轮诊断最多 `diagnosis.pass_max`（默认 30m，硬上限，`remedy once` 也是）：到时不再接纳，还在跑的诊断取消，事件留在 diagnosing，下一轮重来。`serve` 在两轮之间也每 `rescan` 看一次：有没有开着的事件对不上的新告警（或 webhook 送来的），有就立刻开始下一轮。
 - **并行（`diagnosis.workers`，默认 1）**：最多 N 个诊断同时进行（上下文 + 诊断器）；诊断之后写经验库、报告、fixture 的部分一个一个来。每个诊断的模型调用按它自己的 context 记账（`ai.WithCallRecord`），并行时也不会算到别的事件头上。提案仍然一个一个提，加**对象锁**：另一个事件的修法正在途中（PR 开着 / 已合并 / 确认中）而且改的是同一个对象（`proposal.target`）时，这个事件留在 diagnosed，下一轮再提。闸门和按类别的准确率统计不变。
 
+### 6.22 动作策略档位（2026-12-10）
+
+实验环境（合成数据）里要把动作策略放开，又不能让真实环境的行为跟着变。按原则 8，限制做成**按数据分类可配置的策略**，不做「AI 专用的低权限」；默认保守。
+
+- **配置**（`remedy.yaml` 顶层，`internal/server/tier.go`）：`data_class: synthetic | personal | production`（这个实例看到的数据，缺省 production）；`action_policy: {tier: default | lab}`（缺省 default）。
+- **实验档的三个前提**：`tier: lab` 必须同时有 `lab: true`、`data_class: synthetic`、`mode: pr`，缺任何一个都拒绝启动（错误信息列出缺的项）。每次构建记一条 WARN；实验档做的每个决定（把环境变量值的改动算作漂移、因此提出的重新同步）各记一条 WARN，只写对象和变量名，不写值。
+- **组件的数据分类不能比顶层更宽**（synthetic 最宽，production 最窄）：写了顶层 `data_class` 时，`regression.data_class` 必须和它一样或更窄，否则拒绝启动；`regression.data_class` 不写时取顶层的值。没写顶层 `data_class` 的旧配置不比较，`regression.data_class` 照旧必须是 synthetic / personal。
+- **默认档不变**：`internal/decide` 的 `Tier` 类型；`Policies`、`humanWheres`、`configWheres`、`revertable`、`Expected` 原样就是默认档。`Decide`（`Input.Tier`）、`Expected`、`PlatformFix` 都带档位，三个调用点（AI 诊断的轴、AI 诊断的平台修法、规则诊断）传入。全组合快照（类别 × 位置 × 来源 × 有无修法 / 修法模板 × 模板模式 × 提交事实，以及类别 × 层 × 漂移事实；`internal/decide/testdata/default-tier.snapshot.gz`，在引入档位之前的主线上生成）固定默认档的输出，逐字节比较。
+- **实验档只写一张差异表**（`decide.TierDiff`，不列的都和默认档一样）：
+
+| 差异 | 默认档 | 实验档 |
+|---|---|---|
+| 环境变量值在集群里被改（`EnvValueDrift`） | 只当证据（§6.16 之后的 `remedy_k8s_env_changed`、「Env changed live」一行），不算漂移，不重新同步，只出报告 | 仓库声明的字面值（`value:`，不是 `valueFrom:`）在集群里不一样或没设，算这个 workload 的漂移（差异只写变量名；「最近」的判法和别的字段相同）；正好一个对象漂移时走现有的重新同步（规则 `drift-resync` / `PlatformFix`）；标签 `remedy_k8s_drift_env` = 这样的差异个数（只在实验档、只在有时写） |
+
+  底线：重新同步只写对象上的注解，不写任何值；值的显示规则不变（两边都像无害值——数字、时长、大小、true/false——才在 Drift 一行里显示，否则不显示）；口令 / 密钥类的值在标签、修法、日志里都不出现；引用（`valueFrom`）永远不按值比较，仍只当证据。没有环境变量改动的事件（例如对照题「无害的现场对象」：只给 Deployment 加注解、建 ConfigMap、跑成功的 Job）在两个档位下标签和文字逐字节相同，不触发动作。默认档的 `PlatformFix` 见到 `remedy_k8s_drift_env` 也不重新同步（默认档的提供者不会写它，这是第二道防线）。
+- **事件记录**：每个事件记录写 `policy_tier`（default / lab，第一次写入时的档位，之后不改）。评分器以后按它选答案的列，读不到就报错，不猜（评分器这次不改）。
+- 以后的阶段（卷漂移、加副本的新信号、撤销服务对象 / 网络策略的提交、新执行部件）各自往差异表里加一行，默认档不动。
+
 ## 7. 架构
 
 ```
