@@ -109,10 +109,11 @@ exists() { k3d cluster list -o json 2>/dev/null | python3 -c 'import json,sys; s
 
 # images: storefront web/api/worker (+ api "-bad": the same program with a fault switch baked in), the load generator.
 # Static Go binaries cross-built here, FROM scratch: no registry, no base image to pull.
-build_images() {
+build_images_local() {
   [ -d "$W/storefront/.git" ] || git clone -q "$STOREFRONT_URL" "$W/storefront"
-  git -C "$W/storefront" fetch -q origin && git -C "$W/storefront" checkout -q --detach "$STOREFRONT_REF"
+  [ "$(git -C "$W/storefront" rev-parse HEAD)" = "$STOREFRONT_REF" ] || { git -C "$W/storefront" fetch -q origin && git -C "$W/storefront" checkout -q --detach "$STOREFRONT_REF"; }
   local t a; t=$(tag); a=$(arch)
+  if [ -z "${ZOO_REBUILD:-}" ] && docker image inspect remedy-zoo/storefront-web:$t remedy-zoo/storefront-api:$t remedy-zoo/storefront-api:$t-bad remedy-zoo/storefront-worker:$t remedy-zoo/loadgen:$t >/dev/null 2>&1; then log "images cached ($t)"; return 0; fi
   log "building storefront $t + loadgen (linux/$a)"
   for s in web api worker; do
     d=$W/img/$s; rm -rf "$d"; mkdir -p "$d"
@@ -128,6 +129,10 @@ build_images() {
   (cd "$REPO" && CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -trimpath -ldflags "-s -w" -o "$d/loadgen" ./e2e/zoo/loadgen)
   printf 'FROM scratch\nCOPY loadgen /loadgen\nUSER 65532:65532\nENTRYPOINT ["/loadgen"]\n' > "$d/Dockerfile"
   docker build -q -t "remedy-zoo/loadgen:$t" "$d" >/dev/null
+}
+
+import_images() {
+  local t; t=$(tag)
   # only the images built here: the node pulls postgres / alpine itself. (Importing a pulled multi-platform image
   # breaks the whole import under Docker's containerd image store — "content digest … not found" — and k3d still
   # reports success, so the result is checked.)
@@ -178,34 +183,30 @@ cmd_up() {
   need docker k3d kubectl helm go git python3 curl nc
   docker info >/dev/null 2>&1 || { log "docker is not running (or this user may not use it)"; exit 1; }
   mkdir -p "$W"; chmod 700 "$W"
-  # what docker had before: `down` removes only what the zoo added
   [ -f "$W/images.before" ] || docker images --format '{{.Repository}}:{{.Tag}}' | sort -u > "$W/images.before"
+  # FAST UP (experiment): everything that does not depend on something else runs at the same time
+  build_images_local & local bp=$!
   if ! exists; then
     log "creating k3d cluster $CLUSTER (memory $MEMORY)"
     k3d cluster create "$CLUSTER" --image "$K3S_IMAGE" --servers 1 --agents 0 --servers-memory "$MEMORY" --no-lb \
       --api-port "127.0.0.1:$API_PORT" --k3s-arg "--disable=traefik@server:0" --k3s-arg "--disable=servicelb@server:0" \
-      --kubeconfig-update-default=false --kubeconfig-switch-context=false --wait --timeout 180s >&2
+      --kubeconfig-update-default=false --kubeconfig-switch-context=false ${ZOO_K3D_EXTRA:-} --wait --timeout 180s >&2
   fi
   (umask 077; k3d kubeconfig get "$CLUSTER" > "$W/kubeconfig")
   [ "$(kubectl config current-context)" = "k3d-$CLUSTER" ] || { log "kubeconfig is not the zoo's"; exit 1; }
-  kubectl get nodes >&2
-  build_images
-  log "kube-prometheus-stack $KPS_VERSION (trimmed)"
-  kubectl create ns monitoring --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-  helm upgrade --install kps "$KPS_CHART" ${KPS_REPO:+--repo "$KPS_REPO"} --version "$KPS_VERSION" -n monitoring -f "$ZOO/cluster/kps-values.yaml" --wait --timeout 10m >&2
-  log "Chaos Mesh $CHAOS_VERSION"
-  helm upgrade --install chaos-mesh "$CHAOS_CHART" ${CHAOS_REPO:+--repo "$CHAOS_REPO"} --version "$CHAOS_VERSION" -n chaos-mesh --create-namespace \
-    -f "$ZOO/cluster/chaos-values.yaml" --wait --timeout 10m >&2
-  kubectl apply -f "$ZOO/cluster/podmonitor.yaml" -f "$ZOO/cluster/slo-rules.yaml" -f "$REPO/deploy/alerts/kube-scaled-to-zero.yaml" -f "$REPO/deploy/alerts/kube-job-failures-repeated.yaml" -f "$REPO/deploy/alerts/service-red.yaml" -f "$REPO/deploy/alerts/consumer-lag.yaml" -f "$ZOO/cluster/service-red-family.yaml" >/dev/null
+  wait $bp || { log "image build failed"; exit 1; }
+  import_images & local pi=$!
+  ( kubectl create ns monitoring --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+    helm upgrade --install kps "$KPS_CHART" ${KPS_REPO:+--repo "$KPS_REPO"} --version "$KPS_VERSION" -n monitoring -f "$ZOO/cluster/kps-values.yaml" --wait --timeout 10m >&2 ) & local pk=$!
+  ( helm upgrade --install chaos-mesh "$CHAOS_CHART" ${CHAOS_REPO:+--repo "$CHAOS_REPO"} --version "$CHAOS_VERSION" -n chaos-mesh --create-namespace \
+      -f "$ZOO/cluster/chaos-values.yaml" --wait --timeout 10m >&2 ) & local pc=$!
   gitops_repo
   kubectl create ns "$NS" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  wait $pi || { log "image import failed"; exit 1; }
   if [ "$(git -C "$W/gitops" rev-parse --abbrev-ref HEAD)" = main ] && [ -z "$(git -C "$W/gitops" status --porcelain)" ]; then
     kubectl apply -k "$W/gitops/storefront/overlays/zoo" >/dev/null
   fi
-  for d in postgres postgres-exporter api web worker; do kubectl -n "$NS" rollout status "deploy/$d" --timeout=180s >&2; done
-  # constant light load (the SLOs need traffic): the page 4/s, orders 0.5/s (5% with a bad amount: 4xx, not errors)
   kubectl create ns zoo-load --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-  kubectl apply -f "$ZOO/cluster/blackbox.yaml" >/dev/null   # the users' side prober (SLO web-probe)
   kubectl apply -f - >/dev/null <<YAML
 apiVersion: apps/v1
 kind: Deployment
@@ -222,7 +223,14 @@ spec:
           args: [-t, "GET http://web.$NS:8080/ 4", -t, 'POST http://web.$NS:8080/orders 0.5 {"amount": 1200}', -t, 'POST http://web.$NS:8080/orders 0.03 {"amount": 0}']
           resources: {requests: {cpu: 20m, memory: 16Mi}, limits: {cpu: 200m, memory: 64Mi}}
 YAML
-  kubectl -n zoo-load rollout status deploy/users --timeout=120s >&2
+  wait $pk || { log "kube-prometheus-stack failed"; exit 1; }
+  kubectl apply -f "$ZOO/cluster/podmonitor.yaml" -f "$ZOO/cluster/slo-rules.yaml" -f "$REPO/deploy/alerts/kube-scaled-to-zero.yaml" -f "$REPO/deploy/alerts/kube-job-failures-repeated.yaml" -f "$REPO/deploy/alerts/service-red.yaml" -f "$REPO/deploy/alerts/consumer-lag.yaml" -f "$ZOO/cluster/service-red-family.yaml" >/dev/null
+  kubectl apply -f "$ZOO/cluster/blackbox.yaml" >/dev/null
+  local rp=()
+  for d in postgres postgres-exporter api web worker; do kubectl -n "$NS" rollout status "deploy/$d" --timeout=180s >&2 & rp+=($!); done
+  kubectl -n zoo-load rollout status deploy/users --timeout=120s >&2 & rp+=($!)
+  local x; for x in "${rp[@]}"; do wait $x || { log "a deployment did not become ready"; exit 1; }; done
+  wait $pc || { log "chaos mesh failed"; exit 1; }
   log "up. next: $0 status; $0 run [scenario…]   (REMEDY_ZOO_DIR=$W)"
 }
 
