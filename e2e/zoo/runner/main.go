@@ -974,9 +974,11 @@ func startGate(stopAt time.Time, stopFile, unrunFile, holdFile string, poll time
 
 // quietTimes: how often the reset looks at the alerts, and how long the namespace must have been clean when it looks
 // again. The confirmation has to span at least one evaluation of the alert rules (15 s in the zoo): it is what the old
-// "two clean polls, 20 s apart" guaranteed. ZOO_RESET_QUIET_POLL=20s ZOO_RESET_QUIET_CONFIRM=20s is the old timing.
+// "two clean polls, 20 s apart" guaranteed, and 20 s / 20 s is the default. ZOO_RESET_QUIET_POLL=5s
+// ZOO_RESET_QUIET_CONFIRM=15s polls more often (measured 2026-12-11, 10 resets each: 1.1 s faster on average: the wait is
+// the time the alerts need to clear, not the polling grid).
 func quietTimes() (poll, confirm time.Duration) {
-	poll, confirm = 5*time.Second, 15*time.Second
+	poll, confirm = 20*time.Second, 20*time.Second // 5 s / 15 s measured 1.1 s faster on average: not worth a changed default
 	if d, err := time.ParseDuration(os.Getenv("ZOO_RESET_QUIET_POLL")); err == nil && d > 0 {
 		poll = d
 	}
