@@ -129,7 +129,7 @@ func TestProbeHealthyRepoNoFindings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rep.Findings) != 0 || len(rep.Clean) != 4 {
+	if len(rep.Findings) != 0 || len(rep.Clean) != 5 {
 		t.Fatalf("findings %+v clean %v", rep.Findings, rep.Clean)
 	}
 }

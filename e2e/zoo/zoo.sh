@@ -10,9 +10,14 @@
 #                             are listed, not replayed)
 #   zoo.sh regress <per-run fixture dir> [-origin TEXT] [scenario…]
 #                             make labeled regression fixtures (scenario catalog + TSDB slice) from a run's fixtures
+#   zoo.sh score -key KEY.tsv [flags] LABEL=DIR…
+#                             score result directories against a private KEY (e2e/zoo/score; no cluster, no lock)
 #   zoo.sh lanes              add the second lane (namespace storefront-zoob, overlay zoob with its own base, SLO
 #                             rules, load) for parallel runs: ZOO_LANES=2 zoo.sh run (idempotent)
+#   zoo.sh exporter           add postgres-exporter (db_state evidence) to a zoo made before it existed: gitops base(s),
+#                             baseline tag, PodMonitor (idempotent; a fresh `up` already has it)
 #   zoo.sh status             pods, firing alerts
+#   zoo.sh check              the clean gate on lane zoo as it is now (no reset): database vs baseline, leftover objects, alerts
 #   zoo.sh stop               k3d cluster stop: frees CPU / memory, keeps images, config and Prometheus data (daytime)
 #   zoo.sh start              k3d cluster start, wait until ready, reset to baseline (`run` starts it by itself)
 #   zoo.sh down               delete the cluster and the docker images `up` added (the work dir is kept): only when
@@ -22,10 +27,15 @@
 #
 # Settings come from the environment or from $W/zoo.env (sourced if present; plain KEY=value lines), e.g.
 #   OLLAMA_URL=http://127.0.0.1:11434   the Ollama endpoint the model command calls (default: this machine)
-#   ZOO_MODEL=qwen3:8b                  the Ollama model id (default qwen3:8b)
+#   ZOO_MODEL=qwen3:8b                  the model id (default qwen3:8b)
+#   ZOO_MODEL_BACKEND=ollama            ollama (default; eval/ollama-model.py, OLLAMA_URL) or openai (eval/openai-model.py for
+#                                       llama-server / vLLM …: OPENAI_URL=http://host:8089, optional OPENAI_THINK,
+#                                       OPENAI_MAX_TOKENS, OPENAI_TEMPERATURE, OPENAI_API_KEY; the health check is GET /health)
 #   ZOO_MEMORY=8g                       memory cap of the whole cluster
 #   REMEDY_DATA_REPO=$W/results         where results, replay fixtures and the zoo ledger bundle go
 #   ZOO_LANGUAGE=ja                     language of reports / PRs / summaries: zh (default), ja, en
+#   ZOO_CLUSTER=remedy-zoo              the k3d cluster name (another one for a second zoo on this machine, with its own
+#                                       REMEDY_ZOO_DIR, ZOO_API_PORT and ZOO_PROM_PORT)
 #   ZOO_LOCK_TIMEOUT=7200               seconds to wait for the zoo lock (below), then exit 75
 #
 # The zoo lock: every command that changes the cluster (up, run, start, stop, lanes, down) holds one lock,
@@ -39,7 +49,7 @@ REPO=$(cd "$ZOO/../.." && pwd)
 W=${REMEDY_ZOO_DIR:-$HOME/remedy-zoo}
 # shellcheck disable=SC1091
 if [ -f "$W/zoo.env" ]; then set -a; . "$W/zoo.env"; set +a; fi
-CLUSTER=remedy-zoo
+CLUSTER=${ZOO_CLUSTER:-remedy-zoo}              # a second zoo on the same machine: another name, REMEDY_ZOO_DIR, ZOO_API_PORT, ZOO_PROM_PORT
 MEMORY=${ZOO_MEMORY:-8g}                       # the whole cluster (k3d --servers-memory)
 K3S_IMAGE=${K3S_IMAGE:-rancher/k3s:v1.35.5-k3s1}
 # charts straight from their repositories (no `helm repo add` needed); set *_REPO= to use a local repo alias in *_CHART
@@ -55,6 +65,7 @@ PG_IMAGE=postgres:16-alpine; JOB_IMAGE=alpine:3.20
 DATA=${REMEDY_DATA_REPO:-$W/results}
 export OLLAMA_URL=${OLLAMA_URL:-http://127.0.0.1:11434}
 export ZOO_MODEL=${ZOO_MODEL:-qwen3:8b}
+export ZOO_MODEL_BACKEND=${ZOO_MODEL_BACKEND:-ollama}
 REG=${ZOO_REGRESSION:-$DATA/zoo/replay/regression}   # regression fixtures (design §6.10)
 API_PORT=${ZOO_API_PORT:-16550}
 PROM_PORT=${ZOO_PROM_PORT:-19190}
@@ -74,6 +85,15 @@ zoo_lock() {
   if [ -x /usr/bin/lockf ]; then exec /usr/bin/lockf -k -t "$t" "$W/zoo.lock" "$0" "$@"; fi      # exits 75 on timeout
   if command -v flock >/dev/null 2>&1; then exec flock -w "$t" -E 75 "$W/zoo.lock" "$0" "$@"; fi
   log "no lockf / flock: running without the zoo lock"
+}
+# model_ready: does the model endpoint answer (and, for Ollama, have ZOO_MODEL)? Prints why not on stderr.
+model_ready() {
+  case "$ZOO_MODEL_BACKEND" in
+    ollama) curl -sf -m 10 "$OLLAMA_URL/api/tags" | grep -qF "\"$ZOO_MODEL\"" || { echo "$OLLAMA_URL does not answer or has no model $ZOO_MODEL (ollama pull $ZOO_MODEL)" >&2; return 1; } ;;
+    openai) [ -n "${OPENAI_URL:-}" ] || { echo "ZOO_MODEL_BACKEND=openai needs OPENAI_URL" >&2; return 1; }
+            curl -sf -m 10 "${OPENAI_URL%/}/health" >/dev/null || { echo "${OPENAI_URL%/}/health does not answer" >&2; return 1; } ;;
+    *) echo "ZOO_MODEL_BACKEND=$ZOO_MODEL_BACKEND: want ollama or openai" >&2; return 1 ;;
+  esac
 }
 # keep the machine awake during long runs where that is possible (macOS caffeinate); elsewhere run as is
 awake() { if command -v caffeinate >/dev/null 2>&1; then caffeinate -i "$@"; else "$@"; fi; }
@@ -176,15 +196,16 @@ cmd_up() {
   log "Chaos Mesh $CHAOS_VERSION"
   helm upgrade --install chaos-mesh "$CHAOS_CHART" ${CHAOS_REPO:+--repo "$CHAOS_REPO"} --version "$CHAOS_VERSION" -n chaos-mesh --create-namespace \
     -f "$ZOO/cluster/chaos-values.yaml" --wait --timeout 10m >&2
-  kubectl apply -f "$ZOO/cluster/podmonitor.yaml" -f "$ZOO/cluster/slo-rules.yaml" -f "$REPO/deploy/alerts/kube-scaled-to-zero.yaml" -f "$REPO/deploy/alerts/kube-job-failures-repeated.yaml" >/dev/null
+  kubectl apply -f "$ZOO/cluster/podmonitor.yaml" -f "$ZOO/cluster/slo-rules.yaml" -f "$REPO/deploy/alerts/kube-scaled-to-zero.yaml" -f "$REPO/deploy/alerts/kube-job-failures-repeated.yaml" -f "$REPO/deploy/alerts/service-red.yaml" -f "$REPO/deploy/alerts/consumer-lag.yaml" -f "$ZOO/cluster/service-red-family.yaml" >/dev/null
   gitops_repo
   kubectl create ns "$NS" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   if [ "$(git -C "$W/gitops" rev-parse --abbrev-ref HEAD)" = main ] && [ -z "$(git -C "$W/gitops" status --porcelain)" ]; then
     kubectl apply -k "$W/gitops/storefront/overlays/zoo" >/dev/null
   fi
-  for d in postgres api web worker; do kubectl -n "$NS" rollout status "deploy/$d" --timeout=180s >&2; done
+  for d in postgres postgres-exporter api web worker; do kubectl -n "$NS" rollout status "deploy/$d" --timeout=180s >&2; done
   # constant light load (the SLOs need traffic): the page 4/s, orders 0.5/s (5% with a bad amount: 4xx, not errors)
   kubectl create ns zoo-load --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  kubectl apply -f "$ZOO/cluster/blackbox.yaml" >/dev/null   # the users' side prober (SLO web-probe)
   kubectl apply -f - >/dev/null <<YAML
 apiVersion: apps/v1
 kind: Deployment
@@ -242,10 +263,24 @@ cmd_start() {
   kubectl -n monitoring rollout status statefulset/prometheus-kps-prometheus --timeout=180s >&2 || true
   kubectl -n chaos-mesh rollout status deploy/chaos-controller-manager --timeout=180s >&2 || true
   # alert rules that came after `up` (kept in the repo): applied on every start, idempotent
-  kubectl apply -f "$REPO/deploy/alerts/kube-scaled-to-zero.yaml" -f "$REPO/deploy/alerts/kube-job-failures-repeated.yaml" >/dev/null || log "could not apply deploy/alerts"
+  kubectl apply -f "$REPO/deploy/alerts/kube-scaled-to-zero.yaml" -f "$REPO/deploy/alerts/kube-job-failures-repeated.yaml" -f "$REPO/deploy/alerts/service-red.yaml" -f "$REPO/deploy/alerts/consumer-lag.yaml" -f "$ZOO/cluster/service-red-family.yaml" >/dev/null || log "could not apply deploy/alerts"
+  # SLO rules (+ the Probe of SLO web-probe) and the users' side prober: also re-applied on every start, so a cluster
+  # made before a change to them picks it up (lane zoob: its sed copy, as in cmd_lanes)
+  kubectl create ns zoo-load --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  kubectl apply -f "$ZOO/cluster/blackbox.yaml" -f "$ZOO/cluster/slo-rules.yaml" >/dev/null || log "could not apply the SLO rules"
+  if kubectl get ns storefront-zoob >/dev/null 2>&1; then
+    sed -e "s/storefront-zoo/storefront-zoob/g" -e "s/name: storefront-slos/name: storefront-slos-zoob/" "$ZOO/cluster/slo-rules.yaml" | kubectl apply -f - >/dev/null || log "could not apply the SLO rules of lane zoob"
+  fi
   build_bin
   "$W/bin/zoo-runner" -reset -zoo "$ZOO" -work "$W" -repo "$REPO" -out "$W/start" -tag "$(tag)" -prom-port "$PROM_PORT" >&2
   log "started and reset to baseline"
+}
+
+cmd_check() {
+  exists && running || { log "cluster not running"; exit 1; }
+  (umask 077; k3d kubeconfig get "$CLUSTER" > "$W/kubeconfig")
+  # no lock and no build into $W/bin (a run may be using those binaries): go run from this checkout
+  (cd "$REPO" && go run ./e2e/zoo/runner -check -zoo "$ZOO" -work "$W" -repo "$REPO" -tag "$(tag)" -prom-port "$((PROM_PORT + 7))") >&2
 }
 
 cmd_run() {
@@ -257,8 +292,7 @@ cmd_run() {
   local out=${ZOO_OUT:-$DATA/zoo/$(date +%Y-%m-%d)}
   mkdir -p "$out"
   log "results → $out"
-  curl -sf -m 10 "$OLLAMA_URL/api/tags" | grep -qF "\"$ZOO_MODEL\"" ||
-    log "WARNING: $OLLAMA_URL does not answer or has no model $ZOO_MODEL (ollama pull $ZOO_MODEL): AI diagnoses will fail, rules still run"
+  model_ready || log "WARNING: the model endpoint is not ready: AI diagnoses will fail, rules still run"
   local rc=0
   awake "$W/bin/zoo-runner" -zoo "$ZOO" -work "$W" -repo "$REPO" -out "$out" -tag "$(tag)" -prom-port "$PROM_PORT" -model "$ZOO_MODEL" \
     -lanes "${ZOO_LANES:-1}" -set "${ZOO_SET:-main}" -regression "$REG" ${ZOO_DEADLINE:+-deadline "$ZOO_DEADLINE"} ${ZOO_CONFIG:+-config "$ZOO_CONFIG"} "$@" || rc=$?
@@ -301,7 +335,7 @@ PY
   sed -e "s/storefront-zoo/storefront-$L/g" -e "s/name: storefront-slos/name: storefront-slos-$L/" "$ZOO/cluster/slo-rules.yaml" | kubectl apply -f - >/dev/null
   kubectl create ns "storefront-$L" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   kubectl apply -k "$g/storefront/overlays/$L" >/dev/null
-  for d in postgres api web worker; do kubectl -n "storefront-$L" rollout status "deploy/$d" --timeout=180s >&2; done
+  for d in postgres postgres-exporter api web worker; do kubectl -n "storefront-$L" rollout status "deploy/$d" --timeout=180s >&2; done
   kubectl apply -f - >/dev/null <<YAML
 apiVersion: apps/v1
 kind: Deployment
@@ -322,6 +356,43 @@ YAML
   log "lane $L ready (storefront-$L). ZOO_LANES=2 $0 run"
 }
 
+# exporter: postgres-exporter for the db_state context, in a zoo whose gitops repo predates it (fresh `up` copies it from
+# e2e/zoo/gitops). Adds the manifest + the query file to every base (base, base-zoob), commits, moves tag baseline,
+# extends the PodMonitor and applies the overlays. Idempotent.
+cmd_exporter() {
+  exists || { log "no cluster: $0 up first"; exit 1; }
+  running || cmd_start
+  local g=$W/gitops b o changed=0
+  [ -z "$(git -C "$g" status --porcelain)" ] || { log "gitops repo not clean"; exit 1; }
+  for b in "$g"/storefront/base "$g"/storefront/base-*; do
+    [ -d "$b" ] || continue
+    [ -f "$b/postgres-exporter.yaml" ] && continue
+    cp "$ZOO/gitops/storefront/base/postgres-exporter.yaml" "$ZOO/gitops/storefront/base/postgres-exporter-queries.yaml" "$b/"
+    python3 - "$b/kustomization.yaml" "$ZOO/gitops/storefront/base/kustomization.yaml" <<'PY'
+import sys, re
+p, src = sys.argv[1:]
+s, want = open(p).read(), open(src).read()
+new = want[want.index("resources:"):]
+s = re.sub(r"resources: \[[^\]]*\]\n?", lambda m: new, s, count=1)
+if "postgres-exporter" not in s:
+    sys.exit("kustomization.yaml: no resources line to extend")
+open(p, "w").write(s)
+PY
+    changed=1
+  done
+  if [ "$changed" = 1 ]; then
+    git -C "$g" add -A && git -C "$g" -c user.name="zoo harness" -c user.email="zoo@localhost" commit -qm "zoo: postgres-exporter (db_state evidence)"
+    git -C "$g" tag -f baseline >/dev/null
+    log "gitops: postgres-exporter added, baseline moved to $(git -C "$g" log -1 --format=%h)"
+  fi
+  kubectl apply -f "$ZOO/cluster/podmonitor.yaml" >/dev/null
+  for o in "$g"/storefront/overlays/*/; do
+    kubectl apply -k "$o" >/dev/null
+    kubectl -n "storefront-$(basename "$o")" rollout status deploy/postgres-exporter --timeout=180s >&2
+  done
+  log "exporter ready"
+}
+
 # replay: fixtures (default: the newest fixture set in the data repo) → results under $DATA/zoo/replay/results/<label>
 cmd_replay() {
   local fx=${ZOO_FIXTURES:-}
@@ -336,6 +407,11 @@ cmd_replay() {
 cmd_regress() {
   local src=${1:?per-run fixture directory}; shift
   (cd "$REPO" && go run ./e2e/zoo/runner -zoo "$ZOO" -repo "$REPO" -work "$W" -regression "$REG" -capture-regression "$src" "$@")
+}
+
+# score: per-scenario table, summary, repeats and arm comparison of result directories (README「评分」)
+cmd_score() {
+  (cd "$REPO" && go run ./e2e/zoo/score "$@")
 }
 
 cmd_down() {
@@ -355,17 +431,20 @@ cmd_down() {
 }
 
 case "${1:-}" in
-  up | run | start | stop | lanes | down) zoo_lock "$@" ;;
+  up | run | start | stop | lanes | exporter | down) zoo_lock "$@" ;;
 esac
 case "${1:-}" in
   up) cmd_up ;;
   run) shift; cmd_run "$@" ;;
   status) cmd_status ;;
+  check) cmd_check ;;
   lanes) cmd_lanes ;;
+  exporter) cmd_exporter ;;
   replay) shift; cmd_replay "$@" ;;
   regress) shift; cmd_regress "$@" ;;
+  score) shift; cmd_score "$@" ;;
   stop) cmd_stop ;;
   start) cmd_start ;;
   down) cmd_down ;;
-  *) sed -n '2,17p' "$0"; exit 2 ;;
+  *) sed -n '2,18p' "$0"; exit 2 ;;
 esac

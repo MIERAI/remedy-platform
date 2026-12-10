@@ -36,11 +36,15 @@ type Cascade struct {
 	Hold        bool
 	Window      time.Duration // root and held incident start within this of each other (default 15m)
 	HoldTimeout time.Duration // a held incident is diagnosed after this long anyway (default 10m)
+	// Correlate: pure service-level incidents of one workload that start within Window of each other share the first one's
+	// diagnosis (correlate.go). Default on with Hold.
+	Correlate bool
 }
 
 // CascadeConfig: remedy.yaml `cascade:`.
 type CascadeConfig struct {
-	Hold        *bool    `yaml:"hold,omitempty"` // default true
+	Hold        *bool    `yaml:"hold,omitempty"`      // default true
+	Correlate   *bool    `yaml:"correlate,omitempty"` // default true: same-workload SLO alerts share one diagnosis
 	Window      Duration `yaml:"window,omitempty"`
 	HoldTimeout Duration `yaml:"hold_timeout,omitempty"`
 }
@@ -63,7 +67,7 @@ const (
 
 // options: the loop's cascade options from the config (hold on by default).
 func (c CascadeConfig) options() Cascade {
-	o := Cascade{Hold: c.Hold == nil || *c.Hold, Window: time.Duration(c.Window), HoldTimeout: time.Duration(c.HoldTimeout)}
+	o := Cascade{Hold: c.Hold == nil || *c.Hold, Correlate: c.Correlate == nil || *c.Correlate, Window: time.Duration(c.Window), HoldTimeout: time.Duration(c.HoldTimeout)}
 	if o.Window <= 0 {
 		o.Window = defaultCascadeWindow
 	}
@@ -95,7 +99,7 @@ var stateKinds = map[string]bool{
 // serviceKinds: pure service-level symptoms — what a cascade adds downstream; only these are ever held.
 var serviceKinds = map[string]bool{
 	intake.KindLatencyBurn: true, intake.KindAvailabilityBurn: true, intake.KindProbeFailure: true,
-	intake.KindFreshnessBurn: true, intake.KindSLIAbsent: true,
+	intake.KindFreshnessBurn: true, intake.KindSLIAbsent: true, intake.KindTrafficDrop: true, intake.KindConsumerLag: true,
 }
 
 // rootCandidate: an incident whose symptom is an object's state, or whose diagnosis put the cause in another object
@@ -124,6 +128,7 @@ func objKey(ns, name string) string { return ns + "/" + name }
 type cascadeView struct {
 	holders []port.Incident // open root candidates
 	deps    map[string]bool // ns/name of objects an earlier diagnosis put the cause in
+	group   []port.Incident // every incident that can lead or be correlated (open, or with a standing diagnosis; correlate.go)
 }
 
 // openRootStates: a root candidate in one of these is still being diagnosed or fixed.
@@ -139,6 +144,15 @@ func (s *Server) cascadeView(ctx context.Context) (cascadeView, error) {
 	v := cascadeView{deps: map[string]bool{}}
 	incs, err := s.d.Store.ListByState(ctx, s.openRootStates()...)
 	if err != nil {
+		return v, err
+	}
+	if all, err := s.d.Store.ListByState(ctx, append(s.openRootStates(), StateReportOnly)...); err == nil {
+		for _, inc := range all {
+			if inc.State == StateOpen || inc.State == StateDiagnosing || leadStates[inc.State] {
+				v.group = append(v.group, inc)
+			}
+		}
+	} else {
 		return v, err
 	}
 	for _, inc := range incs {
@@ -291,4 +305,29 @@ func (l targetLocks) busy(inc port.Incident) string {
 		}
 	}
 	return ""
+}
+
+// bindToRoot: a held incident released after its root was fixed (resolved) whose diagnosis leads to the very
+// proposal the root already applied is not applied again: it ends bound to the root's outcome (same fix, same
+// verified result). Only the root track; no ledger record (the root's outcome is already the experience).
+func (s *Server) bindToRoot(ctx context.Context, r *Report, inc *port.Incident, now time.Time) bool {
+	id := inc.Symptom.Annotations[AnnotationHeldBy]
+	if id == "" || inc.Diagnosis == nil || inc.ID == id {
+		return false
+	}
+	root, err := s.d.Store.GetIncident(ctx, id)
+	if err != nil || root == nil || root.State != StateResolved || root.Outcome == nil || root.Proposal == nil || root.Proposal.Track != "" {
+		return false
+	}
+	p, err := propose.Build(inc.ID, inc.Symptom, *inc.Diagnosis, inc.PreviousFixes, now)
+	if err != nil || !propose.SameProposal(p.ID, root.Proposal.ID) {
+		return false
+	}
+	o := *root.Outcome
+	o.Incident, o.At, o.Note = inc.ID, now, i18n.T("srv.bound-to-root", root.ID, p.ID)
+	inc.Proposal, inc.Outcome, inc.State, inc.UpdatedAt = root.Proposal, &o, StateResolved, now
+	if s.put(ctx, r, *inc) {
+		r.Skipped = append(r.Skipped, inc.ID+": "+o.Note)
+	}
+	return true
 }

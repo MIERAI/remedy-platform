@@ -391,6 +391,16 @@ open → diagnosing → diagnosed ─┬→ proposed → pr-open ─┬→ merge
 
 pod 选择 `<name>-<hash>-<hash>`（Deployment / Argo Rollouts）或 `<name>-<序号>`（StatefulSet），`api` 不会选到 `api-worker`。最新的镜像在窗口内启动、窗口里恰好还有一个别的镜像 → 镜像变更（from → to，时刻 = 第一个新 pod 启动）；镜像没变但 pod 新启动 → `restart`（配置 / 环境变量变更，回滚不了镜像，规则不命中）；窗口里有多个旧镜像 → 取最后一个持续健康的版本（2026-12-02，§6.8；都不健康才「不明确，不回滚」）。结果写进目标标签（`remedy_change`、`remedy_change_lead_seconds`、`remedy_change_tag_from/to` …）给规则用，文字写进 `remedy.recent_change` 给 AI（文档 `recent_change`）。没用 `kube_deployment_metadata_generation`：扩缩容也会让 generation 变，分不出上线。
 
+**仓库事实要有因果性**（2026-12-07，v5 错误分析）：`remedy_change_gitops` 原来是「窗口内有改了渲染的提交 + 有一次 pod 重启」就为 1，上一题留下的提交、live 编辑引起的滚动都被当成来源，覆盖了对的 `out_of_band`。现在：① 上线由 target 的 ReplicaSet 定位（`kube_replicaset_created` × `kube_replicaset_owner`，一个 pod 模板一个 ReplicaSet；扩缩容、pod 重启不产生），要求提交之后的**第一个** ReplicaSet 在 `recent_change.sync_window`（默认 5m）内出现，并且之后没有别的 ReplicaSet（模板没被别人再改过）；查不到 ReplicaSet 序列时退回 pod 启动时间，窗口相同；② 提交改了哪些字段（`remedy_repo_commit_paths`，只有名字）写进给模型的文字并交给 `decide`：只有改动落在结论的 where 的修法面内才由平台定 `gitops_change`（数据库内部、下游、未声明对象的故障不可能由 workload 的提交引起）；③ 目标 workload 的漂移（线上与仓库不一致）优先于仓库提交；④ pod 的镜像不是它 ReplicaSet 模板里的（`remedy_k8s_pod_mutated`）= 原地改过，不当 gitops 上线；⑤ 漂移检查看不到的故障（凭据、网络对象、下游、env 值、卷、参数、污点）模型的 `out_of_band` 保留并标「未验证」；⑥ 结论存 `origin_model` 和 `origin_source`（model / category / repo / drift / facts）。
+
+**部分回滚**（2026-12-10，实验，`propose.partial_revert`，默认关）：整个提交回滚会把提交里与故障无关的改动（人们常把多个改动放进一个提交）一起撤掉。先问确定性办法：平台已知提交改了哪些字段和结论的修法面（`decide.FixSurface`）。开关打开时，提案器把修法面（字段名，`remedy_fix_surface`，不进提案 id）交给 gitops 插件，插件把提交按块（hunk）反向拆开，只撤销「单独撤销时对渲染出的 workload 的影响全在修法面内」的块，其余原样保留；PR 说明列出撤销了哪些字段、保留了哪些字段及原因（只有字段名，不含值）。只在能可靠分开时才做，每一步用渲染核对：提交只修改文件（无新增 / 删除 / 重命名 / 模式 / 二进制）、不改 workload 引用的 ConfigMap、每个块单独撤销时影响只在修法面内或只在面外（混在一起 = 分不开）、全部选中的块撤销后 workload 与「提交之前」只差面外的那些字段且别的对象不变、在工作副本上渲染结果一致。任何一条不满足 → 退回整个提交回滚（原来的保守行为），PR 说明写明原因。提交只改了面内字段时，结果与整个回滚逐字节相同。执行后的症状校验与自动撤回（动作策略第 2 条）不变。
+
+**部分回滚的保护**（2026-12-10，离线模拟后补上）：修法面来自诊断。诊断把大类指错时，「修法面内」恰好是提交里错误的那一半——只撤它会撤掉无关改动、把真正的故障留下，而插件自己的核对、平台下发前的闸门都看不出来（离线模拟：诊断指错的 34 次里 25 次如此，整个回滚 0 次；第二轮的撤销会去撤平台自己的撤销，也补救不了）。所以只有「不可能引起故障」的改动才保留，拿不准一律整个回滚：
+1. 要保留的每个字段都不在任何大类的修法面里（`decide.FaultRelated` 为假：部署自身的元数据、发布策略、`minReadySeconds` 等）→ 可以部分回滚；
+2. 要保留的字段只要有一个在任何大类的修法面里（资源、探针、环境变量、卷、调度、镜像、端口、Pod 模板元数据、整个容器……，以 `fixSurface` 表为准，不另立清单）→ 整个回滚，PR 说明写明「这些字段可能引起故障，诊断大类不对时只撤面内会留下故障」；
+3. 判断不了 → 整个回滚并写明原因：workload 引用的 ConfigMap 也改了（即使 workload 字段全在面内，也说明，不再静默）、要保留的改动会改到 Pod 规格而该字段不在任何修法面里（例如 `terminationGracePeriodSeconds`、`lifecycle`）、字段列表被截断、文件新增 / 删除 / 重命名、一块里混着面内外、块应用不上或渲染失败、结果不是预期。
+每次部分回滚的请求都由插件写一行日志（做了什么或为什么退回整个回滚；只有原因键和字段路径，没有值），插件客户端在成功调用后把插件的 stderr 行转进平台日志（每次最多 20 行、每行最多 512 字符）。效果：模拟里的最坏结果 27 → 0，仍保留的只剩元数据注解、发布策略、`minReadySeconds` 这类夹带（动物园真实实验的注解夹带仍走部分回滚）；夹带是资源、探针、环境变量等真实配置时，结果与整个回滚相同。**局限**：只在 kustomize 形状的仓库、一种工作负载（带旁挂容器的 Deployment）上验证过，Helm 仓库没试；「不在任何修法面里」依赖 `fixSurface` 表本身完整：Pod 规格之外、表里也没有、却能引起故障的 workload 字段（例如 `paused`、`progressDeadlineSeconds`）会被当作无关而保留，要靠以后把它们补进表里；同一字段被多次提交修改时插件只撤最新改变渲染的提交，这是原有限制，保护不改变它。
+
 **回滚怎么落地**（gitops 插件 `rollback`）：
 - kustomize：这个环境 overlay 的 `images:` 里、名字等于容器镜像（去掉 tag）的那一项的 `newTag`；overlay 没有这一项（版本写在 base，所有环境共用）或用 `digest` → 拒绝。
 - Helm：模板 `image:` 行读的 `…tag` 键，写在 `values-<env>.yaml`；env 文件没设置这个键（用 chart 默认值）→ 拒绝；多容器 → 拒绝。
@@ -431,6 +441,8 @@ gitops 的这几个操作不再作为「原始操作」出现在提示词里。�
 **修法和症状的一致性**（`consistency: {source}`，`propose.Consistency`，开 PR 前）：平台用自己的只读查询确认目标**有这个修法作用的信号**——调大内存要有 OOMKilled 或内存接近上限（> 85%），调大 CPU / 加副本要有 CPU 限流（> 10%）或用量接近上限（> 80%），改探针要有重启或没就绪的 pod；任何一个备选成立即可（kube-state-metrics + cAdvisor 的内置查询，可按信号替换）。不成立 → 只出报告，写明看到的数值。回滚不在这里查（它要求最近变更的记录）。
 
 **回滚恢复整个镜像引用**（2026-12-03，外部基准 ITBench 发现）：一次坏的上线同时换了镜像的仓库和 tag 时，只把 tag 改回去会留着错的仓库，回滚没用。kustomize 的 `images:` 项现在按整个引用（`newName` + `newTag` + `digest`）比较历史、整体恢复；坏版本新加的 `newName` 恢复成 base 的仓库；之前没有 digest 而现在用 digest 固定的 → 拒绝（需要人改）。平台的上线记录只知道 tag：只按 tag 核对，仓库照历史。Helm 的 values 仍只恢复 tag 键（repository 键没做）。
+
+**按 digest 固定的镜像也能回滚**（2026-12-05）：版本 = digest（有 digest 时）否则 tag。只有 `digest`、没有 `newTag` 的 `images:` 项把 digest 恢复成上一个已知正常的值（历史 + 平台记录核对；平台记录里的版本这时是 `@` 后面的 digest，计划阶段接受 tag 或 digest）；workload 自己的 `image:` 写成 `repo@sha256:…` 不影响。Helm：环境的 values 设了 digest 键（`…digest`）就回滚 digest 键，否则 tag 键，否则模板只读一个存整个引用的键（`image: {{ .Values.image }}`）时整体恢复。拒绝：用 digest 固定、平台记录却是 tag（改 tag 不换镜像）；Helm 的键和记录的种类不同（tag / digest）。
 
 **回滚的目标版本**（§6.7 的补充）：窗口里有多个旧镜像时，不再「判断不了」，而是取**最后一个持续健康的版本**：每个镜像在窗口里「至少一个容器就绪」的分钟数（kube-state-metrics 的就绪 × 容器镜像，1 分钟子查询）≥ `recent_change.min_healthy`（默认 10m）的里面，最后一次就绪最晚的那个。镜像名按 Docker Hub 的写法归一（`docker.io/x:1` = `x:1`；动物园里同一个镜像两种写法曾被当成「从 8605363 换到 8605363」）。插件那边：平台选的版本比仓库历史里紧挨着的上一个更早时，只要这个环境的历史里用过它就接受（`HistoryHas`），PR 说明写明「紧挨着的上一个版本不健康」；历史里没有的版本照旧拒绝。
 
@@ -550,6 +562,8 @@ replicasets / deployments / statefulsets / services / endpointslices / hpa / net
 | pod 建不出来 | 最新 ReplicaSet 的 ReplicaFailure，没有时最近 10 分钟的 FailedCreate 事件：`quota` / `admission` / `other` | `remedy_k8s_create_failed` `…_create_failed_quota` |
 | init container 崩溃 / 卡住（运行 > 2 分钟没完成） | initContainerStatuses + 命令（去掉像密码的值） | `remedy_k8s_init_blocked` |
 | 容器因配置起不来 | CreateContainerConfigError 等 | （只在文本里） |
+| 未声明对象（2026-12-07，`stray.go`；只在有 desired 时） | 活的 Deployment / StatefulSet / Service / CronJob / Job，名字不在渲染出的仓库状态里，**没有 ownerReference**（operator 的子对象、CronJob 生出的 Job 不算），且**没有任何 gitops applier 写过**（applier 写过但仓库删了 = 清理问题，不是手工对象）；kubernetes 默认 Service 除外。摘要：镜像、命令（脱敏、100 字符）、CronJob 的 schedule / 是否挂起、创建者（managedFields 里最早的 manager）。最多 5 个（其余写「+N」），每行 ≤ 200 字符摘要；近期（创建在 lookback 内）的先列，旧的只在近期有 stray 或别的异常时才列。**不并入 drift 标签**（drift 标签驱动 resync，stray 没有可 resync 的目标） | `remedy_k8s_stray`（近期个数）`…_stray_objects`（最多 5 个，`Kind/name` 用 `+` 连接） |
+| 已调度但起不来的 pod（2026-12-07，`blocked.go`） | 主容器 Waiting 为 ContainerCreating（> 30s，或 kubelet 还没报容器）/ ErrImagePull / ImagePullBackOff / InvalidImageName / CrashLoopBackOff，附上次终止的 reason / exit code / message 和该 pod 的 Warning 事件（FailedMount / FailedAttachVolume / FailedCreatePodSandBox / Failed / BackOff）的 reason、次数、最后时刻、message；跨 pod 折叠（最多 4 组、每组 3 条事件、message 240 字符、整段约 1500 字符，脱敏）。之前这类 pod 不算「有异常」，k8s_state 一个字也不出 | `remedy_k8s_blocked`（pod 数）`…_blocked_reason`（`image_pull` `mount` `sandbox` `crashloop` `other`） |
 | HPA 到顶 | 目标的 HPA：current ≥ max，且 desired > max 或 ScalingLimited=TooManyReplicas（min = max 而不需要更多不算） | `remedy_k8s_hpa` `…_hpa_max` `…_hpa_at_max` |
 | Service 指错 | namespace 里每个有 selector 的 Service：selector 选不到 pod 而同名 workload 有 Ready pod（`selector_mismatch`）；targetPort 是 pod 没有的端口名（解析不了，`port_mismatch`）；targetPort 只是和 pod **声明**的端口对不上（没声明的数字端口、端口名 http 指到了另一个名字的端口）而 endpoints Ready → `port_suspect`，**只是信息**（2026-12-03：外部基准 AIOpsLab 的一个 chart 里 targetPort 8080 / 声明 8081，流量正常，原来把它算成指错、每个症状都指向它；声明的容器端口只是文档），要有「流量到不了」的证据才算原因（规则 `service-port-suspect`：同名 workload 收到的请求从 ≥ 0.05/s 塌到 < 10%）；同名 workload 缩到 0 / 没就绪（`backend_*`，不算指错）；**不久前改过**（managedFields 时刻在症状开始前 `lookback`（默认 2h）之内） | `remedy_k8s_svc_misrouted`（不久前改过、指错的个数）`…_names` |
 | NetworkPolicy | 不久前改过的：选中哪些 workload、ingress 还允许谁、本 namespace 里哪些 workload 进不去 | （只在文本里） |
@@ -580,6 +594,14 @@ replicasets / deployments / statefulsets / services / endpointslices / hpa / net
 
 **不过拟合**：规则和文本只按 Kubernetes 的语义写（调度器的 message 格式、ReplicaFailure、Service 的 selector / targetPort 解析、
 HPA 的条件），离线案例是合成的 `k8s-*`（命中 / 反例各有），留出集的场景和 fixture 不进回归集合。
+
+**db_state（2026-12-07，`internal/context/dbstate`）**：数据库内部事实，来源是 postgres-exporter 的指标（只读 PromQL，走现有 prometheus source；平台不直连数据库，事实是 metric，所以「日志不能单独成立」天然满足，模型也能把同一条 PromQL 写成声明复核）。自定义查询在 `deploy/postgres-exporter-queries.yaml`（`remedy_pg_lock_wait_seconds` / `remedy_pg_long_tx_seconds` / `remedy_pg_sequence_remaining_ratio` / `remedy_pg_constraint_info` / `remedy_pg_trigger_info`，SQL 里已把引号字面量换成 `?`、截 120 字符），另用默认的 `pg_stat_activity_max_tx_duration`、`pg_stat_database_xact_rollback` / `_deadlocks`。约束 / 触发器的基线差异 = `现在 unless 现在 offset 基线`（新增）和反过来（消失）；基线时刻没有序列（exporter 当时没跑）→ 标签留空，不把「全部」当新增。读取时刻 = 评估时刻（晚于症状开始时）或症状开始，同一症状固定，回放的 TSDB 有这些指标就得到同一结果。文档 `db_state` 只在有异常时给（有锁等待 / 长事务 / idle in transaction ≥ 60s / sequence 余量 < 20% / 约束触发器有增减 / 死锁）；每段最多 5 行，整段约 350 token。标签 `remedy_db_seen` `…_lock_waiters` `…_lock_wait_max_secs` `…_long_tx` `…_idle_in_tx_secs` `…_seq_min_remaining` `…_seq_low` `…_constraints_added/_removed` `…_triggers_added/_removed` `…_rollbacks` `…_deadlocks`（空 = 没有数据）。限制：PostgreSQL 没有「约束违反」计数器，只能给回滚事务数（约束违反在其中）。没有 exporter 时每个症状只多两次查询。
+
+**db_state 基线修正（2026-12-07，v5 错误分析 R2）**：① 基线比较按对象自己的标签 `on(table, name, def)` 匹配（`def` = 定义的短哈希，查询文件新增这个标签；旧查询文件没有它也能用）——exporter 的 instance / pod / job 标签随 pod 重建而变，原来整体比较时每个约束都「消失又新增」（v5 的 31 个 incident 全带「3 个约束新增并消失」）；② 同名对象在「新增」和「消失」两边都有 = 定义变了（recreated，标签 `…_constraints_recreated` / `…_triggers_recreated`）；③ 新增触发器和**规则**（`remedy_pg_rule_info`，`pg_rules`；`CREATE RULE … DO INSTEAD NOTHING` 会让每个 UPDATE 静默不生效）：标签 `remedy_db_rules_added/_removed/_recreated`；④ 回滚数带基线（同一窗口一个基线之前的值，重置和批处理本来就会留下几百次）；⑤ 现在没有 exporter 的序列、但基线窗口内有（exporter 挂了或它的查询正卡在要查的那把锁后面）→ 明确写 `db metrics unavailable`（文档 + 标签 `remedy_db_metrics_unavailable=1`），不当成「数据库没问题」；从来没有 exporter 的不写。
+
+**workload_activity（2026-12-07，`internal/context/activity`）**：目标自己的工作量，补「Pod 健康、进程在跑，但做的事不对 / 做不动」。来源只读 PromQL（走现有 prometheus source），指标靠**约定**发现：请求族（spanmetrics / HTTP server / RPC，第一个对该目标有数据的名字）、`*_errors_total` / `*_failures_total` / `*_timeouts_total` 等失败计数、`*_processed_total` 等处理量、`*_lag` / `*_backlog` 积压；目标身份是派生的 `workload` 标签（pod 名折叠，否则 service_name / service / consumergroup / job 末段）。只在相对「平时那一小时」有异常（失败占比 +5 点且 2 倍、速率 ≤20%、失败计数 ≥3 次且 >2 倍、积压 ≥50 且 ≥2 倍）时出文档，最多 8 行，只有指标名和数字。不写死任何应用的指标名；测试用 AIOpsLab astronomy-shop 与 zoo storefront 两套夹具验证同一份代码两边都能找到信号。
+
+**kube_state.without（2026-12-07）**：`kube_state.without: [blocked, strays]` 去掉「Pod 起不来的原因」（blocked）和「未声明对象」（strays）两块取证，其余照旧。只给同一个构建上做「证据开 / 关」对比用（zoo 的 `ZOO_EVIDENCE=off`）；默认全开，生产配置不需要写。
 
 ### 6.15 同一 namespace 里其他 workload 的错误 / 处理量（2026-12-03）
 
@@ -727,6 +749,8 @@ remedy-platform
 ```
 
 插件协议沿用 handover-platform §5.1 的做法：独立可执行文件、先回答 `capabilities`、凭据只写引用不进契约。
+
+**同一 workload 的同类告警共用一次诊断**（2026-12-07，`internal/server/correlate.go`）：一个故障常让同一个 workload 响好几条 SLO 告警（可用性、延迟、SLI 缺失），各开一个 incident、各做一次完整诊断（证据一样，结论有时还互相矛盾）。同 namespace、同 workload、都是纯服务级（SLO 烧、SLI 缺失、流量掉、消费滞后）、起点相差不超过 `cascade.window` 的 incident 成一组：最早的是 lead，单独诊断；其余的等它，之后以 report-only 收尾，`Diagnosis` 是 lead 的拷贝，`source: "correlated:<lead id>"`（没有模型调用、没有成本、没有自己的修法），自己的告警消除时关闭。不跨 workload、不跨 namespace（调用方和被调用方证据不同）；对象状态类症状（crash、not ready）不参与；lead 结束（resolved / rejected / not-effective）而兄弟的告警还在响 → 兄弟单独诊断。`cascade.correlate: false` 关闭。
 
 ### 7.1 和现有平台的分工
 

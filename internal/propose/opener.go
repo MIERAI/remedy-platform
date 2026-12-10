@@ -5,8 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/decide"
+	"github.com/MIERAI/remedy-platform/internal/fixer"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
 )
 
@@ -20,6 +24,7 @@ type Refusal struct {
 	Proposal string
 	Track    string // "" = root fix, mitigation
 	Reason   string // the plugin's message (Chinese)
+	NoOp     bool   // the change is already in place (nothing to apply): a revised change would not help
 }
 
 func (r *Refusal) Error() string {
@@ -33,6 +38,9 @@ func (r *Refusal) Unwrap() error { return ErrFixerRefused }
 type Opener struct {
 	Forge port.Forge
 	Fixer port.Fixer
+	// PartialRevert: for a revert-change, tell the gitops plugin the fix surface of the conclusion (propose.partial_revert)
+	// so it undoes only the commit's changes inside it. false (default): the whole commit, as always.
+	PartialRevert bool
 }
 
 // Open lands the proposal's change and opens its PR. The body is rendered after the fixer ran, so it
@@ -56,10 +64,18 @@ func (o *Opener) Open(ctx context.Context, p contract.Proposal, in BodyInput) (p
 	if p.Track != "" {
 		change.Fields[TrackField] = p.Track
 	}
+	if o.PartialRevert && change.Op == "revert-change" {
+		if surf := decide.FixSurface(decide.Where(p.Where)); len(surf) > 0 {
+			change.Fields[SurfaceField] = strings.Join(surf, ",")
+		}
+	}
 	resp, err := o.Fixer.Apply(ctx, change.Plugin, workdir, p.Target, change)
 	if err != nil && resp.Schema == contract.SchemaPlugin && !resp.OK && resp.Error != "" {
 		// the plugin answered and said no (the client reports that as an error too): a refusal, not a failure
 		return port.PR{}, &Refusal{Proposal: p.ID, Track: p.Track, Reason: resp.Error}
+	}
+	if errors.Is(err, fixer.ErrNoChange) { // already applied (e.g. by a sibling incident's PR): terminal, not a failure
+		return port.PR{}, &Refusal{Proposal: p.ID, Track: p.Track, NoOp: true, Reason: i18n.T("prop.no-change")}
 	}
 	if err != nil {
 		return port.PR{}, fmt.Errorf("propose: apply %s: %w", p.ID, err)

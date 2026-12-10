@@ -17,7 +17,10 @@
 | `REMEDY_ZOO_DIR`（`$W`） | `~/remedy-zoo` | 工作目录（kubeconfig、storefront 克隆、gitops 仓库、经验库、编译产物）。不要放在会被清理的临时目录 |
 | `OLLAMA_URL` | `http://127.0.0.1:11434` | 模型命令（`eval/ollama-model.py`）调用的 Ollama |
 | `ZOO_MODEL` | `qwen3:8b` | Ollama 的模型 id（先 `ollama pull`）。越大诊断越好；本仓库的数字是用 `qwen3.6:35b` 测的 |
+| `ZOO_MODEL_BACKEND` | `ollama` | 模型命令:`ollama`(`eval/ollama-model.py`,`OLLAMA_URL`)或 `openai`(`eval/openai-model.py`,OpenAI 兼容服务:llama-server / vLLM 等;`OPENAI_URL` 必填,`OPENAI_THINK` / `OPENAI_MAX_TOKENS` / `OPENAI_TEMPERATURE` / `OPENAI_API_KEY` 可选)。`openai` 时 `zoo.sh run` / `nightly.sh` 的就绪检查是 `GET $OPENAI_URL/health`,`ZOO_MODEL` 是请求里的模型名(服务端通常不挑)。配置模板里的 `@ADAPTER@` 渲染成对应的文件名 |
 | `ZOO_LANGUAGE` | 空(= `zh`) | 报告、PR、原因和 summary 的语言:`zh` / `ja` / `en`(渲染进 `remedy.zoo.yaml` 的 `language`;模型写的文字按这个语言要求) |
+| `ZOO_EVIDENCE` | 空 | `off`:渲染出的 remedy.yaml 去掉 2026-12 那批取证上下文(`db_state`、`activity`,以及 kube_state 的 `without: [blocked, strays]`),其余不变——同一个构建上做「证据开 / 关」对比。`evidence` 场景集就是为它写的(见下) |
+| `ZOO_CLUSTER` | `remedy-zoo` | k3d 集群名(kube context `k3d-<名字>`)。同一台机器上起第二个 zoo:另一个名字 + 自己的 `REMEDY_ZOO_DIR`(锁、基线、经验库都在里面)+ 不同的 `ZOO_API_PORT` / `ZOO_PROM_PORT`。本地 docker 镜像(`remedy-zoo/*`)两个 zoo 共用,`zoo.sh down` 会删掉它们——别在另一个 zoo 还在用时 down |
 | `ZOO_MEMORY` | `8g` | 整个集群的内存上限（k3d `--servers-memory`）；稳定时约 1.5 GiB |
 | `REMEDY_DATA_REPO` | `$W/results` | 结果、回放 fixture、zoo 经验库的打包。可以是一个私有 git 仓库（`nightly.sh` 会在里面提交，不 push） |
 | `KPS_REPO` / `CHAOS_REPO` | 官方 chart 仓库 URL | 设成空、`KPS_CHART` / `CHAOS_CHART` 写 `别名/chart` 时用本地的 `helm repo` |
@@ -29,7 +32,7 @@
 | 集群 | k3d `remedy-zoo`，1 个 server、无 agent、`--servers-memory 8g`（`ZOO_MEMORY`）。kubeconfig 只写到 `$W/kubeconfig`，**不碰 `~/.kube/config`**；所有命令显式带 `KUBECONFIG` |
 | 被测系统 | storefront **v1**（web → api，订单进 Postgres、worker 处理）+ 一个每分钟跑的报表 CronJob。镜像从 storefront 仓库现编（静态 Go，`FROM scratch`，`k3d image import`，不走 registry）。另编一个「坏版本」api（同一个程序 + 镜像里自带故障开关 `products-errors 0.5`）|
 | 监控 | kube-prometheus-stack（裁剪：只有 Prometheus + operator + kube-state-metrics + kubelet/cAdvisor；只保留 kubernetesApps / kubernetesResources 两组告警，限定在 `storefront-zoo`，`for` 缩短到 1–5 分钟）|
-| SLO | `cluster/slo-rules.yaml`：slo-platform 的形状（`ErrorBudgetBurn{slo,long,short,severity}` + `SLOMetricAbsent`），窗口缩小为 (5m,1m)×14 / (15m,3m)×6；web/api 可用性和延迟、下单可用性和延迟、订单新鲜度 |
+| SLO | `cluster/slo-rules.yaml`：slo-platform 的形状（`ErrorBudgetBurn{slo,long,short,severity}` + `SLOMetricAbsent`），窗口缩小为 (5m,1m)×14 / (15m,3m)×6；web/api 可用性和延迟、下单可用性和延迟、订单新鲜度；外加一个**探测型 SLO** `web-probe`：`cluster/blackbox.yaml` 的 blackbox exporter 放在**用户一侧**（`zoo-load`），每 15 秒 GET web 的 Service，`probe_success` 烧预算。用户被切断（网络分区、Service 端口）时服务端指标没有失败请求可数，这个 SLO 约 1.5–2 分钟响，不依赖一小时的历史 |
 | 流量 | `loadgen`（本目录，Go）：首页 4 req/s、下单 0.5 req/s（少量 400），每个请求新连接（扩容后的 pod 也分到流量）|
 | 故障 | Chaos Mesh 2.8.8（StressChaos / NetworkChaos）+ 普通的 kubectl / git 改动 |
 | gitops 仓库 | `$W/gitops`（forge localgit）：`gitops/` 的拷贝，布局和 gitops-manifests 相同（`storefront/app.yaml` + `base/` + `overlays/zoo/`），tag `baseline` 是每个场景的起点。runner 扮演 Argo CD：`kubectl apply -k storefront/overlays/zoo`（main）|
@@ -62,6 +65,7 @@ AI 的 gitops 修法会在 propose 报 `target has no repo`。这一条不是实
 export REMEDY_ZOO_DIR=~/remedy-zoo           # 工作目录（默认 ~/remedy-zoo；不要放 $TMPDIR / 会话临时目录，会被清掉）
 e2e/zoo/zoo.sh up                             # 约 5 分钟：集群 + 监控 + Chaos Mesh + storefront + 流量
 e2e/zoo/zoo.sh status                         # pod、正在响的告警
+e2e/zoo/zoo.sh check                          # 干净门槛（不复位、不拿锁）：数据库和基线比、未声明对象、firing / pending 告警
 e2e/zoo/zoo.sh run                            # 全部场景（按文件名顺序），约 2.5–3.5 小时
 e2e/zoo/zoo.sh run probe-wrong-path db-down   # 只跑这几个
 e2e/zoo/zoo.sh lanes                          # 加第二个 lane(storefront-zoob), 之后 ZOO_LANES=2 zoo.sh run 两个场景同时跑
@@ -75,6 +79,8 @@ e2e/zoo/zoo.sh down                           # 删集群 + 本次 up 加的 doc
 
 集群可以一直开着；`stop` / `start` 是机器要另作他用时的选项（`run` 发现集群停着会自己 `start`）。
 可选的**定期评测**：`nightly.sh`（macOS 用 `launchd/install.sh` 装成 LaunchAgent，每 30 分钟检查一次；Linux 用 cron / systemd timer 调它）——见下面「定期评测」。
+
+**暂停开始新场景**：`~/.zoo-hold`（`ZOO_HOLD_FILE` 可改）存在时，runner 在每个场景开始前和复位之后、注入之前等待（每 15 秒看一次），文件删掉才继续；正在跑的场景不打断。机器 / 模型的显卡要临时让给别的事时用。
 
 **动物园锁**：改动集群的命令（`up` / `run` / `start` / `stop` / `lanes` / `down`）在整个运行期间持有同一把锁 `$W/zoo.lock`——人、agent、定期评测都一样，所以不会两个人同时往同一个集群里注入故障。锁被占用时等（`ZOO_LOCK_TIMEOUT`，默认 7200 秒），等不到就以 75 退出。`replay` / `regress` / `status` 不碰集群，不拿锁。**agent 不再需要「避开 01:30–08:30」的规则**：和别人一样拿锁即可（定期评测在锁被占用时不开始，下一次检查再试）。
 `down` 删集群；之后要重新 `up`（约 5–10 分钟，节点要重新拉 Prometheus / Chaos Mesh 的镜像）。
@@ -90,10 +96,21 @@ e2e/zoo/zoo.sh down                           # 删集群 + 本次 up 加的 doc
 
 ## 一个场景怎么跑
 
-1. **复位**：gitops 仓库 `storefront/` 回到 `baseline`（一个新提交）、删掉 Chaos 对象 / 故障 ConfigMap / Job / spike、apply、
-   换掉有重启记录的 pod、换掉启动之后它读的 Secret / ConfigMap 又被改过的 pod（env 只在启动时读：集群外改坏的 Secret 被
-   apply 改回之后，老 pod 仍然拿着坏值），然后等到这个 namespace 连续两次没有告警（4 分钟还在响 → 所有 workload 重启一次；
-   最多 12 分钟，不安静 → 场景记为无效）。最后一个场景之后每个 lane 都复位。
+1. **复位**（`clean.go`）：重建，不逐项撤销。gitops 仓库 `storefront/` 回到 `baseline`（一个新提交）；删掉 Chaos 对象 / spike；
+   **数据库从空卷重建**（挂 PVC 的 workload 缩到 0、删 PVC、apply 建新的空卷：initdb + 应用自己的 migration 就是种子——
+   sequence、约束、触发器、`ALTER SYSTEM` 参数、角色设置、会话和锁都跟着旧卷一起没了）；apply；**删掉 overlay 没声明的对象**
+   （namespace 里所有可列出的类型，没有 owner 且不在 `kubectl kustomize` 的结果里的：Job、CronJob、Chaos Mesh 的 Schedule、
+   ResourceQuota、LimitRange、裸 pod……按「声明 vs 实际」判断，不按题目名），以及**复位之前就存在的所有 Job**（含声明的
+   CronJob 用旧模板起的）；终止剩下的数据库会话；所有其他 workload 重启（新连接池、新日志）；安静之后删掉 namespace 的全部 event；换掉有重启记录的 pod、换掉
+   启动之后它读的 Secret / ConfigMap 又被改过的 pod；然后等到这个 namespace 连续两次没有 firing **也没有 pending** 的告警
+   （4 分钟还有 → 所有 workload 重启一次；最多 12 分钟）。最后一个场景之后每个 lane 都复位。
+   **干净门槛**（注入之前）：数据库指纹和基线一致（`pg_dump --schema-only` + 非默认参数 + `pg_file_settings` + 角色 / 库级
+   设置 + 角色与连接上限；基线 = 这个 storefront 构建第一次重建后的指纹，存 `$W/db-baseline/<tag>.txt`）、每个 sequence
+   用掉不到一半（按列类型的上限算）、没有长事务 / idle in transaction / 锁等待 / prepared transaction、没有未声明对象、
+   没有复位之前的 event（Kubernetes 留一小时，删掉的对象的也留；复位安静后全删）、没有 firing / pending 告警、宿主机内存和磁盘够（`ZOO_MIN_FREE_MEM` 百分比默认 10、`ZOO_MIN_FREE_DISK` GiB 默认 5；
+   不够先等，最多 `ZOO_RESOURCE_WAIT` 默认 30m）。不干净 → 再复位一次；仍不干净 → 场景记为无效（`unclean: …`），
+   每次复位和门槛的结果写在场景目录的 `clean.json`。`ZOO_SET=reset-check` 是检查复位本身的一对场景（前一题故意留下
+   用尽的 sequence、多余的约束和拉不到镜像的 Job，后一题的证据里不能有它们）。
 2. **注入**：`inject.steps`。
 3. **循环**（每 20 秒）：记录告警；到了 `heal.after` 执行恢复步骤；`remedy once`（每个场景一个新的 state 目录）；
    事件进入 `pr-open` → runner 存下 PR（正文 + diff）、合并、apply main、等 rollout（扮演审查人 + Argo CD）。
@@ -124,7 +141,15 @@ inject:
     - kubectl: [scale, deploy/postgres, --replicas=0]   # 集群外的手工改动（默认 -n storefront-zoo）
     - apply: |                         #   kubectl apply -f -（Chaos Mesh、ConfigMap、spike 发压）
         ...
+    - create: |                        #   kubectl create -f -：手工创建的对象（创建者 kubectl-create，不是 gitops 的 applier；「仓库没声明的多余副本」）
+        ...
     - delete: {kind: StressChaos, name: x}
+  verify:                              # 可选：怎么看出故障真的生效了（PromQL，@NS@ 同样替换；多条序列取最大值，没有数据=不成立）
+    query: 'max(up{namespace="@NS@", pod=~"web-.*"}) or vector(0)'
+    expect: '== 0'                     #   和平台 verify 同一语法：<op> <数字>，op 为 < <= > >= == !=
+    within: 5m                         #   从最后一步注入算起，必须短于 detect_within；每轮查一次，成立时记 `<id>: inject verified (<用时>)`；
+                                       #   到期仍不成立 → 提前结束、清理，场景记为无效（`inject not effective: …`），不计入检测得分
+                                       #   （2026-12-09：NetworkPolicy 只拦新连接，Prometheus 的长连接还在，故障没生效却被记成「未检测到」）；检测用时仍从注入时刻算
 heal: {after: 7m, steps: [...]}        # 可选：故障自己结束（依赖恢复）
 detect_within: 16m                     # 可选：多久没有告警就放弃（默认 10m；Kubernetes 自己要更久才判定的故障用，如滚动更新卡住 = progressDeadlineSeconds 600s）
 cleanup: [...]                         # 可选
@@ -153,6 +178,18 @@ timeout: 25m
 加字段的故障用 `git` 步骤。期望结果写「今天应该是什么」：平台还做不到的（回滚、改环境变量）写 `report-only` /
 `fix: rollback`，分数里就会显示这个缺口。
 
+**证据开 / 关对比(`scenarios/evidence/`,`ZOO_SET=evidence`)**:五个场景对应 2026-12 的取证上下文——缺 ConfigMap 卷(卡 ContainerCreating / FailedMount)、
+sequence 快用尽、长事务持锁堵写入、手工起的多余 api 副本、pod 健康但 worker 处理不动。数据库内部证据要 postgres-exporter：新建的 zoo
+(`up`)自带(gitops base 里的 `postgres-exporter.yaml` + 查询文件，`remedy.zoo.yaml` 已启用 `db_state` / `activity`)；更早建的 zoo 跑一次
+`zoo.sh exporter`(往 gitops 的 base 加上、移动 baseline 标签、扩 PodMonitor)。同一个构建、同一批场景各跑一遍 `ZOO_EVIDENCE=off`：
+
+```sh
+ZOO_SET=evidence ZOO_OUT=$W/results/evidence-on  e2e/zoo/zoo.sh run
+ZOO_EVIDENCE=off ZOO_SET=evidence ZOO_OUT=$W/results/evidence-off e2e/zoo/zoo.sh run
+```
+
+(日志重复错误摘要不能单独关。exporter 用应用自己的角色连库，占 1 个连接：`db-connection-exhaustion`(max_connections=2)的故障因此更重，题意不变。)
+
 ## 清理
 
 平时 `zoo.sh stop` 就够了（容器停着，只占磁盘）。`zoo.sh down`：删集群（连同节点里拉的所有镜像），删本次 `up` 加的 docker 镜像（`remedy-zoo/*`；`rancher/k3s`、
@@ -170,6 +207,30 @@ timeout: 25m
 - **只在实验环境缩短的窗口**：`verify.hold / verify.within`（覆盖所有确认窗口）要求 `lab: true`；zoo 用 hold 2m / within 10m
   （回滚规则写的是生产尺度 15m / 2h）。
 - `-only-failing <run 目录>`、`-deadline HH:MM`（之后不再开始新场景）。
+
+## 评分（score）
+
+`zoo.sh score`（`go run ./e2e/zoo/score`）把一个或多个结果目录（runner 写的 `results.json` + 每个场景的 `incidents.json`）按**标准答案文件**打分。不需要集群、模型或锁，只读结果目录。
+
+```bash
+e2e/zoo/zoo.sh score -key KEY.tsv -md score.md -json score.json \
+  baseline=results/nomodel  flash=results/flash-r1  flash=results/flash-r2  [-policy POLICY.tsv] [-ref baseline]
+```
+
+- **输入**：`LABEL=DIR` 每个一次运行；**同一个 LABEL 出现多次 = 同一个臂的重复运行**。`-key` 是标准答案 TSV，**私有数据，只用路径传入，不要放进本仓库，结果目录也一样**。
+  列：`id`、`W`、`W_alt`、`O`、`O_alt`、`expected_action`（`rollback` / `pr` / `resync` / `report-only` / `no-fix`），可选 `root`（级联里根因 workload 的 target 名，逗号分隔）。`W == not_a_fault` 的是对照场景。KEY 里没有的场景按 runner 自己的期望评，单独标 `unkeyed`。
+- **动作策略**：默认见 `score/policy.go`（只有可逆、可校验的动作才自动做：回滚引起故障的变更、单对象漂移的 resync；其他一律只出报告；对照不动作）。`-policy` 可覆盖：`expected_action<TAB>kind(fix|report|none)<TAB>ops`（`*` 任意，`-x` 排除）。
+- **逐题表**：状态（`undetected` 从未有告警 / `no-incident` / `no-conclusion` 有 incident 但没有结论 / `concluded`）、根 incident（不是总取第一个：先看根目标、再看谁的修法把它修好、再看有没有结论）、W / O 对不对（模型结论里没有时按规则路径取：类别隐含的轴；`config_drift` 的 W 从漂移差异取；`[any inc ok]` 表示别的 incident 对了）、动作（汇总场景内**所有** PR，含重试、缓解、撤销）、类别对不对 vs 精确动作对不对、是否修好（`recovered` 且有合并的根修法）、错误动作、MTTR、重复 incident 数、模型调用、tokens。
+- **错误动作**单独列出：合并了但没起作用（not-effective / regressed），或答案是人工动作 / 不动作时合并了任何东西。撤销 PR 单独计，不算动作。
+- **对照场景**：不开 PR、不动作、没有 `not_a_fault` 以外的结论才算对。
+- **重复运行**：每题 `k/n` 通过率和「翻转」数（同一个臂重复之间结果不一样的场景数）= 这个臂自己的噪声；作废的运行（`invalid`）列出但不计分。
+- **臂与臂比较**（无模型基线 vs 模型、证据开 vs 关）：以第一个 LABEL（或 `-ref`）为参照，逐题差异表 + 配对计数（变好 / 变差 / 不变）+ 精确符号检验。
+- **小样本**：所有表先给计数；n < 30 的表会写明「只是场景计数，不是总体比率」。差异不超过重复之间的翻转数就不是发现。
+- **共识口径（规则版本 `yardstick-v1`，冻结）**：找对根因位置（W）除了「主告警」和「任一告警」，还按一场景一次运行里**所有**事件的共识判。规则：①对象是所有非辅助事件（`baseline-undo` / `regression-watch` 排除）；②诊断编号（`Diagnosis.id`）含 `/correlated/` 的事件是共用诊断的重复，排除；③没有结论（`conclusion.category` 为空）的不计票；④每个事件的 W 取结论的 `where`，没有就按类别查 `decide.AxesOf`，`config_drift` 再按漂移内容推，仍得不到的不计票；⑤得票最多的 W 是共识 W，并列取最早创建（`CreatedAt`，再按事件编号）的事件的 W；⑥没有任何事件计票 = 这次运行算找错，同时单独计为「无结论」（`no_diag`），不和「结论错」混在一起；⑦共识 W 在 KEY 的 {W, W_alt} 里算找对。控制场景不参与。**共识只是评价规则，不是模型的置信度**，也不是「多数表决保证正确」（3 个里 2 个对不等于 67% 概率）。改规则要升版本号并重算全部历史。
+  - 新列（只加不改，旧列数值和含义不变）：每个场景 `w_consensus` / `w_consensus_ok` / `no_diag`（另有 `consensus_votes` / `consensus_voters`、`ai_total` / `ai_ok`）；每次运行汇总 `ConsOk` / `NoDiag`；报告的逐题表加「consensus W」列，重复表、「Arms side by side」表加共识与无结论列，臂对参照臂多一张「diagnosis W by consensus」的配对表；JSON 顶层 `yardstick` 是规则版本。
+  - **记分卡**（不让一个准确率代表整个系统）：`## Scorecard` 每个臂一行：发现、共识正确、无结论、主告警正确、任一告警正确、模型自主诊断（事件级：诊断者为 ai、非辅助、非共用重复、有 W 的事件里 W 对的比例）、有错误动作的场景、自动修好、每个共识正确的诊断花多少 token（全部故障的 tokens in+out ÷ 共识正确数）。错误动作、修好沿用原定义。
+- **完整度检查**：KEY 里的场景是「应有场景」。运行目录里没有结果的场景在报告里写 `NO RESULT (not run or not finished)`，**不是找错、也不是没发现**，不进任何分母；每次运行汇总给出「有结果的场景数 / 应有场景数」（缺了会有 `INCOMPLETE` 提示），重复表标 `(+n NO RESULT)`，JSON 里 `no_result`。作废（`invalid`）的运行仍是另一类，也不计分。
+- **机制标记 `-marker 名称=字符串`**（可重复）：新增的文字有没有到达模型。对每个臂的每个场景统计「有结果的有效运行里，该场景 `incidents.json` 含这个字符串的运行数 / 有结果的有效运行数」，输出 `## Mechanism markers` 表和 JSON 的 `markers`；若场景目录下有 `state/ai-runs/*.json`，另统计其 `context_docs` 里含该字符串的运行数（不是必需）。字符串按原样或 JSON 转义后的形式都匹配。
 
 ## 回放（replay）
 
@@ -229,3 +290,88 @@ Linux：cron / systemd timer 每 30 分钟调 `e2e/zoo/nightly.sh`）：
 namespace 的其他 workload 有没有同样的缺陷，报告写到场景的 `state/scan/scan-<事件>.md`（`results.json` 的 `scans`）；有机械修法
 的发现开成事件，走正常的提案路径（闸门照旧）。验证题：`ZOO_SET=scan zoo.sh run`（`scenarios/scan/`，不进定期评测）。
 手动、只读：`remedy scan --config … --repo … --namespace … --workload … --category … --op … [--fields JSON]`。
+
+## 作业队列（`e2e/zoo/queue`，zoo-queue）
+
+把「场景集 × 模型臂 × 重复次数」排成作业，让所有机器 / 集群不闲着，token 重的模型作业放在便宜的夜间窗口跑。
+Go 写的控制器（一台机器上常驻），通过 ssh 把脚本从 stdin 送到各机器执行，不在仓库里放任何机器名、地址、路径、密钥：
+机器清单和作业文件都在私有配置里（示例见 `queue/example/`）。
+
+```sh
+go build -o bin/zoo-queue ./e2e/zoo/queue          # 或 go run ./e2e/zoo/queue
+export ZOO_QUEUE_CONFIG=queue.yaml                  # 或 -config
+zoo-queue check                                     # 校验配置和作业文件（拒绝的作业会写明原因）
+zoo-queue probe                                     # 只读：每个集群现在能不能被队列接手，不能的话为什么
+zoo-queue plan JOB                                  # 一个作业的场景分片（按 zoo-split 规则）
+zoo-queue start                                     # 启动控制器（后台）；-foreground 前台
+zoo-queue status                                    # 什么在哪跑、队列、ETA（-json）
+zoo-queue add more-jobs.yaml                        # 追加作业，运行中的控制器下一轮就会看到
+zoo-queue report                                    # 按作业 / 模型 / 窗口 / 机器汇总 token、耗时、重跑（-json）
+zoo-queue stop [-no-wait]                           # 不再开新批次；在跑的批次在当前 chunk 结束后停下
+zoo-queue cancel JOB                                # 杀掉作业在跑的批次（整个进程树），以后不再开它，重跑也不开
+```
+
+**机器**（配置里的 `machines`）：标签、ssh 目标（空 = 本机）、`shell`（读 stdin 的 shell 命令，WSL 之类可以包一层）、
+`repo`（跑 zoo 用的检出）、`keys`（臂的 key 名 → 这台机器上的 600 文件；只有跑模型作业的机器需要）、`guard`
+（空闲内存 / 负载门槛；`lane2_free_mem_mb` 不够时只用 1 个 lane）、`clusters`（每个集群：`work_dir`、`lanes`、
+`ledger_base`、`nomodel_config`（只作后备，见下）、`health_cmd`（在机器上跑，非 0 = 集群不健康，不接手）），`shared_refs`（这台机器的
+集群可以同时跑不同的 ref）。顶层 `ref_source`：控制器这边的仓库，远端机器缺某个 ref 时从这里打包送过去（默认：第一台没有 ssh 的机器的 `repo`）。
+配置文件改动后，控制器下一轮会重新读其中的 `sets`（其他项要重启控制器才生效，日志会提示）。一个集群同一时间只有一个任务。
+
+**作业**（`jobs.yaml`）：`id`、`set`（`main` / scenarios 子目录 / 配置里定义的集合）、`arm`（`{backend,url,model,
+reasoning_effort,max_tokens,key}` 或 `none` = 不带 `ai:` 的 zoo 配置）、`env`（覆盖项，写进批次的 `zoo.env`）、
+`ref`（跑哪份代码：提交 sha 或 tag，不接受 `main` / `HEAD` / `latest` 这类会动的名字；空 = 机器上 `repo` 原样；作业排好后 ref 固定，作业文件里再改只会在日志里提示，换 ref 要加新作业）、`repeat`、`shards`（`auto` = 作业能用的每个集群一份）、`priority`（小的先）、`window`（`any` | `night`）、`depends_on`、`unit`、`max_reruns`（默认 2；写 0 = 不重跑）、`machines` / `clusters`
+（可选白名单；`clusters` 写 `机器/集群`，把作业钉在一个集群上）、`lanes`、`exam`、`disabled`。任务 = 作业 × repeat × shard；场景集按 zoo-split 规则确定性切分
+（按 `category` 分组，组按名排序，组内按 id 排序，轮流分，第 k 组从第 k mod N 份开始；每份内按类别轮转、独占场景最后），
+N 份就是 N 个分片，没有随机。**同一个 `unit` 同一个分片的所有任务落在同一台机器上**（第一个任务开跑时钉住），所以同一对 on/off、
+同一个比较单元的各次重复可比；同一遍里的不同分片可以落在不同机器上（机器空出来就来领下一个分片，分片内容不变，每个场景实际在哪台机器跑会记录下来）。
+
+**接手规则**（只在空闲时接手）：集群同时满足下面几条、并且连续 `quiet_probes` 次探测都满足，才会被接手：
+没有 `zoo-runner` / `zoo.lock` 持有者（探测用 `[b]in/zoo-runner` 写法，不会匹配到自己）、没有 `~/.zoo-hold`、
+内存 / 负载在门槛内、`busy_cmd`（在机器上跑）和 `busy_local`（在控制器上跑）都不返回 0。
+和别的驱动（例如一个自己认领单元的矩阵驱动）并存的约定：对方保留自己的认领；在 `busy_cmd` / `busy_local` 里写
+「对方还在用或还可能认领这个集群」的判断（退出码 0 = 忙），队列只接手对方不用的机器 / 集群。
+
+**夜间窗口**：`night`（默认 22:00–08:00 Asia/Tokyo，可配）。`window: night` 的任务只在窗口内开始，已经在跑的允许跑出窗口；
+`window: any` 随时跑。白天只剩夜间作业时，空闲的机器接 `any` 作业，没有就空转（日志里记一行原因）。
+
+**开跑前的准备**（每个批次）：远端机器没有作业的 ref 时，控制器先把它打包送过去；不带模型的作业，zoo 配置由这个 ref 自己的
+`e2e/zoo/remedy.zoo.yaml` 去掉 `ai:` 生成（`nomodel_config` 只作后备）；这个 ref 的 `deploy/alerts` 和 `e2e/zoo/cluster` 里的监控对象
+（SLO 规则含 lane zoob 的副本、探测器）先装到集群上，装不上的批次不开跑。
+
+**可靠性**：每个批次开始前 gitops 历史复位到基线 tag、经验库从 `ledger_base` 恢复，并记录 gitops 提交数；
+ref 的 runner 认停止 / hold / 未跑文件时（`ZOO_STOP_FILE`），批次把所有场景交给一次运行，哪条 lane 空了就领下一个场景；
+更早的 runner 按 chunk（= lane 数个场景）跑，chunk 之间检查停止标记和 hold 文件（hold 存在就等，不打断在跑的场景）。
+**lane 级拉取**（ref 的 runner 认 `ZOO_FEED_FILE` 时）：批次的场景跑完后，空出来的 lane 不结束，而是等控制器往批次的
+`feed` 文件追加场景 id（一行一个），空闲 lane 数写在 `idle` 文件里。控制器每轮看到有空闲 lane、`feed` 里没有未领取的行，就把
+**同一个作业**（同 ref / 臂 / 集合 / env）还没跑的场景追加进去：先是这个批次里各任务的重跑，再是作业的其他待跑任务（窗口、依赖、
+钉住的机器、集群资格和新任务一样检查；别的作业的场景从不追加）。被追加的任务记为在这个批次里运行（`host` = 批次所属的任务），
+结果在 `results.json` 一出现就逐个场景记账，场景都有结果时任务就结束，不等批次结束。作业没有能追加的了（所有 lane 都空闲），
+或有优先级更高的作业在等这个集群时，写一行 `END`，批次结束，集群让给别的作业。批次所属的任务一直到批次结束，负责留存结果
+（README 一行里 `fed=` 列出追加进来的任务）。这种批次的 hold 按场景判断（`holds.txt` 记 hold 文件出现 / 消失的时刻，和场景运行时间
+重叠才算），模型中断行数按场景实时统计。安全网：所有 lane 都空闲且 `max(3 分钟, 3×poll)` 没有新行时，runner 自己结束。
+同一个场景 id 在一个批次里同一时间只跑一份（`results.json` 一个 id 只有一条），同一分片的另一次重复要等前一份记账后才追加。
+场景无效的判据：runner 自己标的 `invalid`（资源闸门、注入失败等）、模型调用被 429 / 5xx / 超时 / 连接错误打断（模型臂）、
+chunk 跑的时候 hold 文件出现过（GPU / 资源争用）、没有结果；无效的不计分，在**同一台机器同一个集群**上重跑，最多 `max_reruns` 次，
+仍无效记为 `final_invalid`（任务 `incomplete`）。key 只从机器上自己的文件读进 `OPENAI_API_KEY`，不进命令行、日志、`zoo.env`，
+控制器日志里形如密钥的内容会被遮掉。
+
+**盲考**：配置里 `blind: true` 的集合只允许 `exam: true` 的作业，并且只允许一个作业用；开跑前写入 `exam-ledger.json`，
+同一个集合第二次（别的作业）会被拒绝。
+
+**记账**（`status` / `report`）：每个场景记 API 用量的 tokens in / out、调用次数、墙钟时间、尝试次数、被丢弃的重跑里花掉的 tokens，
+以及这次有效运行落在夜间窗口（`night` 全在窗口内 / `day` / `mixed`）。不假设任何价格。
+
+`stop`：只写停止标记；批次是分离的进程，在当前 chunk 结束后自己停下，不会在场景中间被杀，集群留在干净状态
+（下一次 run 会复位）；控制器在批次都结束后退出。`stop -no-wait` 立即退出，之后 `start` 会接着管这些批次。
+暂停的任务保留进度，在原机器上继续。
+
+**代码版本（`ref`）**：有 `ref` 的作业在机器上用 `wt_dir`（默认 `~/zoo-queue-wt`）下的一个分离 worktree（从该机器的 `repo` 取对象，缺的 ref 从 `origin` 拉），
+`zoo.sh` 就从这个 worktree 编译（runner 和 remedy 编到各集群自己的 `bin/`）。**一台机器同一时间只跑一个 ref**：这台机器上已有别的 ref 的任务在跑时，
+不会再接另一个 ref 的任务（同一个 ref 的第二个集群可以加入）。机器配置里 `shared_refs: true` 表示这台机器的各集群互相独立（每个集群有自己的 `bin/` 和 Go 缓存），可以同时跑不同的 ref。
+
+**结果留存**：每个批次结束后，小文件（`results.json`、每个场景的 `incidents.json`、`timeline.jsonl`、`remedy.log`、`prs/` 等，不含 `state/` 和 TSDB）被拉到控制器的
+`state/results/<task>/aN/`，并在 `state/results/README.md` 追加一行：作业、任务、尝试号、机器/集群、集合、臂、请求的 ref、批次 meta（gitops 提交数、实际代码 sha）。
+
+**批次开头的清理**：gitops 复位时删掉 `remedy/*` 分支，同时把 `.git/remedy-prs/*/*.json` 里「分支已不存在」的 PR 元数据也删掉（否则旧的元数据会让同一对象的后续提案报 `pr-open`）；
+只在批次开始、集群归队列且没有场景在跑时做，删掉的清单写在批次目录的 `pr-meta-removed.txt`（随结果一起留存）。

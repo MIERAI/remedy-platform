@@ -12,6 +12,7 @@ import (
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/port"
+	"github.com/MIERAI/remedy-platform/internal/source/logpat"
 )
 
 // SourceName is the registry name of the bundle source.
@@ -57,7 +58,7 @@ func (b *Bundle) Eval(expr string) (port.Result, error) {
 		if kind == "events" {
 			lines = b.EventLines()
 		}
-		return grep(lines, pat)
+		return grep(lines, logpat.Unquote(pat))
 	}
 	return port.Result{}, fmt.Errorf("bundle: unknown query kind %q", kind)
 }

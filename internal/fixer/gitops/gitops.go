@@ -47,12 +47,12 @@ const MaxScaleOut = 10
 
 // Ops: the supported change ops (capabilities).
 func Ops() []string {
-	return []string{OpSetResources, OpSetProbe, OpSetReplicas, OpRollback, OpScaleOut, OpRevert, OpResync, OpRestoreProbe}
+	return []string{OpSetResources, OpSetProbe, OpSetReplicas, OpRollback, OpScaleOut, OpRevert, OpResync, OpRestoreProbe, OpRevertChange}
 }
 
 // PlatformOps: ops only the platform itself proposes from its own facts (never a model's choice): revert (regression
-// watch), resync (drift check).
-func PlatformOps() []string { return []string{OpRevert, OpResync} }
+// watch), resync (drift check), revert-change (a configuration change rolled out through the repository).
+func PlatformOps() []string { return []string{OpRevert, OpResync, OpRevertChange} }
 
 // Handle answers one plugin/v1 request.
 func Handle(req contract.PluginRequest) contract.PluginResponse {
@@ -263,8 +263,8 @@ func parse(c contract.FixSpec) (*plan, error) {
 		}
 		for _, k := range []string{"from", "to"} {
 			if v, ok := fieldString(c.Fields, k); ok {
-				if !tagRe.MatchString(v) {
-					return nil, refuse("%s = %q 不是合法的镜像 tag", k, v)
+				if !tagRe.MatchString(v) && !digestRe.MatchString(v) { // a tag, or a digest when the image is pinned by digest
+					return nil, refuse("%s = %q 不是合法的镜像 tag 或 digest", k, v)
 				}
 				if k == "from" {
 					p.from = v
@@ -364,6 +364,9 @@ func Apply(workdir string, target contract.Target, change contract.FixSpec) ([]s
 	}
 	if change.Op == OpRestoreProbe {
 		return restoreProbe(workdir, target, change)
+	}
+	if change.Op == OpRevertChange {
+		return revertChange(workdir, target, change)
 	}
 	p, err := parse(change)
 	if err != nil {

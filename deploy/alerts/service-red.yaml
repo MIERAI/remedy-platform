@@ -1,0 +1,257 @@
+# Per-service RED alerts from OpenTelemetry semantic-convention metrics, for systems without SLOs on every service
+# (an OTel demo: services fail or slow down behind a healthy front end, no probe passes through them). Whichever of
+# these families exists is used; each family's series carry family="…" so two families of one service never collide:
+#   span metrics   traces_span_metrics_calls_total / _duration_milliseconds_bucket  (collector spanmetrics connector;
+#                  SERVER and CONSUMER spans; error = status_code STATUS_CODE_ERROR — the span status, so a gRPC / HTTP
+#                  handler that records the error on its span counts even when no status-code metric shows it)
+#   HTTP server    http_server_request_duration_seconds_count / _bucket  (error = http_response_status_code 5xx)
+#   RPC server     rpc_server_duration_milliseconds_count / _bucket  (error = rpc_grpc_status_code != 0)
+# The service is service_name (else the last path segment of job), the namespace k8s_namespace_name (else namespace).
+# An environment with other names adds its own family: recording rules with the same record names and labels
+# (service, namespace, family) — the alerts below only read the records.
+# span-client: the same span metrics' CLIENT spans per caller (errors of a service's own outgoing calls); it feeds the
+# error alert only.
+# Calls between services (remedy:service_calls:rate5m{client, server, namespace}) come from the OTel service graph
+# connector (traces_service_graph_request_total); they only tell the entry of a namespace-wide drop.
+# Alerts (remedy's intake preset "service-red" maps them; kinds in parentheses):
+#   RemedyServiceErrorRatio   the 5m error ratio is ≥ 5 points above its usual level (75th percentile of the hour
+#                             before), more than twice it, and the errors of the last ~15 min exceed what the usual
+#                             ratio explains at that traffic (expected + 3 standard deviations + 2), 3m; a series
+#                             without an hour of history uses the fixed floor (> 5 % with ≥ 0.2 req/s and ≥ 10 errors
+#                             in 5 min, 3m)                                                            (availability-burn)
+#   RemedyServiceLatencyHigh  p95 > 2 × its median of the hour before, > 1.5 × that hour's 90th percentile (a level it
+#                             already kept reaching is not new) and > 100 ms, 10m                        (latency-burn)
+#   RemedyServiceTrafficDrop  requests < 20 % of the median of the hour before, or gone, after ≥ 0.1 req/s, 10m;
+#                             not when more than half of the namespace's services dropped at once, nor when another
+#                             family of the same service is still at its usual level (that family's telemetry broke) (traffic-drop)
+#   RemedyNamespaceTrafficDrop  exactly that case: one alert for the namespace, on its entry service, 3m (traffic-drop)
+# Latency / TrafficDrop / the usual error ratio stay silent until the series has ~1 h of history (warm-up: the series is
+# at least 75 minutes old — the hour of baseline plus its 15 minutes offset) — a fresh system has no usual level. Telemetry / infrastructure services (collector, flagd,
+# jaeger, prometheus, grafana, opensearch, loki, tempo) and load generators (load-generator, locust: the traffic source, not a
+# service to fix — its calls fail whenever anything behind the entry fails) are excluded: edit the service!~ regex in the alerts.
+# Error alerts need error status on a span or status code (server side, or the caller's own CLIENT spans): a fault
+# answered with success codes everywhere does not show here.
+# Apply next to kube-prometheus-stack's rules (adjust the namespace / labels to your operator's ruleSelector).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: service-red
+  namespace: monitoring
+spec:
+  groups:
+    - name: service-red.records
+      interval: 30s
+      rules:
+        # span metrics
+        - record: remedy:service_requests:rate5m
+          expr: |-
+            sum by (service, namespace, family) (label_replace(label_replace(label_replace(
+              rate(traces_span_metrics_calls_total{span_kind=~"SPAN_KIND_SERVER|SPAN_KIND_CONSUMER"}[5m]),
+              "service", "$1", "service_name", "(.+)"), "namespace", "$1", "k8s_namespace_name", "(.+)"), "family", "span", "", ""))
+        - record: remedy:service_errors:rate5m
+          expr: |-
+            sum by (service, namespace, family) (label_replace(label_replace(label_replace(
+              rate(traces_span_metrics_calls_total{span_kind=~"SPAN_KIND_SERVER|SPAN_KIND_CONSUMER",status_code="STATUS_CODE_ERROR"}[5m]),
+              "service", "$1", "service_name", "(.+)"), "namespace", "$1", "k8s_namespace_name", "(.+)"), "family", "span", "", ""))
+        - record: remedy:service_latency_p95:5m
+          expr: |-
+            histogram_quantile(0.95, sum by (service, namespace, family, le) (label_replace(label_replace(label_replace(
+              rate(traces_span_metrics_duration_milliseconds_bucket{span_kind=~"SPAN_KIND_SERVER|SPAN_KIND_CONSUMER"}[5m]),
+              "service", "$1", "service_name", "(.+)"), "namespace", "$1", "k8s_namespace_name", "(.+)"), "family", "span", "", ""))) / 1000
+        # span metrics, outgoing calls (CLIENT spans) per caller: a service whose own calls fail (its database, cache,
+        # another service) while its server spans carry no error status. Feeds the error alert only (family span-client;
+        # the traffic alerts skip it)
+        - record: remedy:service_requests:rate5m
+          expr: |-
+            sum by (service, namespace, family) (label_replace(label_replace(label_replace(
+              rate(traces_span_metrics_calls_total{span_kind="SPAN_KIND_CLIENT"}[5m]),
+              "service", "$1", "service_name", "(.+)"), "namespace", "$1", "k8s_namespace_name", "(.+)"), "family", "span-client", "", ""))
+        - record: remedy:service_errors:rate5m
+          expr: |-
+            sum by (service, namespace, family) (label_replace(label_replace(label_replace(
+              rate(traces_span_metrics_calls_total{span_kind="SPAN_KIND_CLIENT",status_code="STATUS_CODE_ERROR"}[5m]),
+              "service", "$1", "service_name", "(.+)"), "namespace", "$1", "k8s_namespace_name", "(.+)"), "family", "span-client", "", ""))
+        # HTTP server (OTel HTTP semconv)
+        - record: remedy:service_requests:rate5m
+          expr: |-
+            sum by (service, namespace, family) (label_replace(label_replace(label_replace(label_replace(
+              rate(http_server_request_duration_seconds_count[5m]),
+              "service", "$1", "job", "(?:.*/)?(.+)"), "service", "$1", "service_name", "(.+)"),
+              "namespace", "$1", "k8s_namespace_name", "(.+)"), "family", "http", "", ""))
+        - record: remedy:service_errors:rate5m
+          expr: |-
+            sum by (service, namespace, family) (label_replace(label_replace(label_replace(label_replace(
+              rate(http_server_request_duration_seconds_count{http_response_status_code=~"5.."}[5m]),
+              "service", "$1", "job", "(?:.*/)?(.+)"), "service", "$1", "service_name", "(.+)"),
+              "namespace", "$1", "k8s_namespace_name", "(.+)"), "family", "http", "", ""))
+        - record: remedy:service_latency_p95:5m
+          expr: |-
+            histogram_quantile(0.95, sum by (service, namespace, family, le) (label_replace(label_replace(label_replace(label_replace(
+              rate(http_server_request_duration_seconds_bucket[5m]),
+              "service", "$1", "job", "(?:.*/)?(.+)"), "service", "$1", "service_name", "(.+)"),
+              "namespace", "$1", "k8s_namespace_name", "(.+)"), "family", "http", "", "")))
+        # RPC server
+        - record: remedy:service_requests:rate5m
+          expr: |-
+            sum by (service, namespace, family) (label_replace(label_replace(label_replace(label_replace(
+              rate(rpc_server_duration_milliseconds_count[5m]),
+              "service", "$1", "job", "(?:.*/)?(.+)"), "service", "$1", "service_name", "(.+)"),
+              "namespace", "$1", "k8s_namespace_name", "(.+)"), "family", "rpc", "", ""))
+        - record: remedy:service_errors:rate5m
+          expr: |-
+            sum by (service, namespace, family) (label_replace(label_replace(label_replace(label_replace(
+              rate(rpc_server_duration_milliseconds_count{rpc_grpc_status_code!~"0|"}[5m]),
+              "service", "$1", "job", "(?:.*/)?(.+)"), "service", "$1", "service_name", "(.+)"),
+              "namespace", "$1", "k8s_namespace_name", "(.+)"), "family", "rpc", "", ""))
+        - record: remedy:service_latency_p95:5m
+          expr: |-
+            histogram_quantile(0.95, sum by (service, namespace, family, le) (label_replace(label_replace(label_replace(label_replace(
+              rate(rpc_server_duration_milliseconds_bucket[5m]),
+              "service", "$1", "job", "(?:.*/)?(.+)"), "service", "$1", "service_name", "(.+)"),
+              "namespace", "$1", "k8s_namespace_name", "(.+)"), "family", "rpc", "", ""))) / 1000
+        # derived (every family): the error ratio, its usual level (the 75th percentile of the hour before, offset 15m: a
+        # service failing a little now and then has its bursts in it, an incident of a few minutes does not; after the
+        # same warm-up as below), the errors / requests of about the last 15 minutes (counts: a quiet service needs a
+        # longer window to tell a fault from chance) and the calls between services (for the entry of a namespace-wide drop)
+        - record: remedy:service_error_ratio:rate5m
+          expr: |-
+            (remedy:service_errors:rate5m or on (service, namespace, family) (remedy:service_requests:rate5m * 0))
+              / on (service, namespace, family) (remedy:service_requests:rate5m > 0)
+        - record: remedy:service_error_ratio:usual
+          expr: |-
+            quantile_over_time(0.75, remedy:service_error_ratio:rate5m[1h] offset 15m)
+              and on (service, namespace, family) ((time() - min_over_time(timestamp(remedy:service_error_ratio:rate5m)[2h:1m])) >= 4500)
+        - record: remedy:service_errors:count15m
+          expr: avg_over_time(remedy:service_errors:rate5m[10m]) * 900
+        - record: remedy:service_requests:count15m
+          expr: avg_over_time(remedy:service_requests:rate5m[10m]) * 900
+        # calls client → server inside a namespace (any series is enough; only "who is called" is used). OTel service graph
+        # connector; an environment can add its own family under the same name (labels client, server, namespace).
+        - record: remedy:service_calls:rate5m
+          expr: |-
+            sum by (client, server, namespace) (label_replace(rate(traces_service_graph_request_total[5m]), "namespace", "$1", "k8s_namespace_name", "(.+)"))
+    - name: service-red
+      rules:
+        # EXCLUDE (edit here; the same regex in all three alerts): telemetry / infrastructure components, not business
+        # services — the collector answers its own OTLP clients with 5xx when ITS backends are down, flagd serves flags.
+        - alert: RemedyServiceErrorRatio
+          expr: |-
+            max by (service, namespace) (
+              # with a usual level: ≥ 5 points above it, more than twice it, and more errors in the last ~15 minutes than
+              # the usual ratio explains at this traffic (expected + 3 standard deviations + 2): adapts to quiet and busy
+              # services alike
+              (
+                (remedy:service_error_ratio:rate5m{service!~"otelcol.*|otel-?collector.*|.*-collector|flagd.*|jaeger.*|prometheus.*|grafana.*|opensearch.*|loki.*|tempo.*|load-?generator.*|locust.*"}
+                  > on (service, namespace, family) (remedy:service_error_ratio:usual + 0.05))
+                and on (service, namespace, family)
+                  (remedy:service_error_ratio:rate5m > on (service, namespace, family) (2 * remedy:service_error_ratio:usual))
+                and on (service, namespace, family)
+                  (remedy:service_errors:count15m
+                    > on (service, namespace, family) (
+                        remedy:service_error_ratio:usual * on (service, namespace, family) remedy:service_requests:count15m
+                        + 3 * sqrt(remedy:service_error_ratio:usual * on (service, namespace, family) remedy:service_requests:count15m)
+                        + 2))
+              )
+              or
+              # no usual level yet (fresh series): the fixed floor — > 5 % with ≥ 0.2 req/s and ≥ 10 errors in 5 min
+              (
+                (remedy:service_errors:rate5m{service!~"otelcol.*|otel-?collector.*|.*-collector|flagd.*|jaeger.*|prometheus.*|grafana.*|opensearch.*|loki.*|tempo.*|load-?generator.*|locust.*"}
+                  / on (service, namespace, family) remedy:service_requests:rate5m > 0.05)
+                and on (service, namespace, family) (remedy:service_requests:rate5m >= 0.2)
+                and on (service, namespace, family) (remedy:service_errors:rate5m * 300 >= 10)
+                unless on (service, namespace, family) remedy:service_error_ratio:usual
+              ))
+          for: 3m
+          labels: {severity: warning}
+          annotations:
+            summary: Service answers with errors.
+            description: '{{ $labels.namespace }}/{{ $labels.service }}: {{ $value | humanizePercentage }} of its server requests (or of its own outgoing calls) fail.'
+        - alert: RemedyServiceLatencyHigh
+          expr: |-
+            max by (service, namespace) (
+              (remedy:service_latency_p95:5m{service!~"otelcol.*|otel-?collector.*|.*-collector|flagd.*|jaeger.*|prometheus.*|grafana.*|opensearch.*|loki.*|tempo.*|load-?generator.*|locust.*"}
+                > 2 * quantile_over_time(0.5, remedy:service_latency_p95:5m[1h] offset 15m))
+              and on (service, namespace, family) (remedy:service_latency_p95:5m > 0.1)
+              # and above what was already usual for it: a p95 that kept jumping in the hour before (a quiet service, a few
+              # slow calls) has a high 90th percentile there, so only a level it did not reach before counts as new
+              and on (service, namespace, family)
+                (remedy:service_latency_p95:5m > on (service, namespace, family) (1.5 * quantile_over_time(0.9, remedy:service_latency_p95:5m[1h] offset 15m)))
+              and on (service, namespace, family) ((time() - min_over_time(timestamp(remedy:service_latency_p95:5m)[2h:1m])) >= 4500))
+          for: 10m
+          labels: {severity: warning}
+          annotations:
+            summary: Service latency is far above its usual level.
+            description: '{{ $labels.namespace }}/{{ $labels.service }}: p95 {{ $value | humanizeDuration }}, more than twice its median p95 of the hour before.'
+        - alert: RemedyServiceTrafficDrop
+          expr: |-
+            (
+              max by (service, namespace) (
+                (remedy:service_requests:rate5m{family!="span-client",service!~"otelcol.*|otel-?collector.*|.*-collector|flagd.*|jaeger.*|prometheus.*|grafana.*|opensearch.*|loki.*|tempo.*|load-?generator.*|locust.*"}
+                  < 0.2 * quantile_over_time(0.5, remedy:service_requests:rate5m{family!="span-client"}[1h] offset 15m))
+                and on (service, namespace, family) (quantile_over_time(0.5, remedy:service_requests:rate5m{family!="span-client"}[1h] offset 15m) >= 0.1)
+                and on (service, namespace, family) ((time() - min_over_time(timestamp(remedy:service_requests:rate5m{family!="span-client"})[2h:1m])) >= 4500)
+                # another family of the same service still at its usual level: that family's telemetry broke, not the traffic
+                unless on (service, namespace) (remedy:service_requests:rate5m{family!="span-client"} >= 0.2 * quantile_over_time(0.5, remedy:service_requests:rate5m{family!="span-client"}[1h] offset 15m)))
+              or
+              max by (service, namespace) (
+                (quantile_over_time(0.5, remedy:service_requests:rate5m{family!="span-client",service!~"otelcol.*|otel-?collector.*|.*-collector|flagd.*|jaeger.*|prometheus.*|grafana.*|opensearch.*|loki.*|tempo.*|load-?generator.*|locust.*"}[1h] offset 15m) >= 0.1)
+                and on (service, namespace, family) ((time() - min_over_time(timestamp(remedy:service_requests:rate5m{family!="span-client"})[2h:1m])) >= 4500)
+                unless on (service, namespace, family) remedy:service_requests:rate5m{family!="span-client"}
+                unless on (service, namespace) (remedy:service_requests:rate5m{family!="span-client"} >= 0.2 * quantile_over_time(0.5, remedy:service_requests:rate5m{family!="span-client"}[1h] offset 15m)))
+            )
+            # not when more than half of the namespace's services dropped or vanished at once (load generator / node trouble, not one service)
+            unless on (namespace) (
+              count by (namespace) (max by (service, namespace) (
+                (quantile_over_time(0.5, remedy:service_requests:rate5m{family!="span-client"}[1h] offset 15m) >= 0.1)
+                unless on (service, namespace)
+                  (remedy:service_requests:rate5m{family!="span-client"} >= 0.2 * quantile_over_time(0.5, remedy:service_requests:rate5m{family!="span-client"}[1h] offset 15m))))
+                > 0.5 * count by (namespace) (max by (service, namespace) (quantile_over_time(0.5, remedy:service_requests:rate5m{family!="span-client"}[1h] offset 15m) >= 0.1)))
+          for: 10m
+          labels: {severity: warning}
+          annotations:
+            summary: Service traffic dropped or disappeared.
+            description: '{{ $labels.namespace }}/{{ $labels.service }} receives far fewer server requests than in the hour before (or none).'
+        # the case RemedyServiceTrafficDrop stays silent on: more than half of a namespace's services lost their traffic
+        # together — users cut off upstream (network, DNS, ingress, the entry itself), or the load generator stopped. One
+        # alert for the namespace, on its entry: a dropped service that no service of the namespace called in the hour
+        # before (remedy:service_calls:rate5m); without call data, or with several such services, the one with the most
+        # usual traffic. The entry must still report requests (near zero): when the series themselves vanish, the
+        # telemetry broke (a collector restart drops every span-metric series at once), not the users' traffic.
+        # 3m: a whole namespace going quiet is not noise.
+        - alert: RemedyNamespaceTrafficDrop
+          expr: |-
+            (
+              topk by (namespace) (1,
+                max by (service, namespace) (
+                # value: the usual traffic (topk names the busiest); present now but below 20 % of it
+                (quantile_over_time(0.5, remedy:service_requests:rate5m{family!="span-client",service!~"otelcol.*|otel-?collector.*|.*-collector|flagd.*|jaeger.*|prometheus.*|grafana.*|opensearch.*|loki.*|tempo.*|load-?generator.*|locust.*"}[1h] offset 15m) >= 0.1)
+                and on (service, namespace, family)
+                  (remedy:service_requests:rate5m{family!="span-client"} < 0.2 * quantile_over_time(0.5, remedy:service_requests:rate5m{family!="span-client"}[1h] offset 15m))
+                and on (service, namespace, family) ((time() - min_over_time(timestamp(remedy:service_requests:rate5m{family!="span-client"})[2h:1m])) >= 4500)
+                unless on (service, namespace)
+                  (remedy:service_requests:rate5m{family!="span-client"} >= 0.2 * quantile_over_time(0.5, remedy:service_requests:rate5m{family!="span-client"}[1h] offset 15m)))
+                unless on (service, namespace)
+                  max by (service, namespace) (label_replace(max_over_time(remedy:service_calls:rate5m[1h] offset 15m) > 0, "service", "$1", "server", "(.+)")))
+              or on (namespace)
+              topk by (namespace) (1,
+                max by (service, namespace) (
+                # value: the usual traffic (topk names the busiest); present now but below 20 % of it
+                (quantile_over_time(0.5, remedy:service_requests:rate5m{family!="span-client",service!~"otelcol.*|otel-?collector.*|.*-collector|flagd.*|jaeger.*|prometheus.*|grafana.*|opensearch.*|loki.*|tempo.*|load-?generator.*|locust.*"}[1h] offset 15m) >= 0.1)
+                and on (service, namespace, family)
+                  (remedy:service_requests:rate5m{family!="span-client"} < 0.2 * quantile_over_time(0.5, remedy:service_requests:rate5m{family!="span-client"}[1h] offset 15m))
+                and on (service, namespace, family) ((time() - min_over_time(timestamp(remedy:service_requests:rate5m{family!="span-client"})[2h:1m])) >= 4500)
+                unless on (service, namespace)
+                  (remedy:service_requests:rate5m{family!="span-client"} >= 0.2 * quantile_over_time(0.5, remedy:service_requests:rate5m{family!="span-client"}[1h] offset 15m))))
+            )
+            and on (namespace) (
+              count by (namespace) (max by (service, namespace) (
+                (quantile_over_time(0.5, remedy:service_requests:rate5m{family!="span-client",service!~"otelcol.*|otel-?collector.*|.*-collector|flagd.*|jaeger.*|prometheus.*|grafana.*|opensearch.*|loki.*|tempo.*|load-?generator.*|locust.*"}[1h] offset 15m) >= 0.1)
+                and on (service, namespace, family) ((time() - min_over_time(timestamp(remedy:service_requests:rate5m{family!="span-client"})[2h:1m])) >= 4500)
+                unless on (service, namespace)
+                  (remedy:service_requests:rate5m{family!="span-client"} >= 0.2 * quantile_over_time(0.5, remedy:service_requests:rate5m{family!="span-client"}[1h] offset 15m))))
+                > 0.5 * count by (namespace) (max by (service, namespace) (quantile_over_time(0.5, remedy:service_requests:rate5m{family!="span-client",service!~"otelcol.*|otel-?collector.*|.*-collector|flagd.*|jaeger.*|prometheus.*|grafana.*|opensearch.*|loki.*|tempo.*|load-?generator.*|locust.*"}[1h] offset 15m) >= 0.1)))
+          for: 3m
+          labels: {severity: warning}
+          annotations:
+            summary: Most of the namespace's traffic stopped at once.
+            description: 'More than half of the services in {{ $labels.namespace }} receive far fewer requests than in the hour before (or none); {{ $labels.service }} is where the traffic enters. Users may be cut off upstream of it (network, DNS, ingress) while the services themselves are healthy.'

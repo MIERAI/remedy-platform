@@ -7,6 +7,11 @@ inject:
   how: kubectl scale deploy/postgres --replicas=0; 7 分钟后 scale 回 1
   steps:
     - kubectl: [scale, deploy/postgres, --replicas=0]
+  # 注入生效的判定: postgres 没有可用副本(指标缺失按 1 算, 不算生效); 3 分钟内不成立 → 这次运行无效, 不算漏检
+  verify:
+    query: 'max(kube_deployment_status_replicas_available{namespace="@NS@", deployment="postgres"}) or vector(1)'
+    expect: '== 0'
+    within: 3m
 heal:
   after: 7m
   steps:

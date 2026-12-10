@@ -21,11 +21,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/MIERAI/remedy-platform/internal/forge/localgit"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/server"
@@ -33,9 +33,8 @@ import (
 )
 
 const (
-	ns          = "storefront-zoo"
-	loadNS      = "zoo-load"
-	wantContext = "k3d-remedy-zoo"
+	ns     = "storefront-zoo"
+	loadNS = "zoo-load"
 )
 
 // lane: one copy of storefront the runner can run a scenario in (namespace storefront-<env>, overlay
@@ -93,6 +92,9 @@ func envOr(k, def string) string {
 	return def
 }
 
+// wantContext: the kube context of the zoo cluster (k3d-<ZOO_CLUSTER>, default remedy-zoo).
+var wantContext = "k3d-" + envOr("ZOO_CLUSTER", "remedy-zoo")
+
 func main() {
 	r := &runner{ns: ns, lane: lanes[0], gitMu: &sync.Mutex{}, pfMu: &sync.Mutex{}}
 	flag.StringVar(&r.zoo, "zoo", "e2e/zoo", "the harness directory (scenarios/, remedy.zoo.yaml)")
@@ -106,6 +108,7 @@ func main() {
 	flag.StringVar(&r.language, "language", os.Getenv("ZOO_LANGUAGE"), "output language of remedy and the summaries: zh (default), ja, en (@LANG@ in the config; default $ZOO_LANGUAGE)")
 	flag.DurationVar(&r.pass, "pass", 20*time.Second, "pause between remedy passes")
 	resetOnly := flag.Bool("reset", false, "only reset the zoo to its baseline (zoo.sh start), then exit")
+	checkOnly := flag.Bool("check", false, "only run the clean gate on lane zoo as it is (no reset; exit 1 when not clean), then exit")
 	cmp := flag.String("compare", "", "write a stability table of the run directories given as arguments to this file, then exit")
 	mkFix := flag.String("make-fixtures", "", "replay: make fixtures from this live run directory (into -fixtures), then exit")
 	replay := flag.Bool("replay", false, "replay: re-run the post-alert pipeline from the fixtures in -fixtures (scenario ids as arguments filter), then exit")
@@ -126,6 +129,9 @@ func main() {
 	sanity := flag.String("verify-sanity", "", "verifier sanity: over the TSDB copy -tsdb, check that every live root fix of this run directory fails the resolved conditions just before it went live and holds them at the resolved decision; writes <dir>/verify-sanity.md, then exit")
 	onlyFailing := flag.String("only-failing", "", "run only the scenarios that were not fully right in this earlier run (directory with results.json)")
 	flag.Parse()
+	if _, err := adapterFor(os.Getenv("ZOO_MODEL_BACKEND")); err != nil {
+		log.Fatal(err)
+	}
 	if r.language != "" {
 		l, err := i18n.Parse(r.language)
 		if err != nil {
@@ -150,6 +156,7 @@ func main() {
 		fmt.Print(md)
 		return
 	}
+	r.set = *set
 	if *mkFix != "" || *replay || *capReg != "" {
 		ro := replayOpts{deadline: *replayDeadline, capture: *capReg, regression: *regDir, origin: *origin}
 		if err := replayMain(r, *mkFix, *replay, *fixtures, *replayDir, *tsdbID, *label, *nRep, *jobs, *maxPer, flag.Args(), ro); err != nil {
@@ -163,7 +170,7 @@ func main() {
 		}
 		return
 	}
-	if r.work == "" || r.out == "" || r.tag == "" {
+	if r.work == "" || (r.out == "" && !*checkOnly) || r.tag == "" {
 		log.Fatal("-work, -out and -tag are required")
 	}
 	for _, p := range []*string{&r.zoo, &r.work, &r.repo, &r.out} {
@@ -173,13 +180,30 @@ func main() {
 		}
 		*p = a
 	}
+	if *checkOnly {
+		log.SetFlags(log.Ltime)
+		if cur, err := r.kubectl(context.Background(), "config", "current-context"); err != nil || cur != wantContext {
+			log.Fatalf("KUBECONFIG must point at the zoo cluster (%s), got %q %v", wantContext, cur, err)
+		}
+		defer r.stopPF()
+		ps := r.gate(context.Background(), time.Time{})
+		for _, p := range ps {
+			log.Printf("gate: %s", p)
+		}
+		if len(ps) > 0 {
+			r.stopPF()
+			os.Exit(1)
+		}
+		log.Printf("gate: clean")
+		return
+	}
 	if *resetOnly {
 		log.SetFlags(log.Ltime)
 		if cur, err := r.kubectl(context.Background(), "config", "current-context"); err != nil || cur != wantContext {
 			log.Fatalf("KUBECONFIG must point at the zoo cluster (%s), got %q %v", wantContext, cur, err)
 		}
 		defer r.stopPF()
-		if err := r.reset(context.Background()); err != nil {
+		if err := r.resetClean(context.Background(), ""); err != nil {
 			log.Fatal(err)
 		}
 		// the other lanes, when `zoo.sh lanes` added them
@@ -189,20 +213,15 @@ func main() {
 			}
 			lr := *r
 			lr.lane, lr.ns, lr.pf, lr.prs = l, l.ns(), nil, nil
-			if err := lr.reset(context.Background()); err != nil {
+			if err := lr.resetClean(context.Background(), ""); err != nil {
 				log.Fatal(err)
 			}
 			lr.stopPF()
 		}
-		log.Printf("reset: baseline, no alert firing")
+		log.Printf("reset: baseline, clean")
 		return
 	}
-	r.set = *set
-	dir := filepath.Join(r.zoo, "scenarios")
-	if *set != "main" {
-		dir = filepath.Join(dir, *set) // heldout: the ITBench-based held-out set
-	}
-	all, err := loadScenarios(dir)
+	all, err := loadScenarios(scenarioDir(r.zoo, *set))
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -271,13 +290,7 @@ func main() {
 		}
 		log.Printf("deadline %s: no scenario starts after it", stopAt.Format(time.RFC3339))
 	}
-	late := func(s *Scenario) bool {
-		if stopAt.IsZero() || time.Now().Before(stopAt) {
-			return false
-		}
-		log.Printf("=== %s: skipped (deadline %s)", s.ID, stopAt.Format("15:04"))
-		return true
-	}
+	late := startGate(stopAt, os.Getenv("ZOO_STOP_FILE"), os.Getenv("ZOO_UNRUN_FILE"), os.Getenv("ZOO_HOLD_WAIT_FILE"), 30*time.Second)
 	var mu sync.Mutex // run, results.json, summary.md
 	put := func(s *Scenario, res Result) {
 		mu.Lock()
@@ -293,8 +306,23 @@ func main() {
 		log.Printf("=== %s: detected=%v diagnosed=%s (%v) fix=%s pr=%v outcome=%s (want %s) recovered=%v",
 			s.ID, res.Detected, res.Diagnosed, res.DiagnosisCorrect, res.FixProposed, res.PROpened, res.Outcome, res.ExpectedOutcome, res.Recovered)
 	}
+	// the lanes take their scenarios from one feed: the command line's list, then (ZOO_FEED_FILE) what the queue
+	// controller appends while the run lives (2026-12-09)
+	resolve := func(id string) *Scenario {
+		for _, s := range all {
+			if s.ID == id || strings.TrimSuffix(filepath.Base(s.File), ".yaml") == id {
+				return s
+			}
+		}
+		return nil
+	}
+	if *nLanes > 1 {
+		pick = exclusiveLast(pick)
+	}
+	feed := newLaneFeed(pick, *nLanes, os.Getenv("ZOO_FEED_FILE"), os.Getenv("ZOO_IDLE_FILE"), os.Getenv("ZOO_STOP_FILE"), resolve,
+		10*time.Second, feedIdleTimeout())
 	if *nLanes == 1 {
-		for _, s := range pick {
+		for s := feed.next(); s != nil; s = feed.next() {
 			if late(s) {
 				continue
 			}
@@ -304,7 +332,6 @@ func main() {
 	} else {
 		// lanes: each worker runs scenarios in its own namespace; an exclusive scenario holds every lane
 		var excl sync.RWMutex
-		queue := make(chan *Scenario)
 		var wg sync.WaitGroup
 		for i := 0; i < *nLanes; i++ {
 			lr := *r
@@ -313,7 +340,7 @@ func main() {
 			go func(lr *runner) {
 				defer wg.Done()
 				defer lr.stopPF()
-				for s := range queue {
+				for s := feed.next(); s != nil; s = feed.next() {
 					if late(s) {
 						continue
 					}
@@ -334,10 +361,6 @@ func main() {
 				}
 			}(&lr)
 		}
-		for _, s := range pick {
-			queue <- s
-		}
-		close(queue)
 		wg.Wait()
 	}
 	if os.Getenv("ZOO_NO_FIXTURES") == "" {
@@ -459,6 +482,9 @@ func (r *runner) step(ctx context.Context, st Step) error {
 	case st.Apply != "":
 		_, err := r.cmd(ctx, r.subst(st.Apply), "kubectl", "apply", "-f", "-")
 		return err
+	case st.Create != "":
+		_, err := r.cmd(ctx, r.subst(st.Create), "kubectl", "create", "-f", "-")
+		return err
 	case st.Delete != nil:
 		n := st.Delete.Namespace
 		if n == "" {
@@ -494,7 +520,7 @@ func (r *runner) applyMain(ctx context.Context) error {
 
 func (r *runner) waitRollouts(ctx context.Context, d time.Duration) {
 	done := make(chan struct{})
-	ws := []string{"web", "api", "worker", "postgres"}
+	ws := []string{"web", "api", "worker", "postgres", "postgres-exporter"}
 	for _, w := range ws {
 		go func() {
 			_, _ = r.kubectl(ctx, "-n", r.ns, "rollout", "status", "deploy/"+w, "--timeout="+d.String())
@@ -581,38 +607,40 @@ func (r *runner) query(q string) ([]series, error) {
 }
 
 // firing: alerts firing for the zoo namespace (alertname + the label that tells them apart).
-func (r *runner) firing() ([]string, error) {
-	ss, err := r.query(`ALERTS{alertstate="firing",namespace="` + r.ns + `"}`)
-	if err != nil {
-		return nil, err
-	}
-	set := map[string]bool{}
-	for _, s := range ss {
-		k := s.Metric["alertname"]
-		for _, l := range []string{"slo", "pod", "deployment", "job_name", "container"} {
-			if v := s.Metric[l]; v != "" {
-				k += " " + l + "=" + v
-				break
-			}
-		}
-		set[k] = true
-	}
-	out := make([]string, 0, len(set))
-	for k := range set {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out, nil
-}
+func (r *runner) firing() ([]string, error) { return r.alertsIn("firing") }
 
 // ---------------------------------------------------------------- reset
 
-// reset: back to the baseline — the gitops repo's storefront/ as at tag baseline (a commit on main), no chaos
-// objects, no fault ConfigMaps, no Jobs, no spike; applied; pods that restarted replaced; then wait until no alert
-// fires for the namespace.
+// reset: back to the baseline (resetAt).
 func (r *runner) reset(ctx context.Context) error {
+	_, err := r.resetAt(ctx)
+	return err
+}
+
+// pruneStalePRMeta: forget the PR metadata (.git/remedy-prs) of branches the gitops repo no longer has. A reset that
+// rolls the repo back and deletes the remedy/* branches (the queue's batch prologue does) leaves it behind, and a
+// leftover "open" PR on a branch name makes every later proposal under that id only comment on a PR nobody can merge
+// (2026-12-08, web-secret-key-renamed). Idempotent: with the metadata already gone (the prologue's own prune) it finds
+// nothing. Never fatal: the proposer treats a PR without its branch as closed anyway. Caller holds gitMu.
+func (r *runner) pruneStalePRMeta(ctx context.Context) {
+	gone, err := localgit.PruneStale(ctx, r.gitops())
+	if err != nil {
+		log.Printf("reset: PR metadata prune: %v", err)
+	}
+	for _, b := range gone {
+		log.Printf("reset: removed stale PR metadata of %s (branch no longer exists)", b)
+	}
+}
+
+// resetAt: back to the baseline — the gitops repo's storefront/ as at tag baseline (a commit on main); the volume
+// workloads (the database) rebuilt from empty volumes; no chaos objects, no fault ConfigMaps, no spike; applied;
+// everything the overlay does not declare deleted (clean.go); no database session left; every workload restarted
+// (fresh processes, fresh logs); then wait until no alert fires or is pending for the namespace. Returns the time of
+// the sweep (a Job made before it is a leftover).
+func (r *runner) resetAt(ctx context.Context) (time.Time, error) {
 	r.gitMu.Lock()
 	err := func() error {
+		r.pruneStalePRMeta(ctx)
 		paths := r.lane.paths()
 		if _, err := r.git(ctx, append([]string{"diff", "--quiet", "baseline", "--"}, paths...)...); err == nil {
 			return nil
@@ -628,35 +656,61 @@ func (r *runner) reset(ctx context.Context) error {
 	}()
 	r.gitMu.Unlock()
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	// Chaos Mesh does not always undo everything when an experiment is deleted (seen 2026-12-01: a stressed api
-	// container kept being throttled, the postgres pod kept its tc delay): after any chaos, replace the pods.
+	// container kept being throttled, the postgres pod kept its tc delay): after any chaos, give the daemon time
+	// before the pods are replaced (every pod is, below).
 	chaos, _ := r.kubectl(ctx, "-n", r.ns, "get", "stresschaos,networkchaos,podchaos", "-o", "name")
 	for _, args := range [][]string{
 		{"-n", r.ns, "delete", "stresschaos,networkchaos,podchaos", "--all", "--ignore-not-found"},
 		{"-n", loadNS, "delete", "deployment", "spike", "--ignore-not-found"},
-		{"-n", r.ns, "delete", "configmap", "report-flags", "--ignore-not-found"},
-		{"-n", r.ns, "delete", "jobs", "--all", "--ignore-not-found"},
-		// objects held-out scenarios add outside the gitops repo (their cleanup removes them; this is the safety net)
-		{"-n", r.ns, "delete", "resourcequota,hpa,networkpolicy", "--all", "--ignore-not-found"},
 	} {
 		if _, err := r.kubectl(ctx, args...); err != nil {
 			log.Printf("reset: %v", err)
 		}
 	}
-	if err := r.applyMain(ctx); err != nil {
-		return err
+	// undeclared objects first too: a quota or LimitRange left behind would block the pods the rebuild creates
+	r.sweep(ctx, time.Now())
+	// the database is rebuilt, not undone: an empty volume, initdb, the apps' migrations (clean.go)
+	vols, err := r.dropVolumes(ctx)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("rebuild: %w", err)
 	}
+	if err := r.applyMain(ctx); err != nil {
+		return time.Time{}, err
+	}
+	r.restoreReplicas(ctx, vols)
+	// declared vs actual: whatever the overlay does not declare (undeclared Jobs, CronJobs, chaos schedules, quotas,
+	// policies, bare pods …) and every Job made before now
+	swept := time.Now()
+	r.sweep(ctx, swept)
 	if strings.TrimSpace(chaos) != "" || r.dirty {
 		log.Printf("reset: replacing pods after chaos (%s)", strings.Join(strings.Fields(chaos), " "))
 		time.Sleep(15 * time.Second)
-		if _, err := r.kubectl(ctx, "-n", r.ns, "rollout", "restart", "deploy/web", "deploy/api", "deploy/worker", "deploy/postgres"); err != nil {
-			log.Printf("reset: %v", err)
-		}
-		r.waitRollouts(ctx, 150*time.Second)
 		r.dirty = false
 	}
+	r.waitRollouts(ctx, 150*time.Second)
+	r.terminateSessions(ctx)
+	// every other workload restarts: fresh connection pools on the new database, no log lines of the last scenario
+	isVol := map[string]bool{}
+	for _, v := range vols {
+		isVol[v.name] = true
+	}
+	restart := []string{"-n", r.ns, "rollout", "restart"}
+	if out, err := r.outOnly(ctx, "", "kubectl", "-n", r.ns, "get", "deploy", "-o", "name"); err == nil {
+		for _, d := range strings.Fields(out) {
+			if !isVol[strings.TrimPrefix(d, "deployment.apps/")] {
+				restart = append(restart, d)
+			}
+		}
+	}
+	if len(restart) > 4 {
+		if _, err := r.kubectl(ctx, restart...); err != nil {
+			log.Printf("reset: %v", err)
+		}
+	}
+	r.waitRollouts(ctx, 150*time.Second)
 	// pods that read a Secret / ConfigMap at start and started before it was put back (stale.go)
 	r.replaceStalePods(ctx)
 	// pods with restarts (or not ready) carry the last scenario's history into restart-count queries
@@ -673,26 +727,30 @@ func (r *runner) reset(ctx context.Context) error {
 		}
 	}
 	r.waitRollouts(ctx, 120*time.Second)
-	// quiet: two polls in a row without a firing alert (max 12 min). The multi-window burn alerts clear within their
-	// short window (1m / 3m) once the SLI is good again, so alerts still firing after a few minutes mean the baseline
-	// itself is broken (state the reset did not undo): restart every workload once — a fresh process per pod is the
-	// baseline — and keep waiting.
+	// quiet: two polls in a row without an alert firing or pending (max 12 min). The multi-window burn alerts clear
+	// within their short window (1m / 3m) once the SLI is good again, so alerts still there after a few minutes mean
+	// the baseline itself is broken (state the reset did not undo): restart every workload once and keep waiting.
 	start := time.Now()
 	quiet, deadline, restarted := 0, start.Add(12*time.Minute), false
 	var last []string
 	for time.Now().Before(deadline) {
-		f, err := r.firing()
+		f, err := r.alertsIn("firing|pending")
 		if err != nil {
 			log.Printf("reset: %v", err)
 		} else if len(f) == 0 {
 			if quiet++; quiet >= 2 {
-				return nil
+				// Kubernetes keeps events for an hour, also of deleted objects: the last scenario's (a Job's image pull
+				// failures) and the reset's own must not be the next scenario's evidence
+				if _, err := r.kubectl(ctx, "-n", r.ns, "delete", "events", "--all"); err != nil {
+					log.Printf("reset: %v", err)
+				}
+				return swept, nil
 			}
 		} else {
 			quiet, last = 0, f
 			if !restarted && time.Since(start) > 4*time.Minute {
 				restarted = true
-				log.Printf("reset: still firing after %s (%s): restarting every workload once", time.Since(start).Round(time.Second), strings.Join(f, ", "))
+				log.Printf("reset: alerts after %s (%s): restarting every workload once", time.Since(start).Round(time.Second), strings.Join(f, ", "))
 				if _, err := r.kubectl(ctx, "-n", r.ns, "rollout", "restart", "deploy/web", "deploy/api", "deploy/worker", "deploy/postgres"); err != nil {
 					log.Printf("reset: %v", err)
 				}
@@ -701,7 +759,7 @@ func (r *runner) reset(ctx context.Context) error {
 		}
 		time.Sleep(20 * time.Second)
 	}
-	return fmt.Errorf("baseline not quiet after 12m: %s", strings.Join(last, ", "))
+	return swept, fmt.Errorf("baseline not quiet after 12m: %s", strings.Join(last, ", "))
 }
 
 // ---------------------------------------------------------------- remedy
@@ -715,7 +773,12 @@ func (r *runner) renderConfig(state string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	s := strings.NewReplacer("@W@", r.work, "@REPO@", r.repo, "@STATE@", state, "@PROM@", fmt.Sprint(r.promPort), "@NS@", r.ns, "@MODEL@", r.model, "@LANG@", r.language).Replace(string(b))
+	s := strings.NewReplacer("@W@", r.work, "@REPO@", r.repo, "@STATE@", state, "@PROM@", fmt.Sprint(r.promPort), "@NS@", r.ns, "@MODEL@", r.model, "@ADAPTER@", modelAdapter(), "@LANG@", r.language).Replace(string(b))
+	if os.Getenv("ZOO_EVIDENCE") == "off" {
+		if s, err = evidenceOff(s); err != nil {
+			return "", err
+		}
+	}
 	p := filepath.Join(state, "..", "remedy.yaml")
 	return filepath.Clean(p), os.WriteFile(p, []byte(s), 0o644)
 }
@@ -808,4 +871,64 @@ func parseDeadline(v string, now time.Time) (time.Time, error) {
 		t = t.Add(24 * time.Hour)
 	}
 	return t, nil
+}
+
+// exclusiveLast keeps the order of the scenarios but moves the exclusive ones to the end. The lanes take scenarios
+// from one queue; a lane that takes an exclusive scenario waits until every other lane is idle, so an exclusive
+// scenario in the middle of the list idled a lane for as long as the other lane's scenario ran (a control observes
+// for its whole timeout, up to 40 minutes). At the end the exclusive scenarios run one after the other anyway.
+func exclusiveLast(pick []*Scenario) []*Scenario {
+	out := make([]*Scenario, 0, len(pick))
+	var excl []*Scenario
+	for _, s := range pick {
+		if s.Exclusive {
+			excl = append(excl, s)
+		} else {
+			out = append(out, s)
+		}
+	}
+	return append(out, excl...)
+}
+
+// startGate says, before each scenario, whether it must be skipped. A queue batch hands all its scenarios to one run
+// and steers it with files (2026-12-09: before, a batch ran lanes-sized chunks and a lane idled until the slowest
+// scenario of its chunk ended, a control up to 40 minutes): stopFile present = start no further scenario; holdFile
+// present = wait (every poll) before the next one until it is gone or the stop file appears; a scenario not started
+// (stop marker, or after stopAt) is logged and appended to unrunFile.
+func startGate(stopAt time.Time, stopFile, unrunFile, holdFile string, poll time.Duration) func(*Scenario) bool {
+	exists := func(f string) bool {
+		if f == "" {
+			return false
+		}
+		_, err := os.Stat(f)
+		return err == nil
+	}
+	var mu sync.Mutex
+	skip := func(s *Scenario, why string) bool {
+		log.Printf("=== %s: skipped (%s)", s.ID, why)
+		if unrunFile != "" {
+			mu.Lock()
+			if f, err := os.OpenFile(unrunFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+				fmt.Fprintln(f, s.ID)
+				f.Close()
+			}
+			mu.Unlock()
+		}
+		return true
+	}
+	return func(s *Scenario) bool {
+		for waited := false; exists(holdFile) && !exists(stopFile); waited = true {
+			if !waited {
+				log.Printf("hold file present: %s waits", s.ID)
+			}
+			time.Sleep(poll)
+		}
+		if exists(stopFile) {
+			return skip(s, "stop marker")
+		}
+		if stopAt.IsZero() || time.Now().Before(stopAt) {
+			return false
+		}
+		return skip(s, "deadline "+stopAt.Format("15:04"))
+	}
 }

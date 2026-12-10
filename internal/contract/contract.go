@@ -13,10 +13,11 @@ import "time"
 //	1.0  v0.1.0
 //	1.1  outcome.verified, outcome state "regressed", diagnosis.target, rule.target, annotations remedy.eval_at /
 //	     remedy.eval_pinned
+//	1.2  conclusion.where, conclusion.origin, proposal.where
 //
 // A consumer built against an older minor version ignores unknown fields and treats an unknown outcome state as
 // unresolved: the incident is not closed, the fix is not counted as effective (design §0「版本化契约」).
-const ContractVersion = "1.1"
+const ContractVersion = "1.2"
 
 // Schema identifiers. Every top-level document carries one in its "schema" field.
 const (
@@ -87,6 +88,9 @@ type Claim struct {
 	Holds     bool     `json:"holds"`            // after re-check: the condition holds on the platform's own result
 	Note      string   `json:"note,omitempty"`   // why it does not hold, etc.
 }
+
+// UnverifiedNote starts the Note of a claim that could not be evaluated (not refuted) and supports nothing.
+const UnverifiedNote = "unverified"
 
 // Hypothesis: a candidate cause with the claims supporting it.
 type Hypothesis struct {
@@ -165,6 +169,23 @@ const (
 	LabelChangeImage     = "remedy_change_image"        // "1" when the image changed, else "0" (for rule matches)
 	// AnnotationRecentChange: the same as text for the AI diagnoser (document recent_change).
 	AnnotationRecentChange = "remedy.recent_change"
+	// Repository commits (workloadspec, from the gitops repo's history): the newest commit committed at or before the
+	// symptom start that changed how the target renders; absent = the repository was not looked at.
+	LabelRepoCommit        = "remedy_repo_commit"              // 12-hex short hash, or "none" (no such commit found)
+	LabelRepoCommitLead    = "remedy_repo_commit_lead_seconds" // symptom start − commit time, whole seconds (≥ 0)
+	LabelRepoCommitSubject = "remedy_repo_commit_subject"      // the commit's subject line
+	LabelRepoCommitFiles   = "remedy_repo_commit_files"        // files it changed, comma-separated
+	// LabelRepoCommitPaths: the workload fields it changed (names only: "containers[web].env[WORK_TIME]", "replicas";
+	// comma-separated, at most 300 characters). Absent = the commit's render could not be compared.
+	LabelRepoCommitPaths = "remedy_repo_commit_paths"
+	// LabelRepoCommitOthers: the other objects it changed that a revert of the workload's change would also have to
+	// undo ("Kind/name", comma-separated, at most 300 characters; a Secret, a NetworkPolicy, another workload ...).
+	// Empty with the paths label present = a single-workload change.
+	LabelRepoCommitOthers = "remedy_repo_commit_others"
+	// LabelChangeGitops (recentchange, from the labels above and its own rollout finding): "1" = a commit changed the
+	// target, a rollout followed it and both lie within the lookback before the symptom; "0" = the repository was looked
+	// at and that does not hold; absent = no repository fact.
+	LabelChangeGitops = "remedy_change_gitops"
 )
 
 // AnnotationTried: symptom annotation carrying JSON []PreviousFix when an incident is re-diagnosed.
@@ -214,6 +235,18 @@ type Conclusion struct {
 	Category   string  `json:"category"` // stable category id used for accuracy accounting (design §5), e.g. hotspot, cpu-saturation
 	Layer      Layer   `json:"layer"`
 	Confidence float64 `json:"confidence,omitempty"` // AI only, 0..1; rules leave it 0
+	// Where / Origin (1.2, optional): the two axes of the cause — where the fault is (startup_config,
+	// runtime_config, resources, probe, …) and how it got there (gitops_change, out_of_band, external, no_change,
+	// unknown); internal/decide lists the values. Category stays required: a consumer that only knows 1.1 keeps
+	// working, and the category of a two-axis conclusion maps to a 1.1 category (decide.LegacyNameFor, by its where).
+	Where  string `json:"where,omitempty"`
+	Origin string `json:"origin,omitempty"`
+	// OriginModel / OriginSource (the platform's record of how Origin came about): the origin the model wrote ("" =
+	// none) and where the final Origin comes from — model, category, repo (the repository commit and its rollout),
+	// drift (a live object differs from the repository), facts (the model's value was not supported: unknown). Origin
+	// is the platform's resolved value; these two keep the model's own, so the two can be scored apart.
+	OriginModel  string `json:"origin_model,omitempty"`
+	OriginSource string `json:"origin_source,omitempty"`
 }
 
 // AICall: one model call made for an incident (design §5「费用」).
@@ -271,12 +304,15 @@ func CostOf(calls []AICall) *Cost {
 
 // Diagnosis: the output of the diagnose step (rule or AI).
 type Diagnosis struct {
-	Schema     string       `json:"schema"` // diagnosis/v1
-	ID         string       `json:"id"`
-	Symptom    string       `json:"symptom"` // symptom id
-	By         string       `json:"by"`      // rule | ai | human
-	Rule       string       `json:"rule,omitempty"`
-	Model      string       `json:"model,omitempty"`
+	Schema  string `json:"schema"` // diagnosis/v1
+	ID      string `json:"id"`
+	Symptom string `json:"symptom"` // symptom id
+	By      string `json:"by"`      // rule | ai | human
+	Rule    string `json:"rule,omitempty"`
+	Model   string `json:"model,omitempty"`
+	// Source: "" = diagnosed by this incident's own run; "correlated:<incident id>" = the diagnosis of the lead incident of
+	// the same workload, copied (no model call, no cost, no fix of its own) — see internal/server/correlate.go.
+	Source     string       `json:"source,omitempty"`
 	Hypotheses []Hypothesis `json:"hypotheses,omitempty"`
 	Conclusion *Conclusion  `json:"conclusion,omitempty"` // nil = no conclusion (no rule matched and AI found nothing verifiable)
 	Excludes   []string     `json:"excludes,omitempty"`   // fixes explicitly ruled out (go into the PR body)
@@ -308,6 +344,7 @@ type Proposal struct {
 	Incident      string       `json:"incident"`
 	Diagnosis     DiagnosisRef `json:"diagnosis"`
 	Category      string       `json:"category"`
+	Where         string       `json:"where,omitempty"` // 1.2: the conclusion's where (decide), for verify defaults
 	Layer         Layer        `json:"layer"`
 	Cause         string       `json:"cause"`
 	Target        Target       `json:"target"`

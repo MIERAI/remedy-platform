@@ -2,20 +2,27 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/ai"
+	"github.com/MIERAI/remedy-platform/internal/context/activity"
 	"github.com/MIERAI/remedy-platform/internal/context/alertrule"
+	"github.com/MIERAI/remedy-platform/internal/context/dbstate"
 	"github.com/MIERAI/remedy-platform/internal/context/kubestate"
 	"github.com/MIERAI/remedy-platform/internal/context/siblings"
 	"github.com/MIERAI/remedy-platform/internal/context/signals"
 	"github.com/MIERAI/remedy-platform/internal/context/workloadspec"
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/source/kubelogs"
@@ -34,7 +41,9 @@ type AIFallback struct {
 	MaxPerDay int
 	// BudgetPerDay: USD of all models per UTC day (0 = none).
 	BudgetPerDay float64
-	Now          func() time.Time
+	// RunsDir: every run is also written there as JSON (ai.runs_dir; "" = not kept).
+	RunsDir string
+	Now     func() time.Time
 	// Usage: the day's calls across processes (store + ledger); nil = this process only.
 	Usage UsageCounter
 
@@ -145,6 +154,7 @@ func (f *AIFallback) Diagnose(ctx context.Context, s contract.Symptom) (contract
 	}
 	f.runs[s.ID] = run
 	f.mu.Unlock()
+	f.keep(s, run, now())
 	return run.Diagnosis, err
 }
 
@@ -230,8 +240,12 @@ func (c *Config) BuildAI() (*AIFallback, func() error, error) {
 	d := &ai.Diagnoser{
 		Model: m, Sources: allowed, Allowed: append([]string(nil), sources...), Docs: AlertDocs,
 		MaxTurns: a.MaxTurns, MaxQueries: a.MaxQueries, MaxExprLen: a.maxQueryLen(),
+		TemplateFixes: decide.TemplateMode(a.TemplateFixes),
 	}
-	fb := &AIFallback{D: d, Samples: a.Samples, MaxPerDay: a.MaxPerDay, BudgetPerDay: a.BudgetPerDay}
+	fb := &AIFallback{D: d, Samples: a.Samples, MaxPerDay: a.MaxPerDay, BudgetPerDay: a.BudgetPerDay, RunsDir: c.Path(a.RunsDir)}
+	if a.RunsDir == "" {
+		fb.RunsDir = ""
+	}
 	if e := a.Escalate; e != nil {
 		em, err := ai.NewCommandModel(modelConfig(e.Model, e.Command, e.SystemFlag, e.Timeout, e.Budget))
 		if err != nil {
@@ -245,6 +259,7 @@ func (c *Config) BuildAI() (*AIFallback, func() error, error) {
 		fb.Escalate = &ai.Diagnoser{
 			Model: em, Sources: allowed, Allowed: append([]string(nil), sources...), Docs: AlertDocs,
 			MaxTurns: turns, MaxQueries: e.maxQueries(), MaxExprLen: a.maxQueryLen(),
+			TemplateFixes: decide.TemplateMode(a.TemplateFixes),
 		}
 		fb.EscalatePolicy, fb.EscalateMaxPerDay = e.policy(), e.MaxPerDay
 		fb.EscalateBudgetPerDay, fb.EscalateReserve = e.BudgetPerDay, e.Reserve
@@ -321,6 +336,12 @@ func AlertDocs(s contract.Symptom) map[string]string {
 	if r := s.Annotations[kubestate.AnnotationState]; r != "" {
 		docs["k8s_state"] = r
 	}
+	if r := s.Annotations[activity.Annotation]; r != "" {
+		docs["workload_activity"] = r
+	}
+	if r := s.Annotations[dbstate.AnnotationState]; r != "" {
+		docs["db_state"] = r
+	}
 	if r := s.Annotations[traces.Annotation]; r != "" {
 		docs["traces"] = r
 	}
@@ -353,4 +374,19 @@ func splitCalls(all []contract.AICall, primary string, esc *ai.Diagnoser) []cont
 		d = append(d, c)
 	}
 	return append(markStarts(d), markStarts(e)...)
+}
+
+var runFileRe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+
+// keep writes the run to RunsDir (best effort: a failure to keep it never fails the diagnosis).
+func (f *AIFallback) keep(s contract.Symptom, run *ai.Run, at time.Time) {
+	if f.RunsDir == "" || run == nil {
+		return
+	}
+	b, err := json.MarshalIndent(run, "", " ")
+	if err != nil || os.MkdirAll(f.RunsDir, 0o755) != nil {
+		return
+	}
+	name := runFileRe.ReplaceAllString(s.ID, "_") + "-" + at.UTC().Format("20060102T150405.000") + ".json"
+	_ = os.WriteFile(filepath.Join(f.RunsDir, name), b, 0o644)
 }

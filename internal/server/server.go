@@ -86,7 +86,8 @@ type Deps struct {
 	Verifier  *verify.Verifier
 	// Reviser: optional; one revision of a change the fixer plugin refused (AI diagnoses only).
 	Reviser Reviser
-	// Reporter: report-only mode writes one human-readable report per diagnosed incident.
+	// Reporter: report-only mode writes one human-readable report per diagnosed incident; PR mode (optional, config
+	// reports:) one per incident that ends report-only in the proposer (refused change, no landable fix).
 	Reporter Reporter
 	// Regress: optional; closed incidents become replay fixtures (horizontal.go, design §6.10).
 	Regress Regress
@@ -279,15 +280,15 @@ func (s *Server) Once(ctx context.Context) (Report, error) {
 
 	// 6. no-fix incidents (and, in report-only mode, reported ones) end when their symptom is gone
 	if complete && len(s.d.Scanners) > 0 {
-		states := []string{StateNoFix}
-		if s.o.ReportOnly {
-			states = append(states, StateReportOnly)
-		}
+		states := []string{StateNoFix, StateReportOnly} // report-only: reported ones in report-only mode, correlated ones always
 		todo, err := s.d.Store.ListByState(ctx, states...)
 		if err != nil {
 			return r, fmt.Errorf("store: %w", err)
 		}
 		for _, inc := range todo {
+			if inc.State == StateReportOnly && !s.o.ReportOnly && !correlatedSibling(inc) {
+				continue
+			}
 			if fromCompleteScanner(inc.Symptom) && !active[inc.Symptom.Fingerprint] {
 				s.symptomGone(ctx, &r, inc, now, i18n.T("srv.symptom-gone"))
 			}
@@ -487,6 +488,20 @@ func (s *Server) diagnose(ctx context.Context, r *Report, inc port.Incident, now
 	}
 }
 
+// endReport: PR mode with a reporter (config reports:) — the human-readable report of an incident that ended
+// report-only in the proposer (a refused change, no landable fix): what was diagnosed, which change was given up and
+// why. Report-only mode writes its reports in reportOnly.
+func (s *Server) endReport(ctx context.Context, r *Report, inc port.Incident) {
+	if s.d.Reporter == nil || s.o.ReportOnly {
+		return
+	}
+	if p, err := s.d.Reporter.Report(ctx, inc); err != nil {
+		r.fail(fmt.Errorf("report %s: %w", inc.ID, err))
+	} else {
+		r.Reports = append(r.Reports, p)
+	}
+}
+
 // reportOnly ends a diagnosed incident in report-only mode: state report-only, outcome report-only
 // (ledger), and the human-readable report. Whatever the diagnosis would have led to is only described.
 func (s *Server) reportOnly(ctx context.Context, r *Report, inc port.Incident, now time.Time) {
@@ -518,6 +533,9 @@ type Reviser interface {
 // a rule's change, or no revision — a refused mitigation stays report-only and the root track goes on, a refused
 // root fix closes the incident report-only for a human. Never retried pass after pass.
 func (s *Server) propose(ctx context.Context, r *Report, inc port.Incident, now time.Time) {
+	if s.bindToRoot(ctx, r, &inc, now) {
+		return
+	}
 	revised := map[string]bool{}
 	var res ProposeResult
 	for attempt := 0; ; attempt++ {
@@ -526,7 +544,7 @@ func (s *Server) propose(ctx context.Context, r *Report, inc port.Incident, now 
 		var ref *propose.Refusal
 		if attempt < 4 && errors.As(err, &ref) && inc.Diagnosis != nil {
 			d := *inc.Diagnosis
-			if !revised[ref.Track] && s.d.Reviser != nil && d.By == "ai" {
+			if !ref.NoOp && !revised[ref.Track] && s.d.Reviser != nil && d.By == "ai" {
 				revised[ref.Track] = true
 				ok, cost := s.revise(ctx, &d, inc.Symptom, ref)
 				inc.Cost = inc.Cost.Add(cost)
@@ -536,7 +554,9 @@ func (s *Server) propose(ctx context.Context, r *Report, inc port.Incident, now 
 				}
 			}
 			reason := i18n.T("srv.plugin-refused") + ref.Reason
-			if revised[ref.Track] {
+			if ref.NoOp {
+				reason = ref.Reason // nothing to apply: not a plugin refusal
+			} else if revised[ref.Track] {
 				reason = i18n.T("srv.plugin-refused-again") + ref.Reason
 			}
 			if ref.Track == contract.TrackMitigation && d.Mitigation != nil {
@@ -552,6 +572,7 @@ func (s *Server) propose(ctx context.Context, r *Report, inc port.Incident, now 
 			inc.Outcome = &o
 			if s.put(ctx, r, inc) {
 				s.record(ctx, r, o)
+				s.endReport(ctx, r, inc)
 			}
 			return
 		}
@@ -572,6 +593,7 @@ func (s *Server) propose(ctx context.Context, r *Report, inc port.Incident, now 
 		inc.Outcome = &o
 		if s.put(ctx, r, inc) {
 			s.record(ctx, r, o)
+			s.endReport(ctx, r, inc)
 		}
 	case res.PR != nil:
 		inc.PR, inc.State = res.PR, StatePROpen
@@ -648,9 +670,12 @@ func (s *Server) symptomGone(ctx context.Context, r *Report, inc port.Incident, 
 	switch {
 	case inc.State == StateNoFix:
 		s.finishNoFix(ctx, r, inc, now, note)
-	case inc.State == StateReportOnly && s.o.ReportOnly:
+	case inc.State == StateReportOnly && (s.o.ReportOnly || correlatedSibling(inc)):
 		inc.State, inc.UpdatedAt = StateResolved, now
 		if s.put(ctx, r, inc) {
+			if correlatedSibling(inc) { // never reported on its own: the lead's report covers it
+				return
+			}
 			if err := s.d.Reporter.Closed(ctx, inc, now, note); err != nil {
 				r.fail(fmt.Errorf("report %s: %w", inc.ID, err))
 			}

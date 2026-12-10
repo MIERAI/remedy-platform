@@ -1,0 +1,98 @@
+# Custom queries for postgres_exporter (--extend.query-path): the series the db_state context reads
+# (internal/context/dbstate). Read-only SELECTs; the exporter's role needs pg_monitor, and SELECT on the sequences
+# (without it pg_sequences.last_value is NULL and a sequence counts as "no data").
+# Query texts are normalised in SQL: quoted literals replaced by '?', whitespace folded, cut to 120 characters.
+# Run them against the database that holds the application's tables (constraints, triggers and sequences are
+# per database). The stock series pg_stat_activity_max_tx_duration / pg_stat_database_xact_rollback / _deadlocks come
+# from the exporter's default collectors.
+
+# one series per (waiting query, blocking session state, blocking query): the longest wait; five at most
+remedy_pg_lock_wait:
+  query: |
+    SELECT datname, relation, blocked_query, blocking_state, blocking_query, max(seconds)::float8 AS seconds FROM (
+      SELECT a.datname::text AS datname,
+             coalesce(c.relname, '')::text AS relation,
+             left(regexp_replace(regexp_replace(a.query, '''[^'']*''', '''?''', 'g'), '\s+', ' ', 'g'), 120) AS blocked_query,
+             coalesce(b.state, '')::text AS blocking_state,
+             left(regexp_replace(regexp_replace(coalesce(b.query, ''), '''[^'']*''', '''?''', 'g'), '\s+', ' ', 'g'), 120) AS blocking_query,
+             extract(epoch FROM now() - a.query_start) AS seconds
+        FROM pg_stat_activity a
+        JOIN LATERAL unnest(pg_blocking_pids(a.pid)) AS bp(pid) ON true
+        JOIN pg_stat_activity b ON b.pid = bp.pid
+        LEFT JOIN pg_locks l ON l.pid = a.pid AND NOT l.granted AND l.locktype = 'relation'
+        LEFT JOIN pg_class c ON c.oid = l.relation
+       WHERE a.wait_event_type = 'Lock'
+    ) w GROUP BY 1, 2, 3, 4, 5 ORDER BY seconds DESC LIMIT 5
+  metrics:
+    - datname: {usage: LABEL, description: database of the waiting session}
+    - relation: {usage: LABEL, description: relation the session waits for}
+    - blocked_query: {usage: LABEL, description: waiting query (normalised)}
+    - blocking_state: {usage: LABEL, description: state of the blocking session}
+    - blocking_query: {usage: LABEL, description: query the blocking session ran last (normalised)}
+    - seconds: {usage: GAUGE, description: seconds the query has waited}
+
+# open transactions older than 30 s (idle in transaction included); five at most
+remedy_pg_long_tx:
+  query: |
+    SELECT datname::text AS datname, state::text AS state, application_name::text AS application_name,
+           left(regexp_replace(regexp_replace(query, '''[^'']*''', '''?''', 'g'), '\s+', ' ', 'g'), 120) AS query,
+           max(extract(epoch FROM now() - xact_start))::float8 AS seconds
+      FROM pg_stat_activity
+     WHERE xact_start IS NOT NULL AND pid <> pg_backend_pid() AND now() - xact_start > interval '30 seconds'
+     GROUP BY 1, 2, 3, 4 ORDER BY seconds DESC LIMIT 5
+  metrics:
+    - datname: {usage: LABEL, description: database}
+    - state: {usage: LABEL, description: session state}
+    - application_name: {usage: LABEL, description: application}
+    - query: {usage: LABEL, description: last query (normalised)}
+    - seconds: {usage: GAUGE, description: age of the transaction}
+
+# the share of each non-cycling sequence's range that is left (1 = untouched, 0 = next insert fails)
+remedy_pg_sequence:
+  query: |
+    SELECT schemaname::text AS schema, sequencename::text AS sequence,
+           CASE WHEN last_value IS NULL THEN 1.0 ELSE 1 - last_value::float8 / max_value::float8 END AS remaining_ratio
+      FROM pg_sequences WHERE NOT cycle ORDER BY remaining_ratio LIMIT 20
+  metrics:
+    - schema: {usage: LABEL, description: schema}
+    - sequence: {usage: LABEL, description: sequence}
+    - remaining_ratio: {usage: GAUGE, description: 1 - last_value / max_value}
+
+# the constraints, triggers and rewrite rules that exist: the context compares now with an earlier time (a new CHECK, a
+# new trigger, a new rule). An object is (table, name, def): def is a short hash of its definition, so one that was
+# dropped and re-created with another definition shows as re-created, not as new and gone.
+remedy_pg_constraint:
+  query: |
+    SELECT c.conrelid::regclass::text AS "table", c.conname::text AS name, c.contype::text AS type,
+           substr(md5(pg_get_constraintdef(c.oid)), 1, 8) AS def, 1 AS info
+      FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace
+     WHERE c.conrelid <> 0 AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND c.contype IN ('c', 'f', 'u', 'x', 'p')
+  metrics:
+    - table: {usage: LABEL, description: table}
+    - name: {usage: LABEL, description: constraint name}
+    - type: {usage: LABEL, description: "c check, f foreign key, u unique, x exclusion, p primary key"}
+    - def: {usage: LABEL, description: short hash of the definition}
+    - info: {usage: GAUGE, description: always 1}
+
+remedy_pg_trigger:
+  query: |
+    SELECT tgrelid::regclass::text AS "table", tgname::text AS name, tgenabled::text AS enabled,
+           substr(md5(pg_get_triggerdef(oid)), 1, 8) AS def, 1 AS info
+      FROM pg_trigger WHERE NOT tgisinternal
+  metrics:
+    - table: {usage: LABEL, description: table}
+    - name: {usage: LABEL, description: trigger name}
+    - enabled: {usage: LABEL, description: "tgenabled: O origin, D disabled, R replica, A always"}
+    - def: {usage: LABEL, description: short hash of the definition}
+    - info: {usage: GAUGE, description: always 1}
+
+# rewrite rules (CREATE RULE ... DO INSTEAD NOTHING turns every UPDATE into a silent no-op; view rules are not listed)
+remedy_pg_rule:
+  query: |
+    SELECT (schemaname || '.' || tablename)::text AS "table", rulename::text AS name, substr(md5(definition), 1, 8) AS def, 1 AS info
+      FROM pg_rules WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
+  metrics:
+    - table: {usage: LABEL, description: schema.table}
+    - name: {usage: LABEL, description: rule name}
+    - def: {usage: LABEL, description: short hash of the definition}
+    - info: {usage: GAUGE, description: always 1}

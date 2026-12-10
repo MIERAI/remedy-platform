@@ -100,13 +100,31 @@ func gitopsTree(ctx context.Context, gitops string, s *Scenario, tag string, l l
 		for _, rp := range st.Git.Replace {
 			old := sub.Replace(rp.Old)
 			if strings.Count(text, old) != 1 {
-				return nil, fmt.Errorf("git step: %q occurs %d times in %s", old, strings.Count(text, old), st.Git.File)
+				return nil, fmt.Errorf("git step: %q occurs %d times in %s", old, strings.Count(text, old), file)
 			}
 			text = strings.Replace(text, old, sub.Replace(rp.New), 1)
 		}
-		tree[st.Git.File] = text
+		tree[file] = text
 	}
 	return tree, nil
+}
+
+// laneOf: the lane whose namespace is ns (lane zoo when none is).
+func laneOf(ns string) lane {
+	for _, l := range lanes {
+		if l.ns() == ns {
+			return l
+		}
+	}
+	return lanes[0]
+}
+
+// fixtureLane: the lane a fixture's scenario ran in (its first incident's namespace, as makeFixtures chose it).
+func fixtureLane(f Fixture) lane {
+	if len(f.Incidents) == 0 {
+		return lanes[0]
+	}
+	return laneOf(f.Incidents[0].Symptom.Target.Namespace)
 }
 
 // writeTree writes a path → content map under dir.
@@ -123,7 +141,7 @@ func writeTree(dir string, tree map[string]string) error {
 	return nil
 }
 
-// renderWorkloads: `kubectl kustomize storefront/overlays/zoo` of the tree, one manifest per workload (Deployment /
+// renderWorkloads: `kubectl kustomize storefront/overlays/<lane>` of the tree, one manifest per workload (Deployment /
 // StatefulSet / CronJob) by name.
 func renderWorkloads(ctx context.Context, tree map[string]string, l lane) (map[string]string, error) {
 	dir, err := os.MkdirTemp("", "zoo-render-")
@@ -159,8 +177,41 @@ func renderWorkloads(ctx context.Context, tree map[string]string, l lane) (map[s
 
 func recordedOf(d *contract.Diagnosis) map[string]contract.Recorded { return regress.RecordedOf(d) }
 
-// tsdbCovers: the TSDB copy holds samples from before t (its oldest block starts at or before t).
+// copyMetaFile: written by recordFixtures into a TSDB copy — what the copy holds beyond its compacted blocks.
+const copyMetaFile = "remedy-copy.json"
+
+// copyMeta: HeadMinTimeMs is the oldest sample of the Prometheus head (in the copy's WAL) when the copy was made,
+// unix ms (data.headStats.minTime of /api/v1/status/tsdb). A young Prometheus (< ~2-3 h, or just restarted) has
+// all its samples in the head and no block yet.
+type copyMeta struct {
+	HeadMinTimeMs int64 `json:"head_min_time_ms"`
+}
+
+// writeCopyMeta records the head's oldest sample time into the copy directory.
+func writeCopyMeta(dir string, headMinMs int64) error {
+	b, err := json.Marshal(copyMeta{HeadMinTimeMs: headMinMs})
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, copyMetaFile), append(b, '\n'), 0o644)
+}
+
+// headCovers: the copy's recorded head holds samples from at or before t.
+func headCovers(dir string, t time.Time) bool {
+	b, err := os.ReadFile(filepath.Join(dir, copyMetaFile))
+	if err != nil {
+		return false
+	}
+	var m copyMeta
+	return json.Unmarshal(b, &m) == nil && m.HeadMinTimeMs > 0 && !time.UnixMilli(m.HeadMinTimeMs).After(t)
+}
+
+// tsdbCovers: the TSDB copy holds samples from before t — its oldest block starts at or before t, or (no such
+// block) the head recorded at copy time does.
 func tsdbCovers(dir string, t time.Time) bool {
+	if headCovers(dir, t) {
+		return true
+	}
 	ms, _ := filepath.Glob(filepath.Join(dir, "*", "meta.json"))
 	for _, m := range ms {
 		b, err := os.ReadFile(m)
@@ -208,12 +259,7 @@ func makeFixtures(ctx context.Context, runDir, outDir, gitops, replayDir, tsdbID
 		if err := json.Unmarshal(ib, &incs); err != nil || len(incs) == 0 {
 			continue
 		}
-		l := lanes[0] // the lane the scenario ran in (its incidents' namespace)
-		for _, x := range lanes {
-			if incs[0].Symptom.Target.Namespace == x.ns() {
-				l = x
-			}
-		}
+		l := laneOf(incs[0].Symptom.Target.Namespace) // the lane the scenario ran in
 		tree, err := gitopsTree(ctx, gitops, s, run.Tag, l)
 		if err != nil {
 			return made, fmt.Errorf("%s: %w", s.ID, err)

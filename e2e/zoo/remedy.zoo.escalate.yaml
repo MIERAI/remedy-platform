@@ -1,5 +1,5 @@
 # remedy.yaml of the fault zoo, with ai.escalate (remedy.zoo.yaml + a second model) (the runner renders @W@ = zoo work dir, @REPO@ = this checkout, @STATE@ = the
-# scenario's own state dir, @PROM@ = the Prometheus port-forward, @MODEL@ = $ZOO_MODEL). PR mode against the zoo's local gitops repo.
+# scenario's own state dir, @PROM@ = the Prometheus port-forward, @MODEL@ = $ZOO_MODEL, @ADAPTER@ = the model command file of ZOO_MODEL_BACKEND). PR mode against the zoo's local gitops repo.
 #
 # LAB ONLY: `lab: true` + `gate.lab_bypass` let AI conclusions (L0/L1/L2) through the accuracy gate without labeled
 # samples (internal/server/lab.go). Everything this config touches is the zoo's own: the k3d cluster remedy-zoo, the
@@ -31,15 +31,16 @@ intake:
     dedupe: kind
     # 发压的 loadgen(namespace zoo-load: users / spike)不是被测系统: 它被限流不是故障, 不当诊断目标
     rules: [{match: {namespace: zoo-load}, ignore: true}]
-    presets: [ignore-meta, slo-platform, kube-prometheus]
+    presets: [ignore-meta, slo-platform, kube-prometheus, service-red]
     default_kind: custom
 ai:
   model: "@MODEL@"   # ZOO_MODEL (the runner renders it; default qwen3:8b)
-  command: [python3, "@REPO@/eval/ollama-model.py"]   # OLLAMA_URL from the runner's environment
+  command: [python3, "@REPO@/eval/@ADAPTER@"]   # ZOO_MODEL_BACKEND: ollama (default, eval/ollama-model.py, OLLAMA_URL) | openai (eval/openai-model.py, OPENAI_URL); from the runner's environment
   timeout: 15m
   samples: 1
   max_turns: 10
   max_queries: 16
+  runs_dir: "@STATE@/ai-runs"   # every AI run (turns, queries, claims, re-checks), kept with the results
   sources: [prometheus]
   # 升级: qwen 没有结论 / 复核失败 / unknown / 置信度低时, 交给 claude-sonnet-5-5(claude CLI)。zoo 的数据是合成的,
   # 发给云端模型没问题(cloud_ok)。
@@ -62,6 +63,12 @@ signals: {source: prometheus}
 # 同一 namespace 里其他 workload 的错误计数在涨 / 处理量掉到 0(design §6.15): 共用的依赖(数据库、队列、网络)出事时告警常常
 # 只响在一个上; 文档 siblings 只在有这种情况时给。计数器按名字的模式找(默认 *_errors_total / *_processed_total …)
 siblings: {source: prometheus}
+# 数据库内部证据(db_state): 读 postgres-exporter 的指标(锁等待、长事务 / idle in transaction、sequence 余量、约束 /
+# 触发器的增减); zoo 的 gitops base 带一个 exporter(postgres-exporter.yaml, 查询文件 = deploy/postgres-exporter-queries.yaml)。
+# 没有异常时不出文档。ZOO_EVIDENCE=off 的对照配置会去掉它
+db_state: {source: prometheus}
+# 目标自己的工作量(activity): 处理速率 / 失败计数 / 积压相对平时那一小时(「Pod 健康但做不动」)。同上
+activity: {source: prometheus}
 # Kubernetes API 的只读事实(design §6.14): Pending 的原因、建不出来的 pod、init container、Service 指错、HPA 到顶、
 # NetworkPolicy / DNS 的提示 —— 规则 pod-unschedulable / pod-create-quota / service-misrouted / traffic-spike-hpa-max, AI 的文档 k8s_state
 kube_state: {kubeconfig: "@W@/kubeconfig", appliers: [kubectl-client-side-apply]} # the zoo deploys with kubectl apply -k
@@ -116,6 +123,25 @@ verify:
       source: prometheus
       query: 'histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{namespace="$namespace",app="$name"}[2m])))'
       expect: '< 0.5'
+      within: 12m
+      hold: 2m
+    # A revert-change (gitops) of these places has no template fix to bring its own check: the symptom is the check.
+    image_config_error:            # image / pull policy reverted: no container waits on an image pull, no pod unready
+      source: prometheus
+      query: '(sum(kube_pod_container_status_waiting_reason{namespace="$namespace",pod=~"$name-.*",reason=~"ErrImagePull|ImagePullBackOff|InvalidImageName"}) or vector(0)) + (sum(kube_pod_status_ready{namespace="$namespace",pod=~"$name-.*",condition="false"}) or vector(0))'
+      expect: '== 0'
+      within: 12m
+      hold: 2m
+    scheduling_failure:            # placement constraint reverted: no pod of the workload is unschedulable or Pending
+      source: prometheus
+      query: '(sum(kube_pod_status_unschedulable{namespace="$namespace",pod=~"$name-.*"}) or vector(0)) + (sum(kube_pod_status_phase{namespace="$namespace",pod=~"$name-.*",phase="Pending"}) or vector(0))'
+      expect: '== 0'
+      within: 12m
+      hold: 2m
+    observability_gap:             # port / scrape change reverted: the workload's pods are scraped again
+      source: prometheus
+      query: 'count(up{namespace="$namespace",pod=~"$name-.*"}) or vector(0)'
+      expect: '>= 1'
       within: 12m
       hold: 2m
   # 止血(design §6.7)的确认条件, zoo 缩短为 hold 2m / within 12m(默认 15m / 2h)

@@ -37,6 +37,9 @@ type Step struct {
 	Kubectl []string `yaml:"kubectl,omitempty"`
 	// Apply: a manifest applied with kubectl apply -f - (Chaos Mesh objects, ConfigMaps, load).
 	Apply string `yaml:"apply,omitempty"`
+	// Create: a manifest created by hand with kubectl create -f - (field manager kubectl-create, not the gitops
+	// applier that `apply` uses: what someone makes by hand in a cluster the repository does not declare).
+	Create string `yaml:"create,omitempty"`
 	// Delete: one object (namespace storefront-zoo unless given), ignore-not-found.
 	Delete *DeleteStep `yaml:"delete,omitempty"`
 }
@@ -74,6 +77,8 @@ type Scenario struct {
 	Inject struct {
 		How   string `yaml:"how"`
 		Steps []Step `yaml:"steps"`
+		// Verify: how to see that the fault took effect (injectverify.go); not met in time → the run is invalid.
+		Verify *InjectVerify `yaml:"verify,omitempty"`
 	} `yaml:"inject"`
 	// Heal: the fault ends by itself after this long (an outside recovery: the DB is back, the job succeeds).
 	Heal *struct {
@@ -161,6 +166,9 @@ func (st Step) check() error {
 	if st.Apply != "" {
 		n++
 	}
+	if st.Create != "" {
+		n++
+	}
 	if st.Delete != nil {
 		n++
 		if st.Delete.Kind == "" || st.Delete.Name == "" {
@@ -230,6 +238,15 @@ func (s *Scenario) check() error {
 	}
 	if s.DetectWithin < 0 || s.DetectWithin >= s.Timeout {
 		return fmt.Errorf("detect_within %s must be shorter than timeout %s", s.DetectWithin.D(), s.Timeout.D())
+	}
+	if v := s.Inject.Verify; v != nil {
+		dw := defaultDetectWithin
+		if s.DetectWithin > 0 {
+			dw = s.DetectWithin.D()
+		}
+		if err := v.check(dw); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -1,5 +1,5 @@
 {
-  "$comment": "contract version 1.1 (CHANGELOG.md); unknown fields are ignored, an unknown outcome state means unresolved",
+  "$comment": "contract version 1.2 (CHANGELOG.md); unknown fields are ignored, an unknown outcome state means unresolved",
   "$defs": {
     "Target": {
       "additionalProperties": false,

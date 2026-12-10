@@ -34,3 +34,47 @@ tests:
       - eval_time: 25m
         alertname: KubeJobFailuresRepeated
         exp_alerts: []
+  # a CronJob's Job pod cannot pull its image: the reason flips between ErrImagePull and ImagePullBackOff (a scrape
+  # without any reason in between); the alert names the CronJob and fires after 3m. A bare Job is named itself.
+  # A Job pod that is merely ContainerCreating, and a Deployment's pod pulling badly, do not fire this alert.
+  - interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_waiting_reason{namespace="batch",pod="report-29440001-abcde",container="report",reason="ErrImagePull"}'
+        values: '_ 1 _ _ 1 _ _ _ 1 _ _ _ _ _ _ _ _ _ _ _'
+      - series: 'kube_pod_container_status_waiting_reason{namespace="batch",pod="report-29440001-abcde",container="report",reason="ImagePullBackOff"}'
+        values: '_ _ 1 _ _ 1 1 1 _ 1 1 1 1 1 1 1 1 1 1 1'
+      - series: 'kube_pod_owner{namespace="batch",pod="report-29440001-abcde",owner_kind="Job",owner_name="report-29440001"}'
+        values: '1x19'
+      - series: 'kube_job_owner{namespace="batch",job_name="report-29440001",owner_kind="CronJob",owner_name="report"}'
+        values: '1x19'
+      - series: 'kube_pod_init_container_status_waiting_reason{namespace="batch",pod="migrate-x7k2p",container="init",reason="CreateContainerConfigError"}'
+        values: '_ 1x18'
+      - series: 'kube_pod_owner{namespace="batch",pod="migrate-x7k2p",owner_kind="Job",owner_name="migrate"}'
+        values: '1x19'
+      - series: 'kube_job_owner{namespace="batch",job_name="migrate",owner_kind="<none>",owner_name="<none>"}'
+        values: '1x19'
+      - series: 'kube_pod_container_status_waiting_reason{namespace="batch",pod="slow-29440001-qwert",container="slow",reason="ContainerCreating"}'
+        values: '1x19'
+      - series: 'kube_pod_owner{namespace="batch",pod="slow-29440001-qwert",owner_kind="Job",owner_name="slow-29440001"}'
+        values: '1x19'
+      - series: 'kube_job_owner{namespace="batch",job_name="slow-29440001",owner_kind="CronJob",owner_name="slow"}'
+        values: '1x19'
+      - series: 'kube_pod_container_status_waiting_reason{namespace="batch",pod="api-6d4f8b7c9d-zzzzz",container="api",reason="ImagePullBackOff"}'
+        values: '1x19'
+      - series: 'kube_pod_owner{namespace="batch",pod="api-6d4f8b7c9d-zzzzz",owner_kind="ReplicaSet",owner_name="api-6d4f8b7c9d"}'
+        values: '1x19'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: KubeJobPodsStuck
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: KubeJobPodsStuck
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: batch, owner_kind: CronJob, owner_name: report}
+            exp_annotations:
+              description: 'A pod of CronJob batch/report cannot start (image pull, image name or container config): the Job neither fails nor completes, and with concurrencyPolicy Forbid later runs are skipped.'
+              summary: A Job's pod is stuck before it starts.
+          - exp_labels: {severity: warning, namespace: batch, owner_kind: Job, owner_name: migrate}
+            exp_annotations:
+              description: 'A pod of Job batch/migrate cannot start (image pull, image name or container config): the Job neither fails nor completes, and with concurrencyPolicy Forbid later runs are skipped.'
+              summary: A Job's pod is stuck before it starts.

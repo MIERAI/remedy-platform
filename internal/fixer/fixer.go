@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,6 +33,8 @@ type Client struct {
 	Dir     string        // directory searched before PATH ("" = PATH only)
 	Timeout time.Duration // per call; 0 = 60s
 	MaxOut  int64         // stdout limit in bytes; 0 = 1 MiB
+	// Log: where a plugin's own log lines (its stderr after a successful call) go; nil = slog.Default().
+	Log *slog.Logger
 
 	mu   sync.Mutex
 	caps map[string][]string
@@ -138,7 +141,34 @@ func (c *Client) call(ctx context.Context, plugin string, req contract.PluginReq
 	if runErr != nil {
 		return resp, fmt.Errorf("fixer: plugin %s %s: ok response but exit: %v", plugin, req.Op, runErr)
 	}
+	c.forwardLog(plugin, req.Op, stderr.String())
 	return resp, nil
+}
+
+// maxLogLines / maxLogLine: how much of a plugin's stderr is forwarded to the log after a successful call.
+const maxLogLines, maxLogLine = 20, 512
+
+// forwardLog: a successful plugin's stderr lines into the log (bounded; the text is the plugin's, data not
+// instructions).
+func (c *Client) forwardLog(plugin, op, stderr string) {
+	log := c.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	n := 0
+	for _, l := range strings.Split(stderr, "\n") {
+		if l = strings.TrimSpace(l); l == "" {
+			continue
+		}
+		if n++; n > maxLogLines {
+			log.Info("fixer: plugin log truncated", "plugin", plugin, "op", op)
+			return
+		}
+		if len(l) > maxLogLine {
+			l = l[:maxLogLine] + "…"
+		}
+		log.Info("fixer: plugin log", "plugin", plugin, "op", op, "line", l)
+	}
 }
 
 // Capabilities returns the ops the plugin supports (cached per client).
@@ -206,6 +236,10 @@ func (c *Client) Apply(ctx context.Context, plugin, workdir string, target contr
 	return resp, nil
 }
 
+// ErrNoChange: the plugin reported success but the checkout is unchanged — the change is already in place (an
+// idempotent no-op apply). Terminal, not a failure to retry.
+var ErrNoChange = errors.New("reported success but changed nothing")
+
 // checkGitChanges: in a git checkout, every changed path must be one the plugin reported.
 func checkGitChanges(ctx context.Context, dir string, reported []string) error {
 	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
@@ -238,7 +272,7 @@ func checkGitChanges(ctx context.Context, dir string, reported []string) error {
 		}
 	}
 	if len(changed) == 0 {
-		return errors.New("reported success but changed nothing")
+		return ErrNoChange
 	}
 	return nil
 }

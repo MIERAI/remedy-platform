@@ -16,6 +16,7 @@ import (
 
 	"github.com/MIERAI/remedy-platform/internal/ai"
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/rule"
@@ -204,6 +205,8 @@ func (e *Engine) fromRule(s contract.Symptom, rr *RuleResult) (contract.Diagnosi
 		Target:     rr.rendered.Target,
 		At:         e.now(),
 	}
+	d.Conclusion = ruleAxes(d.Conclusion, s)
+	own := d.Fix != nil || d.Mitigation != nil // the rule brings its own action: nothing for decide to add
 	if rr.rendered.Manual != "" {
 		d.Reason = i18n.T("dg.manual", r.ID, rr.rendered.Manual)
 	}
@@ -219,7 +222,47 @@ func (e *Engine) fromRule(s contract.Symptom, rr *RuleResult) (contract.Diagnosi
 			return contract.Diagnosis{}, fmt.Errorf("rule %s: %w", r.ID, err)
 		}
 	}
+	if !own && d.Fix == nil {
+		ruleDecide(&d, s)
+	}
 	return d, nil
+}
+
+// ruleDecide: a rule conclusion that brings no action of its own (a manual rule: the scheduler or the Service says what
+// is wrong, no plugin changes it) goes through decide.Decide like a model's conclusion. Only a revert changes anything:
+// when the conclusion's origin is the repository (the commit changed the target, a rollout followed it, it is a
+// single-workload change whose fields this kind of fault can come from), the platform's candidate is to revert that
+// commit. A cause the action policy leaves to a human (network, credentials, database internals, dependency, stray
+// objects, load imbalance) decides to report-only, which is what a rule without a fix already is: nothing is added. A
+// rule with its own fix or mitigation (template fixes, drift resync, rollback) is never touched here, and without a
+// repository fact nothing changes.
+func ruleDecide(d *contract.Diagnosis, s contract.Symptom) {
+	c := d.Conclusion
+	if c == nil || c.Layer == contract.L0NoFix {
+		return
+	}
+	facts := decide.FactsOfTarget(s.Target.Name, s.Target.Labels)
+	dec := decide.Decide(decide.Input{Category: c.Category, Axes: decide.Axes{Where: decide.Where(c.Where), Origin: decide.Origin(c.Origin)}, Facts: facts})
+	if dec.Kind != decide.Revert {
+		return
+	}
+	d.Fix = dec.Fix
+	d.Reason = joinReason(d.Reason, i18n.T("ai.axis-revert", c.Where))
+}
+
+// ruleAxes: the two axes of a rule's conclusion, through the same decide.Resolve a model's conclusion goes through
+// (the category implies the where and origin where it can; a config_drift rule has no where of its own: it comes from
+// the drift items). The platform's facts then settle the origin (repository commit, drift). The rule's action is
+// unchanged; the axes are the record the diagnosis is scored and reported by.
+func ruleAxes(c *contract.Conclusion, s contract.Symptom) *contract.Conclusion {
+	where := ""
+	if c.Category == "config_drift" {
+		where = string(decide.WhereOfDrift(s.Target.Labels["remedy_k8s_drift_diffs"]))
+	}
+	res := decide.ResolveFull(c.Category, where, "", decide.FactsOfTarget(s.Target.Name, s.Target.Labels))
+	cc := *c
+	cc.Where, cc.Origin, cc.OriginSource = string(res.Where), string(res.Origin), res.Source
+	return &cc
 }
 
 // ruleFixTemplate: a rule's fix for a category with fix templates (design §6.8) goes through the same template

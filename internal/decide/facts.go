@@ -1,0 +1,310 @@
+package decide
+
+import (
+	"strconv"
+	"strings"
+
+	"github.com/MIERAI/remedy-platform/internal/contract"
+)
+
+// Facts: what the platform itself knows about changes around the symptom (context labels on the symptom's target;
+// a missing context provider leaves the fact unknown = false).
+type Facts struct {
+	// Rollout: the recent-change context saw the target's pods replaced shortly before the symptom (image change
+	// or restart: contract.LabelChange image | restart).
+	Rollout bool
+	// Drift: the drift check found objects of the namespace that differ from the repository and were written
+	// shortly before (kube_state remedy_k8s_drift ≥ 1).
+	Drift bool
+	// Repo: the repository fact (contract.LabelChangeGitops): RepoYes = a commit changed the target and a rollout
+	// followed it within the lookback before the symptom; RepoNo = the repository was looked at and that does not
+	// hold; RepoSilent = no repository fact.
+	Repo RepoFact
+	// DriftOnTarget: Drift, and one of the drifted objects is the target workload itself (or the target is not
+	// known): the live workload differs from the repository.
+	DriftOnTarget bool
+	// ImageChanged: the recent change of the target is a change of its image (contract.LabelChange image): a version
+	// to roll back to exists. Without it a gitops fault of an image place came in by another field (an
+	// imagePullPolicy, a pull secret): the rollback mitigation has nothing to go back to, the revert does.
+	ImageChanged bool
+	// PodMutated: pods of the target run an image other than their ReplicaSet's template (kube_state
+	// remedy_k8s_pod_mutated ≥ 1): changed in place, whatever rolled out and whatever the repository says.
+	PodMutated bool
+	// CommitPaths: the workload fields the repository commit changed (contract.LabelRepoCommitPaths); nil = not known
+	// (no paths recorded, or the list was cut).
+	CommitPaths []string
+	// CommitOthers: other objects the commit changed that a revert of the workload would also have to undo (a Secret,
+	// a NetworkPolicy, another workload); empty while CommitPaths is known = a single-workload change. Only meaningful
+	// with CommitPaths.
+	CommitOthers []string
+}
+
+// RepoFact: what the repository history says about a gitops change.
+type RepoFact int
+
+const (
+	RepoSilent RepoFact = iota
+	RepoNo
+	RepoYes
+)
+
+// FactsOf reads the facts from the symptom target's labels.
+func FactsOf(labels map[string]string) Facts { return FactsOfTarget("", labels) }
+
+// FactsOfTarget: FactsOf for the target workload called name ("" = not known).
+func FactsOfTarget(name string, labels map[string]string) Facts {
+	var f Facts
+	switch labels[contract.LabelChange] {
+	case "image", "restart":
+		f.Rollout = true
+	}
+	f.ImageChanged = labels[contract.LabelChange] == "image"
+	if n, err := strconv.Atoi(labels[labelDrift]); err == nil && n >= 1 {
+		f.Drift = true
+		f.DriftOnTarget = name == ""
+		for _, o := range strings.Split(labels[labelDriftObjects], "+") {
+			if _, n, ok := strings.Cut(o, "/"); ok && n == name && name != "" {
+				f.DriftOnTarget = true
+			}
+		}
+	}
+	if n, err := strconv.Atoi(labels[labelPodMutated]); err == nil && n >= 1 {
+		f.PodMutated = true
+	}
+	if p := labels[contract.LabelRepoCommitPaths]; p != "" && !strings.HasSuffix(p, "…") {
+		f.CommitPaths = strings.Split(p, ",")
+		if o := labels[contract.LabelRepoCommitOthers]; o != "" {
+			f.CommitOthers = strings.Split(o, ",")
+		}
+	}
+	switch labels[contract.LabelChangeGitops] {
+	case "1":
+		f.Repo = RepoYes
+	case "0":
+		f.Repo = RepoNo
+	}
+	return f
+}
+
+// Resolution: the conclusion's axes with where they came from.
+type Resolution struct {
+	Axes
+	// Note: why the model's origin was replaced or is not backed (English, for the reason / transcript); "" = nothing
+	// to say.
+	Note string
+	// Source: where the origin comes from — "model" (the model's value, or the category's when the model gave none:
+	// "category"), "repo" (the repository commit and the rollout after it), "drift" (a live object differs from the
+	// repository), "facts" (the model's value is not supported by the platform's facts: unknown).
+	Source string
+	// Unverified: the model's origin stands, but the platform's checks cannot see this kind of fault (the drift check
+	// does not compare these fields): kept, not confirmed.
+	Unverified bool
+}
+
+// Origin sources.
+const (
+	SourceModel    = "model"
+	SourceCategory = "category"
+	SourceRepo     = "repo"
+	SourceDrift    = "drift"
+	SourceFacts    = "facts"
+)
+
+// driftBlind: where the drift check compares nothing at all (inside the database, objects the repository does not
+// declare): an out_of_band origin there needs no drift finding.
+var driftBlind = map[Where]bool{DBInternal: true, StrayObject: true}
+
+// driftPartial: where a live edit can be a field the drift check does not compare (a credential in a Secret or the
+// database, a network object, a downstream service, env values, volumes, args, taints): the model's out_of_band
+// stands without a drift finding, marked unverified. A field the check covers (image, resources, probes, replicas,
+// selectors) is never in this list's reach: a live edit of it shows as drift.
+var driftPartial = map[Where]bool{Credentials: true, Network: true, Dependency: true, StartupConfig: true, RuntimeConfig: true, Scheduling: true}
+
+// originAllowed: an origin the facts do not rule out. gitops_change needs a recent rollout and, when the repository
+// was looked at, its finding (and a commit whose fields the where could come from, and pods that are what their
+// ReplicaSet says); out_of_band needs the drift check's finding — except where the drift check cannot see
+// (inside the database, an object the repository does not declare); unverified: where it sees only some fields.
+func originAllowed(o Origin, w Where, f Facts) (ok, unverified bool) {
+	switch o {
+	case GitopsChange:
+		return f.Rollout && f.Repo != RepoNo && !f.PodMutated && (f.Repo != RepoYes || f.commitFits(w)), false
+	case OutOfBand:
+		if f.Drift || driftBlind[w] {
+			return true, false
+		}
+		return driftPartial[w], driftPartial[w]
+	}
+	return true, false
+}
+
+// Resolve: see ResolveFull; the axes and the note.
+func Resolve(category, where, origin string, f Facts) (a Axes, note string) {
+	r := ResolveFull(category, where, origin, f)
+	return r.Axes, r.Note
+}
+
+// ResolveFull: the conclusion's axes from the model's values, the category and the facts. A valid model Where is
+// kept; otherwise the category's. The origin, in this order:
+//  1. a live object of the target differs from the repository (drift) while a commit also changed it: out_of_band —
+//     the live difference is what is wrong now, the commit was put back or overwritten by hand;
+//  2. the repository shows the change (RepoYes: a commit changed the target, a rollout of it followed, the commit's
+//     fields are ones this where can come from, the pods are what their template says): gitops_change, whatever the
+//     model said;
+//  3. otherwise the model's (else the category's) when the facts allow it, else unknown — the model cannot raise it
+//     to gitops_change against the repository (RepoNo), and not against pods changed in place.
+func ResolveFull(category, where, origin string, f Facts) Resolution {
+	implied, _ := AxesOf(category)
+	r := Resolution{Source: SourceCategory}
+	r.Where = implied.Where
+	if ValidWhere(where) {
+		r.Where = Where(where)
+	}
+	o := implied.Origin
+	if ValidOrigin(origin) {
+		o, r.Source = Origin(origin), SourceModel
+	}
+	switch {
+	case f.Repo == RepoYes && f.DriftOnTarget && r.Where != NotAFault:
+		r.Origin, r.Source = OutOfBand, SourceDrift
+		if o != OutOfBand && o != "" {
+			r.Note = "origin " + string(o) + " replaced by out_of_band: a live object of the target differs from the repository, which takes priority over the repository commit"
+		}
+	case f.Repo == RepoYes && r.Where != NotAFault && !f.PodMutated && f.commitFits(r.Where):
+		r.Origin, r.Source = GitopsChange, SourceRepo
+		if o != GitopsChange && o != "" {
+			r.Note = "origin " + string(o) + " replaced by gitops_change: a repository commit changed the target and a rollout followed it before the symptom"
+		}
+	case o == "":
+		r.Origin = UnknownO
+	default:
+		ok, unverified := originAllowed(o, r.Where, f)
+		switch {
+		case !ok:
+			r.Origin, r.Source = UnknownO, SourceFacts
+			r.Note = "origin " + string(o) + " is not supported by the platform's facts (needs " + map[Origin]string{
+				GitopsChange: "a recent rollout and a repository commit behind it, changing fields this kind of fault can come from, on pods that run their template's image",
+				OutOfBand:    "a drift finding"}[o] + "); taken as unknown"
+		case unverified:
+			r.Origin, r.Unverified = o, true
+			r.Note = "origin " + string(o) + " kept from the model, unverified: the drift check does not compare this kind of field"
+		default:
+			r.Origin = o
+		}
+	}
+	return r
+}
+
+// commitFits: the repository commit (RepoYes) changed something the fault's place can come from. A place a workload
+// commit cannot cause (inside the database, a downstream service, an undeclared object) never fits; without the
+// commit's field paths, or for a place without a field surface, anything fits.
+func (f Facts) commitFits(w Where) bool {
+	if neverFromWorkloadCommit[w] {
+		return false
+	}
+	surface, ok := fixSurface[w]
+	if !ok || len(f.CommitPaths) == 0 {
+		return true
+	}
+	for _, p := range f.CommitPaths {
+		if pathFits(p, surface) {
+			return true
+		}
+	}
+	return false
+}
+
+// neverFromWorkloadCommit: where the cause is outside what a commit to the workload's manifest changes.
+var neverFromWorkloadCommit = map[Where]bool{DBInternal: true, Dependency: true, StrayObject: true}
+
+// fixSurface: the workload fields (heads of the paths gitops.FieldPaths writes, without the container) each place can
+// come from — what a fix of that place edits.
+var fixSurface = map[Where][]string{
+	StartupConfig: {"env", "envFrom", "args", "command", "volumeMounts", "volumes", "securityContext", "workingDir", "serviceAccountName"},
+	RuntimeConfig: {"env", "envFrom", "args", "command", "volumeMounts", "volumes", "ports"},
+	Credentials:   {"env", "envFrom", "volumes", "volumeMounts"},
+	Resources:     {"resources"},
+	Probe:         {"livenessProbe", "readinessProbe", "startupProbe"},
+	Scheduling:    {"nodeSelector", "affinity", "tolerations", "topologySpreadConstraints", "priorityClassName", "schedulerName", "resources", "volumes", "replicas"},
+	Image:         {"image", "imagePullPolicy", "imagePullSecrets", "command", "args"},
+	Code:          {"image"},
+	Capacity:      {"replicas", "resources"},
+	Observability: {"ports", "template.metadata", "env", "args"},
+	Network:       {"ports", "template.metadata", "hostNetwork", "dnsPolicy", "dnsConfig"},
+}
+
+// FixSurface: the workload fields a fix of place w edits (a copy; nil = the place has no field surface). The gitops
+// plugin's partial revert (design §6.16) keeps the commit's changes outside it.
+func FixSurface(w Where) []string { return append([]string(nil), fixSurface[w]...) }
+
+// PathFits: whether a changed field path (gitops.FieldPaths) is in a surface (a FixSurface list).
+func PathFits(path string, surface []string) bool { return pathFits(path, surface) }
+
+// FaultRelated: whether a changed field path is in the fix surface of any place (a field some fault can come from:
+// resources, probes, env, volumes, scheduling, image, ports, ...). The partial revert keeps only changes for which
+// this is false; a whole container added or removed, "…" and "(object)" are always fault related.
+func FaultRelated(path string) bool {
+	for _, surface := range fixSurface {
+		if pathFits(path, surface) {
+			return true
+		}
+	}
+	return false
+}
+
+// pathFits: a changed path is in the surface. A whole container added or removed fits every place.
+func pathFits(path string, surface []string) bool {
+	rest := path
+	if strings.HasPrefix(path, "containers[") || strings.HasPrefix(path, "initContainers[") {
+		end := strings.Index(path, "]")
+		if end < 0 {
+			return true
+		}
+		rest = strings.TrimPrefix(path[end+1:], ".")
+		if rest == "" {
+			return true
+		}
+	}
+	if path == "…" || path == "(object)" {
+		return true
+	}
+	for _, h := range surface {
+		if rest == h || strings.HasPrefix(rest, h+".") || strings.HasPrefix(rest, h+"[") {
+			return true
+		}
+	}
+	return false
+}
+
+// WhereOfDrift: the place a drift finding is about, from the drift check's diff text (kube_state label
+// remedy_k8s_drift_diffs: "replicas 0 (desired 2)", "container web image A (desired B)", "container api limits.cpu …",
+// "container api readinessProbe path …", "nodeSelector …", "selector …"). The first recognised diff decides; "" when
+// none is.
+func WhereOfDrift(diffs string) Where {
+	for _, d := range strings.Split(diffs, ";") {
+		d = strings.TrimSpace(d)
+		switch {
+		case strings.HasPrefix(d, "replicas"):
+			return Capacity
+		case strings.HasPrefix(d, "nodeSelector"), strings.HasPrefix(d, "affinity"), strings.HasPrefix(d, "tolerations"):
+			return Scheduling
+		case strings.HasPrefix(d, "selector"), strings.HasPrefix(d, "port "):
+			return Network
+		case strings.HasPrefix(d, "container "):
+			f := strings.Fields(d)
+			if len(f) < 3 {
+				continue
+			}
+			switch {
+			case f[2] == "image":
+				return Image
+			case strings.HasPrefix(f[2], "limits.") || strings.HasPrefix(f[2], "requests."):
+				return Resources
+			case strings.Contains(f[2], "Probe"):
+				return Probe
+			case f[2] == "env":
+				return RuntimeConfig
+			}
+		}
+	}
+	return ""
+}

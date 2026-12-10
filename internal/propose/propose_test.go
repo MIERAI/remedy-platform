@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/fixer"
 	"github.com/MIERAI/remedy-platform/internal/fixer/apifactory"
 	"github.com/MIERAI/remedy-platform/internal/forge/localgit"
 	"github.com/MIERAI/remedy-platform/internal/port"
@@ -415,5 +417,18 @@ func TestChangedTarget(t *testing.T) {
 		if got := ChangedTarget(s, tc.c); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%v: %+v, want %+v", tc.c.Fields, got, tc.want)
 		}
+	}
+}
+
+// The fixer client reports "success but changed nothing" (the change is already in the repository): a terminal
+// no-op Refusal, not a plain error the loop would retry every pass.
+func TestOpenerNoChangeIsTerminalRefusal(t *testing.T) {
+	_, fg, _, _ := newProposer(t, nil)
+	prop, _ := Build("inc-1", symptomA(targetRepo(t)), diagnosisA(0.93), nil, t0)
+	o := &Opener{Forge: fg, Fixer: inproc{fail: fmt.Errorf("fixer: plugin p apply: %w", fixer.ErrNoChange)}}
+	_, err := o.Open(context.Background(), prop, BodyInput{})
+	var ref *Refusal
+	if !errors.As(err, &ref) || !ref.NoOp || !errors.Is(err, ErrFixerRefused) {
+		t.Fatalf("err = %v, want a NoOp Refusal", err)
 	}
 }

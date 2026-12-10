@@ -181,3 +181,49 @@ spec:
           labels: {slo: order-freshness, severity: warning, namespace: storefront-zoo, workload: web}
           annotations:
             description: 'SLO order-freshness 的 SLI 指标没有数据(web 问不到数据库时不导出)'
+    - name: slo-web-probe
+      # black-box: a probe from the users' side (blackbox-exporter in zoo-load, Probe below) GETs web's Service every
+      # 15s; good = probe_success == 1. Sees an entry users cannot reach (partition, Service port, no endpoints) within
+      # ~2 minutes and needs no history, where web's own metrics have no failed request to count.
+      rules:
+        - alert: ErrorBudgetBurn
+          expr: |-
+            (1 - avg_over_time(probe_success{slo_probe="web-probe", namespace="storefront-zoo"}[5m])) > (14 * 0.005)
+            and
+            (1 - avg_over_time(probe_success{slo_probe="web-probe", namespace="storefront-zoo"}[1m])) > (14 * 0.005)
+          for: 1m
+          labels: {slo: web-probe, slo_probe: web-probe, long: 5m, short: 1m, severity: critical, namespace: storefront-zoo, workload: web}
+          annotations:
+            description: 'SLO web-probe (99.5%): 从用户一侧(zoo-load)探测 web 的入口 GET / 成功. 错误预算按 14 倍速度消耗(5m/1m 两个窗口都超过)'
+        - alert: ErrorBudgetBurn
+          expr: |-
+            (1 - avg_over_time(probe_success{slo_probe="web-probe", namespace="storefront-zoo"}[15m])) > (6 * 0.005)
+            and
+            (1 - avg_over_time(probe_success{slo_probe="web-probe", namespace="storefront-zoo"}[3m])) > (6 * 0.005)
+          for: 2m
+          labels: {slo: web-probe, slo_probe: web-probe, long: 15m, short: 3m, severity: warning, namespace: storefront-zoo, workload: web}
+          annotations:
+            description: 'SLO web-probe (99.5%): 从用户一侧(zoo-load)探测 web 的入口 GET / 成功. 错误预算按 6 倍速度消耗(15m/3m 两个窗口都超过)'
+        - alert: SLOMetricAbsent
+          expr: absent(probe_success{slo_probe="web-probe", namespace="storefront-zoo"})
+          for: 2m
+          labels: {slo: web-probe, severity: warning, namespace: storefront-zoo, workload: web}
+          annotations:
+            description: 'SLO web-probe 的 SLI 指标没有数据: 探测器(zoo-load/blackbox-exporter)或 Probe 不在了'
+---
+# The Probe behind SLO web-probe (prometheus-operator; release: kps is the Prometheus' probeSelector). The target's
+# labels give the SLI its namespace / workload (intake DefaultTargetLabels) and slo_probe (intake: probe-failure).
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: web-probe-storefront-zoo
+  namespace: monitoring
+  labels: {release: kps}
+spec:
+  prober: {url: blackbox-exporter.zoo-load.svc:9115}
+  module: http_2xx
+  interval: 15s
+  targets:
+    staticConfig:
+      static: [http://web.storefront-zoo.svc:8080/]
+      labels: {slo_probe: web-probe, namespace: storefront-zoo, workload: web}

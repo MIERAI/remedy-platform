@@ -6,6 +6,9 @@
 # !! AI conclusions open a PR only after their category passed the accuracy gate (labeled outcomes in the ledger);
 # !! `gate.lab_bypass` exists for throwaway test beds only and is refused without `lab: true`.
 mode: pr
+# optional in PR mode: a report (<date>/<incident>.md) for every incident that ends report-only after the proposer —
+# a change the fixer plugin refused (the report says which change and why), or no landable fix
+# reports: /var/lib/remedy/reports
 # language of reports, PR titles / bodies, issue drafts and reasons: zh (default), ja, en
 # language: ja
 sources:
@@ -73,6 +76,25 @@ verify:
       expect: '< 0.25'
       within: 3d
       hold: 6h
+    # A revert-change (gitops) of these places has no template fix to bring its own check: the symptom is the check.
+    image_config_error:            # image / pull policy reverted: no container waits on an image pull, no pod unready
+      source: prometheus
+      query: '(sum(kube_pod_container_status_waiting_reason{namespace="$namespace",pod=~"$name-.*",reason=~"ErrImagePull|ImagePullBackOff|InvalidImageName"}) or vector(0)) + (sum(kube_pod_status_ready{namespace="$namespace",pod=~"$name-.*",condition="false"}) or vector(0))'
+      expect: '== 0'
+      within: 3d
+      hold: 6h
+    scheduling_failure:            # placement constraint reverted: no pod of the workload is unschedulable or Pending
+      source: prometheus
+      query: '(sum(kube_pod_status_unschedulable{namespace="$namespace",pod=~"$name-.*"}) or vector(0)) + (sum(kube_pod_status_phase{namespace="$namespace",pod=~"$name-.*",phase="Pending"}) or vector(0))'
+      expect: '== 0'
+      within: 3d
+      hold: 6h
+    observability_gap:             # port / scrape change reverted: the workload's pods are scraped again
+      source: prometheus
+      query: 'count(up{namespace="$namespace",pod=~"$name-.*"}) or vector(0)'
+      expect: '>= 1'
+      within: 3d
+      hold: 6h
     # memory_leak 在词表里是 L3(代码): 根因只出报告(不开 PR)。「先调大 limit 止血」现在走止血轨道
     # (design §6.7, 下面的 verify.mitigation); 这里的默认值只给把调大 limit 当成 fix 的旧规则用:
     # 调大 limits.memory 会自动标 mitigation(最好的结果是 mitigated, 之后重新诊断根因);
@@ -111,6 +133,12 @@ recent_change:
 signals:
   source: prometheus
   # requests: 'sum(rate(http_requests_total{$selector}[$window]))'   # 请求量的查询(默认); $selector = namespace + 目标的 pod
+# 目标自己的工作(请求 / 失败率、*_errors_total / *_timeouts_total 这类约定名的计数器、处理量、队列积压, 相对平时): Pod 健康但
+# 工作做不动 / 出错时, 模型看不到的那一块。指标族靠约定名发现(spanmetrics / http / rpc + 名称模式), 不认识任何应用; 文档
+# workload_activity 只在有异常时给; 标签 remedy_work_* 总是写("" = 没找到指标)。
+# activity:
+#   source: prometheus
+#   errors: '.+_(errors?|failures?|timeouts?)_total'   # 可选: 覆盖默认名称模式
 # 同一 namespace 里其他 workload 的麻烦(design §6.15, 只读): 错误计数器在症状开始以来上涨、处理量掉到平时的 10% 以下。
 # 共用的依赖出事时告警常常只响在一个 workload 上。计数器按名字的正则找(默认 .+_(errors|failures|…)_total /
 # .+_(processed|handled|…)_total), 按 pod 名归到 workload; 文档 siblings 只在有这种情况时给。
@@ -135,11 +163,18 @@ signals:
 # siblings:
 #   source: prometheus
 #   errors: '.+_(errors|failures|failed)_total'
+# 数据库内部(锁等待与持锁会话、长事务 / idle in transaction、sequence 余量、约束 / 触发器相对基线的增减、回滚 / 死锁):
+# 读 postgres-exporter 的指标(自定义查询见 deploy/postgres-exporter-queries.yaml), 平台不直连数据库。文档 db_state; 没有 exporter
+# 的指标 → 标签为空、不出文档。selector 里的 $namespace = 症状目标的 namespace。
+# db_state:
+#   source: prometheus
+#   selector: 'namespace="$namespace"'
+#   baseline: 2h
 # Kubernetes API 的只读事实(design §6.14, kubectl get): Pending 的 pod 和调度器给的原因、配额挡住的 pod、init container、
 # 指不到 Ready pod 的 Service、到了 maxReplicas 的 HPA、症状前改过的 NetworkPolicy / dnsPolicy None。规则 pod-unschedulable /
 # pod-create-quota / service-misrouted / traffic-spike-hpa-max 和 AI 的文档 k8s_state 靠它; 不配置 → 这几条规则不命中。
 # kubeconfig 用只读身份(只能 get / list 的 ServiceAccount; 要读 pods, replicasets, deployments, statefulsets, services,
-# endpointslices, horizontalpodautoscalers, networkpolicies, persistentvolumeclaims, events)。
+# endpointslices, horizontalpodautoscalers, networkpolicies, persistentvolumeclaims, jobs, cronjobs, events)。
 # kube_state:
 #   kubeconfig: /etc/remedy/kubeconfig-readonly
 #   lookback: 2h                     # Service / NetworkPolicy 在症状前这么久以内改过 = 「不久前改过」

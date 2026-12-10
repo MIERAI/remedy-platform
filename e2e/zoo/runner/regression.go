@@ -114,7 +114,7 @@ func captureOne(ctx context.Context, f Fixture, s *Scenario, regDir, replayDir, 
 		}
 		rel := "regress/" + id
 		dst := filepath.Join(replayDir, "tsdb", filepath.FromSlash(rel))
-		note, err := sliceTSDB(ctx, filepath.Join(replayDir, "tsdb", f.TSDB), dst, from.Add(-sliceBefore), to.Add(sliceAfter), f)
+		note, err := sliceTSDB(ctx, tsdbDir(replayDir, f.TSDB), dst, from.Add(-sliceBefore), to.Add(sliceAfter), f)
 		if err != nil {
 			_ = os.RemoveAll(dst)
 			return "", fmt.Errorf("tsdb slice: %w", err)
@@ -249,8 +249,9 @@ func startProm(ctx context.Context, name, dir string) (string, func(), error) {
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
 	ln.Close()
-	out, err := exec.CommandContext(ctx, "docker", "run", "-d", "--rm", "--name", name, "-p", fmt.Sprintf("127.0.0.1:%d:9090", port),
-		"-v", dir+":/prometheus", promImage, "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time=100y", "--config.file=/dev/null").CombinedOutput()
+	args := append([]string{"run", "-d", "--rm", "--name", name, "-p", fmt.Sprintf("127.0.0.1:%d:9090", port)}, dockerUser()...)
+	out, err := exec.CommandContext(ctx, "docker", append(args, "-v", dir+":/prometheus", promImage, "--storage.tsdb.path=/prometheus",
+		"--storage.tsdb.retention.time=100y", "--config.file=/dev/null")...).CombinedOutput()
 	if err != nil {
 		return "", nil, fmt.Errorf("docker run prometheus: %v %s", err, out)
 	}

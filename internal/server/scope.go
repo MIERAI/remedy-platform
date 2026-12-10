@@ -18,6 +18,9 @@ type ProposeConfig struct {
 	// Issues: code-level (L3 / L4) conclusions carry their issue draft in the report (default true).
 	// false = report-only without a draft. They never become PRs either way.
 	Issues *bool `yaml:"issues,omitempty"`
+	// PartialRevert: a gitops revert-change undoes only the commit's changes inside the conclusion's fix surface and keeps
+	// the rest (falls back to the whole commit when they cannot be told apart). Default false.
+	PartialRevert bool `yaml:"partial_revert,omitempty"`
 }
 
 // IssuesOn: propose.issues, default true.

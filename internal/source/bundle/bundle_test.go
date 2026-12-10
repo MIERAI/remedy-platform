@@ -139,6 +139,8 @@ func TestQueries(t *testing.T) {
 		"k8s:limits.cpu":                    0.5,
 		"k8s:pod_snapshot[0].restart_count": 4,
 		"logs:grep:OutOfMemoryError":        1,
+		`logs:grep:"OutOfMemoryError"`:      1,
+		"events:grep:'BackOff'":             1,
 		"events:grep:BackOff":               1,
 	} {
 		if got := val(e); got < want*0.999 || got > want*1.001 {

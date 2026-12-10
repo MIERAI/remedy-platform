@@ -131,6 +131,7 @@ func terminal(state string, healPending bool) bool {
 func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 	res := Result{ID: s.ID, Title: s.Title, Category: s.Category, Accept: s.Accept, ExpectedFix: s.Expect.Fix,
 		ExpectedOutcome: s.Expect.Outcome, Outcome: "undetected", Control: s.Control}
+	waitHold(ctx, s.ID)
 	dir := filepath.Join(r.out, s.ID)
 	_ = os.RemoveAll(dir)
 	r.prs = map[string][]string{}
@@ -139,11 +140,12 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 		return res
 	}
 	log.Printf("%s: reset", s.ID)
-	if err := r.reset(ctx); err != nil {
-		res.Invalid = "reset: " + err.Error()
+	if err := r.resetClean(ctx, dir); err != nil {
+		res.Invalid = "unclean: " + err.Error()
 		log.Printf("%s: INVALID %s", s.ID, res.Invalid)
 		return res
 	}
+	waitHold(ctx, s.ID) // the reset can take minutes: look again before the fault goes in
 	cfg, err := r.renderConfig(filepath.Join(dir, "state"))
 	if err != nil {
 		res.Invalid = err.Error()
@@ -178,8 +180,18 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 		}
 	}
 	event("inject", s.Inject.How)
+	// inject.verify is polled once per pass from this loop, from the last inject step on; t0 stays the inject time,
+	// so detection is timed as before (the check never shifts the clock)
+	var probe *injectProbe
+	if v := s.Inject.Verify; v != nil {
+		probe = &injectProbe{v: v, query: r.subst(v.Query), start: time.Now()}
+	}
+	verified := func(elapsed time.Duration) {
+		log.Printf("%s: inject verified (%s)", s.ID, elapsed.Round(time.Second))
+		event("inject-verified", elapsed.Round(time.Second).Seconds())
+	}
 	deadline := t0.Add(s.Timeout.D())
-	detectBy := t0.Add(10 * time.Minute)
+	detectBy := t0.Add(defaultDetectWithin)
 	if s.DetectWithin > 0 {
 		detectBy = t0.Add(s.DetectWithin.D())
 	}
@@ -192,14 +204,23 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 	errs := map[string]bool{}
 	var lastNew time.Time
 	snappedDetect := false
+	var passes []remedyPass // remedy's own health (remedyhealth.go, 2026-12-09)
+	exit := "done"          // how the loop ended: done | remedy-down | invalid (only the invalid endings are acted on below)
+loop:
 	for {
 		now := time.Now()
 		if down := wd.downFor(); down > promDownLimit {
 			// the diagnoses would only give up on connection refused: the run does not count
-			res.Invalid = fmt.Sprintf("prometheus unreachable for %s (watchdog)", down.Round(time.Second))
-			log.Printf("%s: INVALID %s", s.ID, res.Invalid)
-			r.cleanup(ctx, s)
-			return res
+			res.Invalid, exit = fmt.Sprintf("prometheus unreachable for %s (watchdog)", down.Round(time.Second)), "invalid"
+			break loop
+		}
+		if probe != nil && !probe.done {
+			if ok, el, inv := probe.poll(now, r.scalar); ok {
+				verified(el)
+			} else if inv != "" {
+				res.Invalid, exit = inv, "invalid"
+				break loop
+			}
 		}
 		if healPending && now.Sub(t0) >= s.Heal.After.D() {
 			log.Printf("%s: heal", s.ID)
@@ -238,11 +259,18 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 			}
 		}
 		if now.Sub(t0) >= s.RemedyAfter.D() {
+			p := remedyPass{At: time.Now()}
+			off := logSize(remedyLog)
 			rep, err := r.once(ctx, cfg, remedyLog)
 			if err != nil {
 				errs["once: "+err.Error()] = true
 				log.Printf("%s: once: %v", s.ID, err)
+				p.Err = "once: " + err.Error()
+				if l := lastLine(remedyLog, off); l != "" {
+					p.Err += ": " + l
+				}
 			}
+			passes = append(passes, p)
 			for _, e := range rep.Errors {
 				if !errs[e] {
 					log.Printf("%s: remedy error: %s", s.ID, e)
@@ -289,7 +317,13 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 			}
 		}
 		settled := !lastNew.IsZero() && time.Since(lastNew) > 90*time.Second
+		down := remedyDown(passes, time.Now(), remedyDownFails, remedyDownGrace)
 		switch {
+		case down != "":
+			// before the other exits: a scenario remedy did not run in is invalid even when it also timed out
+			exit = "remedy-down"
+			res.Invalid = down
+			log.Printf("%s: INVALID %s", s.ID, res.Invalid)
 		case allTerminal && settled && !healPending && !s.Control:
 			log.Printf("%s: all incidents done", s.ID)
 		case time.Now().After(deadline):
@@ -308,7 +342,26 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 		}
 		break
 	}
+	if probe != nil && !probe.done && exit == "done" { // remedy down / watchdog: invalid already, its reason stays
+		// the run ended before the check decided (an inject that took long, a quick done): the verdict still decides
+		// whether the run counts
+		if ok, el, inv := probe.await(ctx, r.pass, time.Now, time.Sleep, r.scalar); ok {
+			verified(el)
+		} else {
+			res.Invalid, exit = inv, "invalid"
+		}
+	}
 	res.DurationSec = time.Since(t0).Round(time.Second).Seconds()
+	if exit == "remedy-down" {
+		// remedy did not run: keep the end state as evidence, no observation and no scoring (the run does not count)
+		r.snapshot(ctx, filepath.Join(dir, "pods-end.txt"))
+		for e := range errs {
+			res.Errors = append(res.Errors, e)
+		}
+		sort.Strings(res.Errors)
+		r.cleanup(ctx, s)
+		return res
+	}
 	for a := range alertsSeen {
 		res.Alerts = append(res.Alerts, a)
 	}
@@ -322,6 +375,19 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 	}
 
 	incs, _ := incidents(ctx, db)
+	if exit == "invalid" {
+		// the fault never showed, or Prometheus was gone (watchdog): nothing to score or label (an early end, like a
+		// failed inject), only the evidence
+		log.Printf("%s: INVALID %s", s.ID, res.Invalid)
+		event("invalid", res.Invalid)
+		_ = writeJSON(filepath.Join(dir, "incidents.json"), incs)
+		for e := range errs {
+			res.Errors = append(res.Errors, e)
+		}
+		sort.Strings(res.Errors)
+		r.cleanup(ctx, s)
+		return res
+	}
 	_ = writeJSON(filepath.Join(dir, "incidents.json"), incs)
 	r.score(ctx, s, &res, incs, seen, t0, cfg)
 	for e := range errs {

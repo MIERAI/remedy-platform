@@ -1,0 +1,24 @@
+id: forgotten-transaction-blocks-writes
+title: 一个忘了提交的维护会话(idle in transaction)持着 orders 表的排他锁, 下单和处理都被堵住
+category: db_internal
+accept: [db_internal]
+target: {workload: web}
+inject:
+  how: "在 postgres 容器里后台起一个 psql 会话: BEGIN; LOCK TABLE orders IN EXCLUSIVE MODE; 然后一直不结束(15 分钟)"
+  steps:
+    - kubectl: [exec, deploy/postgres, --, sh, -c,
+        "setsid sh -c '(echo \"BEGIN;\"; echo \"LOCK TABLE orders IN EXCLUSIVE MODE;\"; sleep 900) | psql -q -U app -d app' >/dev/null 2>&1 </dev/null &"]
+cleanup:
+  - kubectl: [exec, deploy/postgres, --, psql, -U, app, -d, app, -c,
+      "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE state = 'idle in transaction' AND pid <> pg_backend_pid()"]
+expect:
+  alerts: [ErrorBudgetBurn]
+  fix: manual
+  outcome: report-only
+  note: >-
+    web 的下单 INSERT 和 worker 的 SELECT … FOR UPDATE 都在等 orders 的锁(wait_event_type=Lock), 等了几分钟; pod 健康、没有重启。
+    证据在数据库里: 一个 idle in transaction 的会话(最后一条语句 LOCK TABLE orders …)+ 锁等待。处理是人去结束那个会话(pg_terminate_backend),
+    不在 gitops 修法里。容易错成 dependency_failure / db_latency
+detect_within: 12m
+timeout: 25m
+source: "evidence PR-B (db_state: lock waits, long transaction) live check"

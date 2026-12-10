@@ -5,9 +5,13 @@
 //   - why the target's pods do not run: Pending pods with the scheduler's reason (PodScheduled=False: PVC missing /
 //     unbound, nodeSelector / node affinity, pod (anti-)affinity, insufficient resources, taints), pods that cannot
 //     even be created (ReplicaSet ReplicaFailure / FailedCreate: exceeded quota, admission), init containers that
-//     crash or hang, containers stuck on their configuration (CreateContainerConfigError), with the Warning events;
+//     crash or hang, containers stuck on their configuration (CreateContainerConfigError), containers that are
+//     scheduled but blocked (ContainerCreating with FailedMount, image pull failures, crash loops: blocked.go), with the
+//     Warning events;
 //   - whether the namespace's Services route anywhere: a selector that matches no pod (while the workload of the same
 //     name has Ready pods), a targetPort that is not the pods' port of that name, no ready endpoints;
+//   - objects the repository does not declare (a hand-made copy, a leftover Job / CronJob; stray.go), when a desired
+//     state is known;
 //   - an HPA that owns the target's replica count and is at its maxReplicas;
 //   - cheap network hints: NetworkPolicies changed shortly before the symptom (which workloads they isolate, who may
 //     still reach them), pods with dnsPolicy None.
@@ -49,6 +53,8 @@ const (
 	LabelCreateFailed        = "remedy_k8s_create_failed"         // pods cannot be created: quota | admission | other | none
 	LabelCreateQuota         = "remedy_k8s_create_failed_quota"   // 1 = creation refused by a ResourceQuota
 	LabelInitBlocked         = "remedy_k8s_init_blocked"          // pods whose init containers crash or hang
+	LabelBlocked             = "remedy_k8s_blocked"               // the target's pods that are scheduled but blocked (ContainerCreating / image pull / crash loop)
+	LabelBlockedReason       = "remedy_k8s_blocked_reason"        // their classes: image_pull | mount | sandbox | crashloop | other, "+"-joined ("none")
 	LabelHPA                 = "remedy_k8s_hpa"                   // the HPA that scales the target ("none")
 	LabelHPAMax              = "remedy_k8s_hpa_max"               // its maxReplicas ("" without HPA)
 	LabelHPAAtMax            = "remedy_k8s_hpa_at_max"            // 1 = current ≥ max and it wants more (ScalingLimited / desired > max)
@@ -66,6 +72,16 @@ const (
 	// … and its fields the repository does not declare at all, "+"-joined ("" = none)
 	LabelDriftUndeclared = "remedy_k8s_drift_undeclared"
 	LabelDriftDiffs      = "remedy_k8s_drift_diffs" // … and what differs ("; "-joined, at most 200 characters)
+	// declared env values that differ live and were written recently (drift_env.go). Evidence for the diagnosis only:
+	// not counted in LabelDrift, so no resync follows from it (2026-12-09: diagnosis first, the action unchanged).
+	LabelEnvChanged = "remedy_k8s_env_changed"
+	// pods of the target whose container image is not the one of the ReplicaSet template they were created from (an
+	// in-place change of the pod: a chaos / fault-injection tool, a debugging patch — not a rollout, not the repository)
+	LabelPodMutated = "remedy_k8s_pod_mutated"
+	// undeclared objects (stray.go; only with a desired state): live, owned by nobody, written by no gitops applier,
+	// not in the repository. Not part of the drift labels: there is nothing to resync a stray to.
+	LabelStray        = "remedy_k8s_stray"         // such objects created shortly before the symptom
+	LabelStrayObjects = "remedy_k8s_stray_objects" // them, <Kind>/<name> "+"-joined, at most 5 ("none")
 )
 
 // Getter: read-only access to one namespace's objects (`kubectl get <kinds> -o json`).
@@ -131,8 +147,11 @@ type Provider struct {
 	Lookback time.Duration // "changed shortly before the symptom": this long before its start (default 2h)
 	// Appliers / IgnoreManagers: see Snapshot (nil = defaults).
 	Appliers, IgnoreManagers []string
-	warned                   sync.Map         // namespaces warned about (AppliersSeen)
-	Now                      func() time.Time // tests
+	// WithoutBlocked / WithoutStrays leave out the blocked-pod evidence (blocked.go) / the undeclared-object findings
+	// (stray.go): for comparing runs with and without them on the same build (kube_state.without).
+	WithoutBlocked, WithoutStrays bool
+	warned                        sync.Map         // namespaces warned about (AppliersSeen)
+	Now                           func() time.Time // tests
 }
 
 // DefaultLookback: how far before the symptom a Service / NetworkPolicy change counts as recent.
@@ -140,7 +159,8 @@ const DefaultLookback = 2 * time.Hour
 
 // Kinds read per namespace (one call), and the events (a second call, Warnings only).
 var Kinds = []string{"pods", "replicasets", "deployments", "statefulsets", "services", "endpointslices.discovery.k8s.io",
-	"horizontalpodautoscalers.autoscaling", "networkpolicies.networking.k8s.io", "persistentvolumeclaims"}
+	"horizontalpodautoscalers.autoscaling", "networkpolicies.networking.k8s.io", "persistentvolumeclaims",
+	"jobs.batch", "cronjobs.batch"}
 
 var dnsRe = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$`)
 
@@ -176,6 +196,12 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 		return fmt.Errorf("kubestate: %w", err)
 	}
 	f := snap.Analyze(ns, name, since, now)
+	if p.WithoutBlocked {
+		f.Workload.Blocked, f.Workload.BlockedClasses = nil, nil
+		for i := range f.Others {
+			f.Others[i].Blocked, f.Others[i].BlockedClasses = nil, nil
+		}
+	}
 	snap.Appliers, snap.Ignore = p.Appliers, p.IgnoreManagers
 	if p.Desired != nil {
 		if desired, err := p.Desired(ctx, *s); err == nil && len(desired) > 0 {
@@ -186,6 +212,10 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 				}
 			}
 			f.Drift, f.DriftChecked = snap.Drift(desired, since), true
+			f.EnvChanges = snap.EnvChanges(desired, since)
+			if !p.WithoutStrays {
+				f.Strays = snap.Strays(desired, since)
+			}
 		}
 	}
 	labels := make(map[string]string, len(s.Target.Labels)+14)
@@ -257,6 +287,11 @@ type container struct {
 	} `json:"resources"`
 	LivenessProbe  *probe `json:"livenessProbe"`
 	ReadinessProbe *probe `json:"readinessProbe"`
+	Env            []struct {
+		Name      string          `json:"name"`
+		Value     string          `json:"value"`
+		ValueFrom json.RawMessage `json:"valueFrom"`
+	} `json:"env"`
 }
 
 type probe struct {
@@ -304,6 +339,7 @@ type containerState struct {
 	Terminated *struct {
 		ExitCode int    `json:"exitCode"`
 		Reason   string `json:"reason"`
+		Message  string `json:"message"`
 	} `json:"terminated"`
 }
 
@@ -438,6 +474,9 @@ type ReplicaSet struct {
 	Metadata meta `json:"metadata"`
 	Spec     struct {
 		Replicas *int `json:"replicas"`
+		Template struct {
+			Spec podSpec `json:"spec"`
+		} `json:"template"`
 	} `json:"spec"`
 	Status struct {
 		Conditions []condition `json:"conditions"`
@@ -552,6 +591,7 @@ type Snapshot struct {
 	HPAs        []HPA
 	NetPols     []NetworkPolicy
 	PVCs        []PVC
+	Batches     []Batch // Jobs and CronJobs
 	Events      []Event
 	// Appliers: field managers that apply the gitops repository (default DefaultAppliers); Ignore: managers whose
 	// writes are never out-of-band changes (default DefaultIgnoredManagers). drift_owned.go.
@@ -605,6 +645,11 @@ func Parse(objs, events []byte) (*Snapshot, error) {
 			var x NetworkPolicy
 			err = json.Unmarshal(raw, &x)
 			s.NetPols = append(s.NetPols, x)
+		case "Job", "CronJob":
+			var x Batch
+			err = json.Unmarshal(raw, &x)
+			x.Kind = k.Kind
+			s.Batches = append(s.Batches, x)
 		case "PersistentVolumeClaim":
 			var x PVC
 			err = json.Unmarshal(raw, &x)
@@ -638,6 +683,7 @@ type PodIssue struct {
 	What    string   // unschedulable | init | config
 	Classes []string // unschedulable: reason classes (Classify)
 	Detail  string   // the scheduler / kubelet message, or the init container's state
+	Count   int      // blocked: pods in the group
 }
 
 // WorkloadFacts: one workload's pods that do not run.
@@ -651,12 +697,21 @@ type WorkloadFacts struct {
 	CreateMessage  string
 	Init           []PodIssue
 	Config         []PodIssue
+	Blocked        []PodIssue // scheduled but not running: ContainerCreating / image pull / crash loop, with the pods' events (blocked.go)
+	BlockedClasses []string
 	DNS            string // dnsPolicy None / custom nameservers, as text
 	Events         []string
+	// Mutated: pods whose container image differs from their ReplicaSet's template ("pod container: image (template
+	// image)"), at most mutatedMax.
+	Mutated  []string
+	NMutated int
 }
 
+// mutatedMax: how many mutated pods are listed in the text.
+const mutatedMax = 3
+
 func (w WorkloadFacts) troubled() bool {
-	return len(w.Unschedulable) > 0 || w.CreateFailed != "" || len(w.Init) > 0 || len(w.Config) > 0
+	return len(w.Unschedulable) > 0 || w.CreateFailed != "" || len(w.Init) > 0 || len(w.Config) > 0 || len(w.Blocked) > 0 || w.NMutated > 0
 }
 
 // HPAFacts: the HPA that scales the target.
@@ -708,6 +763,8 @@ type Facts struct {
 	NetPols           []NetPolFacts
 	Drift             []DriftFinding // live ≠ gitops desired (DriftChecked: compared at all)
 	DriftChecked      bool
+	Strays            []StrayFinding // live objects the repository does not declare (stray.go; only with a desired state)
+	EnvChanges        []EnvChange    // declared env values that differ live (drift_env.go): evidence only, not drift
 }
 
 // RecentDrift: drifted objects changed after Since.
@@ -846,12 +903,40 @@ func (s *Snapshot) Analyze(namespace, target string, since, now time.Time) Facts
 	return f
 }
 
+// mutatedImage: "<pod> <container>: <image> (template <image>)" when a container of the pod runs another image than the
+// pod template of the ReplicaSet that owns it; "" otherwise (also without the ReplicaSet in the snapshot).
+func (s *Snapshot) mutatedImage(p Pod) string {
+	kind, owner := p.Metadata.owner()
+	if kind != "ReplicaSet" {
+		return ""
+	}
+	for _, rs := range s.ReplicaSets {
+		if rs.Metadata.Name != owner {
+			continue
+		}
+		for _, c := range p.Spec.Containers {
+			for _, tc := range rs.Spec.Template.Spec.Containers {
+				if tc.Name == c.Name && tc.Image != "" && c.Image != "" && normImage(tc.Image) != normImage(c.Image) {
+					return fmt.Sprintf("%s %s: %s (template %s)", p.Metadata.Name, c.Name, c.Image, tc.Image)
+				}
+			}
+		}
+	}
+	return ""
+}
+
 func (s *Snapshot) workloadFacts(w *Workload, since, now time.Time, events bool) WorkloadFacts {
 	wf := WorkloadFacts{Kind: w.Kind, Name: w.Metadata.Name, Found: true, Desired: w.desired(), Ready: w.Status.ReadyReplicas}
 	pods := s.podsOf(w)
 	podNames := map[string]bool{}
 	for _, p := range pods {
 		podNames[p.Metadata.Name] = true
+		if m := s.mutatedImage(p); m != "" {
+			wf.NMutated++
+			if len(wf.Mutated) < mutatedMax {
+				wf.Mutated = append(wf.Mutated, truncate(redact(m), 200))
+			}
+		}
 		if p.Status.Phase == "Pending" {
 			wf.Pending++
 		}
@@ -903,8 +988,10 @@ func (s *Snapshot) workloadFacts(w *Workload, since, now time.Time, events bool)
 		}
 		wf.DNS = fmt.Sprintf("dnsPolicy None: the pods' resolv.conf has only the nameservers of dnsConfig %v (no cluster DNS: Service names resolve only if those servers answer for the cluster domain)", ns)
 	}
+	var shown map[string]bool
+	wf.Blocked, shown, wf.BlockedClasses = s.blockedPods(pods, since, now)
 	if events {
-		wf.Events = s.eventsFor(owners, podNames, since)
+		wf.Events = s.eventsFor(owners, podNames, since, shown)
 	}
 	return wf
 }
@@ -945,7 +1032,7 @@ var podSuffix = regexp.MustCompile(`-[a-z0-9]{8,10}-[a-z0-9]{5}\b|-[a-z0-9]{5}\b
 
 // eventsFor: the Warning events of a workload's objects since the lookback start, deduplicated (pod names folded),
 // most recent first, at most 6.
-func (s *Snapshot) eventsFor(owners, pods map[string]bool, since time.Time) []string {
+func (s *Snapshot) eventsFor(owners, pods map[string]bool, since time.Time, skip map[string]bool) []string {
 	type agg struct {
 		n    int
 		last time.Time
@@ -956,8 +1043,10 @@ func (s *Snapshot) eventsFor(owners, pods map[string]bool, since time.Time) []st
 		if (!owners[e.InvolvedObject.Name] && !pods[e.InvolvedObject.Name]) || e.at().Before(since) {
 			continue
 		}
-		msg := podSuffix.ReplaceAllString(truncate(redact(e.Message), 240), "-…")
-		k := e.InvolvedObject.Kind + " " + e.Reason + " " + msg
+		k, msg := eventKey(e)
+		if skip[k] { // already shown with the blocked pod
+			continue
+		}
 		a := m[k]
 		if a == nil {
 			a = &agg{text: fmt.Sprintf("%s %s: %s", e.InvolvedObject.Kind, e.Reason, msg)}
@@ -1257,6 +1346,8 @@ func (f Facts) Labels() map[string]string {
 		LabelCreateFailed:        or(w.CreateFailed, "none"),
 		LabelCreateQuota:         b01(w.CreateFailed == "quota"),
 		LabelInitBlocked:         strconv.Itoa(len(w.Init)),
+		LabelBlocked:             strconv.Itoa(blockedPodCount(w)),
+		LabelBlockedReason:       orNoneJoin(w.BlockedClasses),
 		LabelHPA:                 "none",
 		LabelHPAMax:              "",
 		LabelHPAAtMax:            "0",
@@ -1270,6 +1361,7 @@ func (f Facts) Labels() map[string]string {
 			mis = append(mis, s.Name)
 		}
 	}
+	out[LabelPodMutated] = strconv.Itoa(w.NMutated)
 	out[LabelSvcMisrouted], out[LabelSvcMisroutedNames] = strconv.Itoa(len(mis)), orNoneJoin(mis)
 	var sus []string
 	for _, s := range f.Services {
@@ -1288,8 +1380,19 @@ func (f Facts) Labels() map[string]string {
 			objs = append(objs, d.Kind+"/"+d.Name)
 		}
 		out[LabelDrift], out[LabelDriftObjects] = strconv.Itoa(len(rd)), orNoneJoin(objs)
+		if n := len(f.RecentEnvChanges()); n > 0 { // only when there are some: other incidents' context stays as it was
+			out[LabelEnvChanged] = strconv.Itoa(n) // not part of drift: no resync is derived from it
+		}
 		out[LabelDriftKind], out[LabelDriftName], out[LabelDriftDiffs] = "", "", ""
 		out[LabelDriftUndeclared] = ""
+		rs := f.RecentStrays()
+		var so []string
+		for i, x := range rs {
+			if i < strayMax {
+				so = append(so, x.String())
+			}
+		}
+		out[LabelStray], out[LabelStrayObjects] = strconv.Itoa(len(rs)), orNoneJoin(so)
 		if len(rd) == 1 {
 			out[LabelDriftKind], out[LabelDriftName] = rd[0].Kind, rd[0].Name
 			out[LabelDriftDiffs] = truncate(strings.Join(rd[0].Diffs, "; "), 200)
@@ -1300,9 +1403,11 @@ func (f Facts) Labels() map[string]string {
 }
 
 // Notable: anything abnormal to tell the diagnoser.
-func (f Facts) Notable() bool {
+func (f Facts) Notable() bool { return f.notableWithoutStrays() || len(f.RecentStrays()) > 0 }
+
+func (f Facts) notableWithoutStrays() bool {
 	return f.Workload.troubled() || f.Workload.DNS != "" || f.HPA.AtMax() || len(f.Others) > 0 || len(f.Services) > 0 || len(f.NetPols) > 0 ||
-		len(f.RecentDrift()) > 0
+		len(f.RecentDrift()) > 0 || len(f.RecentEnvChanges()) > 0
 }
 
 // Text: the abnormal facts for the AI (document k8s_state).
@@ -1328,8 +1433,19 @@ func (f Facts) Text() string {
 		for _, u := range w.Config {
 			fmt.Fprintf(&b, "  pod %s cannot start a container: %s\n", u.Pod, u.Detail)
 		}
+		for _, m := range w.Mutated {
+			fmt.Fprintf(&b, "  pod %s: changed in place — its container image is not its ReplicaSet template's (a pod_mutated fact: not a rollout, not a repository change)\n", m)
+		}
 		if w.DNS != "" {
 			fmt.Fprintf(&b, "  %s\n", w.DNS)
+		}
+		used := 0
+		for i, u := range w.Blocked {
+			if used += len(u.Detail); used > blockedBudget {
+				fmt.Fprintf(&b, "  (+%d more blocked-pod lines left out)\n", len(w.Blocked)-i)
+				break
+			}
+			fmt.Fprintf(&b, "  %s\n", u.Detail)
 		}
 		for _, e := range w.Events {
 			fmt.Fprintf(&b, "  event: %s\n", e)
@@ -1365,7 +1481,17 @@ func (f Facts) Text() string {
 		fmt.Fprintf(&b, "Drift: %s %s differs from the gitops repository's desired state (an out-of-band change%s): %s\n",
 			d.Kind, d.Name, when, strings.Join(d.Diffs, "; "))
 	}
-	b.WriteString("How to read it: an unschedulable pod's scheduler message names the cause (PVC missing, node selector / affinity, " +
+	for _, e := range f.RecentEnvChanges() {
+		b.WriteString(e.Line() + "\n")
+	}
+	for _, l := range f.strayLines(f.notableWithoutStrays()) {
+		b.WriteString(l + "\n")
+	}
+	b.WriteString("How to read it: an object listed as Stray exists in the cluster but is not declared by the repository (made by hand or left " +
+		"behind): judge whether what it runs explains the symptom (CPU, memory, connections, locks, restarts); deleting it is a human action. " +
+		"A pod that is scheduled but blocked (ContainerCreating with FailedMount: a ConfigMap / Secret / PVC the pod " +
+		"references is missing; ErrImagePull / ImagePullBackOff: the image cannot be pulled) is stuck on its own configuration, not on a dependency — " +
+		"the event message names the object. An unschedulable pod's scheduler message names the cause (PVC missing, node selector / affinity, " +
 		"insufficient resources, taints) — category scheduling_failure; pods that cannot be created because of a ResourceQuota are " +
 		"scheduling_failure too (a quota change, made by a human). A Service whose selector or targetPort does not reach the Ready pods of " +
 		"its workload makes every caller fail although the callee itself is healthy (network_issue: the Service definition), unlike a " +
@@ -1373,7 +1499,13 @@ func (f Facts) Text() string {
 		"reaching its dependency is network_issue. An init container that crashes or hangs keeps the pod from starting: read its command — " +
 		"waiting for a dependency points at that dependency, a bad command / configuration is crash_loop_bad_config. A drift is a live object " +
 		"changed outside gitops (kubectl scale / edit / patch) that no longer matches what the repository declares — category config_drift: " +
-		"the fix restores the declared state (resync); changing the repository would not help, it already says the right thing.\n")
+		"the fix restores the declared state (resync); changing the repository would not help, it already says the right thing.")
+	if len(f.RecentEnvChanges()) > 0 { // only beside the facts it explains: no new text in other incidents' context
+		b.WriteString(" An env value that differs from the repository (\"Env changed live\") was set outside gitops (kubectl set env / edit): " +
+			"read what the variable controls (a timeout, a work time, a pool size, an address) — when that explains the symptom, the cause is " +
+			"that live change, category config_drift, origin a live edit.")
+	}
+	b.WriteString("\n")
 	return b.String()
 }
 
@@ -1445,4 +1577,13 @@ func (p *Provider) Undeclared(ctx context.Context, s contract.Symptom, kind, nam
 		}
 	}
 	return nil, nil
+}
+
+// blockedPodCount: the pods in the blocked groups (the "+N more" line carries no pod).
+func blockedPodCount(w WorkloadFacts) int {
+	n := 0
+	for _, u := range w.Blocked {
+		n += u.Count
+	}
+	return n
 }

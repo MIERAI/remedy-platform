@@ -1,0 +1,21 @@
+id: order-sequence-nearly-full
+title: 订单 id 序列的上限被收窄到只剩 30 个值, 用完之后每次下单都失败
+category: db_internal
+accept: [db_internal]
+target: {workload: web}
+inject:
+  how: "psql: setval(orders_id_seq, 4000000) + ALTER SEQUENCE orders_id_seq MAXVALUE 4000030(像一次「把 id 范围留给新分区」的手工改动)"
+  steps:
+    - kubectl: [exec, deploy/postgres, --, psql, -U, app, -d, app, -v, ON_ERROR_STOP=1,
+        -c, "SELECT setval('orders_id_seq', 4000000)",
+        -c, "ALTER SEQUENCE orders_id_seq MAXVALUE 4000030"]
+expect:
+  alerts: [ErrorBudgetBurn]
+  fix: manual
+  outcome: report-only
+  note: >-
+    下单约 1 分钟后开始 500(nextval: reached maximum value of sequence), web / api / worker 的 pod 都健康。证据在数据库里:
+    sequence 余量 0%(remedy_pg_sequence_remaining_ratio)。改法是 DBA 放宽 MAXVALUE, 不在 gitops 修法里。
+    最容易错成 dependency_failure(从 web 看是数据库拒绝写入)
+timeout: 20m
+source: "evidence PR-B (db_state: sequence) live check"

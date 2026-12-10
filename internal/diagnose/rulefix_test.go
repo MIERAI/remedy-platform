@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/rule"
 	"github.com/MIERAI/remedy-platform/internal/source/casesrc"
 )
@@ -75,5 +77,86 @@ func TestManualRule(t *testing.T) {
 		if d.Fix != nil || d.Conclusion == nil || d.Conclusion.Layer != "L1" || !strings.Contains(d.Reason, "需要人工修改: "+want) {
 			t.Errorf("%s: fix %v conclusion %+v reason %q", id, d.Fix, d.Conclusion, d.Reason)
 		}
+	}
+}
+
+// A rule's conclusion carries the two axes, settled by the same Resolve as a model's: a config_drift conclusion takes its
+// where from the drift items, its origin is out_of_band; a repository commit that the drift outranks does not make it
+// gitops_change.
+func TestRuleConclusionAxes(t *testing.T) {
+	s := contract.Symptom{Target: contract.Target{Name: "web", Labels: map[string]string{
+		"remedy_k8s_drift": "1", "remedy_k8s_drift_objects": "Deployment/web", "remedy_k8s_drift_kind": "Deployment", "remedy_k8s_drift_name": "web",
+		"remedy_k8s_drift_diffs": "container web image remedy-zoo/api:1 (desired remedy-zoo/web:1)",
+		contract.LabelChange:     "restart", contract.LabelChangeGitops: "1"}}}
+	c := ruleAxes(&contract.Conclusion{Category: "config_drift", Layer: contract.L1Config}, s)
+	if c.Where != "image" || c.Origin != "out_of_band" || c.OriginSource != "drift" {
+		t.Errorf("%+v", c)
+	}
+	c = ruleAxes(&contract.Conclusion{Category: "traffic_spike"}, contract.Symptom{})
+	if c.Where != "capacity" || c.Origin != "external" || c.OriginSource != "category" {
+		t.Errorf("%+v", c)
+	}
+}
+
+// A rule conclusion without an action of its own goes through decide.Decide: with the repository's fact (the commit
+// changed the target, a rollout followed, a single-workload change in the fix surface) the candidate is to revert that
+// commit; every other rule keeps what it had. (v5 web-pod-affinity-missing-peer: rule pod-unschedulable, a commit that
+// only added an affinity, no candidate.)
+func TestRuleConclusionThroughDecide(t *testing.T) {
+	set, err := rule.LoadDir("../../rules")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := func(paths, others string) map[string]string {
+		return map[string]string{contract.LabelChange: "restart", contract.LabelChangeGitops: "1",
+			contract.LabelRepoCommit: "abcdef123456", contract.LabelRepoCommitPaths: paths, contract.LabelRepoCommitOthers: others}
+	}
+	diag := func(id string, extra map[string]string) contract.Diagnosis {
+		c, err := LoadCase("../../testdata/cases/" + id + ".json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range extra {
+			c.Symptom.Target.Labels[k] = v
+		}
+		e := &Engine{Rules: set, Sources: casesrc.NewSources(c), Now: func() time.Time { return c.Symptom.StartsAt }}
+		d, err := e.Diagnose(context.Background(), c.Symptom)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	// the scheduler's reason known, a commit that only added an affinity → revert candidate
+	d := diag("k8s-pending-pvc-missing", repo("affinity", ""))
+	if d.Rule != "pod-unschedulable" || d.Fix == nil || d.Fix.Plugin != "gitops" || d.Fix.Op != decide.OpRevertChange ||
+		d.Conclusion.Where != "scheduling" || d.Conclusion.Origin != "gitops_change" || d.Conclusion.OriginSource != "repo" {
+		t.Fatalf("revert: rule %s fix %+v conclusion %+v", d.Rule, d.Fix, d.Conclusion)
+	}
+	if !strings.Contains(d.Reason, "需要人工修改") || !strings.Contains(d.Reason, "撤销仓库里引入它的那次提交") || d.ReportOnly {
+		t.Errorf("reason %q", d.Reason)
+	}
+	// no repository fact: the diagnosis is what it was (no fix, the manual text only)
+	base := diag("k8s-pending-pvc-missing", nil)
+	if base.Fix != nil || strings.Contains(base.Reason, "撤销") || base.Conclusion.Origin == "gitops_change" {
+		t.Errorf("without repository facts: fix %+v reason %q conclusion %+v", base.Fix, base.Reason, base.Conclusion)
+	}
+	for name, l := range map[string]map[string]string{
+		"the repository was looked at, no rollout followed": {contract.LabelChange: "restart", contract.LabelChangeGitops: "0", contract.LabelRepoCommit: "abcdef123456", contract.LabelRepoCommitPaths: "affinity"},
+		"the commit also changed a Secret":                  repo("affinity", "Secret/db"),
+		"the commit's fields are not scheduling's":          repo("containers[db].livenessProbe.httpGet.path", ""),
+	} {
+		if d := diag("k8s-pending-pvc-missing", l); d.Fix != nil {
+			t.Errorf("%s: fix %+v", name, d.Fix)
+		}
+	}
+	// a cause the action policy leaves to a human stays without an action, whatever the commit says
+	d = diag("k8s-service-selector-recent", repo("selector", ""))
+	if d.Fix != nil || d.ReportOnly != base.ReportOnly || d.Conclusion.Category != "network_issue" {
+		t.Errorf("network rule: fix %+v report-only %v", d.Fix, d.ReportOnly)
+	}
+	// a rule with its own fix is not touched
+	d = diag("probe-liveness-wrong-path", repo("containers[api].livenessProbe.httpGet.path", ""))
+	if d.Fix == nil || d.Fix.Op != "set-probe" {
+		t.Errorf("rule with its own fix: %+v", d.Fix)
 	}
 }

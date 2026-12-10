@@ -10,12 +10,15 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/MIERAI/remedy-platform/internal/context/activity"
 	"github.com/MIERAI/remedy-platform/internal/context/alertrule"
+	"github.com/MIERAI/remedy-platform/internal/context/dbstate"
 	"github.com/MIERAI/remedy-platform/internal/context/factorymanifest"
 	"github.com/MIERAI/remedy-platform/internal/context/kubestate"
 	"github.com/MIERAI/remedy-platform/internal/context/recentchange"
@@ -23,6 +26,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/context/signals"
 	"github.com/MIERAI/remedy-platform/internal/context/workloadspec"
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/diagnose"
 	"github.com/MIERAI/remedy-platform/internal/fixer/gitops"
 	"github.com/MIERAI/remedy-platform/internal/gate"
@@ -52,6 +56,12 @@ type Config struct {
 	// Signals: request rate vs its baseline and kubelet probe results of the target (design §6.13, context/
 	// signals). nil = not looked up (the traffic-spike / liveness-path rules then never match).
 	Signals *SignalsConfig `yaml:"signals,omitempty"`
+	// DBState: database internals (locks, long transactions, sequences, constraints / triggers) from postgres-exporter
+	// metrics. nil = not looked up.
+	DBState *DBStateConfig `yaml:"db_state,omitempty"`
+	// Activity: the target's own work (request / failure rate, error and throughput counters, backlog gauges) against
+	// its usual level (context/activity). nil = not looked up.
+	Activity *ActivityConfig `yaml:"activity,omitempty"`
 	// Siblings: error / throughput counters of the OTHER workloads of the symptom's namespace (design §6.15,
 	// context/siblings). nil = not looked up.
 	Siblings *SiblingsConfig `yaml:"siblings,omitempty"`
@@ -96,7 +106,8 @@ type Config struct {
 	// fixer plugins and the forge are never built or called (no PR, no comment) — the safe start;
 	// "pr" = the full loop (branches + PRs in the configured repos, never merged by remedy).
 	Mode string `yaml:"mode"`
-	// Reports: directory for the per-incident Markdown reports (required in report-only mode).
+	// Reports: directory for the per-incident Markdown reports (required in report-only mode; in PR mode optional:
+	// a report for each incident that ends report-only after the proposer, e.g. a change the fixer plugin refused).
 	Reports string `yaml:"reports"`
 	// Language of every generated text (reports, PR titles / bodies, issue drafts, runbook drafts, reasons):
 	// zh (default), ja or en. Model prose stays as the model wrote it; the AI prompt asks for this language
@@ -132,6 +143,12 @@ type AIConfig struct {
 	Samples    int      `yaml:"samples"`               // > 1: ai.Vote over that many runs
 	MaxTurns   int      `yaml:"max_turns"`             // default 10
 	MaxQueries int      `yaml:"max_queries"`           // per diagnosis; default 16
+	// TemplateFixes: what becomes of a fix whose values the model filled in (fix templates other than restore-probe):
+	// pr (default) proposes it; suggest only writes it into the report, a human decides.
+	TemplateFixes string `yaml:"template_fixes,omitempty"`
+	// RunsDir: write every AI diagnosis run (turns: the model's replies, the queries with their results, the claims
+	// with the platform's re-check) as <dir>/<symptom id>-<time>.json, to trace a miss later. "" = not kept.
+	RunsDir string `yaml:"runs_dir,omitempty"`
 	// MaxQueryLen: longest query the model may send (default 600 chars).
 	MaxQueryLen int `yaml:"max_query_len"`
 	// SeriesText: series (with labels) shown per query result (default 5; 0 = the default).
@@ -200,6 +217,9 @@ type RecentChangeConfig struct {
 	// MinHealthy: several earlier images in the window → the previous version is the last one that ran ready this
 	// long (default 10m).
 	MinHealthy Duration `yaml:"min_healthy,omitempty"`
+	// SyncWindow: how long after a repository commit the rollout it causes may start (the gitops controller's sync
+	// delay; default 5m). A later rollout is not taken as the commit's.
+	SyncWindow Duration `yaml:"sync_window,omitempty"`
 }
 
 // SignalsConfig: where the signals context reads the request rate and the kubelet probe results.
@@ -212,6 +232,31 @@ type SignalsConfig struct {
 	Baseline    Duration `yaml:"baseline,omitempty"`     // default 1h: the window whose busiest minute is "usual"
 	Gap         Duration `yaml:"gap,omitempty"`          // default 15m: the baseline ends this long before the symptom
 	ProbeWindow Duration `yaml:"probe_window,omitempty"` // default 10m
+}
+
+// DBStateConfig: where the db_state context reads the postgres-exporter metrics (deploy/postgres-exporter-queries.yaml).
+type DBStateConfig struct {
+	Source string `yaml:"source"` // a prometheus source
+	// Selector: label matchers of the exporter's series; $namespace = the symptom target's namespace. Default
+	// namespace="$namespace".
+	Selector string   `yaml:"selector,omitempty"`
+	Baseline Duration `yaml:"baseline,omitempty"` // default 2h: constraints / triggers are compared with this long before
+	Window   Duration `yaml:"window,omitempty"`   // default 10m: rollbacks / deadlocks are counted over this window
+	// SeqLow: a sequence with less than this share of its range left is reported (default 0.2).
+	SeqLow float64 `yaml:"seq_low,omitempty"`
+}
+
+// ActivityConfig: where and how the activity context finds the target's own work metrics (by convention, see
+// context/activity).
+type ActivityConfig struct {
+	Source     string   `yaml:"source"`               // a prometheus source
+	Errors     string   `yaml:"errors,omitempty"`     // regex over counter names (default activity.DefaultErrors)
+	Throughput string   `yaml:"throughput,omitempty"` // default activity.DefaultThroughput
+	Lag        string   `yaml:"lag,omitempty"`        // backlog gauges, default activity.DefaultLag
+	Exclude    string   `yaml:"exclude,omitempty"`    // names never looked at (default: infrastructure)
+	Baseline   Duration `yaml:"baseline,omitempty"`   // default 1h
+	Gap        Duration `yaml:"gap,omitempty"`        // default 15m
+	MaxMetrics int      `yaml:"max_metrics,omitempty"`
 }
 
 // SiblingsConfig: where and how the siblings context finds other workloads' error and throughput counters.
@@ -312,6 +357,9 @@ type KubeStateConfig struct {
 	Appliers []string `yaml:"appliers,omitempty"`
 	// IgnoreManagers: the cluster's own writers (default kubestate.DefaultIgnoredManagers).
 	IgnoreManagers []string `yaml:"ignore_managers,omitempty"`
+	// Without: evidence parts to leave out, to compare runs with and without them on the same build: "blocked" (why
+	// pods do not start), "strays" (objects the repository does not declare). Empty = everything.
+	Without []string `yaml:"without,omitempty"`
 }
 
 type ReviewConfig struct {
@@ -523,6 +571,30 @@ func (c *Config) check() error {
 			return fmt.Errorf("signals.requests must use $selector (the target's pods)")
 		}
 	}
+	if db := c.DBState; db != nil {
+		if _, ok := c.Sources[db.Source]; !ok {
+			return fmt.Errorf("db_state.source %q is not a source", db.Source)
+		}
+		if db.Baseline < 0 || db.Window < 0 || db.SeqLow < 0 || db.SeqLow > 1 {
+			return fmt.Errorf("db_state: negative duration or seq_low outside 0..1")
+		}
+		if db.Selector != "" && !strings.Contains(db.Selector, "$namespace") {
+			return fmt.Errorf("db_state.selector must use $namespace")
+		}
+	}
+	if ac := c.Activity; ac != nil {
+		if _, ok := c.Sources[ac.Source]; !ok {
+			return fmt.Errorf("activity.source %q is not a source", ac.Source)
+		}
+		if ac.Baseline < 0 || ac.Gap < 0 || ac.MaxMetrics < 0 {
+			return fmt.Errorf("activity: negative duration or max_metrics")
+		}
+		for _, pat := range []string{ac.Errors, ac.Throughput, ac.Lag, ac.Exclude} {
+			if _, err := regexp.Compile(pat); err != nil {
+				return fmt.Errorf("activity: %w", err)
+			}
+		}
+	}
 	if sb := c.Siblings; sb != nil {
 		if _, ok := c.Sources[sb.Source]; !ok {
 			return fmt.Errorf("siblings.source %q is not a source", sb.Source)
@@ -550,6 +622,11 @@ func (c *Config) check() error {
 		}
 		if ks.Timeout < 0 || ks.Lookback < 0 {
 			return fmt.Errorf("kube_state: negative duration")
+		}
+		for _, w := range ks.Without {
+			if w != "blocked" && w != "strays" {
+				return fmt.Errorf("kube_state.without: %q is not one of blocked, strays", w)
+			}
 		}
 	}
 	if _, _, err := c.Live(); err != nil {
@@ -583,6 +660,9 @@ func (c *Config) check() error {
 		}
 		if a.Samples < 0 || a.MaxTurns < 0 || a.MaxQueries < 0 || a.MaxPerDay < 0 {
 			return fmt.Errorf("ai: negative limits")
+		}
+		if !decide.ValidTemplateMode(a.TemplateFixes) {
+			return fmt.Errorf("ai.template_fixes: %q (pr | suggest)", a.TemplateFixes)
 		}
 		if err := a.checkEscalate(); err != nil {
 			return err
@@ -750,11 +830,20 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	if rc := c.RecentChange; rc != nil {
 		rcp := recentchange.New(proms[rc.Source], time.Duration(rc.Lookback))
 		rcp.MinHealthy = time.Duration(rc.MinHealthy)
+		rcp.SyncWindow = time.Duration(rc.SyncWindow)
 		d.Context = append(d.Context, rcp)
 	}
 	if sg := c.Signals; sg != nil {
 		d.Context = append(d.Context, &signals.Provider{Src: proms[sg.Source], Requests: sg.Requests, Window: time.Duration(sg.Window),
 			Baseline: time.Duration(sg.Baseline), Gap: time.Duration(sg.Gap), ProbeWindow: time.Duration(sg.ProbeWindow)})
+	}
+	if db := c.DBState; db != nil {
+		d.Context = append(d.Context, &dbstate.Provider{Src: proms[db.Source], Selector: db.Selector,
+			Baseline: time.Duration(db.Baseline), Window: time.Duration(db.Window), SeqLow: db.SeqLow})
+	}
+	if ac := c.Activity; ac != nil {
+		d.Context = append(d.Context, &activity.Provider{Src: proms[ac.Source], Errors: ac.Errors, Throughput: ac.Throughput, Lag: ac.Lag,
+			Exclude: ac.Exclude, Baseline: time.Duration(ac.Baseline), Gap: time.Duration(ac.Gap), MaxMetrics: ac.MaxMetrics})
 	}
 	if sb := c.Siblings; sb != nil {
 		d.Context = append(d.Context, &siblings.Provider{Src: proms[sb.Source], Errors: sb.Errors, Throughput: sb.Throughput, Exclude: sb.Exclude,
@@ -763,6 +852,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	if ks := c.KubeState; ks != nil {
 		ksProv = &kubestate.Provider{Lookback: time.Duration(ks.Lookback), Desired: desired,
 			Appliers: ks.Appliers, IgnoreManagers: ks.IgnoreManagers,
+			WithoutBlocked: slices.Contains(ks.Without, "blocked"), WithoutStrays: slices.Contains(ks.Without, "strays"),
 			Get: kubestate.Kubectl{Bin: ks.Kubectl, Kubeconfig: c.Path(ks.Kubeconfig), Context: ks.Context, Timeout: time.Duration(ks.Timeout)}}
 		d.Context = append(d.Context, ksProv)
 	}
@@ -832,6 +922,9 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	} else {
 		if d.Forge, err = w.Forge(c); err != nil {
 			return fail(fmt.Errorf("forge: %w", err))
+		}
+		if c.Reports != "" {
+			d.Reporter = &MarkdownReporter{Dir: c.Path(c.Reports)}
 		}
 		if d.Proposer, err = w.Proposer(c, d.Store, d.Forge, srcs); err != nil {
 			return fail(fmt.Errorf("proposer: %w", err))

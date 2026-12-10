@@ -25,6 +25,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
@@ -229,7 +230,7 @@ func (rp *replayer) replayScenario(ctx context.Context, s *Scenario, f Fixture, 
 			rr.Errors = append(rr.Errors, fi.ID+": 告警被 intake 规则忽略, 不回放")
 			continue
 		}
-		inc, diff, errs := rp.replayIncident(ctx, f, fi)
+		inc, diff, errs := rp.replayIncident(ctx, s, f, fi)
 		rr.Errors = append(rr.Errors, errs...)
 		if inc != nil && len(errs) > 0 {
 			_, e, _ := strings.Cut(errs[len(errs)-1], ": ")
@@ -362,7 +363,7 @@ func firstLine(s string) string {
 }
 
 // replayIncident: one incident in a fresh platform. Returns the incident as the store has it after the passes.
-func (rp *replayer) replayIncident(ctx context.Context, f Fixture, fi FixtureIncident) (*port.Incident, string, []string) {
+func (rp *replayer) replayIncident(ctx context.Context, s *Scenario, f Fixture, fi FixtureIncident) (*port.Incident, string, []string) {
 	var errs []string
 	dir, err := os.MkdirTemp(rp.replayDir, "run-")
 	if err != nil {
@@ -377,14 +378,37 @@ func (rp *replayer) replayIncident(ctx context.Context, f Fixture, fi FixtureInc
 			return nil, "", []string{err.Error()}
 		}
 	}
-	if err := writeTree(gitops, f.Gitops); err != nil {
-		return nil, "", []string{err.Error()}
-	}
 	_ = os.WriteFile(filepath.Join(ledger, "README.md"), []byte("# replay ledger\n"), 0o644)
+	l := fixtureLane(f) // the lane the scenario ran in: its git steps changed that lane's files
+	commits := gitopsHistory(f.Gitops, s, f.Storefront, l)
+	if commits == nil {
+		commits = []treeCommit{{"replay fixture " + f.Key(), f.Gitops}}
+	}
+	dates := commitDates(fi.Symptom, len(commits))
 	for _, d := range []string{gitops, ledger} {
-		for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"add", "-A"}, {"commit", "-qm", "replay fixture " + f.Key()}} {
-			if _, err := gitOut(ctx, d, append([]string{"-c", "user.name=zoo replay", "-c", "user.email=zoo@localhost"}, args...)...); err != nil {
+		hist := commits
+		if d == ledger {
+			hist = []treeCommit{{"replay fixture " + f.Key(), nil}}
+		}
+		if _, err := gitOut(ctx, d, "init", "-q", "-b", "main"); err != nil {
+			return nil, "", []string{"git: " + err.Error()}
+		}
+		for i, c := range hist {
+			if c.tree != nil {
+				if err := writeTree(d, c.tree); err != nil {
+					return nil, "", []string{err.Error()}
+				}
+			}
+			if _, err := gitOut(ctx, d, "add", "-A"); err != nil {
 				return nil, "", []string{"git: " + err.Error()}
+			}
+			cmd := exec.CommandContext(ctx, "git", "-C", d, "-c", "user.name=zoo replay", "-c", "user.email=zoo@localhost", "commit", "-qm", c.msg)
+			if d == gitops && !dates[i].IsZero() {
+				at := dates[i].Format(time.RFC3339)
+				cmd.Env = append(os.Environ(), "GIT_AUTHOR_DATE="+at, "GIT_COMMITTER_DATE="+at)
+			}
+			if out, err := cmd.CombinedOutput(); err != nil {
+				return nil, "", []string{"git commit: " + err.Error() + ": " + strings.TrimSpace(string(out))}
 			}
 		}
 	}
@@ -402,7 +426,7 @@ func (rp *replayer) replayIncident(ctx context.Context, f Fixture, fi FixtureInc
 	srv := &http.Server{Handler: promProxy(upstream, fi), ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = srv.Serve(ln) }()
 	defer srv.Close()
-	cfg, err := rp.renderConfig(dir, ln.Addr().(*net.TCPAddr).Port, f.TSDB != "")
+	cfg, err := rp.renderConfig(dir, ln.Addr().(*net.TCPAddr).Port, f.TSDB != "", l)
 	if err != nil {
 		return nil, "", []string{err.Error()}
 	}
@@ -451,6 +475,13 @@ func (rp *replayer) replayIncident(ctx context.Context, f Fixture, fi FixtureInc
 		d := filepath.Join(rp.out, "logs", f.Key())
 		if os.MkdirAll(d, 0o755) == nil {
 			_ = os.WriteFile(filepath.Join(d, fmt.Sprintf("%s-%s.log", fi.ID, filepath.Base(dir))), b, 0o644)
+			// the AI runs (ai.runs_dir in the zoo config): a miss can be traced turn by turn
+			runs, _ := filepath.Glob(filepath.Join(state, "ai-runs", "*.json"))
+			for _, p := range runs {
+				if rb, err := os.ReadFile(p); err == nil {
+					_ = os.WriteFile(filepath.Join(d, fmt.Sprintf("%s-%s-%s", fi.ID, filepath.Base(dir), filepath.Base(p))), rb, 0o644)
+				}
+			}
 		}
 	}
 	diff := ""
@@ -488,8 +519,9 @@ func (rp *replayer) once(ctx context.Context, args []string, logPath string) (se
 
 // renderConfig: the zoo's remedy config for one replayed incident — its own gitops repo / ledger / state, the
 // proxy as Prometheus, no alert intake (the symptom comes from the fixture, already enriched: alert rule and
-// recent change are in its annotations), no recent_change / signals lookup without a TSDB (same reason).
-func (rp *replayer) renderConfig(dir string, port int, tsdb bool) (string, error) {
+// recent change are in its annotations), no recent_change / signals lookup without a TSDB (same reason). @NS@ is
+// the namespace of the fixture's lane.
+func (rp *replayer) renderConfig(dir string, port int, tsdb bool, l lane) (string, error) {
 	tpl := rp.config
 	if tpl == "" {
 		tpl = filepath.Join(rp.zoo, "remedy.zoo.yaml")
@@ -501,7 +533,7 @@ func (rp *replayer) renderConfig(dir string, port int, tsdb bool) (string, error
 	if err := os.Symlink(rp.bin, filepath.Join(dir, "bin")); err != nil {
 		return "", err
 	}
-	s := strings.NewReplacer("@W@", dir, "@REPO@", rp.repo, "@STATE@", filepath.Join(dir, "state"), "@PROM@", strconv.Itoa(port), "@MODEL@", rp.model, "@LANG@", rp.language).Replace(string(b))
+	s := strings.NewReplacer("@W@", dir, "@REPO@", rp.repo, "@STATE@", filepath.Join(dir, "state"), "@PROM@", strconv.Itoa(port), "@NS@", l.ns(), "@MODEL@", rp.model, "@ADAPTER@", modelAdapter(), "@LANG@", rp.language).Replace(string(b))
 	var m map[string]any
 	if err := yaml.Unmarshal([]byte(s), &m); err != nil {
 		return "", err
@@ -596,7 +628,7 @@ func (rp *replayer) prom(ctx context.Context, id string) (string, error) {
 	if u, ok := rp.proms[id]; ok {
 		return u, nil
 	}
-	src := filepath.Join(rp.replayDir, "tsdb", id)
+	src := tsdbDir(rp.replayDir, id)
 	if _, err := os.Stat(src); err != nil {
 		return "", fmt.Errorf("tsdb %s: %w", id, err)
 	}
@@ -618,9 +650,9 @@ func (rp *replayer) prom(ctx context.Context, id string) (string, error) {
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
 	ln.Close()
-	out, err := exec.CommandContext(ctx, "docker", "run", "-d", "--rm", "--name", name, "-p", fmt.Sprintf("127.0.0.1:%d:9090", port),
-		"-v", work+":/prometheus", promImage, "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time=100y",
-		"--config.file=/dev/null").CombinedOutput()
+	args := append([]string{"run", "-d", "--rm", "--name", name, "-p", fmt.Sprintf("127.0.0.1:%d:9090", port)}, dockerUser()...)
+	out, err := exec.CommandContext(ctx, "docker", append(args, "-v", work+":/prometheus", promImage, "--storage.tsdb.path=/prometheus",
+		"--storage.tsdb.retention.time=100y", "--config.file=/dev/null")...).CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("docker run prometheus: %v %s", err, out)
 	}
@@ -780,7 +812,7 @@ func replayMain(r *runner, mkFix string, doReplay bool, fixtures, replayDir, tsd
 		if ro.regression == "" {
 			return fmt.Errorf("-capture-regression needs -regression (the regression fixture directory)")
 		}
-		catalog, err := loadScenarios(filepath.Join(r.zoo, "scenarios"))
+		catalog, err := loadScenarios(scenarioDir(r.zoo, r.set))
 		if err != nil {
 			return err
 		}
@@ -793,7 +825,7 @@ func replayMain(r *runner, mkFix string, doReplay bool, fixtures, replayDir, tsd
 	if fixtures == "" {
 		return fmt.Errorf("-fixtures is required")
 	}
-	catalog, err := loadScenarios(filepath.Join(r.zoo, "scenarios"))
+	catalog, err := loadScenarios(scenarioDir(r.zoo, r.set))
 	if err != nil {
 		return err
 	}
@@ -903,11 +935,16 @@ func replayMain(r *runner, mkFix string, doReplay bool, fixtures, replayDir, tsd
 func (r *runner) recordFixtures(ctx context.Context, catalog []*Scenario) {
 	id := time.Now().Format("2006-01-02-1504")
 	dst := filepath.Join(r.work, "replay", "tsdb", id)
+	// the head's oldest sample, read before the copy: a young Prometheus has no block yet, only the WAL
+	headMin, herr := r.headMinTime()
+	if herr != nil {
+		log.Printf("record fixtures: tsdb head min time: %v (coverage judged by blocks only)", herr)
+	}
 	uid, err := r.kubectl(ctx, "-n", "monitoring", "get", "pod", "prometheus-kps-prometheus-0", "-o", "jsonpath={.metadata.uid}")
 	if err == nil && uid != "" {
 		src := "/var/lib/kubelet/pods/" + uid + "/volumes/kubernetes.io~empty-dir/prometheus-kps-prometheus-db"
 		if err = os.MkdirAll(dst, 0o755); err == nil {
-			cmd := fmt.Sprintf("docker exec k3d-remedy-zoo-server-0 tar -C %q -cf - --exclude=lock --exclude=queries.active . | tar -C %q -xf -", src, dst)
+			cmd := fmt.Sprintf("docker exec %s-server-0 tar -C %q -cf - --exclude=lock --exclude=queries.active . | tar -C %q -xf -", wantContext, src, dst)
 			if out, e := exec.CommandContext(ctx, "bash", "-o", "pipefail", "-c", cmd).CombinedOutput(); e != nil {
 				err = fmt.Errorf("%v: %s", e, tail(string(out), 300))
 			}
@@ -919,6 +956,11 @@ func (r *runner) recordFixtures(ctx context.Context, catalog []*Scenario) {
 		id = ""
 	} else {
 		log.Printf("record fixtures: tsdb copy %s", dst)
+		if herr == nil {
+			if e := writeCopyMeta(dst, headMin); e != nil {
+				log.Printf("record fixtures: tsdb copy meta: %v", e)
+			}
+		}
 		pruneTSDB(filepath.Join(r.work, "replay", "tsdb"), 7)
 	}
 	made, err := makeFixtures(ctx, r.out, filepath.Join(r.out, "fixtures"), r.gitops(), filepath.Join(r.work, "replay"), id, catalog, 3)
@@ -929,6 +971,46 @@ func (r *runner) recordFixtures(ctx context.Context, catalog []*Scenario) {
 	if id != "" {
 		r.captureMisses(ctx, catalog)
 	}
+}
+
+// headMinTime: data.headStats.minTime of the zoo Prometheus (/api/v1/status/tsdb), unix ms.
+func (r *runner) headMinTime() (int64, error) {
+	if err := r.ensurePF(); err != nil {
+		return 0, err
+	}
+	cl := &http.Client{Timeout: 20 * time.Second}
+	resp, err := cl.Get(r.promURL() + "/api/v1/status/tsdb")
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	return parseHeadMinTime(resp.Body)
+}
+
+// parseHeadMinTime reads data.headStats.minTime from a /api/v1/status/tsdb response. An empty head reports
+// MaxInt64 (or nothing): no usable time.
+func parseHeadMinTime(rd io.Reader) (int64, error) {
+	var body struct {
+		Status string `json:"status"`
+		Error  string `json:"error"`
+		Data   struct {
+			HeadStats struct {
+				MinTime int64 `json:"minTime"`
+				MaxTime int64 `json:"maxTime"`
+			} `json:"headStats"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(rd).Decode(&body); err != nil {
+		return 0, err
+	}
+	if body.Status != "success" {
+		return 0, fmt.Errorf("prometheus: %s", body.Error)
+	}
+	h := body.Data.HeadStats
+	if h.MinTime <= 0 || h.MaxTime <= 0 || h.MinTime > h.MaxTime {
+		return 0, fmt.Errorf("empty head (minTime %d, maxTime %d)", h.MinTime, h.MaxTime)
+	}
+	return h.MinTime, nil
 }
 
 var runCopyRe = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}(-[0-9]{4})?$`)
@@ -975,4 +1057,105 @@ func pinnedSymptom(fi FixtureIncident) contract.Symptom {
 	ann[contract.AnnotationEvalAt] = evalAt(fi).UTC().Format(time.RFC3339)
 	sy.Annotations = ann
 	return sy
+}
+
+// commitDates: when the replay's gitops commits are dated, as the zoo made them before the symptom: the baseline a
+// day before; the last scenario commit when the live run saw it (symptom start − remedy_repo_commit_lead_seconds,
+// the repository fact of the live run), else just before the rollout the fixture recorded (the zoo syncs right after
+// a commit; symptom start − remedy_change_lead_seconds − 30 s), else 5 minutes before the symptom. The commit time
+// decides whether the platform takes the commit as the change behind the symptom (its rollout must follow it within
+// the sync window: 2026-12-09, a commit dated from the pod change lead missed it and the live revert-change did not
+// replay). A one-commit tree is the baseline. Zero times without a symptom start (git then uses now).
+func commitDates(sym contract.Symptom, n int) []time.Time {
+	out := make([]time.Time, n)
+	if sym.StartsAt.IsZero() || n == 0 {
+		return out
+	}
+	out[0] = sym.StartsAt.Add(-24 * time.Hour)
+	step := sym.StartsAt.Add(-5 * time.Minute)
+	if lead, err := strconv.ParseInt(sym.Target.Labels[contract.LabelRepoCommitLead], 10, 64); err == nil && lead >= 0 {
+		step = sym.StartsAt.Add(-time.Duration(lead) * time.Second)
+	} else if lead, err := strconv.ParseInt(sym.Target.Labels[contract.LabelChangeLead], 10, 64); err == nil && lead >= 0 {
+		step = sym.StartsAt.Add(-time.Duration(lead)*time.Second - 30*time.Second)
+	}
+	for i := 1; i < n; i++ {
+		out[i] = step.Add(time.Duration(i-n+1) * time.Second) // in order, the last one at step
+	}
+	return out
+}
+
+// treeCommit: one commit of the replay's gitops repository.
+type treeCommit struct {
+	msg  string
+	tree map[string]string
+}
+
+// gitopsHistory: the fixture's gitops tree as the zoo's history had it — the baseline (the scenario's git steps
+// undone), then one commit per git step with its message — so a revert of the change that brought the fault in
+// (gitops revert-change) replays as it ran live. nil when the scenario made no git change or its steps do not undo
+// to exactly the fixture's tree (the tree is then replayed as one commit, as before). The steps are mapped to the
+// lane the fixture was recorded in (its files, its namespace), as gitopsTree applied them.
+func gitopsHistory(tree map[string]string, s *Scenario, tag string, l lane) []treeCommit {
+	if s == nil {
+		return nil
+	}
+	var steps []*GitStep
+	for _, st := range s.Inject.Steps {
+		if st.Git != nil {
+			steps = append(steps, st.Git)
+		}
+	}
+	if len(steps) == 0 || len(tree) == 0 {
+		return nil
+	}
+	sub := strings.NewReplacer("@TAG@", tag, "@NS@", l.ns())
+	copyTree := func(t map[string]string) map[string]string {
+		c := make(map[string]string, len(t))
+		for k, v := range t {
+			c[k] = v
+		}
+		return c
+	}
+	// apply / undo one step on t; false when a replacement does not occur exactly once
+	edit := func(t map[string]string, g *GitStep, undo bool) bool {
+		file := l.file(g.File)
+		text, ok := t[file]
+		if !ok {
+			return false
+		}
+		rs := g.Replace
+		for i := range rs {
+			r := rs[i]
+			from, to := sub.Replace(r.Old), sub.Replace(r.New)
+			if undo {
+				r = rs[len(rs)-1-i]
+				from, to = sub.Replace(r.New), sub.Replace(r.Old)
+			}
+			if strings.Count(text, from) != 1 {
+				return false
+			}
+			text = strings.Replace(text, from, to, 1)
+		}
+		t[file] = text
+		return true
+	}
+	base := copyTree(tree)
+	for i := len(steps) - 1; i >= 0; i-- {
+		if !edit(base, steps[i], true) {
+			return nil
+		}
+	}
+	out := []treeCommit{{"zoo baseline: storefront " + tag, base}}
+	cur := base
+	for _, g := range steps {
+		cur = copyTree(cur)
+		if !edit(cur, g, false) {
+			return nil
+		}
+		out = append(out, treeCommit{sub.Replace(g.Message), cur})
+	}
+	if !reflect.DeepEqual(cur, tree) {
+		return nil
+	}
+	return out
 }

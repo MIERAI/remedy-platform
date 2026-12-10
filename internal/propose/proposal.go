@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -25,6 +26,10 @@ const ProposalField = "remedy_proposal"
 // TrackField: the FixSpec.Fields key telling a fixer plugin that the change is a mitigation (the gitops
 // plugin then refuses a set-resources that lowers the memory limit).
 const TrackField = "remedy_track"
+
+// SurfaceField: the FixSpec.Fields key carrying the fix surface (field names) to a revert-change when the partial revert
+// is on (gitops.SurfaceField). Added by the Opener only, so it is not part of a proposal's identity.
+const SurfaceField = "remedy_fix_surface"
 
 // ErrNoProposal: the diagnosis does not lead to a PR (report-only, L0, no conclusion, no fix).
 var ErrNoProposal = errors.New("no proposal")
@@ -94,6 +99,59 @@ func ProposalID(category string, t contract.Target, c contract.FixSpec) string {
 	return category + "/" + TargetName(t) + "/" + ChangeHash(c)
 }
 
+// Fieldless: the change carries nothing that says what it acts on (revert-change, restart: no path, no value, no
+// fields). Its change hash is then the same for every proposal of that op, so two proposals for one target would share
+// an id and a branch name; Build adds the commit it acts on, Handle numbers the rounds.
+func Fieldless(c contract.FixSpec) bool {
+	if c.Path != "" || c.Value != nil {
+		return false
+	}
+	for k := range c.Fields {
+		if k != ProposalField && k != TrackField {
+			return false
+		}
+	}
+	return true
+}
+
+// commitToken: the short hash of the repository commit the symptom's facts name (contract.LabelRepoCommit), or ""
+// (no repository fact, "none", something that is not a hash).
+func commitToken(s contract.Symptom) string {
+	c := s.Target.Labels[contract.LabelRepoCommit]
+	if c == "" {
+		c = s.Labels[contract.LabelRepoCommit]
+	}
+	if len(c) < 7 {
+		return ""
+	}
+	for _, r := range c {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return ""
+		}
+	}
+	return c[:7]
+}
+
+// roundSuffix: "-r<n>" at the end of an id (n >= 2): Handle's number of the round of a fieldless change.
+var roundSuffix = regexp.MustCompile(`-r\d+$`)
+
+// BaseID: id without its round suffix. Only the last segment (the hash part) is looked at, a target named "x-r2"
+// stays as it is.
+func BaseID(id string) string {
+	i := strings.LastIndex(id, "/")
+	return id[:i+1] + roundSuffix.ReplaceAllString(id[i+1:], "")
+}
+
+// SameProposal: a and b are the same proposal, whatever round each of them was numbered in.
+func SameProposal(a, b string) bool { return BaseID(a) == BaseID(b) }
+
+func roundID(base string, n int) string {
+	if n <= 1 {
+		return base
+	}
+	return fmt.Sprintf("%s-r%d", base, n)
+}
+
 // Branch: remedy/<id with slashes replaced by '-'>.
 func Branch(id string) string {
 	return "remedy/" + strings.ReplaceAll(id, "/", "-")
@@ -113,6 +171,9 @@ func CollectEvidence(d contract.Diagnosis) []contract.Evidence {
 			continue
 		}
 		for _, c := range h.Claims {
+			if !c.Holds && strings.HasPrefix(c.Note, contract.UnverifiedNote) {
+				continue // an unverified claim (could not be evaluated) is not evidence
+			}
 			k := c.Evidence.Name + "\x00" + c.Evidence.Query
 			if seen[k] {
 				continue
@@ -147,12 +208,17 @@ func Build(incident string, s contract.Symptom, d contract.Diagnosis, previous [
 	}
 	c := d.Conclusion
 	change := *d.Fix
+	id := ProposalID(c.Category, ChangedTarget(s, change), change)
+	if tok := commitToken(s); tok != "" && Fieldless(change) {
+		id += "-" + tok // the change names no object of its own; the commit it acts on tells proposals apart
+	}
 	return contract.Proposal{
 		Schema:        contract.SchemaProposal,
-		ID:            ProposalID(c.Category, ChangedTarget(s, change), change),
+		ID:            id,
 		Incident:      incident,
 		Diagnosis:     contract.DiagnosisRef{By: d.By, Rule: d.Rule, Model: d.Model, Confidence: c.Confidence},
 		Category:      c.Category,
+		Where:         c.Where,
 		Layer:         c.Layer,
 		Cause:         c.Cause,
 		Target:        ChangedTarget(s, change),

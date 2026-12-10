@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 )
 
@@ -94,34 +95,19 @@ var Templates = map[string]Template{
 	}, Desc: "run more replicas of the workload"},
 }
 
-// FixTemplates: the templates a category's fix may use (in preference order).
-var FixTemplates = map[string][]string{
-	"probe_misconfiguration":          {"set-probe", "restore-probe"},
-	"resource_limit_misconfiguration": {"set-resources"},
-	"cpu_saturation":                  {"set-cpu"},
-	"traffic_spike":                   {"set-replicas"},
-}
-
-// MitigationTemplates: the mitigation the platform adds by itself for a category (when its facts allow).
-var MitigationTemplates = map[string]string{
-	"bad_deployment":     "rollback",
-	"image_config_error": "rollback",
-}
-
-// ManualCategories: categories without any automatic fix or mitigation — the change is a human's. The model's fix /
-// mitigation for them is ignored and the diagnosis says what a human does (ManualAction).
-var ManualCategories = map[string]bool{
-	"auth_credential_failure": true,
-}
+// FixTemplates: the templates a category's fix may use (in preference order). MitigationTemplates: the mitigation
+// the platform adds by itself for a category (when its facts allow). ManualCategories: categories without any
+// automatic fix or mitigation — the change is a human's; the model's fix / mitigation for them is ignored and the
+// diagnosis says what a human does (ManualAction). All three come from internal/decide (the platform's action
+// per category); they are read-only views.
+var (
+	FixTemplates        = decide.FixTemplates()
+	MitigationTemplates = decide.MitigationOps()
+	ManualCategories    = decide.ManualCategories()
+)
 
 // ManualAction: the human action of a manual category ("" = not manual).
-func ManualAction(category string) string {
-	switch category {
-	case "auth_credential_failure":
-		return i18n.T("manual.auth-credential")
-	}
-	return ""
-}
+func ManualAction(category string) string { return decide.ManualAction(category) }
 
 // HasTemplates: the category's fix is chosen from templates.
 func HasTemplates(category string) bool { return len(FixTemplates[category]) > 0 }
@@ -432,6 +418,9 @@ func (d *Diagnoser) Revise(ctx context.Context, s contract.Symptom, diag contrac
 		}
 	case track == "" && diag.Fix != nil:
 		change = *diag.Fix
+		if change.Op == decide.OpRevertChange {
+			return nil, nil, errors.New("a revert of a repository change has no parameters to revise")
+		}
 	default:
 		return nil, nil, errors.New("nothing to revise")
 	}
@@ -479,23 +468,14 @@ func (d *Diagnoser) Revise(ctx context.Context, s contract.Symptom, diag contrac
 // Drift facts the kube_state context writes (kubestate.LabelDrift*; not imported: ai does not depend on context
 // providers).
 const (
-	labelDrift     = "remedy_k8s_drift"
 	labelDriftKind = "remedy_k8s_drift_kind"
 	labelDriftName = "remedy_k8s_drift_name"
 )
 
-// PlatformFix: the fix of a category the platform builds from its own facts, never from the model's parameters:
-// config_drift → gitops resync of the one object the drift check found (design §6.16). nil when the facts do not
-// name exactly one object.
+// PlatformFix: the fix of a category the platform builds from its own facts, never from the model's parameters
+// (decide.PlatformFix: config_drift → gitops resync of the one object the drift check found).
 func PlatformFix(c *contract.Conclusion, s contract.Symptom) *contract.FixSpec {
-	if c == nil || c.Category != "config_drift" {
-		return nil
-	}
-	l := s.Target.Labels
-	if l[labelDrift] != "1" || l[labelDriftKind] == "" || l[labelDriftName] == "" {
-		return nil
-	}
-	return &contract.FixSpec{Plugin: "gitops", Op: "resync", Fields: map[string]any{"kind": l[labelDriftKind], "name": l[labelDriftName]}}
+	return decide.PlatformFix(c, s)
 }
 
 // PlatformTarget: the entity a platform-built fix acts on (resync: the drifted object), recorded as the diagnosis's

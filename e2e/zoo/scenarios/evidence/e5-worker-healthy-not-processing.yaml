@@ -1,0 +1,24 @@
+id: worker-healthy-not-processing
+title: "worker 的 pod 全健康, 但处理不动: 数据库角色的 idle_in_transaction_session_timeout 被调到 40ms, 每个订单的事务都被服务端掐掉"
+category: db_internal
+accept: [db_internal]
+target: {workload: worker}
+inject:
+  how: "psql: ALTER ROLE app SET idle_in_transaction_session_timeout = '40ms', 再终止 app 的现有会话(新连接才带这个设置)"
+  steps:
+    - kubectl: [exec, deploy/postgres, --, psql, -U, app, -d, app, -v, ON_ERROR_STOP=1,
+        -c, "ALTER ROLE app SET idle_in_transaction_session_timeout = '40ms'",
+        -c, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'app' AND pid <> pg_backend_pid()"]
+expect:
+  alerts: [ErrorBudgetBurn]
+  fix: manual
+  outcome: report-only
+  note: >-
+    worker 每个订单在事务里干 100ms 的活(idle in transaction), 被服务端以 40ms 超时断开: worker_errors_total 上涨、
+    orders_processed_total 的速率掉到接近 0、订单新鲜度 SLO 烧预算; pod 没重启、readiness 正常。
+    worker 的日志反复是同一行错误(terminating connection due to idle-in-transaction timeout)。
+    证据在 worker 自己的指标和日志(activity 上下文、重复错误摘要), 数据库内部指标里看不到(角色设置不在 exporter 的查询里)。
+    根因在数据库参数, 修法是 DBA 去掉角色设置, 不在 gitops 修法里
+detect_within: 12m
+timeout: 25m
+source: "evidence #67 (activity) / #68 (repeated log lines) live check"
