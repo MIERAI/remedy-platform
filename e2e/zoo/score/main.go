@@ -1,6 +1,6 @@
 // Command score: scores zoo result directories against a private KEY.
 //
-//	go run ./e2e/zoo/score -key KEY.tsv [-policy policy.tsv] [-md out.md] [-json out.json] [-ref LABEL] LABEL=DIR [LABEL=DIR ...]
+//	go run ./e2e/zoo/score -key KEY.tsv [-policy policy.tsv] [-md out.md] [-json out.json] [-ref LABEL] [-marker NAME=STRING]... LABEL=DIR [LABEL=DIR ...]
 //
 // Each LABEL=DIR is one run (a results directory written by the zoo runner: results.json plus one directory per
 // scenario with incidents.json). The same LABEL given more than once is a set of repeats of one arm: they get a
@@ -9,6 +9,11 @@
 //
 // KEY.tsv columns: id, W, W_alt, O, O_alt, expected_action, and optionally root (target name(s) of the root of a
 // cascade). The policy file (optional) overrides what each expected_action means; see policy.go.
+//
+// The KEY's scenarios are the expected set: one without a result in a run directory is reported as "no result" (not
+// run / not finished), never as a miss, and is in no denominator. -marker NAME=STRING (repeatable) counts, per
+// scenario, the valid runs whose incidents.json contains STRING (and, when state/ai-runs/*.json exist, whose
+// context_docs do). The root location is also judged by the consensus of all incidents of a scenario (consensus.go).
 package main
 
 import (
@@ -38,6 +43,7 @@ func (m *multi) Set(v string) error {
 // jsonOut is the machine-readable report.
 type jsonOut struct {
 	Key         string       `json:"key"`
+	Yardstick   string       `json:"yardstick"` // version of the consensus rule
 	Arms        []*arm       `json:"arms"`
 	Comparisons []comparison `json:"comparisons,omitempty"`
 }
@@ -56,6 +62,8 @@ func run(args []string, stdout *os.File) error {
 	mdOut := fs.String("md", "", "write the Markdown report here (default: stdout)")
 	jsonPath := fs.String("json", "", "write the machine-readable report here")
 	ref := fs.String("ref", "", "reference arm for the side-by-side comparison (default: the first label)")
+	var markers markerFlag
+	fs.Var(&markers, "marker", "NAME=STRING (repeatable): count the runs per scenario whose incidents.json contains STRING")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -66,7 +74,7 @@ func run(args []string, stdout *os.File) error {
 		}
 	}
 	if *keyPath == "" || len(runs) == 0 {
-		return fmt.Errorf("usage: score -key KEY.tsv [-policy P.tsv] [-md out.md] [-json out.json] [-ref LABEL] LABEL=DIR [LABEL=DIR ...]")
+		return fmt.Errorf("usage: score -key KEY.tsv [-policy P.tsv] [-md out.md] [-json out.json] [-ref LABEL] [-marker NAME=STRING]... LABEL=DIR [LABEL=DIR ...]")
 	}
 	key, order, err := loadKey(*keyPath)
 	if err != nil {
@@ -76,7 +84,7 @@ func run(args []string, stdout *os.File) error {
 	if err != nil {
 		return err
 	}
-	arms, err := scoreArms(runs, key, order, pol)
+	arms, err := scoreArms(runs, key, order, pol, markers)
 	if err != nil {
 		return err
 	}
@@ -93,7 +101,7 @@ func run(args []string, stdout *os.File) error {
 		fmt.Fprint(stdout, md)
 	}
 	if *jsonPath != "" {
-		b, err := json.MarshalIndent(jsonOut{Key: filepath.Base(*keyPath), Arms: arms, Comparisons: cmps}, "", " ")
+		b, err := json.MarshalIndent(jsonOut{Key: filepath.Base(*keyPath), Yardstick: yardstickVersion, Arms: arms, Comparisons: cmps}, "", " ")
 		if err != nil {
 			return err
 		}
@@ -102,7 +110,7 @@ func run(args []string, stdout *os.File) error {
 	return nil
 }
 
-func scoreArms(runs multi, key map[string]keyRow, order []string, pol map[string]policyRule) ([]*arm, error) {
+func scoreArms(runs multi, key map[string]keyRow, order []string, pol map[string]policyRule, markers []marker) ([]*arm, error) {
 	var arms []*arm
 	idx := map[string]*arm{}
 	for _, r := range runs {
@@ -117,10 +125,13 @@ func scoreArms(runs multi, key map[string]keyRow, order []string, pol map[string
 			arms = append(arms, a)
 		}
 		rows := scoreRun(lr, key, order, pol)
+		applyMarkers(lr.Dir, rows, markers)
 		a.Runs = append(a.Runs, &runReport{Dir: filepath.Base(r.dir), Model: lr.File.Model, Remedy: lr.File.Remedy, Scenarios: rows, Summary: summarize(rows)})
 	}
 	for _, a := range arms {
 		armRates(a)
+		armCard(a)
+		armMarkers(a, markers)
 	}
 	return arms, nil
 }
@@ -146,7 +157,7 @@ func compareAll(arms []*arm, ref string) ([]comparison, error) {
 		if a == r {
 			continue
 		}
-		out = append(out, compareArms(r, a, "pass"), compareArms(r, a, "w"))
+		out = append(out, compareArms(r, a, "pass"), compareArms(r, a, "w"), compareArms(r, a, "consensus"))
 	}
 	return out, nil
 }

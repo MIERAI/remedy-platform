@@ -10,6 +10,15 @@ import (
 type summary struct {
 	Faults, Controls, Unkeyed, Invalid, Missing int
 
+	// Completeness: the scenarios the KEY expects, and how many of them have a result in the run directory. A scenario
+	// without a result is not a miss and is in no denominator below.
+	Expected, WithResult int
+
+	// Consensus (yardstick-v1), faults only. NoDiag runs are counted wrong in ConsOk's denominator and apart here.
+	ConsOk, NoDiag int
+	AITotal, AIOk  int // the model's own incident-level diagnoses with a W / with the right W
+	FaultTokens    int // tokens (in+out) spent on the faults, the numerator of the cost per consensus-right diagnosis
+
 	// Faults only.
 	Detected, Undetected, NoIncident, NoConclusion, Concluded int
 	WOk, WAny, OAsserted, OOk, OAny                           int
@@ -38,6 +47,12 @@ func summarize(rows []scenarioScore) summary {
 	s.FixedBy = map[string]int{}
 	var mttr float64
 	for _, r := range rows {
+		if r.InKey {
+			s.Expected++
+			if !r.Missing {
+				s.WithResult++
+			}
+		}
 		switch {
 		case r.Missing:
 			s.Missing++
@@ -73,6 +88,11 @@ func summarize(rows []scenarioScore) summary {
 			s.add(&s.SelfRecovered, r.SelfRecover)
 			s.add(&s.Acted, r.NActions > 0)
 			s.add(&s.Pass, r.Pass)
+			s.add(&s.ConsOk, r.WConsensusOk)
+			s.add(&s.NoDiag, r.NoDiag)
+			s.AITotal += r.AITotal
+			s.AIOk += r.AIOk
+			s.FaultTokens += r.Tokens()
 		case "control":
 			s.Controls++
 			s.add(&s.ControlOk, r.ControlOk)
@@ -113,6 +133,14 @@ func summarize(rows []scenarioScore) summary {
 	return s
 }
 
+// TokensPerConsOk: tokens (in+out, all faults) per fault whose consensus W is right; 0 when none is.
+func (s summary) TokensPerConsOk() float64 {
+	if s.ConsOk == 0 {
+		return 0
+	}
+	return float64(s.FaultTokens) / float64(s.ConsOk)
+}
+
 func (s *summary) add(p *int, b bool) {
 	if b {
 		*p++
@@ -134,6 +162,53 @@ type arm struct {
 	Runs   []*runReport `json:"runs"`
 	Rates  []rate       `json:"rates,omitempty"` // per scenario over the valid runs
 	Spread spread       `json:"spread"`
+	Card   scorecard    `json:"scorecard"`
+	// Markers: per scenario and marker, in how many valid runs the marker string was seen (-marker).
+	Markers []markerStat `json:"markers,omitempty"`
+}
+
+// scorecard: one arm on several axes at once (a single accuracy does not stand for a system). Sums over the arm's
+// runs and the mean per run; diagnosis, decision and execution are separate lines.
+type scorecard struct {
+	Runs           int     `json:"runs"`
+	Expected       int     `json:"expected"`    // KEY scenarios x runs
+	WithResult     int     `json:"with_result"` // of them, with a result
+	Faults         int     `json:"faults"`      // scored faults, all runs
+	Detected       int     `json:"detected"`
+	ConsOk         int     `json:"consensus_ok"`
+	NoDiag         int     `json:"no_diag"`
+	WOk            int     `json:"w_ok"`  // root-incident reading
+	WAny           int     `json:"w_any"` // any-incident reading
+	AITotal        int     `json:"ai_total"`
+	AIOk           int     `json:"ai_ok"`
+	WrongScenarios int     `json:"wrong_scenarios"` // scenarios with a wrong action (every valid scenario)
+	Fixed          int     `json:"fixed"`
+	TokensPerCons  float64 `json:"tokens_per_consensus_ok,omitempty"`
+}
+
+func armCard(a *arm) {
+	c := scorecard{Runs: len(a.Runs)}
+	tok := 0
+	for _, r := range a.Runs {
+		s := r.Summary
+		c.Expected += s.Expected
+		c.WithResult += s.WithResult
+		c.Faults += s.Faults
+		c.Detected += s.Detected
+		c.ConsOk += s.ConsOk
+		c.NoDiag += s.NoDiag
+		c.WOk += s.WOk
+		c.WAny += s.WAny
+		c.AITotal += s.AITotal
+		c.AIOk += s.AIOk
+		c.WrongScenarios += s.WrongScenarios
+		c.Fixed += s.Fixed
+		tok += s.FaultTokens
+	}
+	if c.ConsOk > 0 {
+		c.TokensPerCons = float64(tok) / float64(c.ConsOk)
+	}
+	a.Card = c
 }
 
 // rate: how often a scenario passed over the valid runs of an arm.
@@ -144,11 +219,15 @@ type rate struct {
 	Invalid int    `json:"invalid"` // runs that do not count
 	Pass    int    `json:"pass"`
 	W       int    `json:"w_ok"`
+	Cons    int    `json:"consensus_ok"`
+	NoDiag  int    `json:"no_diag"`
+	NoRes   int    `json:"no_result"` // runs without any result for the scenario (not run / not finished); in no denominator
 	Fixed   int    `json:"fixed"`
 	Acted   int    `json:"acted"`
 	Wrong   int    `json:"wrong"`
 	Flipped bool   `json:"flipped"` // the pass verdict differs between repeats
 	WFlip   bool   `json:"w_flipped"`
+	CFlip   bool   `json:"consensus_flipped"`
 }
 
 // spread: how many scenarios flipped between the repeats of one arm (only scenarios with at least 2 valid runs).
@@ -157,6 +236,7 @@ type spread struct {
 	Comparable   int `json:"comparable"` // scenarios with at least 2 valid runs
 	Flipped      int `json:"flipped"`
 	WFlipped     int `json:"w_flipped"`
+	CFlipped     int `json:"consensus_flipped"`
 	AlwaysPass   int `json:"always_pass"`
 	NeverPass    int `json:"never_pass"`
 	MeanPassRate float64
@@ -175,12 +255,15 @@ func armRates(a *arm) {
 			}
 			switch {
 			case s.Missing:
+				x.NoRes++
 				continue
 			case s.Invalid != "":
 				x.Invalid++
 				continue
 			}
 			x.N++
+			x.Cons += b2i(s.WConsensusOk)
+			x.NoDiag += b2i(s.NoDiag)
 			x.Pass += b2i(s.Pass)
 			x.W += b2i(s.WOk)
 			x.Fixed += b2i(s.Fixed)
@@ -195,11 +278,13 @@ func armRates(a *arm) {
 		x := idx[id]
 		x.Flipped = x.N >= 2 && x.Pass > 0 && x.Pass < x.N
 		x.WFlip = x.N >= 2 && x.W > 0 && x.W < x.N
+		x.CFlip = x.N >= 2 && x.Cons > 0 && x.Cons < x.N
 		a.Rates = append(a.Rates, *x)
 		if x.N >= 2 {
 			a.Spread.Comparable++
 			a.Spread.Flipped += b2i(x.Flipped)
 			a.Spread.WFlipped += b2i(x.WFlip)
+			a.Spread.CFlipped += b2i(x.CFlip)
 			a.Spread.AlwaysPass += b2i(x.Pass == x.N)
 			a.Spread.NeverPass += b2i(x.Pass == 0)
 		}
@@ -235,7 +320,7 @@ type pairRow struct {
 // comparison: reference arm vs another arm, paired by scenario, on the policy-right outcome and on W.
 type comparison struct {
 	Ref, Other string
-	Metric     string // pass | w
+	Metric     string // pass | w | consensus
 	Rows       []pairRow
 	Improved   int
 	Regressed  int
@@ -265,7 +350,7 @@ func compareArms(ref, oth *arm, metric string) comparison {
 	}
 	for _, x := range ref.Rates {
 		y, ok := om[x.ID]
-		if !ok || (x.N == 0 && y.N == 0) || (metric == "w" && x.Kind != "fault") {
+		if !ok || (x.N == 0 && y.N == 0) || (metric != "pass" && x.Kind != "fault") {
 			continue // not run in either arm, or W undefined: not part of the comparison
 		}
 		if x.N == 0 || y.N == 0 {
@@ -273,8 +358,11 @@ func compareArms(ref, oth *arm, metric string) comparison {
 			continue
 		}
 		get := func(r rate) int {
-			if metric == "w" {
+			switch metric {
+			case "w":
 				return r.W
+			case "consensus":
+				return r.Cons
 			}
 			return r.Pass
 		}
