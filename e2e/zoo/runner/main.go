@@ -613,12 +613,6 @@ func (r *runner) firing() ([]string, error) { return r.alertsIn("firing") }
 
 // ---------------------------------------------------------------- reset
 
-// reset: back to the baseline (resetAt).
-func (r *runner) reset(ctx context.Context) error {
-	_, err := r.resetAt(ctx)
-	return err
-}
-
 // pruneStalePRMeta: forget the PR metadata (.git/remedy-prs) of branches the gitops repo no longer has. A reset that
 // rolls the repo back and deletes the remedy/* branches (the queue's batch prologue does) leaves it behind, and a
 // leftover "open" PR on a branch name makes every later proposal under that id only comment on a PR nobody can merge
