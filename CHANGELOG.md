@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **design §6.23: a fault is defined by the SLO.** The SLO is the definition of acceptable user experience: no SLO alert means no unacceptable user impact, and a user-visible impact without an SLO alert is a defect of the SLO set (a monitoring gap, registered and fixed on the SLO side), not a latent risk to be excluded silently. A fault is a problem that fires an SLO-class alert (`ErrorBudgetBurn`, `SLOMetricAbsent`); one that only fires cause-level alerts is a latent risk, outside the evaluation denominator (a bonus when handled, no penalty when not). SLO coverage is judged by reviewing user journeys against the SLO list, not by counting faults. Experiment gate: the SLO alert must fire within 5 minutes of the injection, measured in a model-free validation run, or the scenario is not counted as a fault scenario.
 - **Action policy tiers (stage 1): `data_class`, `action_policy.tier`, env values as drift in the lab tier.** New
   top-level keys `data_class: synthetic | personal | production` (default production) and `action_policy: {tier: default
   | lab}` (default default). `tier: lab` is refused unless `lab: true`, `data_class: synthetic` and `mode: pr` are all
