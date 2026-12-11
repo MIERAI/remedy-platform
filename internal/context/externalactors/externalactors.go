@@ -68,7 +68,7 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 			fmt.Fprintf(&b, "  %s/%s\n", kind, name)
 			lines := 0
 			for _, l := range kubeobj.Flatten(it) {
-				if !(strings.HasPrefix(l, "spec.") || strings.HasPrefix(l, "status.")) {
+				if !strings.HasPrefix(l, "spec.") && !strings.HasPrefix(l, "status.") {
 					continue
 				}
 				if lines++; lines > maxLines {
