@@ -78,6 +78,9 @@ type Config struct {
 	// KubeObjects: Kubernetes objects the AI may read itself (source "kube": a fixed allowlist of kinds, no Secrets or
 	// ConfigMaps, one namespace per query, redacted; source/kubeobj). Needs a read-only kubeconfig. nil = off.
 	KubeObjects *KubeObjectsConfig `yaml:"kube_objects,omitempty"`
+	// DbObserve: a read-only view of what the database is doing now (source "pg": three fixed queries, no SQL from the
+	// model; source/pgobserve). Command is the connection prefix, e.g. [kubectl, exec, ..., --, psql, -U, monitor, -d, db]. nil = off.
+	DbObserve *DbObserveConfig `yaml:"db_observe,omitempty"`
 	// KubeState: read-only Kubernetes API facts about the target and its namespace (Pending pods and why, pods that
 	// cannot be created, init containers, Services that route nowhere, HPA at max, NetworkPolicy / DNS hints; design
 	// §6.14, context/kubestate). nil = not looked up (the rules on these facts never match).
@@ -307,6 +310,12 @@ type LogsConfig struct {
 	Lines      int      `yaml:"lines,omitempty"` // lines per container in the document (default 15)
 	// AI: the model may query the logs (source "logs"; log claims alone never accept a hypothesis). Default true.
 	AI *bool `yaml:"ai,omitempty"`
+}
+
+// DbObserveConfig: remedy.yaml `db_observe:`.
+type DbObserveConfig struct {
+	Command []string `yaml:"command"`
+	Timeout Duration `yaml:"timeout,omitempty"`
 }
 
 // KubeObjectsConfig: remedy.yaml `kube_objects:`.
@@ -653,6 +662,9 @@ func (c *Config) check() error {
 		if l.Tail < 0 || l.Lines < 0 || l.Tail > 1000 || l.Timeout < 0 {
 			return fmt.Errorf("logs: tail 0..1000, lines and timeout not negative")
 		}
+	}
+	if d := c.DbObserve; d != nil && (len(d.Command) == 0 || d.Command[0] == "") {
+		return fmt.Errorf("db_observe.command is required (the connection prefix of a read-only role; the model never supplies SQL)")
 	}
 	if k := c.KubeObjects; k != nil {
 		if k.Kubeconfig == "" {

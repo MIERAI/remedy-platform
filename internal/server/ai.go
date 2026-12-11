@@ -27,6 +27,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/source/kubelogs"
 	"github.com/MIERAI/remedy-platform/internal/source/kubeobj"
+	"github.com/MIERAI/remedy-platform/internal/source/pgobserve"
 	"github.com/MIERAI/remedy-platform/internal/source/prometheus"
 	"github.com/MIERAI/remedy-platform/internal/source/traces"
 )
@@ -229,6 +230,10 @@ func (c *Config) BuildAI() (*AIFallback, func() error, error) {
 	if l := c.Logs; l != nil && (l.AI == nil || *l.AI) && allowed[kubelogs.SourceName] == nil { // design §6.17
 		allowed[kubelogs.SourceName] = &kubelogs.Source{R: c.logsReader()}
 		sources = append(sources, kubelogs.SourceName)
+	}
+	if o := c.DbObserve; o != nil && allowed[pgobserve.SourceName] == nil {
+		allowed[pgobserve.SourceName] = &pgobserve.Source{Command: o.Command, R: pgobserve.Exec{Timeout: time.Duration(o.Timeout)}}
+		sources = append(sources, pgobserve.SourceName)
 	}
 	if k := c.KubeObjects; k != nil && allowed[kubeobj.SourceName] == nil {
 		allowed[kubeobj.SourceName] = &kubeobj.Source{Extra: k.ExtraKinds, F: kubeobj.Kubectl{Bin: k.Kubectl, Kubeconfig: c.Path(k.Kubeconfig), Context: k.Context, Timeout: time.Duration(k.Timeout)}}
