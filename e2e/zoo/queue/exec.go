@@ -496,12 +496,15 @@ func quoteAll(ss []string) []string {
 	return out
 }
 
-// ArchiveScript prints the small result files of a batch (everything except bulky state dirs) as base64 tar.gz.
+// ArchiveScript prints the small result files of a batch as base64 tar.gz: everything except the bulky parts (the
+// remedy database, the regression fixtures, the replay fixtures, TSDB copies). state/ai-runs stays: what the model was
+// shown and asked, turn by turn, is what a diagnosis is analysed from (2026-12-11: a controller that dropped the whole
+// state dir left the evidence of 89 runs on the machines).
 func ArchiveScript(cl *Cluster, batch string) string {
 	return exports(map[string]string{"ZQ_BATCH": cl.WorkDir + "/queue/" + batch}) + `B=$(x "$ZQ_BATCH")
 cd "$B" || exit 1
 echo "@@ARCHIVE"
-tar -czf - --exclude=state --exclude=fixtures --exclude='*.tsdb' --exclude=tsdb . 2>/dev/null | base64
+tar -czf - --exclude=regression --exclude='*.db' --exclude='*.db-*' --exclude=fixtures --exclude='*.tsdb' --exclude=tsdb . 2>/dev/null | base64
 echo "@@END"
 `
 }
