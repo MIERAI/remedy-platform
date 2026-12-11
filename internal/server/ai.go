@@ -26,6 +26,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/source/kubelogs"
+	"github.com/MIERAI/remedy-platform/internal/source/kubeobj"
 	"github.com/MIERAI/remedy-platform/internal/source/prometheus"
 	"github.com/MIERAI/remedy-platform/internal/source/traces"
 )
@@ -228,6 +229,10 @@ func (c *Config) BuildAI() (*AIFallback, func() error, error) {
 	if l := c.Logs; l != nil && (l.AI == nil || *l.AI) && allowed[kubelogs.SourceName] == nil { // design §6.17
 		allowed[kubelogs.SourceName] = &kubelogs.Source{R: c.logsReader()}
 		sources = append(sources, kubelogs.SourceName)
+	}
+	if k := c.KubeObjects; k != nil && allowed[kubeobj.SourceName] == nil {
+		allowed[kubeobj.SourceName] = &kubeobj.Source{F: kubeobj.Kubectl{Bin: k.Kubectl, Kubeconfig: c.Path(k.Kubeconfig), Context: k.Context, Timeout: time.Duration(k.Timeout)}}
+		sources = append(sources, kubeobj.SourceName)
 	}
 	if t := c.Traces; t != nil && (t.AI == nil || *t.AI) && allowed[traces.SourceName] == nil { // design §6.21
 		allowed[traces.SourceName] = c.tracesSource()

@@ -80,3 +80,26 @@ func aiEnvSummary(getenv func(string) string) string {
 	}
 	return strings.Join(out, " ")
 }
+
+// kubeObjectsOn: ZOO_KUBE_OBJECTS=on adds the section that lets the AI read Kubernetes objects itself (source "kube"),
+// with the same read-only kubeconfig as the logs section. An unknown value, or a config without that logs line to take
+// the kubeconfig from, is an error.
+func kubeObjectsOn(rendered string, getenv func(string) string) (string, error) {
+	v := strings.TrimSpace(getenv("ZOO_KUBE_OBJECTS"))
+	switch v {
+	case "", "off":
+		return rendered, nil
+	case "on":
+	default:
+		return "", fmt.Errorf("ZOO_KUBE_OBJECTS=%q: want on or off", v)
+	}
+	if strings.Contains(rendered, "\nkube_objects:") {
+		return rendered, nil
+	}
+	re := regexp.MustCompile(`(?m)^logs: \{kubeconfig: ("[^"]*")\}.*$`)
+	m := re.FindStringSubmatch(rendered)
+	if m == nil {
+		return "", fmt.Errorf("ZOO_KUBE_OBJECTS=on: the config has no `logs: {kubeconfig: ...}` line to take the kubeconfig from")
+	}
+	return re.ReplaceAllString(rendered, "$0\nkube_objects: {kubeconfig: "+m[1]+"}"), nil
+}

@@ -74,6 +74,9 @@ type Config struct {
 	Logs *LogsConfig `yaml:"logs,omitempty"`
 	// Traces: distributed traces as evidence (design §6.21, source/traces): Jaeger or Tempo, read-only. nil = off.
 	Traces *TracesConfig `yaml:"traces,omitempty"`
+	// KubeObjects: Kubernetes objects the AI may read itself (source "kube": a fixed allowlist of kinds, no Secrets or
+	// ConfigMaps, one namespace per query, redacted; source/kubeobj). Needs a read-only kubeconfig. nil = off.
+	KubeObjects *KubeObjectsConfig `yaml:"kube_objects,omitempty"`
 	// KubeState: read-only Kubernetes API facts about the target and its namespace (Pending pods and why, pods that
 	// cannot be created, init containers, Services that route nowhere, HPA at max, NetworkPolicy / DNS hints; design
 	// §6.14, context/kubestate). nil = not looked up (the rules on these facts never match).
@@ -303,6 +306,14 @@ type LogsConfig struct {
 	Lines      int      `yaml:"lines,omitempty"` // lines per container in the document (default 15)
 	// AI: the model may query the logs (source "logs"; log claims alone never accept a hypothesis). Default true.
 	AI *bool `yaml:"ai,omitempty"`
+}
+
+// KubeObjectsConfig: remedy.yaml `kube_objects:`.
+type KubeObjectsConfig struct {
+	Kubeconfig string   `yaml:"kubeconfig"`
+	Context    string   `yaml:"context,omitempty"`
+	Kubectl    string   `yaml:"kubectl,omitempty"`
+	Timeout    Duration `yaml:"timeout,omitempty"`
 }
 
 // TracesConfig: remedy.yaml `traces:`.
@@ -639,6 +650,9 @@ func (c *Config) check() error {
 		if l.Tail < 0 || l.Lines < 0 || l.Tail > 1000 || l.Timeout < 0 {
 			return fmt.Errorf("logs: tail 0..1000, lines and timeout not negative")
 		}
+	}
+	if k := c.KubeObjects; k != nil && k.Kubeconfig == "" {
+		return fmt.Errorf("kube_objects.kubeconfig is required (a read-only identity; the default kubeconfig is never used)")
 	}
 	if ks := c.KubeState; ks != nil {
 		if ks.Kubeconfig == "" {
