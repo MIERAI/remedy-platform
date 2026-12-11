@@ -65,3 +65,25 @@ func TestAIEnvSummary(t *testing.T) {
 		t.Errorf("summary %q", got)
 	}
 }
+
+func TestKubeObjectsOn(t *testing.T) {
+	cfg := "ai: {samples: 1}\nlogs: {kubeconfig: \"/w/kubeconfig\"}\nother: 1\n"
+	got, err := kubeObjectsOn(cfg, env(map[string]string{"ZOO_KUBE_OBJECTS": "on"}))
+	if err != nil || !strings.Contains(got, "logs: {kubeconfig: \"/w/kubeconfig\"}\nkube_objects: {kubeconfig: \"/w/kubeconfig\"}\nother: 1") {
+		t.Fatalf("%q %v", got, err)
+	}
+	if again, _ := kubeObjectsOn(got, env(map[string]string{"ZOO_KUBE_OBJECTS": "on"})); again != got {
+		t.Error("twice must not add it twice")
+	}
+	for _, v := range []string{"", "off"} {
+		if g, err := kubeObjectsOn(cfg, env(map[string]string{"ZOO_KUBE_OBJECTS": v})); err != nil || g != cfg {
+			t.Errorf("%q must leave the config alone", v)
+		}
+	}
+	if _, err := kubeObjectsOn(cfg, env(map[string]string{"ZOO_KUBE_OBJECTS": "yes"})); err == nil {
+		t.Error("a bad value is an error")
+	}
+	if _, err := kubeObjectsOn("ai: {}\n", env(map[string]string{"ZOO_KUBE_OBJECTS": "on"})); err == nil {
+		t.Error("no logs line is an error")
+	}
+}
