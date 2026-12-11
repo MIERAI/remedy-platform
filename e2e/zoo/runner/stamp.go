@@ -64,6 +64,14 @@ func skipMaxAge() time.Duration {
 	return 5 * time.Minute
 }
 
+// skipAge: how old the clean stamp of this lane may be.
+func (r *runner) skipAge() time.Duration {
+	if r.maxAge > 0 {
+		return r.maxAge
+	}
+	return skipMaxAge()
+}
+
 func (r *runner) stampPath() string { return filepath.Join(r.work, "clean-stamp-"+r.ns+".json") }
 
 // dropStamp: the room is about to change (a reset starts, a scenario takes the room). Idempotent.
@@ -201,7 +209,7 @@ func (r *runner) skipCheck(ctx context.Context) (*cleanStamp, string) {
 	if err != nil {
 		return nil, "pods: " + err.Error()
 	}
-	if why := stampVerdict(st, time.Now(), skipMaxAge(), wantContext, r.ns, strings.TrimSpace(base), pods); why != "" {
+	if why := stampVerdict(st, time.Now(), r.skipAge(), wantContext, r.ns, strings.TrimSpace(base), pods); why != "" {
 		return nil, why
 	}
 	if len(restless) > 0 {

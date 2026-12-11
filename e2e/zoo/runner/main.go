@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -44,7 +45,7 @@ type lane struct {
 	env, base string // overlay / environment name; base dir in the gitops repo
 }
 
-var lanes = []lane{{"zoo", "storefront/base"}, {"zoob", "storefront/base-zoob"}}
+var lanes = []lane{{"zoo", "storefront/base"}, {"zoob", "storefront/base-zoob"}, {"zooc", "storefront/base-zooc"}}
 
 func (l lane) ns() string { return "storefront-" + l.env }
 
@@ -78,6 +79,7 @@ type runner struct {
 	prs                  map[string][]string // incident → PR branches the runner merged (this scenario)
 	dirty                bool                // the last scenario used Chaos Mesh: reset replaces the pods
 	lastPhases           []phaseSec          // how long the parts of the last reset took (phases.go)
+	maxAge               time.Duration       // the clean stamp of this lane may be this old (0 = ZOO_RESET_SKIP_MAX_AGE; spare lanes, pool.go)
 	logf                 io.Writer
 	regression           string // regression fixture directory ("" = live misses are not captured)
 	set                  string // scenario set of a live run (main | heldout | …)
@@ -123,6 +125,7 @@ func main() {
 	deadline := flag.String("deadline", "", "no scenario starts after this time (RFC3339, or HH:MM local today/tomorrow); the running ones finish")
 	set := flag.String("set", "main", "scenario set: main (scenarios/) | heldout (scenarios/heldout: ITBench-based, held out)")
 	nLanes := flag.Int("lanes", 1, "scenarios run at once, each in its own namespace (2 needs `zoo.sh lanes`); exclusive scenarios run alone")
+	spare := flag.Int("spare", envInt("ZOO_SPARE_LANES", 0), "hot-spare lanes on top of -lanes: a lane that ended is reset in the background and the next scenario takes one already reset (pool.go; also needs `zoo.sh lanes`)")
 	capReg := flag.String("capture-regression", "", "make regression fixtures (labeled from the scenario catalog, TSDB sliced) from this per-run fixture directory into -regression (scenario ids as arguments filter), then exit")
 	regDir := flag.String("regression", "", "the regression fixture directory (capture target; live runs add their misses to it)")
 	origin := flag.String("origin", "", "capture-regression: where the fixtures come from (free text)")
@@ -258,6 +261,12 @@ func main() {
 	if *nLanes < 1 || *nLanes > len(lanes) {
 		log.Fatalf("-lanes 1..%d", len(lanes))
 	}
+	if *spare < 0 {
+		*spare = 0
+	}
+	if *spare > 0 {
+		*spare = r.usableSpare(*nLanes, *spare)
+	}
 	if err := os.MkdirAll(r.out, 0o755); err != nil {
 		log.Fatal(err)
 	}
@@ -322,7 +331,10 @@ func main() {
 	}
 	feed := newLaneFeed(pick, *nLanes, os.Getenv("ZOO_FEED_FILE"), os.Getenv("ZOO_IDLE_FILE"), os.Getenv("ZOO_STOP_FILE"), resolve,
 		10*time.Second, feedIdleTimeout())
-	if *nLanes == 1 {
+	var finishPool func()
+	if *spare > 0 {
+		finishPool = r.runWithSpares(ctx, feed, late, put, *nLanes, *spare)
+	} else if *nLanes == 1 {
 		for s := feed.next(); s != nil; s = feed.next() {
 			if late(s) {
 				continue
@@ -366,6 +378,11 @@ func main() {
 	}
 	if os.Getenv("ZOO_NO_FIXTURES") == "" {
 		r.recordFixtures(ctx, all)
+	}
+	if finishPool != nil {
+		log.Printf("reset after the last scenario: the lanes given back are being reset")
+		finishPool() // every lane the run used is reset and stamped
+		return
 	}
 	log.Printf("reset after the last scenario")
 	r.resetLanes(ctx, *nLanes)
@@ -980,4 +997,101 @@ func quietTimes() (poll, confirm time.Duration) {
 		confirm = d
 	}
 	return poll, confirm
+}
+
+func envInt(k string, def int) int {
+	if v := os.Getenv(k); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	return def
+}
+
+// usableSpare: how many of the wanted spare lanes this cluster has (their namespaces exist); the run goes on with fewer
+// and says so.
+func (r *runner) usableSpare(workers, want int) int {
+	have := 0
+	for i := 0; i < workers+want && i < len(lanes); i++ {
+		if i == 0 {
+			have++
+			continue
+		}
+		if _, err := r.kubectl(context.Background(), "get", "namespace", lanes[i].ns()); err != nil {
+			break
+		}
+		have++
+	}
+	spare := have - workers
+	if spare < 0 {
+		spare = 0
+	}
+	if spare < want {
+		log.Printf("spare lanes: %d wanted, %d usable (lanes %d..%d need `zoo.sh lanes`)", want, spare, workers+1, workers+want)
+	}
+	return spare
+}
+
+// runWithSpares: `workers` scenarios at once on workers+spare lanes (pool.go). Every lane the run used is reset (and
+// stamped) when it ends.
+func (r *runner) runWithSpares(ctx context.Context, feed *laneFeed, late func(*Scenario) bool, put func(*Scenario, Result), workers, spare int) (finish func()) {
+	if !skipEnabled() {
+		log.Printf("spare lanes: ZOO_RESET_SKIP is on for this run (a lane taken from the pool is checked, not reset again)")
+		_ = os.Setenv("ZOO_RESET_SKIP", "on")
+	}
+	age := spareMaxAge()
+	var pls []*poolLane
+	for i := 0; i < workers+spare; i++ {
+		lr := *r
+		lr.lane, lr.ns, lr.pf, lr.prs, lr.dirty, lr.maxAge = lanes[i], lanes[i].ns(), nil, nil, true, age // unknown history: replace the pods
+		pls = append(pls, &poolLane{r: &lr})
+	}
+	var excl sync.RWMutex // an exclusive scenario holds every lane: no other scenario, no reset
+	pool := newLanePool(pls, spareResetters(), func(l *poolLane) error {
+		excl.RLock()
+		defer excl.RUnlock()
+		return l.r.resetClean(ctx, "")
+	})
+	log.Printf("spare lanes: %d scenario(s) at once on %d lane(s), a lane taken from the pool may be up to %s old", workers, workers+spare, age)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for s := feed.next(); s != nil; s = feed.next() {
+				if late(s) {
+					continue
+				}
+				t0 := time.Now()
+				l := pool.take()
+				if w := time.Since(t0); w > 2*time.Second {
+					log.Printf("%s: waited %s for a reset lane", s.ID, w.Round(time.Second))
+				}
+				if s.Exclusive {
+					excl.Lock()
+				} else {
+					excl.RLock()
+				}
+				log.Printf("=== %s [%s]: %s", s.ID, l.r.ns, s.Title)
+				res := l.r.scenario(ctx, s)
+				res.Notes = append(res.Notes, "lane "+l.r.ns)
+				if s.Exclusive {
+					excl.Unlock()
+				} else {
+					excl.RUnlock()
+				}
+				put(s, res)
+				pool.give(l)
+			}
+		}()
+	}
+	wg.Wait()
+	// the caller records the fixtures (they read the baseline tag and the scenario's git steps, not the live repo, so the
+	// resets that are already running do not matter), then calls finish
+	return func() {
+		pool.close()
+		for _, l := range pls {
+			l.r.stopPF()
+		}
+	}
 }

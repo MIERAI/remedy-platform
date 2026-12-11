@@ -17,10 +17,10 @@ spec:
         - record: remedy:service_requests:rate5m
           expr: |-
             sum by (service, namespace, family) (label_replace(label_replace(
-              rate(http_requests_total{namespace=~"storefront-zoo|storefront-zoob", route!~".* /healthz"}[5m]),
+              rate(http_requests_total{namespace=~"storefront-zoo|storefront-zoob|storefront-zooc", route!~".* /healthz"}[5m]),
               "service", "$1", "app", "(.+)"), "family", "prom-http", "", ""))
         - record: remedy:service_calls:rate5m
           expr: |-
             sum by (client, server, namespace) (label_replace(label_replace(
-              rate(upstream_requests_total{namespace=~"storefront-zoo|storefront-zoob"}[5m]),
+              rate(upstream_requests_total{namespace=~"storefront-zoo|storefront-zoob|storefront-zooc"}[5m]),
               "client", "$1", "app", "(.+)"), "server", "$1", "upstream", "(.+)"))

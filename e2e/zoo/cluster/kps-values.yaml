@@ -15,7 +15,7 @@ kubeApiServer: {enabled: false}
 coreDns: {enabled: false}
 defaultRules:
   create: true
-  appNamespacesTarget: "storefront-zoo|storefront-zoob"   # zoob: the second lane (zoo.sh lanes)
+  appNamespacesTarget: "storefront-zoo|storefront-zoob|storefront-zooc"   # zoob, zooc: further lanes (zoo.sh lanes)
   rules:
     alertmanager: false
     etcd: false
