@@ -324,25 +324,36 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 			hyps, conc, failures := st.evaluate(ctx, rep, st.run.Attempts, !st.repairUsed && turn < maxTurns)
 			if failures == nil && st.d.Challenge != "" {
 				v := st.challenge(ctx, turn, renderConclusionText(conc, hyps))
-				st.run.Challenges = append(st.run.Challenges, v)
 				st.blockNote = ""
-				if v.Status != "confirmed" && v.Status != "error" {
-					maxCh := st.d.MaxChallenges
-					if maxCh == 0 {
-						maxCh = 1
-					}
-					if st.challenges < maxCh && turn < maxTurns {
-						st.challenges++
-						fb := challengeFeedback(v)
-						t.Feedback = []string{fb}
-						st.log = append(st.log, fmt.Sprintf("[turn %d] you concluded.\n[platform] %s", turn, fb))
-						st.run.Transcript = append(st.run.Transcript, t)
-						continue
-					}
-					if st.d.Challenge == ChallengeBlock {
-						st.blockNote = fmt.Sprintf("reviewer did not confirm (%s): %s", v.Status, v.Reason)
-					}
+				maxCh := st.d.MaxChallenges
+				if maxCh == 0 {
+					maxCh = 1
 				}
+				canSendBack := st.challenges < maxCh && turn < maxTurns
+				switch {
+				case v.Status == "gap" && canSendBack:
+					st.challenges++
+					st.runChallengeQueries(ctx, turn, &v)
+					fb := gapFeedback(v)
+					t.Feedback = []string{fb}
+					st.log = append(st.log, fmt.Sprintf("[turn %d] you concluded.\n[platform] %s", turn, fb))
+					st.run.Challenges = append(st.run.Challenges, v)
+					st.run.Transcript = append(st.run.Transcript, t)
+					continue
+				case v.Status == "gap":
+					v.Status = "gap-unobtainable" // no turn left to use the checks
+				case (v.Status == "contradicted" || v.Status == "alternative") && canSendBack:
+					st.challenges++
+					fb := challengeFeedback(v)
+					t.Feedback = []string{fb}
+					st.log = append(st.log, fmt.Sprintf("[turn %d] you concluded.\n[platform] %s", turn, fb))
+					st.run.Challenges = append(st.run.Challenges, v)
+					st.run.Transcript = append(st.run.Transcript, t)
+					continue
+				case (v.Status == "contradicted" || v.Status == "alternative") && st.d.Challenge == ChallengeBlock:
+					st.blockNote = fmt.Sprintf("reviewer did not confirm (%s): %s", v.Status, v.Reason)
+				}
+				st.run.Challenges = append(st.run.Challenges, v)
 			}
 			if failures == nil {
 				diag.Hypotheses, diag.Conclusion = hyps, conc
