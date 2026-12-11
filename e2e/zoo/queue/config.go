@@ -115,6 +115,7 @@ type Job struct {
 	Exam       bool              `yaml:"exam" json:"exam,omitempty"`
 	Disabled   bool              `yaml:"disabled" json:"disabled,omitempty"`
 	Note       string            `yaml:"note" json:"note,omitempty"`
+	Exp        *JobExp           `yaml:"exp" json:"exp,omitempty"` // set when the job came out of an experiment (experiment.go)
 }
 
 // Arm is the model configuration of a job; `none` (a bare scalar) runs the zoo config without an ai: section.
@@ -238,7 +239,8 @@ func contains(xs []string, x string) bool {
 }
 
 type JobsFile struct {
-	Jobs []Job `yaml:"jobs"`
+	Jobs        []Job        `yaml:"jobs"`
+	Experiments []Experiment `yaml:"experiments"`
 }
 
 func LoadConfig(path string) (*Config, error) {
@@ -384,7 +386,42 @@ func LoadJobs(path string) ([]Job, error) {
 		}
 		ids[j.ID] = true
 	}
+	expIDs := map[string]bool{}
+	for i := range f.Experiments {
+		e := &f.Experiments[i]
+		if expIDs[e.ID] {
+			return nil, fmt.Errorf("%s: experiment id %q duplicate", path, e.ID)
+		}
+		expIDs[e.ID] = true
+		js, err := e.Expand()
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		for _, j := range js {
+			if ids[j.ID] {
+				return nil, fmt.Errorf("%s: job id %q (experiment %s) duplicate", path, j.ID, e.ID)
+			}
+			ids[j.ID] = true
+			f.Jobs = append(f.Jobs, j)
+		}
+	}
 	return f.Jobs, nil
+}
+
+// LoadExperiments: the experiments of the jobs file, as written.
+func LoadExperiments(path string) ([]Experiment, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var f JobsFile
+	if err := yaml.Unmarshal(b, &f); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return f.Experiments, nil
 }
 
 func (j *Job) defaults() {

@@ -348,6 +348,24 @@ N 份就是 N 个分片，没有随机。**同一个 `unit` 同一个分片的�
 **取消作业**（`zoo-queue cancel JOB`）杀掉它的批次后，控制器**立刻**对被杀批次的集群做同样的复位，不再等下一个批次开场去清（以前集群会被留成「不健康」、控制器不再给它派活，只能手工复位）。
 **热备线**（`ZOO_SPARE_LANES=N`，默认 0 = 关；队列里在作业的 `env` 写）：一个集群里「同时跑几个场景」（`ZOO_LANES`）和「线的数量」解耦，多出 N 条备用线。一个场景结束，那条线立刻交给后台复位，下一个场景拿一条**已经复位好**的线（最近复位的优先），只做跳过复位的那套检查（印记、pod UID、gitops、`kubectl diff`、门槛），不等复位。复位 60–120 秒、场景约 5 分钟，所以有备用线时复位藏在另一条线的场景后面。并发 1 + 备用 1 只用现有两条线；并发 2 + 备用 1 需要第三条线：`zoo.sh lanes zoob zooc`（集群内存要给够，3 条线约多 1 GB，建议 `ZOO_MEMORY=6g`）。备用线最多 `ZOO_SPARE_MAX_AGE`（默认 10 分钟）老，超过就重新复位；注入时它比整套复位后的线老（后者 1–3 分钟），压测一直在写库，表大小和 pod 年龄会大一些。开了备用线，`ZOO_RESET_SKIP` 自动为开。批次结束时用过的每条线都被复位并写印记。
 **建集群的速度**：`zoo.sh up` 里能同时做的事现在同时做（建集群的同时构建商店镜像；然后导入镜像、kube-prometheus-stack、Chaos Mesh 三路并行；最后各部署的就绪等待并行）；商店镜像和源码没变就不重新构建（`ZOO_REBUILD_IMAGES=1` 强制）。每台机器运行一次 `zoo.sh cache` 建四个镜像拉取缓存（docker.io、quay.io、ghcr.io、registry.k8s.io，四个 `registry:2` 容器在 docker 网络 `zoo-net` 上），之后 `up` 自动用它们（`ZOO_NO_CACHE=1` 不用；`ZOO_K3D_EXTRA` 可以给 k3d 加别的参数）。实测一台机器上：串行 123 秒 → 并行 57 秒 → 加缓存 46 秒（其余时间是 k3s 自己引导系统组件的 20–25 秒）。`zoo.sh rebuild [LANE…]` 删除集群并重建（再加上点名的线），工作目录（gitops、数据库基线、经验库、结果）保留，gitops 回到基线标签：被取消或坏了的集群重建比复位快（约 1 分钟，含两条线 56 秒）。新集群建好后要再等几分钟 SLO 告警稳定（第一次复位 2–4 分钟）才能考试。
+**对照实验**（作业文件顶层 `experiments:`，和 `jobs:` 并列）：一次对照写一次，展开成作业。
+
+```yaml
+experiments:
+  - id: skipab
+    set: v5
+    ids: [api-image-pull-always, web-metrics-port-renamed]   # 场景
+    arm: none                                                # 模型臂，写法同作业
+    ref: <提交>                                               # 臂自己没写 ref 时用它
+    arms:
+      - {name: off, env: {ZOO_RESET_SKIP: "off"}}
+      - {name: on,  env: {ZOO_RESET_SKIP: "on"}}
+    reps: 4
+    judge: {control: off, detect_median_diff_s: 20, same_detection: true, same_outcome: true, no_invalid: true,
+            min_gain: [{metric: first_injection_s, seconds: 50}]}
+```
+
+默认每个（重复、场景、臂）一个单场景批次（`batch: set` 则每个（重复、臂）一个批次，含全部场景），作业编号 `<实验>-r<重复>-s<场景序号>-<臂>`；**臂交替**（谁先排随重复和场景变化，白天夜里、机器负载对每个臂一样；`interleave: false` 关掉）。臂可以各写 `ref`、`env`、`clusters`、`machines`（把臂钉在不相交的集群上）。`zoo-queue experiment list | plan ID | report ID [-json]`：列出、看展开成哪些作业、看每个臂的结果和对 `judge` 的裁决。`judge` 是**事先写下的标准**，没跑完时裁决是 `insufficient`（每个臂的批次数不到 `min_batches`，默认 重复数×场景数），跑完才是 `pass` / `fail`；判据：每个场景检测率相同（`same_detection`）、结局相同（`same_outcome`）、「注入开始→检测」秒数的中位数之差不超过 `detect_median_diff_s`、没有无效（`no_invalid`）、速度指标（`task_total_s` 任务总长、`first_injection_s` 第一次注入距任务开始、`opening_reset_s` 场景前复位）比对照臂至少快多少秒（`min_gain`）。报表读控制器归档的 `results.json` 和 `clean.json` 与任务时间，不解析日志。
 **自己放出的集群**：这个控制器的批次刚在集群上结束，批次持有 zoo 锁的整个期间别人跑不进来，所以接着派下一个任务只需要
 `handoff_probes`（默认 1，不超过 quiet_probes）次空闲探测，不用重新等完整的安静窗口。
 
