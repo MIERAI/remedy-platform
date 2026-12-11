@@ -13,6 +13,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/MIERAI/remedy-platform/internal/source/kubeobj"
 	"regexp"
 	"strconv"
 	"strings"
@@ -101,5 +102,13 @@ func kubeObjectsOn(rendered string, getenv func(string) string) (string, error) 
 	if m == nil {
 		return "", fmt.Errorf("ZOO_KUBE_OBJECTS=on: the config has no `logs: {kubeconfig: ...}` line to take the kubeconfig from")
 	}
-	return re.ReplaceAllString(rendered, "$0\nkube_objects: {kubeconfig: "+m[1]+"}"), nil
+	extra := ""
+	if e := strings.TrimSpace(getenv("ZOO_KUBE_EXTRA_KINDS")); e != "" { // e.g. podchaos.chaos-mesh.org,networkchaos.chaos-mesh.org
+		kinds := strings.Split(e, ",")
+		if err := kubeobj.CheckExtra(kinds); err != nil {
+			return "", fmt.Errorf("ZOO_KUBE_EXTRA_KINDS: %v", err)
+		}
+		extra = ", extra_kinds: [" + strings.Join(kinds, ", ") + "]"
+	}
+	return re.ReplaceAllString(rendered, "$0\nkube_objects: {kubeconfig: "+m[1]+extra+"}"), nil
 }

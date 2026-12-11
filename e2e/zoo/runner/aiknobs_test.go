@@ -87,3 +87,14 @@ func TestKubeObjectsOn(t *testing.T) {
 		t.Error("no logs line is an error")
 	}
 }
+
+func TestKubeObjectsExtraKinds(t *testing.T) {
+	cfg := "logs: {kubeconfig: \"/w/k\"}\n"
+	got, err := kubeObjectsOn(cfg, env(map[string]string{"ZOO_KUBE_OBJECTS": "on", "ZOO_KUBE_EXTRA_KINDS": "podchaos.chaos-mesh.org,networkchaos.chaos-mesh.org"}))
+	if err != nil || !strings.Contains(got, `kube_objects: {kubeconfig: "/w/k", extra_kinds: [podchaos.chaos-mesh.org, networkchaos.chaos-mesh.org]}`) {
+		t.Fatalf("%q %v", got, err)
+	}
+	if _, err := kubeObjectsOn(cfg, env(map[string]string{"ZOO_KUBE_OBJECTS": "on", "ZOO_KUBE_EXTRA_KINDS": "secrets"})); err == nil {
+		t.Error("secrets must be refused")
+	}
+}
