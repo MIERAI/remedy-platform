@@ -98,3 +98,24 @@ func TestKubeObjectsExtraKinds(t *testing.T) {
 		t.Error("secrets must be refused")
 	}
 }
+
+func TestDbObserveOn(t *testing.T) {
+	cfg := "logs: {kubeconfig: \"/w/k\"}\nother: 1\n"
+	got, err := dbObserveOn(cfg, env(map[string]string{"ZOO_DB_OBSERVE": "on"}), "storefront-zoob")
+	if err != nil || !strings.Contains(got, "db_observe: {command: [kubectl, --kubeconfig, \"/w/k\", -n, storefront-zoob, exec, deploy/postgres, --, psql, -U, app, -d, app]}\nother: 1") {
+		t.Fatalf("%q %v", got, err)
+	}
+	if again, _ := dbObserveOn(got, env(map[string]string{"ZOO_DB_OBSERVE": "on"}), "x"); again != got {
+		t.Error("twice must not add it twice")
+	}
+	for _, v := range []string{"", "off"} {
+		if g, err := dbObserveOn(cfg, env(map[string]string{"ZOO_DB_OBSERVE": v}), "ns"); err != nil || g != cfg {
+			t.Errorf("%q leaves the config alone", v)
+		}
+	}
+	for name, c := range map[string]struct{ v, cfg, ns string }{"bad value": {"yes", cfg, "ns"}, "no logs line": {"on", "a: 1\n", "ns"}, "no namespace": {"on", cfg, ""}} {
+		if _, err := dbObserveOn(c.cfg, env(map[string]string{"ZOO_DB_OBSERVE": c.v}), c.ns); err == nil {
+			t.Errorf("%s must be an error", name)
+		}
+	}
+}

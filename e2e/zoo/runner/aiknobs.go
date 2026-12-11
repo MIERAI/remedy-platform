@@ -112,3 +112,29 @@ func kubeObjectsOn(rendered string, getenv func(string) string) (string, error) 
 	}
 	return re.ReplaceAllString(rendered, "$0\nkube_objects: {kubeconfig: "+m[1]+extra+"}"), nil
 }
+
+// dbObserveOn: ZOO_DB_OBSERVE=on adds the section that lets the AI read what the database is doing now (source "pg"):
+// the connection prefix is a kubectl exec into the zoo's postgres pod, with the same kubeconfig as the logs section.
+func dbObserveOn(rendered string, getenv func(string) string, namespace string) (string, error) {
+	v := strings.TrimSpace(getenv("ZOO_DB_OBSERVE"))
+	switch v {
+	case "", "off":
+		return rendered, nil
+	case "on":
+	default:
+		return "", fmt.Errorf("ZOO_DB_OBSERVE=%q: want on or off", v)
+	}
+	if strings.Contains(rendered, "\ndb_observe:") {
+		return rendered, nil
+	}
+	if namespace == "" {
+		return "", fmt.Errorf("ZOO_DB_OBSERVE=on: no namespace")
+	}
+	re := regexp.MustCompile(`(?m)^logs: \{kubeconfig: ("[^"]*")\}.*$`)
+	m := re.FindStringSubmatch(rendered)
+	if m == nil {
+		return "", fmt.Errorf("ZOO_DB_OBSERVE=on: the config has no `logs: {kubeconfig: ...}` line to take the kubeconfig from")
+	}
+	line := "db_observe: {command: [kubectl, --kubeconfig, " + m[1] + ", -n, " + namespace + ", exec, deploy/postgres, --, psql, -U, app, -d, app]}"
+	return re.ReplaceAllString(rendered, "$0\n"+line), nil
+}
