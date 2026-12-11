@@ -83,3 +83,13 @@ func TestExtraKinds(t *testing.T) {
 		t.Error("custom resources are fine")
 	}
 }
+
+func TestQueryLanguageHintOnlyWithExtraKinds(t *testing.T) {
+	if strings.Contains((&Source{}).QueryLanguage(), "Extra kinds") {
+		t.Error("no extra kinds, no hint")
+	}
+	h := (&Source{Extra: []string{"podchaos.chaos-mesh.org"}}).QueryLanguage()
+	if !strings.Contains(h, "Extra kinds (podchaos.chaos-mesh.org)") || !strings.Contains(h, "before you name drift") {
+		t.Errorf("hint missing: %s", h)
+	}
+}
