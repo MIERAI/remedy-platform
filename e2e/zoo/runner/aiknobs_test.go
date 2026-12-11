@@ -1,0 +1,67 @@
+package main
+
+import (
+	"strings"
+	"testing"
+)
+
+const aiCfg = `model: x
+ai:
+  model: "m"
+  timeout: 15m
+  samples: 1
+  max_turns: 10   # a comment stays
+  max_queries: 16
+  sources: [prometheus]
+other:
+  samples: 7
+  max_turns: 99
+`
+
+func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+
+func TestAIKnobsApplyOnlyInsideAI(t *testing.T) {
+	got, err := aiKnobsApply(aiCfg, env(map[string]string{"ZOO_AI_SAMPLES": "3", "ZOO_AI_MAX_QUERIES": " 32 "}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"  samples: 3\n", "  max_queries: 32\n", "  max_turns: 10   # a comment stays\n", "other:\n  samples: 7\n  max_turns: 99\n"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	if strings.Count(got, "samples: 3") != 1 {
+		t.Error("only the ai section may change")
+	}
+}
+
+func TestAIKnobsUnsetChangesNothing(t *testing.T) {
+	got, err := aiKnobsApply(aiCfg, env(nil))
+	if err != nil || got != aiCfg {
+		t.Fatalf("unset must return the config as it is: %v", err)
+	}
+}
+
+func TestAIKnobsRefuseWhatCannotBeApplied(t *testing.T) {
+	for name, m := range map[string]map[string]string{
+		"not a number": {"ZOO_AI_SAMPLES": "three"}, "too many samples": {"ZOO_AI_SAMPLES": "10"}, "zero": {"ZOO_AI_MAX_TURNS": "0"},
+		"too many queries": {"ZOO_AI_MAX_QUERIES": "101"}, "negative": {"ZOO_AI_SAMPLES": "-1"}} {
+		if _, err := aiKnobsApply(aiCfg, env(m)); err == nil {
+			t.Errorf("%s must be refused", name)
+		}
+	}
+	// a key the config does not have: a comparison that ran with the default would compare nothing
+	if _, err := aiKnobsApply("ai:\n  model: m\n", env(map[string]string{"ZOO_AI_SAMPLES": "3"})); err == nil {
+		t.Error("a missing key must be an error")
+	}
+	// a key that exists only outside the ai section does not count
+	if _, err := aiKnobsApply("ai:\n  model: m\nother:\n  samples: 1\n", env(map[string]string{"ZOO_AI_SAMPLES": "3"})); err == nil {
+		t.Error("a key outside the ai section must not be used")
+	}
+}
+
+func TestAIEnvSummary(t *testing.T) {
+	if got := aiEnvSummary(env(map[string]string{"ZOO_AI_SAMPLES": "3", "ZOO_AI_MAX_TURNS": "12"})); got != "samples=3 max_turns=12" {
+		t.Errorf("summary %q", got)
+	}
+}

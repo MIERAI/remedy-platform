@@ -829,6 +829,12 @@ func (r *runner) renderConfig(state string) (string, error) {
 			return "", err
 		}
 	}
+	if s, err = aiKnobsApply(s, os.Getenv); err != nil {
+		return "", err
+	}
+	if sum := aiEnvSummary(os.Getenv); sum != "" {
+		log.Printf("ai settings from the environment: %s", sum)
+	}
 	p := filepath.Join(state, "..", "remedy.yaml")
 	return filepath.Clean(p), os.WriteFile(p, []byte(s), 0o644)
 }
