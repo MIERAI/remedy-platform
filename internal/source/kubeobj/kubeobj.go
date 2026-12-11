@@ -62,7 +62,7 @@ func (k Kubectl) Get(ctx context.Context, namespace, kind string) ([]byte, error
 	if k.Kubeconfig == "" {
 		return nil, fmt.Errorf("kube: kubeconfig is required")
 	}
-	if !dnsRe.MatchString(namespace) || !allowed(kind) {
+	if !dnsRe.MatchString(namespace) || !extraRe.MatchString(kind) {
 		return nil, fmt.Errorf("kube: namespace or kind not allowed")
 	}
 	to := k.Timeout
@@ -98,10 +98,39 @@ func allowed(kind string) bool {
 	return false
 }
 
-// Source: port.Source "kube".
-type Source struct{ F Fetcher }
+// Source: port.Source "kube". Extra: more kinds the operator allows (custom resources such as podchaos.chaos-mesh.org);
+// each is a lowercase plural name, optionally with an API group. Secrets and ConfigMaps can never be added.
+type Source struct {
+	F     Fetcher
+	Extra []string
+}
 
-var exprRe = regexp.MustCompile(`^kube:([a-z0-9][-a-z0-9.]*)/([a-z]+)(?:/([a-z0-9][-a-z0-9.]*))?:(list|grep:(.+))$`)
+var extraRe = regexp.MustCompile(`^[a-z][a-z0-9]*(\.[a-z0-9]([-a-z0-9.]*[a-z0-9])?)?$`)
+
+// CheckExtra: the kinds an operator may add: no Secrets or ConfigMaps, names in kubectl's plural[.group] form.
+func CheckExtra(kinds []string) error {
+	for _, k := range kinds {
+		base := strings.SplitN(k, ".", 2)[0]
+		if !extraRe.MatchString(k) || base == "secrets" || base == "configmaps" || base == "serviceaccounts" {
+			return fmt.Errorf("kube_objects.extra_kinds: %q is not allowed", k)
+		}
+	}
+	return nil
+}
+
+func (s *Source) allows(kind string) bool {
+	if allowed(kind) {
+		return true
+	}
+	for _, k := range s.Extra {
+		if k == kind {
+			return true
+		}
+	}
+	return false
+}
+
+var exprRe = regexp.MustCompile(`^kube:([a-z0-9][-a-z0-9.]*)/([a-z][-a-z0-9.]*)(?:/([a-z0-9][-a-z0-9.]*))?:(list|grep:(.+))$`)
 
 // Name implements port.Source.
 func (s *Source) Name() string { return SourceName }
@@ -113,8 +142,8 @@ func (s *Source) Query(ctx context.Context, q port.Query) (port.Result, error) {
 		return port.Result{}, fmt.Errorf("kube: want kube:<namespace>/<kind>:list or kube:<namespace>/<kind>[/<name>]:grep:<regex>; kinds: %s", strings.Join(Kinds, ", "))
 	}
 	ns, kind, name, op := m[1], m[2], m[3], m[4]
-	if !allowed(kind) {
-		return port.Result{}, fmt.Errorf("kube: kind %q is not readable; kinds: %s", kind, strings.Join(Kinds, ", "))
+	if !s.allows(kind) {
+		return port.Result{}, fmt.Errorf("kube: kind %q is not readable; kinds: %s", kind, strings.Join(append(append([]string{}, Kinds...), s.Extra...), ", "))
 	}
 	var re *regexp.Regexp
 	if strings.HasPrefix(op, "grep:") {
@@ -239,5 +268,5 @@ func (s *Source) QueryLanguage() string {
   value = number of matching lines (">= 1" means "occurs"), text = the first matches. Use (?i) for case-insensitive.
   kinds: %[2]s. Secrets and ConfigMaps cannot be read. The objects are as they are now, not a history ("at" does not apply).
   Use it for what the prompt does not show: what a policy allows, whether a Service has endpoints, what the events say.
-`, SourceName, strings.Join(Kinds, ", "))
+`, SourceName, strings.Join(append(append([]string{}, Kinds...), s.Extra...), ", "))
 }

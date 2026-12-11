@@ -231,7 +231,7 @@ func (c *Config) BuildAI() (*AIFallback, func() error, error) {
 		sources = append(sources, kubelogs.SourceName)
 	}
 	if k := c.KubeObjects; k != nil && allowed[kubeobj.SourceName] == nil {
-		allowed[kubeobj.SourceName] = &kubeobj.Source{F: kubeobj.Kubectl{Bin: k.Kubectl, Kubeconfig: c.Path(k.Kubeconfig), Context: k.Context, Timeout: time.Duration(k.Timeout)}}
+		allowed[kubeobj.SourceName] = &kubeobj.Source{Extra: k.ExtraKinds, F: kubeobj.Kubectl{Bin: k.Kubectl, Kubeconfig: c.Path(k.Kubeconfig), Context: k.Context, Timeout: time.Duration(k.Timeout)}}
 		sources = append(sources, kubeobj.SourceName)
 	}
 	if t := c.Traces; t != nil && (t.AI == nil || *t.AI) && allowed[traces.SourceName] == nil { // design §6.21

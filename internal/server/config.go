@@ -38,6 +38,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/rule"
 	"github.com/MIERAI/remedy-platform/internal/scan"
 	"github.com/MIERAI/remedy-platform/internal/source/kubelogs"
+	"github.com/MIERAI/remedy-platform/internal/source/kubeobj"
 	"github.com/MIERAI/remedy-platform/internal/source/prometheus"
 	"github.com/MIERAI/remedy-platform/internal/source/traces"
 	"github.com/MIERAI/remedy-platform/internal/verify"
@@ -314,6 +315,8 @@ type KubeObjectsConfig struct {
 	Context    string   `yaml:"context,omitempty"`
 	Kubectl    string   `yaml:"kubectl,omitempty"`
 	Timeout    Duration `yaml:"timeout,omitempty"`
+	// ExtraKinds: more readable kinds, e.g. custom resources (podchaos.chaos-mesh.org). Never Secrets or ConfigMaps.
+	ExtraKinds []string `yaml:"extra_kinds,omitempty"`
 }
 
 // TracesConfig: remedy.yaml `traces:`.
@@ -651,8 +654,13 @@ func (c *Config) check() error {
 			return fmt.Errorf("logs: tail 0..1000, lines and timeout not negative")
 		}
 	}
-	if k := c.KubeObjects; k != nil && k.Kubeconfig == "" {
-		return fmt.Errorf("kube_objects.kubeconfig is required (a read-only identity; the default kubeconfig is never used)")
+	if k := c.KubeObjects; k != nil {
+		if k.Kubeconfig == "" {
+			return fmt.Errorf("kube_objects.kubeconfig is required (a read-only identity; the default kubeconfig is never used)")
+		}
+		if err := kubeobj.CheckExtra(k.ExtraKinds); err != nil {
+			return err
+		}
 	}
 	if ks := c.KubeState; ks != nil {
 		if ks.Kubeconfig == "" {

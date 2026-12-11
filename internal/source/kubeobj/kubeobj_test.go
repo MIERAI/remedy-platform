@@ -64,3 +64,22 @@ func TestRefusals(t *testing.T) {
 		t.Errorf("a refused query must not reach the cluster: %v", f.got)
 	}
 }
+
+func TestExtraKinds(t *testing.T) {
+	f := &fake{}
+	s := &Source{F: f, Extra: []string{"podchaos.chaos-mesh.org"}}
+	if _, err := q(t, s, "kube:shop/podchaos.chaos-mesh.org:list"); err != nil {
+		t.Fatalf("an added kind is readable: %v", err)
+	}
+	if _, err := q(t, &Source{F: f}, "kube:shop/podchaos.chaos-mesh.org:list"); err == nil {
+		t.Error("not added = refused")
+	}
+	for _, bad := range []string{"secrets", "configmaps.v1", "Secrets", "a b", "serviceaccounts"} {
+		if CheckExtra([]string{bad}) == nil {
+			t.Errorf("%q must be refused", bad)
+		}
+	}
+	if CheckExtra([]string{"podchaos.chaos-mesh.org", "rollouts.argoproj.io"}) != nil {
+		t.Error("custom resources are fine")
+	}
+}
