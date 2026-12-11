@@ -261,6 +261,12 @@ func Flatten(obj map[string]any) []string {
 
 // QueryLanguage implements the prompt's QueryHelp.
 func (s *Source) QueryLanguage() string {
+	hint := ""
+	if len(s.Extra) > 0 {
+		hint = fmt.Sprintf("  Extra kinds (%s) hold what acts on the cluster from outside the repository (an experiment, a rollout, an operator's resource).\n"+
+			"  When objects were changed in place or fail with nothing changed in the repository, list these kinds before you name drift or a\n"+
+			"  bad change as the cause: an object of such a kind that targets the failing workload is the cause, and who owns it decides the fix.\n", strings.Join(s.Extra, ", "))
+	}
 	return fmt.Sprintf(`QUERY LANGUAGE (source %[1]q: Kubernetes objects, read-only; every query and claim uses "source":%[1]q):
   kube:<namespace>/<kind>:list                    the names of the objects of the kind (value = how many)
   kube:<namespace>/<kind>[/<name>]:grep:<regex>   RE2 over the object's flattened fields, one "path: value" per line, e.g.
@@ -268,5 +274,5 @@ func (s *Source) QueryLanguage() string {
   value = number of matching lines (">= 1" means "occurs"), text = the first matches. Use (?i) for case-insensitive.
   kinds: %[2]s. Secrets and ConfigMaps cannot be read. The objects are as they are now, not a history ("at" does not apply).
   Use it for what the prompt does not show: what a policy allows, whether a Service has endpoints, what the events say.
-`, SourceName, strings.Join(append(append([]string{}, Kinds...), s.Extra...), ", "))
+%[3]s`, SourceName, strings.Join(append(append([]string{}, Kinds...), s.Extra...), ", "), hint)
 }
