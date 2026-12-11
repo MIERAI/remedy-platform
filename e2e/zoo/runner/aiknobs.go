@@ -161,3 +161,25 @@ func externalActorsOn(rendered string, getenv func(string) string) (string, erro
 	}
 	return re.ReplaceAllString(rendered, "$0\nexternal_actors: {kubeconfig: "+m[1]+", kinds: ["+strings.Join(kinds, ", ")+"]}"), nil
 }
+
+// aiChallengeOn: ZOO_AI_CHALLENGE=revise|block adds `challenge: <mode>` to the ai: section (the independent reviewer of the
+// conclusion, internal/ai/challenge.go). Empty or off = the config as rendered; another value, or a config without
+// `max_queries:` in its ai: section to put the line after, is an error.
+func aiChallengeOn(rendered string, getenv func(string) string) (string, error) {
+	v := strings.TrimSpace(getenv("ZOO_AI_CHALLENGE"))
+	switch v {
+	case "", "off":
+		return rendered, nil
+	case "revise", "block":
+	default:
+		return "", fmt.Errorf("ZOO_AI_CHALLENGE=%q: want revise, block or off", v)
+	}
+	if strings.Contains(rendered, "\n  challenge:") {
+		return rendered, nil
+	}
+	re := regexp.MustCompile(`(?m)^(  max_queries: .*)$`)
+	if !re.MatchString(rendered) {
+		return "", fmt.Errorf("ZOO_AI_CHALLENGE: the config's ai: section has no max_queries line to put it after")
+	}
+	return re.ReplaceAllString(rendered, "$1\n  challenge: "+v), nil
+}
