@@ -75,7 +75,7 @@ func TestKubeObjectsOn(t *testing.T) {
 	if again, _ := kubeObjectsOn(got, env(map[string]string{"ZOO_KUBE_OBJECTS": "on"})); again != got {
 		t.Error("twice must not add it twice")
 	}
-	for _, v := range []string{"", "off"} {
+	for _, v := range []string{""} {
 		if g, err := kubeObjectsOn(cfg, env(map[string]string{"ZOO_KUBE_OBJECTS": v})); err != nil || g != cfg {
 			t.Errorf("%q must leave the config alone", v)
 		}
@@ -108,7 +108,7 @@ func TestDbObserveOn(t *testing.T) {
 	if again, _ := dbObserveOn(got, env(map[string]string{"ZOO_DB_OBSERVE": "on"}), "x"); again != got {
 		t.Error("twice must not add it twice")
 	}
-	for _, v := range []string{"", "off"} {
+	for _, v := range []string{""} {
 		if g, err := dbObserveOn(cfg, env(map[string]string{"ZOO_DB_OBSERVE": v}), "ns"); err != nil || g != cfg {
 			t.Errorf("%q leaves the config alone", v)
 		}
@@ -129,7 +129,7 @@ func TestExternalActorsOn(t *testing.T) {
 	if again, _ := externalActorsOn(got, env(map[string]string{"ZOO_EXTERNAL_ACTORS": "a.b.c"})); again != got {
 		t.Error("twice must not add it twice")
 	}
-	for _, v := range []string{"", "off"} {
+	for _, v := range []string{""} {
 		if g, err := externalActorsOn(cfg, env(map[string]string{"ZOO_EXTERNAL_ACTORS": v})); err != nil || g != cfg {
 			t.Errorf("%q leaves the config alone", v)
 		}
@@ -160,5 +160,21 @@ func TestAIChallengeOn(t *testing.T) {
 	}
 	if _, err := aiChallengeOn("ai:\n  samples: 1\n", env(map[string]string{"ZOO_AI_CHALLENGE": "revise"})); err == nil {
 		t.Error("no max_queries line is an error")
+	}
+}
+
+func TestOffRemovesTheDefaultSections(t *testing.T) {
+	cfg := "logs: {kubeconfig: \"/w/k\"}\nkube_objects: {kubeconfig: \"/w/k\"}\ndb_observe: {command: [kubectl]}\nexternal_actors: {kubeconfig: \"/w/k\", kinds: [a.b.c]}\nother: 1\n"
+	got, err := kubeObjectsOn(cfg, env(map[string]string{"ZOO_KUBE_OBJECTS": "off"}))
+	if err != nil || strings.Contains(got, "kube_objects") || !strings.Contains(got, "db_observe") || !strings.Contains(got, "other: 1") {
+		t.Fatalf("%q %v", got, err)
+	}
+	got, _ = dbObserveOn(got, env(map[string]string{"ZOO_DB_OBSERVE": "off"}), "ns")
+	got, _ = externalActorsOn(got, env(map[string]string{"ZOO_EXTERNAL_ACTORS": "off"}))
+	if got != "logs: {kubeconfig: \"/w/k\"}\nother: 1\n" {
+		t.Errorf("all three removed, the rest kept: %q", got)
+	}
+	if again, _ := kubeObjectsOn(got, env(map[string]string{"ZOO_KUBE_OBJECTS": "off"})); again != got {
+		t.Error("off on a config without the section is a no-op")
 	}
 }
