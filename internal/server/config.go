@@ -19,6 +19,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/context/activity"
 	"github.com/MIERAI/remedy-platform/internal/context/alertrule"
 	"github.com/MIERAI/remedy-platform/internal/context/dbstate"
+	"github.com/MIERAI/remedy-platform/internal/context/externalactors"
 	"github.com/MIERAI/remedy-platform/internal/context/factorymanifest"
 	"github.com/MIERAI/remedy-platform/internal/context/kubestate"
 	"github.com/MIERAI/remedy-platform/internal/context/recentchange"
@@ -81,6 +82,9 @@ type Config struct {
 	// DbObserve: a read-only view of what the database is doing now (source "pg": three fixed queries, no SQL from the
 	// model; source/pgobserve). Command is the connection prefix, e.g. [kubectl, exec, ..., --, psql, -U, monitor, -d, db]. nil = off.
 	DbObserve *DbObserveConfig `yaml:"db_observe,omitempty"`
+	// ExternalActors: objects of the named kinds (custom resources: an experiment, a rollout controller, an operator's
+	// resource) in the symptom's namespace as the document external_actors, whenever one exists (context/externalactors). nil = off.
+	ExternalActors *ExternalActorsConfig `yaml:"external_actors,omitempty"`
 	// KubeState: read-only Kubernetes API facts about the target and its namespace (Pending pods and why, pods that
 	// cannot be created, init containers, Services that route nowhere, HPA at max, NetworkPolicy / DNS hints; design
 	// §6.14, context/kubestate). nil = not looked up (the rules on these facts never match).
@@ -310,6 +314,15 @@ type LogsConfig struct {
 	Lines      int      `yaml:"lines,omitempty"` // lines per container in the document (default 15)
 	// AI: the model may query the logs (source "logs"; log claims alone never accept a hypothesis). Default true.
 	AI *bool `yaml:"ai,omitempty"`
+}
+
+// ExternalActorsConfig: remedy.yaml `external_actors:`.
+type ExternalActorsConfig struct {
+	Kubeconfig string   `yaml:"kubeconfig"`
+	Context    string   `yaml:"context,omitempty"`
+	Kubectl    string   `yaml:"kubectl,omitempty"`
+	Timeout    Duration `yaml:"timeout,omitempty"`
+	Kinds      []string `yaml:"kinds"`
 }
 
 // DbObserveConfig: remedy.yaml `db_observe:`.
@@ -663,6 +676,14 @@ func (c *Config) check() error {
 			return fmt.Errorf("logs: tail 0..1000, lines and timeout not negative")
 		}
 	}
+	if x := c.ExternalActors; x != nil {
+		if x.Kubeconfig == "" || len(x.Kinds) == 0 {
+			return fmt.Errorf("external_actors: kubeconfig (a read-only identity) and kinds are required")
+		}
+		if err := kubeobj.CheckExtra(x.Kinds); err != nil {
+			return fmt.Errorf("external_actors.kinds: %w", err)
+		}
+	}
 	if d := c.DbObserve; d != nil && (len(d.Command) == 0 || d.Command[0] == "") {
 		return fmt.Errorf("db_observe.command is required (the connection prefix of a read-only role; the model never supplies SQL)")
 	}
@@ -885,6 +906,9 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	if len(c.Manifests) > 0 {
 		fm = factorymanifest.New(c.Manifests...)
 		d.Context = append(d.Context, fm)
+	}
+	if x := c.ExternalActors; x != nil {
+		d.Context = append(d.Context, &externalactors.Provider{Kinds: x.Kinds, F: kubeobj.Kubectl{Bin: x.Kubectl, Kubeconfig: c.Path(x.Kubeconfig), Context: x.Context, Timeout: time.Duration(x.Timeout)}})
 	}
 	if rc := c.RecentChange; rc != nil {
 		rcp := recentchange.New(proms[rc.Source], time.Duration(rc.Lookback))
