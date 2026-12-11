@@ -36,6 +36,8 @@ const usage = `usage: zoo-queue [-config FILE] <command>
   experiment list|plan ID|report ID [-json]
                         the experiments of the jobs file (a comparison between arms, written once): list them, show
                         the jobs one expands into, or the per-arm result and the verdict against its judge
+  archive JOB           fetch the archive of the job's finished batches again from their machines (after the archive script
+                        was changed, or a machine was off at the time); the controller need not run
   reset CLUSTER|all     reset a cluster (machine/cluster) or every cluster that runs no queue task to the baseline, detached
                         on its machine (zoo.sh start); -force also resets one the queue is running a task on
 config: -config, or $ZOO_QUEUE_CONFIG`
@@ -86,6 +88,8 @@ func main() {
 		cmdReset(cfg, rest)
 	case "experiment":
 		cmdExperiment(cfg, rest)
+	case "archive":
+		cmdArchive(cfg, rest)
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
@@ -487,4 +491,25 @@ func (e *Experiment) Validate2() string {
 		return "INVALID: " + err.Error()
 	}
 	return "ok"
+}
+
+// cmdArchive: archive JOB, again. Reads the state, asks every machine for the batches of the finished tasks.
+func cmdArchive(cfg *Config, args []string) {
+	if len(args) != 1 {
+		fatal(fmt.Errorf("archive JOB"))
+	}
+	st, err := LoadState(cfg.StateDir)
+	if err != nil {
+		fatal(err)
+	}
+	e, err := NewEngine(cfg, shellTransport{}, func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) })
+	if err != nil {
+		fatal(err)
+	}
+	e.st = st
+	done, failed, err := e.Rearchive(context.Background(), args[0])
+	if err != nil {
+		fatal(err)
+	}
+	fmt.Printf("%s: %d batch(es) archived again, %d failed\n", args[0], done, failed)
 }
