@@ -95,6 +95,10 @@ type Diagnoser struct {
 	// NoEvidenceTrace: do not record Run.ContextDocs / PromptLabels / CitedDocs (ai.evidence_trace: false). The
 	// record is observation only, so the prompt, the calls and the conclusion are the same either way.
 	NoEvidenceTrace bool
+	// Challenge: "" = off; "revise" or "block" (challenge.go). MaxChallenges: how many times a conclusion that was not
+	// confirmed goes back to the diagnoser (default 1).
+	Challenge     string
+	MaxChallenges int
 }
 
 // RecheckFailure: a claim whose re-check did not hold.
@@ -152,6 +156,8 @@ type Run struct {
 	// or by a stable phrase of the document (DocMarkers), so a name found counts as cited; that does not mean the
 	// reasoning about it is right. May hold a name that is not in ContextDocs (not given to the model, or invented).
 	CitedDocs []string `json:"cited_docs,omitempty"`
+	// Challenges: the verdicts of the independent reviewer, in order (ai.challenge).
+	Challenges []Challenge `json:"challenges,omitempty"`
 }
 
 func (d *Diagnoser) Diagnose(ctx context.Context, s contract.Symptom) (contract.Diagnosis, error) {
@@ -204,14 +210,16 @@ const maxQueriesPerTurn = 4
 
 // state of one run
 type runState struct {
-	d       *Diagnoser
-	s       contract.Symptom
-	nonce   string
-	system  string
-	header  string
-	log     []string // rendered investigation so far
-	run     *Run
-	allowed map[string]bool
+	d          *Diagnoser
+	s          contract.Symptom
+	nonce      string
+	system     string
+	header     string
+	log        []string // rendered investigation so far
+	challenges int      // conclusions sent back by the reviewer so far
+	blockNote  string   // block mode: the last verdict was not confirmed
+	run        *Run
+	allowed    map[string]bool
 	// repairUsed: the one repair turn for unevaluable claims has been spent. repairNote: set by evaluate when the
 	// chosen hypothesis has unevaluable claims and a repair turn is still available (the feedback to send).
 	repairUsed bool
@@ -266,6 +274,10 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 			diag.Reason = joinReason(diag.Reason, why)
 			GateMitigation(ctx, d.Gate, &diag)
 		}
+		if st.blockNote != "" && diag.Conclusion != nil {
+			diag.ReportOnly = true
+			diag.Reason = joinReason(diag.Reason, st.blockNote)
+		}
 		st.run.Diagnosis = diag
 		st.run.CitedDocs = st.citedList()
 		if sp, ok := d.Model.(Spender); ok {
@@ -310,6 +322,28 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 			st.run.Attempts++
 			st.repairNote = ""
 			hyps, conc, failures := st.evaluate(ctx, rep, st.run.Attempts, !st.repairUsed && turn < maxTurns)
+			if failures == nil && st.d.Challenge != "" {
+				v := st.challenge(ctx, turn, renderConclusionText(conc, hyps))
+				st.run.Challenges = append(st.run.Challenges, v)
+				st.blockNote = ""
+				if v.Status != "confirmed" && v.Status != "error" {
+					maxCh := st.d.MaxChallenges
+					if maxCh == 0 {
+						maxCh = 1
+					}
+					if st.challenges < maxCh && turn < maxTurns {
+						st.challenges++
+						fb := challengeFeedback(v)
+						t.Feedback = []string{fb}
+						st.log = append(st.log, fmt.Sprintf("[turn %d] you concluded.\n[platform] %s", turn, fb))
+						st.run.Transcript = append(st.run.Transcript, t)
+						continue
+					}
+					if st.d.Challenge == ChallengeBlock {
+						st.blockNote = fmt.Sprintf("reviewer did not confirm (%s): %s", v.Status, v.Reason)
+					}
+				}
+			}
 			if failures == nil {
 				diag.Hypotheses, diag.Conclusion = hyps, conc
 				diag.Excludes = capList(rep.Excludes, 8, 200)

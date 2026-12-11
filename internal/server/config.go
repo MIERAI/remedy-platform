@@ -157,8 +157,11 @@ type AIConfig struct {
 	Timeout    Duration `yaml:"timeout"`               // per model call; default 5m
 	Budget     float64  `yaml:"budget,omitempty"`      // USD per process (claude CLI only; it reports cost)
 	Samples    int      `yaml:"samples"`               // > 1: ai.Vote over that many runs
-	MaxTurns   int      `yaml:"max_turns"`             // default 10
-	MaxQueries int      `yaml:"max_queries"`           // per diagnosis; default 16
+	// Challenge: an independent reviewer of the conclusion (ai/challenge.go): "" = off, "revise" = a conclusion that is
+	// not confirmed goes back to the diagnoser once, "block" = and a still unconfirmed one is report-only.
+	Challenge  string `yaml:"challenge,omitempty"`
+	MaxTurns   int    `yaml:"max_turns"`   // default 10
+	MaxQueries int    `yaml:"max_queries"` // per diagnosis; default 16
 	// TemplateFixes: what becomes of a fix whose values the model filled in (fix templates other than restore-probe):
 	// pr (default) proposes it; suggest only writes it into the report, a human decides.
 	TemplateFixes string `yaml:"template_fixes,omitempty"`
@@ -736,6 +739,9 @@ func (c *Config) check() error {
 			if _, ok := c.Sources[n]; !ok {
 				return fmt.Errorf("ai.sources: %q is not a source", n)
 			}
+		}
+		if a.Challenge != "" && a.Challenge != "revise" && a.Challenge != "block" {
+			return fmt.Errorf("ai.challenge: want revise or block (or leave it out)")
 		}
 		if a.Samples < 0 || a.MaxTurns < 0 || a.MaxQueries < 0 || a.MaxPerDay < 0 {
 			return fmt.Errorf("ai: negative limits")
