@@ -2,6 +2,8 @@
 # zoo.sh: the fault zoo — a fault-injection test bed on this machine that scores remedy end to end (README.md).
 #   zoo.sh up                 k3d cluster remedy-zoo (memory-capped) + kube-prometheus-stack (trimmed) + Chaos Mesh +
 #                             storefront v1 from the zoo's local gitops repo + SLO rules + constant load
+#   zoo.sh cache              once per machine: image pull caches (docker network zoo-net), `up` then takes ~45 s instead of ~120 s
+#   zoo.sh rebuild [LANE…]    delete the cluster and build it again (+ the lanes named), gitops back at its baseline
 #   zoo.sh run [scenario…]    run scenarios (default: all of scenarios/), results → $DATA/zoo/<date>/ (DATA: $W/results)
 #   zoo.sh replay [-n 3] [-label L] [scenario…]
 #                             re-run only the post-alert pipeline from recorded fixtures (no cluster; README「回放」)
@@ -113,7 +115,7 @@ build_images_local() {
   [ -d "$W/storefront/.git" ] || git clone -q "$STOREFRONT_URL" "$W/storefront"
   [ "$(git -C "$W/storefront" rev-parse HEAD)" = "$STOREFRONT_REF" ] || { git -C "$W/storefront" fetch -q origin && git -C "$W/storefront" checkout -q --detach "$STOREFRONT_REF"; }
   local t a; t=$(tag); a=$(arch)
-  if [ -z "${ZOO_REBUILD:-}" ] && docker image inspect remedy-zoo/storefront-web:$t remedy-zoo/storefront-api:$t remedy-zoo/storefront-api:$t-bad remedy-zoo/storefront-worker:$t remedy-zoo/loadgen:$t >/dev/null 2>&1; then log "images cached ($t)"; return 0; fi
+  if [ -z "${ZOO_REBUILD_IMAGES:-}" ] && docker image inspect remedy-zoo/storefront-web:$t remedy-zoo/storefront-api:$t remedy-zoo/storefront-api:$t-bad remedy-zoo/storefront-worker:$t remedy-zoo/loadgen:$t >/dev/null 2>&1; then log "images cached ($t)"; return 0; fi
   log "building storefront $t + loadgen (linux/$a)"
   for s in web api worker; do
     d=$W/img/$s; rm -rf "$d"; mkdir -p "$d"
@@ -184,13 +186,14 @@ cmd_up() {
   docker info >/dev/null 2>&1 || { log "docker is not running (or this user may not use it)"; exit 1; }
   mkdir -p "$W"; chmod 700 "$W"
   [ -f "$W/images.before" ] || docker images --format '{{.Repository}}:{{.Tag}}' | sort -u > "$W/images.before"
-  # FAST UP (experiment): everything that does not depend on something else runs at the same time
+  # everything that does not depend on something else runs at the same time: the image build next to the cluster
+  # creation, then the image import, kube-prometheus-stack and Chaos Mesh side by side, then the rollout waits
   build_images_local & local bp=$!
   if ! exists; then
     log "creating k3d cluster $CLUSTER (memory $MEMORY)"
     k3d cluster create "$CLUSTER" --image "$K3S_IMAGE" --servers 1 --agents 0 --servers-memory "$MEMORY" --no-lb \
       --api-port "127.0.0.1:$API_PORT" --k3s-arg "--disable=traefik@server:0" --k3s-arg "--disable=servicelb@server:0" \
-      --kubeconfig-update-default=false --kubeconfig-switch-context=false ${ZOO_K3D_EXTRA:-} --wait --timeout 180s >&2
+      --kubeconfig-update-default=false --kubeconfig-switch-context=false $(cache_args) ${ZOO_K3D_EXTRA:-} --wait --timeout 180s >&2
   fi
   (umask 077; k3d kubeconfig get "$CLUSTER" > "$W/kubeconfig")
   [ "$(kubectl config current-context)" = "k3d-$CLUSTER" ] || { log "kubeconfig is not the zoo's"; exit 1; }
@@ -447,8 +450,59 @@ cmd_down() {
   log "down (kept $W)"
 }
 
+# ---- image pull cache and rebuild
+
+# The pull-through caches (docker.io, quay.io, ghcr.io, registry.k8s.io) are four `registry:2` containers on the docker
+# network zoo-net; the k3s nodes of a new cluster use them as mirrors, so the ~600 MB of images are pulled from the
+# internet once per machine (a rebuilt cluster takes about 45 s instead of 120 s). `zoo.sh cache` sets them up once;
+# `up` uses them when they are there (ZOO_NO_CACHE=1: not).
+ZOO_CACHE_DIR=${ZOO_CACHE_DIR:-$HOME/.cache/remedy-zoo}
+cache_args() {
+  [ -z "${ZOO_NO_CACHE:-}" ] && [ -f "$ZOO_CACHE_DIR/registries.yaml" ] && docker network inspect zoo-net >/dev/null 2>&1 \
+    && printf '%s' "--network zoo-net --registry-config $ZOO_CACHE_DIR/registries.yaml"
+  return 0
+}
+cmd_cache() {
+  docker network inspect zoo-net >/dev/null 2>&1 || docker network create zoo-net >/dev/null
+  local n up
+  for n in "docker https://registry-1.docker.io" "quay https://quay.io" "ghcr https://ghcr.io" "k8s https://registry.k8s.io"; do
+    set -- $n; up=$2
+    if docker inspect "zoo-cache-$1" >/dev/null 2>&1; then docker start "zoo-cache-$1" >/dev/null 2>&1 || true
+    else docker run -d --restart unless-stopped --name "zoo-cache-$1" --network zoo-net -v "zoo-cache-$1:/var/lib/registry" \
+           -e REGISTRY_PROXY_REMOTEURL="$up" registry:2 >/dev/null && log "cache zoo-cache-$1 <- $up"
+    fi
+  done
+  mkdir -p "$ZOO_CACHE_DIR"
+  cat > "$ZOO_CACHE_DIR/registries.yaml" <<'YAML'
+mirrors:
+  docker.io:
+    endpoint: ["http://zoo-cache-docker:5000"]
+  quay.io:
+    endpoint: ["http://zoo-cache-quay:5000"]
+  ghcr.io:
+    endpoint: ["http://zoo-cache-ghcr:5000"]
+  registry.k8s.io:
+    endpoint: ["http://zoo-cache-k8s:5000"]
+YAML
+  log "image pull cache ready ($(docker ps --format '{{.Names}}' | grep -c '^zoo-cache-') containers, $ZOO_CACHE_DIR/registries.yaml); \`up\` uses it from now on"
+}
+
+# rebuild [LANE...]: delete the cluster and build it again, then add the lanes named (zoob, zooc, ...). The work dir (gitops,
+# database baseline, ledgers, results) stays; the gitops repo goes back to its baseline tag. A cancelled or broken cluster
+# is faster to rebuild (about a minute) than to reset.
+cmd_rebuild() {
+  exists && { k3d cluster delete "$CLUSTER" >&2 || { log "could not delete $CLUSTER"; exit 1; }; }
+  local g=$W/gitops
+  if [ -d "$g/.git" ]; then
+    git -C "$g" checkout -q -f main && git -C "$g" reset -q --hard baseline && git -C "$g" clean -qfd
+    log "gitops back at its baseline"
+  fi
+  cmd_up
+  if [ $# -gt 0 ]; then ZOO_SKIP_LANES_HELM=1 cmd_lanes "$@"; fi
+}
+
 case "${1:-}" in
-  up | run | start | stop | lanes | exporter | down) zoo_lock "$@" ;;
+  up | run | start | stop | lanes | exporter | down | rebuild) zoo_lock "$@" ;;
 esac
 case "${1:-}" in
   up) cmd_up ;;
@@ -463,5 +517,7 @@ case "${1:-}" in
   stop) cmd_stop ;;
   start) cmd_start ;;
   down) cmd_down ;;
-  *) sed -n '2,18p' "$0"; exit 2 ;;
+  cache) cmd_cache ;;
+  rebuild) shift; cmd_rebuild "$@" ;;
+  *) sed -n '2,20p' "$0"; exit 2 ;;
 esac
