@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -32,6 +33,9 @@ const usage = `usage: zoo-queue [-config FILE] <command>
   check                 validate the config and the jobs file
   probe                 read-only look at every cluster: would the queue take it, and if not why not
   cancel JOB            kill the job's running batches and never start it again (reruns included)
+  experiment list|plan ID|report ID [-json]
+                        the experiments of the jobs file (a comparison between arms, written once): list them, show
+                        the jobs one expands into, or the per-arm result and the verdict against its judge
   reset CLUSTER|all     reset a cluster (machine/cluster) or every cluster that runs no queue task to the baseline, detached
                         on its machine (zoo.sh start); -force also resets one the queue is running a task on
 config: -config, or $ZOO_QUEUE_CONFIG`
@@ -80,6 +84,8 @@ func main() {
 		fmt.Printf("cancel requested for %s: the controller kills its running batches and starts nothing of it again\n", rest[0])
 	case "reset":
 		cmdReset(cfg, rest)
+	case "experiment":
+		cmdExperiment(cfg, rest)
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
@@ -403,4 +409,82 @@ func cmdProbe(cfg *Config) {
 				p.FreeMB, p.Load, p.Runners, p.Locks, p.Hold, p.BusyCmd, busyLocal)
 		}
 	}
+}
+
+// cmdExperiment: list | plan ID | report ID [-json].
+func cmdExperiment(cfg *Config, args []string) {
+	if len(args) == 0 {
+		fatal(fmt.Errorf("experiment list | plan ID | report ID [-json]"))
+	}
+	exps, err := LoadExperiments(cfg.JobsFile)
+	if err != nil {
+		fatal(err)
+	}
+	find := func(id string) *Experiment {
+		for i := range exps {
+			if exps[i].ID == id {
+				return &exps[i]
+			}
+		}
+		fatal(fmt.Errorf("no experiment %q in %s", id, cfg.JobsFile))
+		return nil
+	}
+	switch args[0] {
+	case "list":
+		for i := range exps {
+			e := &exps[i]
+			fmt.Printf("%s: set %s, %d scenario(s), arms %s, %d repeat(s), %s\n", e.ID, e.Set, len(e.IDs), armNames(e), e.reps(), e.Validate2())
+		}
+	case "plan":
+		if len(args) < 2 {
+			fatal(fmt.Errorf("experiment plan ID"))
+		}
+		e := find(args[1])
+		jobs, err := e.Expand()
+		if err != nil {
+			fatal(err)
+		}
+		fmt.Printf("%s: %d job(s), %d scenario(s) x %d arm(s) x %d repeat(s)\n", e.ID, len(jobs), len(e.IDs), len(e.Arms), e.reps())
+		for _, j := range jobs {
+			fmt.Printf("  %-34s arm %-8s ref %s env %v clusters %v\n", j.ID, j.Exp.Arm, short(j.Ref), j.Env, j.Clusters)
+		}
+	case "report":
+		if len(args) < 2 {
+			fatal(fmt.Errorf("experiment report ID [-json]"))
+		}
+		e := find(args[1])
+		if err := e.Validate(); err != nil {
+			fatal(err)
+		}
+		st, err := LoadState(cfg.StateDir)
+		if err != nil {
+			fatal(err)
+		}
+		runs, batches, open := collectExperiment(cfg.StateDir, st, e)
+		rep := BuildExpReport(e, runs, batches, open)
+		if len(args) > 2 && args[2] == "-json" {
+			b, _ := json.MarshalIndent(rep, "", " ")
+			fmt.Println(string(b))
+			return
+		}
+		fmt.Print(rep.Text())
+	default:
+		fatal(fmt.Errorf("experiment list | plan ID | report ID [-json]"))
+	}
+}
+
+func armNames(e *Experiment) string {
+	var n []string
+	for _, a := range e.Arms {
+		n = append(n, a.Name)
+	}
+	return strings.Join(n, ",")
+}
+
+// Validate2: "ok" or what is wrong (the one line of `experiment list`).
+func (e *Experiment) Validate2() string {
+	if err := e.Validate(); err != nil {
+		return "INVALID: " + err.Error()
+	}
+	return "ok"
 }
