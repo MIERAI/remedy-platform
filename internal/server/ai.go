@@ -17,6 +17,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/context/activity"
 	"github.com/MIERAI/remedy-platform/internal/context/alertrule"
 	"github.com/MIERAI/remedy-platform/internal/context/dbstate"
+	"github.com/MIERAI/remedy-platform/internal/context/externalactors"
 	"github.com/MIERAI/remedy-platform/internal/context/kubestate"
 	"github.com/MIERAI/remedy-platform/internal/context/siblings"
 	"github.com/MIERAI/remedy-platform/internal/context/signals"
@@ -339,6 +340,9 @@ func AlertDocs(s contract.Symptom) map[string]string {
 	}
 	if r := s.Annotations[kubelogs.Annotation]; r != "" {
 		docs["logs"] = r
+	}
+	if r := s.Annotations[externalactors.Annotation]; r != "" {
+		docs["external_actors"] = r
 	}
 	if r := s.Annotations[siblings.Annotation]; r != "" {
 		docs["siblings"] = r

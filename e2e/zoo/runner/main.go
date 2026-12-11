@@ -838,6 +838,9 @@ func (r *runner) renderConfig(state string) (string, error) {
 	if s, err = dbObserveOn(s, os.Getenv, r.ns); err != nil {
 		return "", err
 	}
+	if s, err = externalActorsOn(s, os.Getenv); err != nil {
+		return "", err
+	}
 	if sum := aiEnvSummary(os.Getenv); sum != "" {
 		log.Printf("ai settings from the environment: %s", sum)
 	}

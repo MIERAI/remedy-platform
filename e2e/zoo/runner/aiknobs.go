@@ -138,3 +138,26 @@ func dbObserveOn(rendered string, getenv func(string) string, namespace string) 
 	line := "db_observe: {command: [kubectl, --kubeconfig, " + m[1] + ", -n, " + namespace + ", exec, deploy/postgres, --, psql, -U, app, -d, app]}"
 	return re.ReplaceAllString(rendered, "$0\n"+line), nil
 }
+
+// externalActorsOn: ZOO_EXTERNAL_ACTORS=<kind,kind,...> adds the section that gives the AI the objects of those kinds in
+// the symptom's namespace as a document, whenever one exists (e.g. podchaos.chaos-mesh.org), with the same read-only
+// kubeconfig as the logs section. Empty or off = the config as rendered.
+func externalActorsOn(rendered string, getenv func(string) string) (string, error) {
+	v := strings.TrimSpace(getenv("ZOO_EXTERNAL_ACTORS"))
+	if v == "" || v == "off" {
+		return rendered, nil
+	}
+	kinds := strings.Split(v, ",")
+	if err := kubeobj.CheckExtra(kinds); err != nil {
+		return "", fmt.Errorf("ZOO_EXTERNAL_ACTORS: %v", err)
+	}
+	if strings.Contains(rendered, "\nexternal_actors:") {
+		return rendered, nil
+	}
+	re := regexp.MustCompile(`(?m)^logs: \{kubeconfig: ("[^"]*")\}.*$`)
+	m := re.FindStringSubmatch(rendered)
+	if m == nil {
+		return "", fmt.Errorf("ZOO_EXTERNAL_ACTORS: the config has no `logs: {kubeconfig: ...}` line to take the kubeconfig from")
+	}
+	return re.ReplaceAllString(rendered, "$0\nexternal_actors: {kubeconfig: "+m[1]+", kinds: ["+strings.Join(kinds, ", ")+"]}"), nil
+}

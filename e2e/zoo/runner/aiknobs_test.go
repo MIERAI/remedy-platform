@@ -119,3 +119,24 @@ func TestDbObserveOn(t *testing.T) {
 		}
 	}
 }
+
+func TestExternalActorsOn(t *testing.T) {
+	cfg := "logs: {kubeconfig: \"/w/k\"}\nother: 1\n"
+	got, err := externalActorsOn(cfg, env(map[string]string{"ZOO_EXTERNAL_ACTORS": "podchaos.chaos-mesh.org,networkchaos.chaos-mesh.org"}))
+	if err != nil || !strings.Contains(got, "external_actors: {kubeconfig: \"/w/k\", kinds: [podchaos.chaos-mesh.org, networkchaos.chaos-mesh.org]}\nother: 1") {
+		t.Fatalf("%q %v", got, err)
+	}
+	if again, _ := externalActorsOn(got, env(map[string]string{"ZOO_EXTERNAL_ACTORS": "a.b.c"})); again != got {
+		t.Error("twice must not add it twice")
+	}
+	for _, v := range []string{"", "off"} {
+		if g, err := externalActorsOn(cfg, env(map[string]string{"ZOO_EXTERNAL_ACTORS": v})); err != nil || g != cfg {
+			t.Errorf("%q leaves the config alone", v)
+		}
+	}
+	for name, c := range map[string]struct{ v, cfg string }{"secrets": {"secrets", cfg}, "no logs line": {"a.b.c", "x: 1\n"}} {
+		if _, err := externalActorsOn(c.cfg, env(map[string]string{"ZOO_EXTERNAL_ACTORS": c.v})); err == nil {
+			t.Errorf("%s must be an error", name)
+		}
+	}
+}
