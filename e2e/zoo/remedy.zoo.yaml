@@ -72,7 +72,7 @@ logs: {kubeconfig: "@W@/kubeconfig"}
 # AI 自己读 Kubernetes 对象(来源 kube: 固定的类型白名单, 不读 Secret / ConfigMap, 脱敏)
 kube_objects: {kubeconfig: "@W@/kubeconfig"}
 # 数据库此刻在做什么(来源 pg: 三条固定查询, 模型不写 SQL, 只读会话): 导出器被锁住指标消失时仍能看到阻塞者
-db_observe: {command: [kubectl, --kubeconfig, "@W@/kubeconfig", -n, @NS@, exec, deploy/postgres, --, psql, -U, app, -d, app]}
+db_observe: {command: [kubectl, --kubeconfig, "@W@/kubeconfig", -n, "@NS@", exec, deploy/postgres, --, psql, -U, app, -d, app]}
 # 从仓库之外作用于集群的对象(混沌实验等)作为文档 external_actors, 有才给
 external_actors: {kubeconfig: "@W@/kubeconfig", kinds: [podchaos.chaos-mesh.org, networkchaos.chaos-mesh.org, stresschaos.chaos-mesh.org]}
 # 目标 workload 在 gitops 仓库里渲染出的样子(探针 / env / 镜像 / 资源 / 副本), 给诊断和修法模板用
