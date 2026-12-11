@@ -129,7 +129,7 @@ func TestCitedIn(t *testing.T) {
 		{"remedy.invented_doc and remedy.io/resync and remedy.example.org", []string{"invented_doc"}},
 		{"db_state, db_state, remedy.db_state", []string{"db_state"}},
 	} {
-		if got := citedIn(tc.text); !reflect.DeepEqual(got, tc.want) && !(len(got) == 0 && len(tc.want) == 0) {
+		if got := citedIn(tc.text); !reflect.DeepEqual(got, tc.want) && (len(got) != 0 || len(tc.want) != 0) {
 			t.Errorf("%q: got %v want %v", tc.text, got, tc.want)
 		}
 	}
