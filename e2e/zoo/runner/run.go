@@ -80,6 +80,7 @@ type Result struct {
 	DurationSec float64          `json:"duration_s"`
 	Scans       []string         `json:"scans,omitempty"` // horizontal scan reports remedy wrote (design §6.9)
 	Notes       []string         `json:"notes,omitempty"`
+	Validate    *Validation      `json:"validate,omitempty"` // validation mode (validate.go)
 }
 
 type IncidentResult struct {
@@ -168,6 +169,9 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 	}
 	wd := r.watchProm(ctx)
 	defer wd.stop()
+	if validateOn() { // validation mode: the scenario is checked as an exam question, remedy and the model are not involved
+		return r.validateScenario(ctx, s, dir, res, event)
+	}
 
 	t0 := time.Now()
 	res.Started = t0.UTC()

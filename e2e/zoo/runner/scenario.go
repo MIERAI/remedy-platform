@@ -86,6 +86,10 @@ type Scenario struct {
 		Steps []Step `yaml:"steps"`
 	} `yaml:"heal,omitempty"`
 	Cleanup []Step `yaml:"cleanup,omitempty"`
+	// Witness / Counterfactual: the checks of validation mode (validate.go, ZOO_VALIDATE=on): the answer is visible in the
+	// scene, and removing the stated root cause alone clears the SLO alert.
+	Witness        []Witness       `yaml:"witness,omitempty"`
+	Counterfactual *Counterfactual `yaml:"counterfactual,omitempty"`
 	// RemedyAfter: remedy's first pass only this long after the injection.
 	RemedyAfter Dur `yaml:"remedy_after,omitempty"`
 	// DetectWithin: the run gives up when no alert fired this long after the injection (default 10m). Longer only when
@@ -231,6 +235,21 @@ func (s *Scenario) check() error {
 		}
 		if err := checkFix(a.Fix); err != nil {
 			return fmt.Errorf("expect.also %s: %w", a.Category, err)
+		}
+	}
+	for i, w := range s.Witness {
+		if err := w.check(); err != nil {
+			return fmt.Errorf("witness %d: %w", i, err)
+		}
+	}
+	if cf := s.Counterfactual; cf != nil {
+		if len(cf.Steps) == 0 {
+			return fmt.Errorf("counterfactual needs steps")
+		}
+		for i, st := range cf.Steps {
+			if err := st.check(); err != nil {
+				return fmt.Errorf("counterfactual step %d: %w", i, err)
+			}
 		}
 	}
 	if s.Timeout <= 0 {
