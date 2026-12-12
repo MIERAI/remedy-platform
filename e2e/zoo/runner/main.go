@@ -114,6 +114,8 @@ func main() {
 	flag.StringVar(&r.language, "language", os.Getenv("ZOO_LANGUAGE"), "output language of remedy and the summaries: zh (default), ja, en (@LANG@ in the config; default $ZOO_LANGUAGE)")
 	flag.DurationVar(&r.pass, "pass", 20*time.Second, "pause between remedy passes")
 	resetOnly := flag.Bool("reset", false, "only reset the zoo to its baseline (zoo.sh start), then exit")
+	integBase := flag.Bool("integrity-baseline", false, "write the cluster integrity baseline from the cluster as it is now (it must be clean), then exit")
+	integCheck := flag.Bool("integrity-check", false, "print what differs from the cluster integrity baseline (exit 1 when something does), then exit")
 	checkOnly := flag.Bool("check", false, "only run the clean gate on lane zoo as it is (no reset; exit 1 when not clean), then exit")
 	cmp := flag.String("compare", "", "write a stability table of the run directories given as arguments to this file, then exit")
 	mkFix := flag.String("make-fixtures", "", "replay: make fixtures from this live run directory (into -fixtures), then exit")
@@ -177,7 +179,7 @@ func main() {
 		}
 		return
 	}
-	if r.work == "" || (r.out == "" && !*checkOnly) || r.tag == "" {
+	if r.work == "" || (r.out == "" && !*checkOnly && !*integBase && !*integCheck) || (r.tag == "" && !*integBase && !*integCheck) {
 		log.Fatal("-work, -out and -tag are required")
 	}
 	for _, p := range []*string{&r.zoo, &r.work, &r.repo, &r.out} {
@@ -186,6 +188,33 @@ func main() {
 			log.Fatal(err)
 		}
 		*p = a
+	}
+	if *integBase || *integCheck {
+		log.SetFlags(log.Ltime)
+		if r.work == "" {
+			log.Fatal("-work is required")
+		}
+		if cur, err := r.kubectl(context.Background(), "config", "current-context"); err != nil || cur != wantContext {
+			log.Fatalf("KUBECONFIG must point at the zoo cluster (%s), got %q %v", wantContext, cur, err)
+		}
+		if *integBase {
+			n, err := r.writeIntegrityBaseline(context.Background())
+			if err != nil {
+				log.Fatalf("integrity baseline: %v", err)
+			}
+			log.Printf("integrity baseline: %d objects written to %s", n, r.integrityPath())
+			return
+		}
+		t0 := time.Now()
+		ps := r.integrityProblems(context.Background())
+		for _, p := range ps {
+			log.Print(p)
+		}
+		log.Printf("integrity check: %d differences in %s", len(ps), time.Since(t0).Round(100*time.Millisecond))
+		if len(ps) > 0 {
+			os.Exit(1)
+		}
+		return
 	}
 	if *checkOnly {
 		log.SetFlags(log.Ltime)
