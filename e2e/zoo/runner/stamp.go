@@ -237,8 +237,8 @@ func (r *runner) skipCheck(ctx context.Context) (*cleanStamp, string) {
 	} else if strings.TrimSpace(chaos) != "" {
 		return nil, "chaos objects: " + strings.Join(strings.Fields(chaos), " ")
 	}
-	if spike, _ := r.kubectl(ctx, "-n", loadNS, "get", "deployment", "spike", "--ignore-not-found", "-o", "name"); strings.TrimSpace(spike) != "" {
-		return nil, "a load spike is running"
+	if extra := r.loadResidue(ctx); len(extra) > 0 {
+		return nil, "load deployments that are not the baseline's: " + strings.Join(extra, " ")
 	}
 	clean, out, err := r.kubectlDiff(ctx)
 	if err != nil {
