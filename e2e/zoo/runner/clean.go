@@ -694,6 +694,11 @@ func (r *runner) resetClean(ctx context.Context, dir string) error {
 			tg := time.Now()
 			last = r.settle(ctx, swept, r.gate(ctx, swept))
 			rec.Phases = append(rec.Phases, phaseSec{"gate", time.Since(tg).Seconds()})
+			if len(last) == 0 && integrityOn() { // 2026-12-12: what is outside the lane's namespace (integrity.go)
+				ti := time.Now()
+				last = r.integrityProblems(ctx)
+				rec.Phases = append(rec.Phases, phaseSec{"integrity", time.Since(ti).Seconds()})
+			}
 		}
 		log.Printf("reset phases (total %.0fs): %s", time.Since(t0).Seconds(), phasesString(rec.Phases))
 		if err == nil && len(last) == 0 {

@@ -1,0 +1,118 @@
+package main
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func obj(t *testing.T, s string) map[string]any {
+	t.Helper()
+	var o map[string]any
+	if err := json.Unmarshal([]byte(s), &o); err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+
+func fp(t *testing.T, kind, s string) (string, string, bool) {
+	t.Helper()
+	return fingerprint(kind, obj(t, s))
+}
+
+func TestFingerprintIgnoresServerFieldsAndStatus(t *testing.T) {
+	a := `{"metadata":{"name":"d","namespace":"monitoring","resourceVersion":"1","uid":"u1","generation":3,"creationTimestamp":"2026-12-12T00:00:00Z",
+	  "annotations":{"deployment.kubernetes.io/revision":"4"}},"spec":{"replicas":1},"status":{"readyReplicas":1}}`
+	b := `{"metadata":{"name":"d","namespace":"monitoring","resourceVersion":"99","uid":"u2","generation":9,"creationTimestamp":"2026-12-13T00:00:00Z",
+	  "annotations":{"deployment.kubernetes.io/revision":"7"}},"spec":{"replicas":1},"status":{"readyReplicas":0}}`
+	ida, fa, ok := fp(t, "deployments", a)
+	_, fb, _ := fp(t, "deployments", b)
+	if !ok || ida != "deployments/monitoring/d" || fa != fb {
+		t.Fatalf("volatile fields changed the fingerprint: %s %s %s", ida, fa, fb)
+	}
+	_, fc, _ := fp(t, "deployments", strings.Replace(a, `"replicas":1`, `"replicas":0`, 1))
+	if fc == fa {
+		t.Fatal("a changed spec did not change the fingerprint")
+	}
+}
+
+func TestFingerprintLaneNamespacesAndNeverSecrets(t *testing.T) {
+	if _, _, ok := fp(t, "deployments", `{"metadata":{"name":"web","namespace":"storefront-zoob"},"spec":{}}`); ok {
+		t.Fatal("an object inside a lane namespace belongs to the lane's own gate")
+	}
+	id, f, ok := fp(t, "namespaces", `{"metadata":{"name":"storefront-zoob","labels":{"x":"1"}}}`)
+	if !ok || id != "namespaces//storefront-zoob" || f != "exists" {
+		t.Fatalf("a lane namespace is only checked for existing: %s %s %v", id, f, ok)
+	}
+	if _, _, ok := fp(t, "secrets", `{"metadata":{"name":"s","namespace":"monitoring"},"data":{"k":"v"}}`); ok {
+		t.Fatal("secrets are never part of the inventory")
+	}
+	if _, _, ok := fp(t, "configmaps", `{"metadata":{"name":"leader","namespace":"kube-system","annotations":{"control-plane.alpha.kubernetes.io/leader":"{}"}}}`); ok {
+		t.Fatal("leader election records change all the time")
+	}
+}
+
+func TestFingerprintNodesTaintsAndLabelsOnly(t *testing.T) {
+	base := `{"metadata":{"name":"n","labels":{"a":"b"},"annotations":{"k3s.io/x":"1"}},"spec":{"taints":[]},"status":{"x":1}}`
+	_, f0, _ := fp(t, "nodes", base)
+	_, f1, _ := fp(t, "nodes", strings.Replace(base, `"k3s.io/x":"1"`, `"k3s.io/x":"2"`, 1))
+	if f0 != f1 {
+		t.Fatal("node annotations change constantly and must not count")
+	}
+	_, f2, _ := fp(t, "nodes", strings.Replace(base, `"taints":[]`, `"taints":[{"key":"k","effect":"NoSchedule"}]`, 1))
+	if f2 == f0 {
+		t.Fatal("a node taint must count")
+	}
+	_, f3, _ := fp(t, "nodes", strings.Replace(base, `"a":"b"`, `"a":"c"`, 1))
+	if f3 == f0 {
+		t.Fatal("a node label must count")
+	}
+}
+
+func TestFingerprintContentKinds(t *testing.T) {
+	cm := `{"metadata":{"name":"c","namespace":"kube-system"},"data":{"k":"v"}}`
+	_, a, _ := fp(t, "configmaps", cm)
+	_, b, _ := fp(t, "configmaps", strings.Replace(cm, `"v"`, `"w"`, 1))
+	if a == b {
+		t.Fatal("a changed ConfigMap value must count")
+	}
+	_, c, _ := fp(t, "prometheusrules.monitoring.coreos.com", `{"metadata":{"name":"r","namespace":"monitoring"},"spec":{"groups":[1]}}`)
+	_, d, _ := fp(t, "prometheusrules.monitoring.coreos.com", `{"metadata":{"name":"r","namespace":"monitoring"},"spec":{"groups":[2]}}`)
+	if c == d {
+		t.Fatal("a changed alert rule must count")
+	}
+}
+
+func TestDiffInventory(t *testing.T) {
+	base := clusterInventory{"a": "1", "b": "1", "c": "1"}
+	now := clusterInventory{"a": "1", "b": "2", "d": "1"}
+	got := strings.Join(diffInventory(base, now, 10), ";")
+	if got != "removed c;changed b;added d" {
+		t.Fatalf("diff: %q", got)
+	}
+	if d := diffInventory(base, base, 10); len(d) != 0 {
+		t.Fatalf("no difference expected: %v", d)
+	}
+	many := clusterInventory{}
+	for _, k := range []string{"1", "2", "3", "4", "5"} {
+		many["x"+k] = "1"
+	}
+	d := diffInventory(clusterInventory{}, many, 2)
+	if len(d) != 3 || !strings.Contains(d[2], "3 more") {
+		t.Fatalf("cap: %v", d)
+	}
+}
+
+func TestParseInventory(t *testing.T) {
+	inv := clusterInventory{}
+	out := `{"items":[{"metadata":{"name":"a","namespace":"monitoring"},"spec":{}},{"metadata":{"name":"b","namespace":"storefront-zoo"},"spec":{}}]}`
+	if err := parseInventory("deployments", out, inv); err != nil {
+		t.Fatal(err)
+	}
+	if len(inv) != 1 || inv["deployments/monitoring/a"] == "" {
+		t.Fatalf("inventory: %v", inv)
+	}
+	if err := parseInventory("deployments", "not json", inv); err == nil {
+		t.Fatal("a broken answer must be an error, never an empty inventory")
+	}
+}
