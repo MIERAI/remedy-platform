@@ -16,7 +16,8 @@ func TestResetScript(t *testing.T) {
 	for _, want := range []string{
 		`W="$(x '~/w 1')"`,          // the work dir, quoted and ~ expanded by the machine
 		`R="$(x '~/my repo'\''s')"`, // a quote in the path survives
-		"nohup bash -c",             // detached
+		"setsid -f bash -c",         // detached the way a batch is: nohup alone dies with the wsl.exe session
+		"nohup bash -c",             // the fallback where there is no setsid (macOS)
 		"./e2e/zoo/zoo.sh start",    // the reset itself: start the cluster if needed, reset every lane
 		`REMEDY_ZOO_DIR="$2"`,       // this cluster's work dir
 		"$W/queue/reset-",           // the log next to the batches
