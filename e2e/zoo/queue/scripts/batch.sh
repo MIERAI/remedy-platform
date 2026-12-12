@@ -49,10 +49,17 @@ sync_cluster() {
 }
 sync_cluster || { log "cannot apply the ref's alert / SLO rules to the cluster"; finish 9; }
 log "cluster synced to the ref's alert / SLO rules"
-[ -f "$W/zoo.env" ] && cp "$W/zoo.env" "$B/zoo.env.orig"
+# >>> clean_env
+# The machine's zoo.env keeps only the cluster's own settings between tasks (2026-12-12: a killed or cancelled batch never
+# restored it, and the next task inherited its experiment switches: ZOO_DB_OBSERVE=off turned the default-on database
+# source off for runs that never asked, ZOO_OBSERVE=10m was an old leftover). Every ZOO_* key but these is dropped here;
+# the task's own switches are appended below.
+clean_env() { awk '/^ZOO_/ { k = $0; sub(/=.*/, "", k); if (k == "ZOO_CLUSTER" || k == "ZOO_API_PORT" || k == "ZOO_PROM_PORT" || k == "ZOO_MEMORY" || k == "ZOO_MODEL_BACKEND" || k == "ZOO_MODEL") print; next } { print }' "$1"; }
+# <<< clean_env
+[ -f "$W/zoo.env" ] && clean_env "$W/zoo.env" > "$B/zoo.env.orig"
 KEYS='ZOO_MODEL_BACKEND|ZOO_MODEL|OLLAMA_URL|OPENAI_URL|OPENAI_MAX_TOKENS|OPENAI_REASONING_EFFORT|OPENAI_API_KEY|ZOO_CONFIG|ZOO_NO_MODEL|ZOO_SET|ZOO_OUT|ZOO_LANES'
 if [ -n "${ZQ_ENV_KEYS:-}" ]; then KEYS="$KEYS|$ZQ_ENV_KEYS"; fi
-{ [ -f "$W/zoo.env" ] && grep -vE "^($KEYS)=" "$W/zoo.env"; } > "$B/zoo.env.new" || true
+{ [ -f "$B/zoo.env.orig" ] && grep -vE "^($KEYS)=" "$B/zoo.env.orig"; } > "$B/zoo.env.new" || true
 if [ "$ZQ_ARM" = none ]; then
   # the no-model config is the ref's own zoo config without its ai: section (2026-12-09: a config made by hand from an
   # older ref made remedy refuse to start, every scenario "undetected"); nomodel_config is only the fallback
