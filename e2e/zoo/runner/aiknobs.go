@@ -88,8 +88,10 @@ func aiEnvSummary(getenv func(string) string) string {
 func kubeObjectsOn(rendered string, getenv func(string) string) (string, error) {
 	v := strings.TrimSpace(getenv("ZOO_KUBE_OBJECTS"))
 	switch v {
-	case "", "off":
+	case "":
 		return rendered, nil
+	case "off":
+		return stripSection(rendered, "kube_objects"), nil
 	case "on":
 	default:
 		return "", fmt.Errorf("ZOO_KUBE_OBJECTS=%q: want on or off", v)
@@ -118,8 +120,10 @@ func kubeObjectsOn(rendered string, getenv func(string) string) (string, error) 
 func dbObserveOn(rendered string, getenv func(string) string, namespace string) (string, error) {
 	v := strings.TrimSpace(getenv("ZOO_DB_OBSERVE"))
 	switch v {
-	case "", "off":
+	case "":
 		return rendered, nil
+	case "off":
+		return stripSection(rendered, "db_observe"), nil
 	case "on":
 	default:
 		return "", fmt.Errorf("ZOO_DB_OBSERVE=%q: want on or off", v)
@@ -144,8 +148,11 @@ func dbObserveOn(rendered string, getenv func(string) string, namespace string) 
 // kubeconfig as the logs section. Empty or off = the config as rendered.
 func externalActorsOn(rendered string, getenv func(string) string) (string, error) {
 	v := strings.TrimSpace(getenv("ZOO_EXTERNAL_ACTORS"))
-	if v == "" || v == "off" {
+	if v == "" {
 		return rendered, nil
+	}
+	if v == "off" {
+		return stripSection(rendered, "external_actors"), nil
 	}
 	kinds := strings.Split(v, ",")
 	if err := kubeobj.CheckExtra(kinds); err != nil {
@@ -182,4 +189,9 @@ func aiChallengeOn(rendered string, getenv func(string) string) (string, error) 
 		return "", fmt.Errorf("ZOO_AI_CHALLENGE: the config's ai: section has no max_queries line to put it after")
 	}
 	return re.ReplaceAllString(rendered, "$1\n  challenge: "+v), nil
+}
+
+// stripSection removes the top-level line `<key>: ...` (a one-line section) from the rendered config; a config without it is returned as it is.
+func stripSection(rendered, key string) string {
+	return regexp.MustCompile(`(?m)^`+regexp.QuoteMeta(key)+`: .*\n?`).ReplaceAllString(rendered, "")
 }

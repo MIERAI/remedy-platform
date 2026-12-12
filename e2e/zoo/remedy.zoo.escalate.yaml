@@ -80,6 +80,14 @@ kube_state: {kubeconfig: "@W@/kubeconfig", appliers: [kubectl-client-side-apply]
 # 容器日志(design §6.17, 只读 kubectl logs): 目标最近的日志行(脱敏)作为文档 logs(只在重启 / 等待 / 有错误行时给), AI 可以
 # 查询来源 logs; 日志的声明单独永远不够(要有指标 / Kubernetes 的声明)。规则 auth-failure-manual 读认证失败的行数
 logs: {kubeconfig: "@W@/kubeconfig"}
+# 2026-12-12 起默认打开的三项领域证据(对照实验: 长查询堵表 6/12→12/12, 混沌 6/12→11/12, 出口策略 61%→91%; 都只读)。
+# ZOO_KUBE_OBJECTS / ZOO_DB_OBSERVE / ZOO_EXTERNAL_ACTORS 设成 off 会把对应一行去掉(对照用)。
+# AI 自己读 Kubernetes 对象(来源 kube: 固定的类型白名单, 不读 Secret / ConfigMap, 脱敏)
+kube_objects: {kubeconfig: "@W@/kubeconfig"}
+# 数据库此刻在做什么(来源 pg: 三条固定查询, 模型不写 SQL, 只读会话): 导出器被锁住指标消失时仍能看到阻塞者
+db_observe: {command: [kubectl, --kubeconfig, "@W@/kubeconfig", -n, "@NS@", exec, deploy/postgres, --, psql, -U, app, -d, app]}
+# 从仓库之外作用于集群的对象(混沌实验等)作为文档 external_actors, 有才给
+external_actors: {kubeconfig: "@W@/kubeconfig", kinds: [podchaos.chaos-mesh.org, networkchaos.chaos-mesh.org, stresschaos.chaos-mesh.org]}
 # 目标 workload 在 gitops 仓库里渲染出的样子(探针 / env / 镜像 / 资源 / 副本), 给诊断和修法模板用
 workload_spec: true
 # 横向扫描(design §6.9): 一个修法确认修好之后, 同一 namespace 的其他 workload 有没有同样的缺陷(规则检查: 渲染后的清单 +
