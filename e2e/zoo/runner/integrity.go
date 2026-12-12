@@ -38,12 +38,14 @@ var (
 		"probes.monitoring.coreos.com"}
 )
 
+// integrityOn: on unless ZOO_INTEGRITY says otherwise (off, 0, false, no). Default on since 2026-12-12: an order-burst
+// load a cancelled batch left behind kept three clusters unhealthy for hours; the check names it as an added object.
 func integrityOn() bool {
 	switch strings.ToLower(os.Getenv("ZOO_INTEGRITY")) {
-	case "on", "1", "true", "yes":
-		return true
+	case "off", "0", "false", "no":
+		return false
 	}
-	return false
+	return true
 }
 
 // clusterInventory: "kind/namespace/name" -> fingerprint.
@@ -53,6 +55,7 @@ type integrityBaseline struct {
 	Version int              `json:"version"`
 	Cluster string           `json:"cluster"`
 	At      time.Time        `json:"at"`
+	Ref     string           `json:"ref,omitempty"` // the code the baseline was taken under (the queue applies the alert rules of the ref it runs)
 	Items   clusterInventory `json:"items"`
 }
 
@@ -183,7 +186,7 @@ func (r *runner) writeIntegrityBaseline(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	b, _ := json.MarshalIndent(integrityBaseline{Version: integrityVersion, Cluster: wantContext, At: time.Now().UTC(), Items: inv}, "", " ")
+	b, _ := json.MarshalIndent(integrityBaseline{Version: integrityVersion, Cluster: wantContext, At: time.Now().UTC(), Ref: r.codeRef(ctx), Items: inv}, "", " ")
 	tmp := r.integrityPath() + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o644); err != nil {
 		return 0, err
@@ -206,6 +209,13 @@ func (r *runner) integrityProblems(ctx context.Context) []string {
 	if json.Unmarshal(b, &base) != nil || base.Version != integrityVersion || base.Cluster != wantContext {
 		return []string{"cluster integrity: the baseline file is not usable (" + r.integrityPath() + ")"}
 	}
+	if ref := r.codeRef(ctx); baselineStale(base.Ref, ref) {
+		// the queue applied the alert rules and monitoring objects of this ref before the batch: the cluster-level
+		// objects legitimately differ from what the previous ref left. The gate was clean just now: this is the baseline.
+		n, werr := r.writeIntegrityBaseline(ctx)
+		log.Printf("integrity: the code ref changed (%s -> %s): baseline taken again (%d objects, error %v)", short(base.Ref), short(ref), n, werr)
+		return nil
+	}
 	now, err := r.takeInventory(ctx)
 	if err != nil {
 		return []string{"cluster integrity: " + err.Error()}
@@ -215,4 +225,23 @@ func (r *runner) integrityProblems(ctx context.Context) []string {
 		ps = append(ps, "cluster integrity: "+d)
 	}
 	return ps
+}
+
+// codeRef: the commit of the checkout this runner runs from ("" when it cannot be told).
+func (r *runner) codeRef(ctx context.Context) string {
+	out, err := r.cmd(ctx, "", "git", "-C", r.repo, "rev-parse", "HEAD")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
+// baselineStale: the baseline was taken under another code ref (both known).
+func baselineStale(was, now string) bool { return was != "" && now != "" && was != now }
+
+func short(s string) string {
+	if len(s) > 8 {
+		return s[:8]
+	}
+	return s
 }
