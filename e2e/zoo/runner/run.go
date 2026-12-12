@@ -209,6 +209,7 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 	errs := map[string]bool{}
 	var lastNew time.Time
 	snappedDetect := false
+	snapTaken := false
 	var passes []remedyPass // remedy's own health (remedyhealth.go, 2026-12-09)
 	exit := "done"          // how the loop ended: done | remedy-down | invalid (only the invalid endings are acted on below)
 loop:
@@ -261,12 +262,17 @@ loop:
 			if res.Detected && !snappedDetect {
 				snappedDetect = true
 				r.snapshot(ctx, filepath.Join(dir, "pods-detected.txt"))
-				if snapshotOn() {
-					r.takeSnapshot(ctx, dir) // the evidence sources frozen at the first alert (snapshot.go)
-				}
 			}
 		}
 		if now.Sub(t0) >= s.RemedyAfter.D() {
+			if snapshotOn() && !snapTaken && res.Detected { // the evidence frozen just before the first diagnosis (snapshot.go)
+				snapTaken = true
+				alertAt := t0
+				if res.DetectSec != nil {
+					alertAt = t0.Add(time.Duration(*res.DetectSec * float64(time.Second)))
+				}
+				r.takeSnapshot(ctx, dir, cfg, t0, alertAt)
+			}
 			p := remedyPass{At: time.Now()}
 			off := logSize(remedyLog)
 			rep, err := r.once(ctx, cfg, remedyLog)
