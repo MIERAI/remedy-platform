@@ -53,3 +53,35 @@ func TestArchiveKeepsAIRunsAndDropsBulk(t *testing.T) {
 		t.Error("script shape")
 	}
 }
+
+// batch.sh clean_env: a task starts from the cluster's own settings, not from what the previous (maybe killed) task left.
+func TestBatchCleanEnvKeepsOnlyTheClusterSettings(t *testing.T) {
+	b, err := os.ReadFile("scripts/batch.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	i, j := strings.Index(s, "# >>> clean_env"), strings.Index(s, "# <<< clean_env")
+	if i < 0 || j < i {
+		t.Fatal("clean_env markers missing in batch.sh")
+	}
+	dir := t.TempDir()
+	in := filepath.Join(dir, "zoo.env")
+	must(t, os.WriteFile(in, []byte("ZOO_CLUSTER=remedy-zoo-w2\nZOO_API_PORT=16561\nZOO_PROM_PORT=19201\nZOO_MEMORY=4g\nZOO_OBSERVE=10m\nZOO_MODEL_BACKEND=openai\nZOO_MODEL=m\n"+
+		"OPENAI_URL=https://x\nZOO_DB_OBSERVE=off\nZOO_RESET_SKIP=on\nZOO_KUBE_OBJECTS=on\nZOO_AI_CHALLENGE=revise\nNIGHTLY_GIT_NAME=n\n# a comment\n"), 0o644))
+	out, err := exec.Command("sh", "-c", s[i:j]+"\nclean_env "+in).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(out)
+	for _, keep := range []string{"ZOO_CLUSTER=remedy-zoo-w2", "ZOO_API_PORT=16561", "ZOO_PROM_PORT=19201", "ZOO_MEMORY=4g", "ZOO_MODEL_BACKEND=openai", "OPENAI_URL=https://x", "NIGHTLY_GIT_NAME=n", "# a comment"} {
+		if !strings.Contains(got, keep) {
+			t.Errorf("must keep %q:\n%s", keep, got)
+		}
+	}
+	for _, drop := range []string{"ZOO_OBSERVE", "ZOO_DB_OBSERVE", "ZOO_RESET_SKIP", "ZOO_KUBE_OBJECTS", "ZOO_AI_CHALLENGE"} {
+		if strings.Contains(got, drop) {
+			t.Errorf("a leftover switch %q must be dropped:\n%s", drop, got)
+		}
+	}
+}
