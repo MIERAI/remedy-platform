@@ -658,7 +658,7 @@ func (r *runner) query(q string) ([]series, error) {
 }
 
 // firing: alerts firing for the zoo namespace (alertname + the label that tells them apart).
-func (r *runner) firing() ([]string, error) { return r.alertsIn("firing") }
+func (r *runner) firing() ([]string, error) { return r.alertsIn("firing", time.Time{}) }
 
 // ---------------------------------------------------------------- reset
 
@@ -802,7 +802,7 @@ func (r *runner) resetAt(ctx context.Context) (time.Time, error) {
 	lastKey := "-"
 	for time.Now().Before(deadline) {
 		tp := time.Now()
-		f, err := r.alertsIn("firing|pending")
+		f, err := r.alertsIn("firing|pending", swept)
 		if d := time.Since(tp); d > 2*time.Second {
 			log.Printf("reset: the alert query took %s", d.Round(100*time.Millisecond))
 		}

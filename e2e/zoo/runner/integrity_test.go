@@ -2,8 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func obj(t *testing.T, s string) map[string]any {
@@ -135,5 +138,39 @@ func TestIntegrityDefaultOnAndStaleBaseline(t *testing.T) {
 		if got := baselineStale(c.was, c.now); got != c.want {
 			t.Errorf("baselineStale(%q,%q)=%v", c.was, c.now, got)
 		}
+	}
+}
+
+func alertSeries(name, svc string) series {
+	return series{Metric: map[string]string{"alertname": name, "service": svc, "alertstate": "firing", "namespace": "storefront-zoob"}}
+}
+
+func stateSeries(name, svc string, at int64) series {
+	return series{Metric: map[string]string{"alertname": name, "service": svc, "namespace": "storefront-zoob"}, Value: []any{1.0, strconv.FormatInt(at, 10)}}
+}
+
+// 2026-12-12: a traffic-drop alert that compares with the hour before and became active before the reset is the
+// removed load talking, not a fault; one that became active after the reset is real.
+func TestDropStaleHistory(t *testing.T) {
+	since := time.Unix(1_000_000, 0)
+	alerts := []series{alertSeries("RemedyServiceTrafficDrop", "web"), alertSeries("RemedyServiceTrafficDrop", "api"),
+		alertSeries("ErrorBudgetBurn", "web"), alertSeries("RemedyServiceTrafficDrop", "worker")}
+	state := []series{stateSeries("RemedyServiceTrafficDrop", "web", 999_000), // before the reset: stale
+		stateSeries("RemedyServiceTrafficDrop", "api", 1_000_100), // after: real
+		stateSeries("ErrorBudgetBurn", "web", 999_000)}            // not a history alert: always counts; worker: no activation time: counts
+	kept, dropped := dropStaleHistory(alerts, state, since)
+	var names []string
+	for _, k := range kept {
+		names = append(names, k.Metric["alertname"]+"/"+k.Metric["service"])
+	}
+	sort.Strings(names)
+	if got := strings.Join(names, " "); got != "ErrorBudgetBurn/web RemedyServiceTrafficDrop/api RemedyServiceTrafficDrop/worker" {
+		t.Fatalf("kept: %s", got)
+	}
+	if len(dropped) != 1 || dropped[0] != "RemedyServiceTrafficDrop" {
+		t.Fatalf("dropped: %v", dropped)
+	}
+	if k, d := dropStaleHistory(alerts, nil, since); len(k) != 4 || len(d) != 0 {
+		t.Fatal("without activation times nothing may be dropped")
 	}
 }

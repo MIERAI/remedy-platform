@@ -522,10 +522,25 @@ func (r *runner) waitResources(ctx context.Context) []string {
 // ---------------------------------------------------------------- gate
 
 // alertsIn: alerts of the namespace in these states (firing|pending).
-func (r *runner) alertsIn(states string) ([]string, error) {
+func (r *runner) alertsIn(states string, since time.Time) ([]string, error) {
 	ss, err := r.query(`ALERTS{alertstate=~"` + states + `",namespace="` + r.ns + `"}`)
 	if err != nil {
 		return nil, err
+	}
+	if !since.IsZero() {
+		hist := false
+		for _, s := range ss {
+			hist = hist || historyAlerts[s.Metric["alertname"]]
+		}
+		if hist { // when did each become active
+			if fs, err := r.query(`ALERTS_FOR_STATE{namespace="` + r.ns + `"}`); err == nil {
+				var dropped []string
+				ss, dropped = dropStaleHistory(ss, fs, since)
+				if len(dropped) > 0 {
+					log.Printf("alerts: %s compare with the hour before the reset and became active before it: not counted", strings.Join(dropped, ", "))
+				}
+			}
+		}
 	}
 	set := map[string]bool{}
 	for _, s := range ss {
@@ -547,6 +562,47 @@ func (r *runner) alertsIn(states string) ([]string, error) {
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+// historyAlerts: alerts whose condition compares the present with the previous hour (deploy/alerts: the median of the
+// hour before, 15 minutes offset). After a load the reset itself removed (2026-12-12: 25 orders a second for 8 hours
+// into lane zoob, deleted at the reset) the present is "a drop" for about half an hour: nothing is wrong with the
+// cluster, but the quiet wait and the gate kept three clusters out of work for that long.
+var historyAlerts = map[string]bool{"RemedyServiceTrafficDrop": true, "RemedyNamespaceTrafficDrop": true, "RemedyConsumerThroughputDrop": true}
+
+func alertID(m map[string]string) string {
+	var kv []string
+	for k, v := range m {
+		if k != "__name__" && k != "alertstate" {
+			kv = append(kv, k+"="+v)
+		}
+	}
+	sort.Strings(kv)
+	return strings.Join(kv, ",")
+}
+
+// dropStaleHistory: the alerts without those of historyAlerts that became active (ALERTS_FOR_STATE: the value is the
+// activation time) before since. A history alert that became active after the reset is a real one and stays; so does
+// one whose activation time is unknown.
+func dropStaleHistory(alerts, forState []series, since time.Time) (kept []series, dropped []string) {
+	active := map[string]float64{}
+	for _, f := range forState {
+		if len(f.Value) == 2 {
+			if v, ok := f.Value[1].(string); ok {
+				if x, err := strconv.ParseFloat(v, 64); err == nil {
+					active[alertID(f.Metric)] = x
+				}
+			}
+		}
+	}
+	for _, a := range alerts {
+		if at, ok := active[alertID(a.Metric)]; ok && historyAlerts[a.Metric["alertname"]] && int64(at) < since.Unix() {
+			dropped = append(dropped, a.Metric["alertname"])
+			continue
+		}
+		kept = append(kept, a)
+	}
+	return kept, dropped
 }
 
 // gate: what is not clean before an injection (nil = clean). before: the reset's sweep time.
@@ -571,7 +627,7 @@ func (r *runner) gate(ctx context.Context, before time.Time) []string {
 			ps = append(ps, fmt.Sprintf("%d events from before the reset", n))
 		}
 	}
-	if a, err := r.alertsIn("firing|pending"); err != nil {
+	if a, err := r.alertsIn("firing|pending", before); err != nil {
 		ps = append(ps, "alerts: "+err.Error())
 	} else {
 		for _, x := range a {
