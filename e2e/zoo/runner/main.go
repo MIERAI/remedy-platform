@@ -719,6 +719,7 @@ func (r *runner) resetAt(ctx context.Context) (time.Time, error) {
 			log.Printf("reset: %v", err)
 		}
 	}
+	r.sweepLoad(ctx)
 	pt.mark("chaos")
 	// undeclared objects first too: a quota or LimitRange left behind would block the pods the rebuild creates
 	r.sweep(ctx, time.Now())
