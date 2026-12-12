@@ -14,6 +14,11 @@ fi
 echo "runners=$(pgrep -f "[-]work $W( |\$)" | wc -l | tr -d ' ')"
 echo "locks=$(pgrep -f "$W/[z]oo.lock" | wc -l | tr -d ' ')"
 echo "other_runner=$(pgrep -f "[b]in/zoo-runner" | wc -l | tr -d ' ')"
+# a cluster nothing runs on but where a batch could not start: a stray lock holder, a rule no apply can update
+if [ "$(pgrep -f "[-]work $W( |\$)" | wc -l | tr -d ' ')" = 0 ] && [ "$(pgrep -f "$W/[z]oo.lock" | wc -l | tr -d ' ')" = 0 ]; then
+  echo "stray=$(stray_holders "$W" | tr '\n' ',' | sed 's/,$//')"
+  echo "bad_rules=$(bad_rules "$W" | tr '\n' ',' | sed 's/,$//')"
+fi
 if [ -n "${ZQ_BUSY:-}" ]; then
   if bash -c "$ZQ_BUSY" >/dev/null 2>&1; then echo "busy_cmd=1"; else echo "busy_cmd=0"; fi
 fi

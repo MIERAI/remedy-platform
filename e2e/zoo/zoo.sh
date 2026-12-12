@@ -250,7 +250,8 @@ cmd_status() {
 # pf_prom: a port-forward to the zoo's Prometheus for this shell (killed on exit)
 pf_prom() {
   nc -z 127.0.0.1 "$PROM_PORT" 2>/dev/null && return
-  kubectl -n monitoring port-forward svc/kps-prometheus "$PROM_PORT:9090" >/dev/null 2>&1 &
+  # fds 3-9 closed: the forward must not inherit the zoo lock (a forward that outlives this shell would hold it for good)
+  kubectl -n monitoring port-forward svc/kps-prometheus "$PROM_PORT:9090" >/dev/null 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
   PF=$!; trap 'kill $PF 2>/dev/null || true' EXIT
   for _ in $(seq 40); do nc -z 127.0.0.1 "$PROM_PORT" 2>/dev/null && return; sleep 0.5; done
 }

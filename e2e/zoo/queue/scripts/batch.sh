@@ -47,7 +47,7 @@ sync_cluster() {
       | KUBECONFIG=$K kubectl apply -f - >> "$B/log" 2>&1 || return 1
   done
 }
-sync_cluster || { log "cannot apply the ref's alert / SLO rules to the cluster"; finish 9; }
+sync_cluster || { log "rule sync failed once: healing the cluster and trying again"; heal_cluster "$W" >> "$B/log" 2>&1; sync_cluster; } || { log "cannot apply the ref's alert / SLO rules to the cluster"; finish 9; }
 log "cluster synced to the ref's alert / SLO rules"
 # >>> clean_env
 # The machine's zoo.env keeps only the cluster's own settings between tasks (2026-12-12: a killed or cancelled batch never

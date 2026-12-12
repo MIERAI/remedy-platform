@@ -609,7 +609,10 @@ func (r *runner) ensurePF() error {
 		}
 	}
 	r.stopPF()
-	c := exec.Command("kubectl", "-n", "monitoring", "port-forward", "svc/kps-prometheus", fmt.Sprintf("%d:9090", r.promPort))
+	// the forward must not inherit the zoo lock (fds 3-9 of this process: a lock fd is among them): one that outlives the runner
+	// would hold the lock for good (2026-12-12: a cluster blocked for four hours)
+	c := exec.Command("sh", "-c", `exec kubectl "$@" 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-`, "sh",
+		"-n", "monitoring", "port-forward", "svc/kps-prometheus", fmt.Sprintf("%d:9090", r.promPort))
 	if err := c.Start(); err != nil {
 		return err
 	}
