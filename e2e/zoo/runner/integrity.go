@@ -83,6 +83,14 @@ func fingerprint(kind string, o map[string]any) (id, fp string, ok bool) {
 	if kind == "secrets" || kind == "events" || kind == "pods" {
 		return "", "", false
 	}
+	if kind == "persistentvolumes" { // a lane's volume is recreated by every reset (random name): the lane's gate covers it
+		spec, _ := o["spec"].(map[string]any)
+		if cr, _ := spec["claimRef"].(map[string]any); cr != nil {
+			if cns, _ := cr["namespace"].(string); laneOwned(cns) {
+				return "", "", false
+			}
+		}
+	}
 	ann, _ := md["annotations"].(map[string]any)
 	if _, leader := ann["control-plane.alpha.kubernetes.io/leader"]; leader { // leader election records change all the time
 		return "", "", false

@@ -174,3 +174,16 @@ func TestDropStaleHistory(t *testing.T) {
 		t.Fatal("without activation times nothing may be dropped")
 	}
 }
+
+func TestFingerprintSkipsLaneBoundVolumes(t *testing.T) {
+	pv := func(ns string) map[string]any {
+		return map[string]any{"metadata": map[string]any{"name": "pvc-1"},
+			"spec": map[string]any{"claimRef": map[string]any{"namespace": ns}}}
+	}
+	if _, _, ok := fingerprint("persistentvolumes", pv("storefront-zoo")); ok {
+		t.Fatal("a volume claimed from a lane namespace must be left out")
+	}
+	if _, _, ok := fingerprint("persistentvolumes", pv("monitoring")); !ok {
+		t.Fatal("a volume claimed outside the lanes must be kept")
+	}
+}
