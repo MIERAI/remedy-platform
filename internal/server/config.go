@@ -332,6 +332,11 @@ type ExternalActorsConfig struct {
 type DbObserveConfig struct {
 	Command []string `yaml:"command"`
 	Timeout Duration `yaml:"timeout,omitempty"`
+	// FreeSQL / Raw: role-parity for a SYNTHETIC data class only (the config is refused otherwise): the model may write
+	// its own read-only statement (pg:sql:<select ...>) like an on-call engineer with a read-only role; literals in query
+	// texts are not masked and the caps are higher. The role must be read-only; the session is read-only and bounded.
+	FreeSQL bool `yaml:"free_sql,omitempty"`
+	Raw     bool `yaml:"raw,omitempty"`
 }
 
 // KubeObjectsConfig: remedy.yaml `kube_objects:`.
@@ -342,6 +347,10 @@ type KubeObjectsConfig struct {
 	Timeout    Duration `yaml:"timeout,omitempty"`
 	// ExtraKinds: more readable kinds, e.g. custom resources (podchaos.chaos-mesh.org). Never Secrets or ConfigMaps.
 	ExtraKinds []string `yaml:"extra_kinds,omitempty"`
+	// Broad / Raw: role-parity reads for a SYNTHETIC data class only (the config is refused otherwise): any kind an
+	// on-call engineer could kubectl get (ConfigMaps, nodes, namespace "_" = cluster-wide; never Secrets), lines not cut.
+	Broad bool `yaml:"broad,omitempty"`
+	Raw   bool `yaml:"raw,omitempty"`
 }
 
 // TracesConfig: remedy.yaml `traces:`.
@@ -686,6 +695,12 @@ func (c *Config) check() error {
 		if err := kubeobj.CheckExtra(x.Kinds); err != nil {
 			return fmt.Errorf("external_actors.kinds: %w", err)
 		}
+	}
+	if d := c.DbObserve; d != nil && (d.FreeSQL || d.Raw) && c.dataClass() != DataSynthetic {
+		return fmt.Errorf("db_observe.free_sql / raw need data_class: synthetic (an instance with real data keeps the fixed queries and the masking)")
+	}
+	if k := c.KubeObjects; k != nil && (k.Broad || k.Raw) && c.dataClass() != DataSynthetic {
+		return fmt.Errorf("kube_objects.broad / raw need data_class: synthetic (an instance with real data keeps the kind list and the line cut)")
 	}
 	if d := c.DbObserve; d != nil && (len(d.Command) == 0 || d.Command[0] == "") {
 		return fmt.Errorf("db_observe.command is required (the connection prefix of a read-only role; the model never supplies SQL)")
