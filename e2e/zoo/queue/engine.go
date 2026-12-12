@@ -414,6 +414,7 @@ func (e *Engine) probe(ctx context.Context, m *Machine, cl *Cluster) *MachineSta
 	busyLocal := cl.BusyLocal != "" && e.busy(cl.BusyLocal)
 	free, why := Judge(p, m.Guard, busyLocal)
 	ms.FreeMB, ms.Load, ms.Free, ms.Reason = p.FreeMB, p.Load, free, why
+	e.autoReset(ctx, m, cl, ms, p, busyLocal)
 	if free {
 		if ms.Quiet == 0 || ms.FreeSince.IsZero() {
 			ms.FreeSince = e.now()
@@ -423,6 +424,29 @@ func (e *Engine) probe(ctx context.Context, m *Machine, cl *Cluster) *MachineSta
 		ms.Quiet, ms.FreeSince = 0, time.Time{}
 	}
 	return ms
+}
+
+// autoReset: see Config.AutoReset. Only a cluster nothing is running on (no runner, no zoo lock, no external driver, no
+// hold file) and that is unhealthy is counted; the reset is the queue's own (startReset).
+func (e *Engine) autoReset(ctx context.Context, m *Machine, cl *Cluster, ms *MachineState, p Probe, busyLocal bool) {
+	idle := p.Runners == 0 && p.Locks == 0 && !p.BusyCmd && !busyLocal && !p.Hold
+	if !p.Unhealthy || !idle {
+		ms.Unhealthy = 0
+		return
+	}
+	ms.Unhealthy++
+	ar := e.cfg.AutoReset
+	if ar.UnhealthyProbes <= 0 || ms.Unhealthy < ar.UnhealthyProbes {
+		return
+	}
+	if !ms.AutoResetAt.IsZero() && e.now().Sub(ms.AutoResetAt) < ar.minInterval() {
+		return
+	}
+	why := fmt.Sprintf("unhealthy in %d probes in a row: %s", ms.Unhealthy, p.Why)
+	if e.startReset(ctx, m, cl, why) {
+		ms.AutoResetAt, ms.Unhealthy = e.now(), 0
+		ms.Reason = "auto reset started (" + why + ")"
+	}
 }
 
 // quietEnough: the cluster was free in quiet_probes probes in a row and for quiet_seconds.

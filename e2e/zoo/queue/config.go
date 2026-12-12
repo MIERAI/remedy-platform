@@ -33,12 +33,32 @@ type Config struct {
 	// RunningPollSeconds: how often the running batches alone are looked at between two full ticks (a light tick: no
 	// probe of the other clusters, no dispatch). 0 = off. A batch that ended is then noticed within this many seconds
 	// instead of within poll_seconds, and its cluster is released (and dispatched) at once.
-	RunningPollSeconds int               `yaml:"running_poll_seconds"`
-	DenyModels         []string          `yaml:"deny_models"` // models no job may use
-	Sets               map[string]SetDef `yaml:"sets"`
-	Machines           []Machine         `yaml:"machines"`
-	RefSource          string            `yaml:"ref_source"` // the controller's repository refs are shipped from to machines that lack them; default: the repo of the first machine without ssh
-	dir                string
+	RunningPollSeconds int      `yaml:"running_poll_seconds"`
+	DenyModels         []string `yaml:"deny_models"` // models no job may use
+	// AutoReset: a cluster that no work of anybody is on and that stays unhealthy is reset (zoo.sh start: every lane
+	// back to the baseline, the same reset a cancel triggers) instead of sitting idle until somebody notices
+	// (2026-12-12: four of eleven clusters were idle for hours: a worker that never reconnected after a failed start, a
+	// NetworkPolicy left by an aborted fault). Off by default.
+	AutoReset AutoReset         `yaml:"auto_reset"`
+	Sets      map[string]SetDef `yaml:"sets"`
+	Machines  []Machine         `yaml:"machines"`
+	RefSource string            `yaml:"ref_source"` // the controller's repository refs are shipped from to machines that lack them; default: the repo of the first machine without ssh
+	dir       string
+}
+
+// AutoReset: UnhealthyProbes consecutive unhealthy probes of an otherwise idle cluster start a reset; the same cluster
+// is not reset again within MinIntervalMinutes (default 120), so a cluster that stays unhealthy after a reset is left
+// for a human instead of being reset in a loop. UnhealthyProbes 0 = off.
+type AutoReset struct {
+	UnhealthyProbes    int `yaml:"unhealthy_probes"`
+	MinIntervalMinutes int `yaml:"min_interval_minutes"`
+}
+
+func (a AutoReset) minInterval() time.Duration {
+	if a.MinIntervalMinutes <= 0 {
+		return 2 * time.Hour
+	}
+	return time.Duration(a.MinIntervalMinutes) * time.Minute
 }
 
 // Night is the cheap-window definition. Default 22:00-08:00 Asia/Tokyo.
@@ -87,6 +107,7 @@ type Cluster struct {
 	Lanes         int    `yaml:"lanes"`          // lanes the cluster has (>=1)
 	BusyCmd       string `yaml:"busy_cmd"`       // run on the machine; exit 0 = somebody else is using / about to use the cluster
 	HealthCmd     string `yaml:"health_cmd"`     // run on the machine; non-zero exit = the cluster is unhealthy (e.g. node under pressure), not taken
+	HealthWhy     string `yaml:"health_why"`     // run on the machine when health_cmd failed; its output (squeezed to one line) is the reason shown in the status
 	BusyLocal     string `yaml:"busy_local"`     // same, run on the controller
 	LedgerBase    string `yaml:"ledger_base"`    // dir in work_dir restored to ledger before every batch
 	NoModelConfig string `yaml:"nomodel_config"` // zoo config without ai: (arm none)

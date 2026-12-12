@@ -94,6 +94,10 @@ type MachineState struct {
 	FreeMB    int       `json:"free_mb"`
 	Load      float64   `json:"load"`
 	Task      string    `json:"task,omitempty"` // own running task
+	// Unhealthy: consecutive probes of this cluster that found it unhealthy while nothing was on it; AutoResetAt: when
+	// the queue last reset it by itself (auto_reset).
+	Unhealthy   int       `json:"unhealthy,omitempty"`
+	AutoResetAt time.Time `json:"auto_reset_at,omitempty"`
 }
 
 func NewState() *State {
