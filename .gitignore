@@ -3,3 +3,6 @@ bin/
 /results/
 /remedy
 /remedy-fixer-*
+/runner
+/e2e/zoo/runner/runner
+/e2e/zoo/queue/queue
