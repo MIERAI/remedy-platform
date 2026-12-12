@@ -414,6 +414,7 @@ func (e *Engine) probe(ctx context.Context, m *Machine, cl *Cluster) *MachineSta
 	busyLocal := cl.BusyLocal != "" && e.busy(cl.BusyLocal)
 	free, why := Judge(p, m.Guard, busyLocal)
 	ms.FreeMB, ms.Load, ms.Free, ms.Reason = p.FreeMB, p.Load, free, why
+	e.heal(ctx, m, cl, p, busyLocal)
 	e.autoReset(ctx, m, cl, ms, p, busyLocal)
 	if free {
 		if ms.Quiet == 0 || ms.FreeSince.IsZero() {
@@ -424,6 +425,20 @@ func (e *Engine) probe(ctx context.Context, m *Machine, cl *Cluster) *MachineSta
 		ms.Quiet, ms.FreeSince = 0, time.Time{}
 	}
 	return ms
+}
+
+// heal: an idle cluster whose probe found a stray lock holder or a bad rule gets HealScript at once (it is cheap and keeps
+// the cluster from being handed a batch that cannot start). The probe only reports these when nothing runs there.
+func (e *Engine) heal(ctx context.Context, m *Machine, cl *Cluster, p Probe, busyLocal bool) {
+	if (p.Stray == "" && p.BadRules == "") || p.Runners > 0 || p.Locks > 0 || p.BusyCmd || busyLocal || p.Hold {
+		return
+	}
+	out, err := e.tr.Run(ctx, m, HealScript(cl))
+	if err != nil {
+		e.logf("heal of %s/%s failed: %v", m.Label, cl.Name, err)
+		return
+	}
+	e.logf("heal of %s/%s (stray=%q bad_rules=%q): %s", m.Label, cl.Name, p.Stray, p.BadRules, strings.TrimSpace(out))
 }
 
 // autoReset: see Config.AutoReset. Only a cluster nothing is running on (no runner, no zoo lock, no external driver, no

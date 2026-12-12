@@ -323,7 +323,7 @@ zoo-queue cancel JOB                                # 杀掉作业在跑的批�
 **机器**（配置里的 `machines`）：标签、ssh 目标（空 = 本机）、`shell`（读 stdin 的 shell 命令，WSL 之类可以包一层）、
 `repo`（跑 zoo 用的检出）、`keys`（臂的 key 名 → 这台机器上的 600 文件；只有跑模型作业的机器需要）、`guard`
 （空闲内存 / 负载门槛；`lane2_free_mem_mb` 不够时只用 1 个 lane）、`clusters`（每个集群：`work_dir`、`lanes`、
-`ledger_base`、`nomodel_config`（只作后备，见下）、`health_cmd`（在机器上跑，非 0 = 集群不健康，不接手）、`health_why`（health_cmd 失败时跑，输出压成一行写进 status 的原因：亮着的告警、zoo 里的 NetworkPolicy 及其年龄）；顶层 `auto_reset: {unhealthy_probes, min_interval_minutes}`（默认关；没有任何 runner / 锁 / 外部驱动 / hold 文件的集群连续这么多次探测都不健康，队列自己复位一次 `zoo.sh start`，同一集群 `min_interval_minutes`（默认 120）内不再复位，复位后仍不健康就留给人，不循环复位）），`shared_refs`（这台机器的
+`ledger_base`、`nomodel_config`（只作后备，见下）、`health_cmd`（在机器上跑，非 0 = 集群不健康，不接手）、`health_why`（health_cmd 失败时跑，输出压成一行写进 status 的原因：亮着的告警、zoo 里的 NetworkPolicy 及其年龄）；顶层 `auto_reset: {unhealthy_probes, min_interval_minutes}`（默认关；没有任何 runner / 锁 / 外部驱动 / hold 文件的集群连续这么多次探测都不健康，队列自己复位一次 `zoo.sh start`，同一集群 `min_interval_minutes`（默认 120）内不再复位，复位后仍不健康就留给人，不循环复位）），探测还报告“批次起不来”的两种情况（没有任何 runner 时）：`stray`（占着 zoo 锁的游离 port-forward）和 `bad_rules`（last-applied 里带 resourceVersion、之后任何 apply 都会失败的 PrometheusRule）；队列对这样的空闲集群立刻执行 `heal_cluster`（停掉游离进程、删掉坏规则、清掉完整性基线），复位和 `batch.sh` 的规则同步失败重试也先做这一步。`shared_refs`（这台机器的
 集群可以同时跑不同的 ref）。顶层 `ref_source`：控制器这边的仓库，远端机器缺某个 ref 时从这里打包送过去（默认：第一台没有 ssh 的机器的 `repo`）。
 配置文件改动后，控制器下一轮会重新读其中的 `sets`（其他项要重启控制器才生效，日志会提示）。一个集群同一时间只有一个任务。
 

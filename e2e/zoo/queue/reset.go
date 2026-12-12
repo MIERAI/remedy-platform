@@ -18,10 +18,18 @@ func ResetScript(m *Machine, cl *Cluster) string {
 # detached the way a batch is (exec.go LaunchScript): setsid where it exists. A plain nohup is killed with its session
 # when the ssh / wsl.exe call ends: on the Windows machine (WSL) neither the auto reset nor a hand-typed reset ever ran
 # (2026-12-12: no log file, no process, the cluster stayed unhealthy)
+heal_cluster "$W" >> "$L" 2>&1
 CMD='cd "$1" && REMEDY_ZOO_DIR="$2" ./e2e/zoo/zoo.sh start'
 if command -v setsid >/dev/null 2>&1; then setsid -f bash -c "$CMD" _ "$R" "$W" > "$L" 2>&1 < /dev/null; else nohup bash -c "$CMD" _ "$R" "$W" > "$L" 2>&1 < /dev/null & fi
 echo "reset started: $L"
 `, shq(cl.WorkDir), shq(m.Repo))
+}
+
+// HealScript: stop what keeps a batch from starting on an idle cluster (a stray port-forward holding the zoo lock, a rule no
+// apply can update). Cheap and safe: nothing runs there, a full reset is not needed. A reset runs it first too, because a
+// stray lock holder would block the reset itself.
+func HealScript(cl *Cluster) string {
+	return fmt.Sprintf("W=\"$(x %s)\"\nheal_cluster \"$W\"\n", shq(cl.WorkDir))
 }
 
 // startReset runs ResetScript and logs what happened; false = it could not be started.

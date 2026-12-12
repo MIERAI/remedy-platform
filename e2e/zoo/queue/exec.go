@@ -224,6 +224,8 @@ type Probe struct {
 	BusyCmd   bool
 	Unhealthy bool
 	Why       string // health_why output, one line
+	Stray     string // pids of port-forwards that hold the zoo lock with nothing running (probe.sh stray_holders)
+	BadRules  string // PrometheusRules no apply can update (probe.sh bad_rules)
 }
 
 func ParseProbe(out string) (Probe, error) {
@@ -254,6 +256,10 @@ func ParseProbe(out string) (Probe, error) {
 			p.Unhealthy = v == "1"
 		case "why":
 			p.Why = strings.TrimSpace(v)
+		case "stray":
+			p.Stray = strings.TrimSpace(v)
+		case "bad_rules":
+			p.BadRules = strings.TrimSpace(v)
 		}
 	}
 	if seen < 2 {
@@ -273,6 +279,10 @@ func Judge(p Probe, g Guard, busyLocal bool) (free bool, reason string) {
 		return false, "busy (zoo runner / lock active)"
 	case p.Hold:
 		return false, "hold file present"
+	case p.Stray != "":
+		return false, "a stray port-forward holds the zoo lock (pid " + p.Stray + "), a batch could not start"
+	case p.BadRules != "":
+		return false, "prometheusrule with a stale resourceVersion (" + p.BadRules + "), the rule sync would fail"
 	case p.Unhealthy:
 		if p.Why != "" {
 			return false, "cluster unhealthy: " + p.Why

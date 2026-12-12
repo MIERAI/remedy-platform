@@ -1077,3 +1077,49 @@ func TestUnhealthyReasonAndAutoReset(t *testing.T) {
 		}
 	}
 }
+
+func TestPreflightStrayLockAndBadRules(t *testing.T) {
+	base := "hold=0\nfree_mb=8000\nload=0.5\nrunners=0\nlocks=0\nother_runner=0\n"
+	for _, c := range []struct{ extra, want string }{
+		{"stray=4098399\nbad_rules=\n", "stray port-forward holds the zoo lock (pid 4098399)"},
+		{"stray=\nbad_rules=monitoring/consumer-lag\n", "stale resourceVersion (monitoring/consumer-lag)"},
+	} {
+		p, err := ParseProbe(base + c.extra)
+		must(t, err)
+		if free, why := Judge(p, Guard{}, false); free || !strings.Contains(why, c.want) {
+			t.Fatalf("%q: %v %q", c.extra, free, why)
+		}
+	}
+	p, _ := ParseProbe(base + "stray=\nbad_rules=\n")
+	if free, _ := Judge(p, Guard{}, false); !free {
+		t.Fatal("an empty stray / bad_rules must not block a free cluster")
+	}
+	// an idle cluster with a finding is healed at once; one with a runner on it is left alone
+	cfg := testCfg(t)
+	cfg.JobsFile = filepath.Join(t.TempDir(), "jobs.yaml")
+	must(t, os.WriteFile(cfg.JobsFile, []byte("jobs: []\n"), 0o644))
+	tr := &fakeTr{probe: map[string]string{"m1": base + "stray=4098399\nbad_rules=\n"}}
+	e := newEngine(t, cfg, tr, "2026-12-12 14:00")
+	_, _ = e.Tick(context.Background())
+	healed := 0
+	for _, s := range tr.scripts {
+		if strings.Contains(s, "heal_cluster") {
+			healed++
+		}
+	}
+	if healed == 0 {
+		t.Fatal("an idle cluster with a stray lock holder was not healed")
+	}
+	busy := strings.Replace(base, "runners=0", "runners=1", 1) + "stray=4098399\n"
+	tr2 := &fakeTr{probe: map[string]string{"m1": busy}}
+	e2 := newEngine(t, cfg, tr2, "2026-12-12 14:00")
+	_, _ = e2.Tick(context.Background())
+	for _, s := range tr2.scripts {
+		if strings.Contains(s, "heal_cluster") {
+			t.Fatal("a cluster with a runner on it was healed")
+		}
+	}
+	if !strings.Contains(ResetScript(&Machine{Repo: "r"}, &Cluster{WorkDir: "w"}), "heal_cluster") {
+		t.Fatal("a reset must heal first (a stray lock holder would block the reset itself)")
+	}
+}
