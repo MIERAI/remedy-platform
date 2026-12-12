@@ -261,6 +261,9 @@ loop:
 			if res.Detected && !snappedDetect {
 				snappedDetect = true
 				r.snapshot(ctx, filepath.Join(dir, "pods-detected.txt"))
+				if snapshotOn() {
+					r.takeSnapshot(ctx, dir) // the evidence sources frozen at the first alert (snapshot.go)
+				}
 			}
 		}
 		if now.Sub(t0) >= s.RemedyAfter.D() {

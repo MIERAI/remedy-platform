@@ -292,6 +292,13 @@ func makeFixtures(ctx context.Context, runDir, outDir, gitops, replayDir, tsdbID
 		if err := writeJSON(p, f); err != nil {
 			return made, err
 		}
+		if sd := filepath.Join(runDir, s.ID, "snapshot"); dirExists(sd) { // the evidence sources frozen at the first alert (snapshot.go)
+			dst := filepath.Join(outDir, s.ID+".snapshot")
+			_ = os.RemoveAll(dst)
+			if out, err := exec.Command("cp", "-R", sd, dst).CombinedOutput(); err != nil {
+				return made, fmt.Errorf("%s: snapshot: %v %s", s.ID, err, out)
+			}
+		}
 		made = append(made, p)
 	}
 	return made, nil

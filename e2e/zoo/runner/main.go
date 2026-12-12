@@ -99,6 +99,9 @@ func envOr(k, def string) string {
 var wantContext = "k3d-" + envOr("ZOO_CLUSTER", "remedy-zoo")
 
 func main() {
+	if code, ok := fakeMain(os.Args[1:]); ok { // the fake kubectl / psql of a replay (snapshot.go)
+		os.Exit(code)
+	}
 	r := &runner{ns: ns, lane: lanes[0], gitMu: &sync.Mutex{}, pfMu: &sync.Mutex{}}
 	flag.StringVar(&r.zoo, "zoo", "e2e/zoo", "the harness directory (scenarios/, remedy.zoo.yaml)")
 	flag.StringVar(&r.work, "work", "", "zoo work dir (kubeconfig, gitops, ledger, bin)")
