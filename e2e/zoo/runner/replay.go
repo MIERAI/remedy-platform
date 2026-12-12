@@ -103,6 +103,10 @@ type ReplayReport struct {
 }
 
 type ReplayScenario struct {
+	// SnapshotID / EvidenceMode: which frozen evidence the replay used and how (design 13.3): SNAPSHOT_REPLAY_FIXED (the
+	// model queries the snapshot; free SQL is not supported) or "" (no snapshot: the live-cluster sources were dropped).
+	SnapshotID      string      `json:"snapshot_id,omitempty"`
+	EvidenceMode    string      `json:"evidence_mode,omitempty"`
 	ID              string      `json:"id"`
 	Scenario        string      `json:"scenario,omitempty"`     // the zoo scenario (regression fixtures: may be "")
 	Regression      bool        `json:"regression,omitempty"`   // a regression fixture (its own expectation)
@@ -164,6 +168,11 @@ func (rp *replayer) run(ctx context.Context, fixtures []Fixture) (*ReplayReport,
 			SourceRun: f.SourceRun, Partial: f.TSDB == "", Runs: make([]ReplayRun, rp.n)}
 		if f.Label != nil {
 			results[i].LabelSource = f.Label.Source
+		}
+		if sd := rp.snaps[f.Scenario]; sd != "" { // which frozen evidence this replay used, and how
+			if man, err := loadManifest(sd); err == nil {
+				results[i].SnapshotID, results[i].EvidenceMode = man.SnapshotID, "SNAPSHOT_REPLAY_FIXED"
+			}
 		}
 		if f.TSDB != "" {
 			if _, err := rp.prom(ctx, f.TSDB); err != nil {
@@ -552,16 +561,30 @@ func (rp *replayer) renderConfig(dir string, port int, tsdb bool, l lane, snap s
 		if err != nil {
 			return "", err
 		}
-		for _, sec := range []string{"logs", "kube_objects", "external_actors"} {
-			if sm, ok := m[sec].(map[string]any); ok {
-				sm["kubectl"] = kc
-				if sec != "logs" {
-					sm["kubeconfig"] = "snapshot"
-				}
-			}
+		man, err := loadManifest(snap)
+		if err != nil {
+			return "", err
 		}
-		if sm, ok := m["db_observe"].(map[string]any); ok {
-			sm["command"] = []any{pg}
+		// the live run's visibility, exactly: a source that was off live is off here, the flags are the live flags
+		for _, sec := range []string{"logs", "kube_objects", "external_actors", "db_observe"} {
+			live, on := man.Visibility[sec].(map[string]any)
+			if !on {
+				delete(m, sec)
+				continue
+			}
+			sm := map[string]any{} // built from the live visibility alone: a flag the template has but the live run did not is gone
+			m[sec] = sm
+			for k, v := range live {
+				sm[k] = v
+			}
+			switch sec {
+			case "db_observe":
+				sm["command"] = []any{pg}
+			case "logs":
+				sm["kubeconfig"], sm["kubectl"] = "snapshot", kc
+			default:
+				sm["kubeconfig"], sm["kubectl"] = "snapshot", kc
+			}
 		}
 	} else {
 		delete(m, "logs")            // same: container logs are "now"; the recorded labels / document stay
@@ -894,6 +917,9 @@ func replayMain(r *runner, mkFix string, doReplay bool, fixtures, replayDir, tsd
 		}
 		for _, f := range some {
 			if sd := filepath.Join(d, f.Scenario+".snapshot"); dirExists(sd) {
+				if _, err := verifySnapshot(sd); err != nil { // a snapshot whose content does not match its manifest is not replayed
+					return fmt.Errorf("snapshot %s: %w", sd, err)
+				}
 				snaps[f.Scenario] = sd
 			}
 		}

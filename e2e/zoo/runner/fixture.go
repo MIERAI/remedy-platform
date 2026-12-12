@@ -298,6 +298,14 @@ func makeFixtures(ctx context.Context, runDir, outDir, gitops, replayDir, tsdbID
 			if out, err := exec.Command("cp", "-R", sd, dst).CombinedOutput(); err != nil {
 				return made, fmt.Errorf("%s: snapshot: %v %s", s.ID, err, out)
 			}
+			if _, err := verifySnapshot(dst); err != nil { // the copy must be the same snapshot
+				return made, fmt.Errorf("%s: snapshot copy: %w", s.ID, err)
+			}
+		}
+		if tr := observedTrace(filepath.Join(runDir, s.ID), s.ID, src); tr != nil { // what the live diagnosis actually read (trace.go)
+			if err := writeJSON(filepath.Join(outDir, s.ID+".trace.json"), tr); err != nil {
+				return made, err
+			}
 		}
 		made = append(made, p)
 	}
