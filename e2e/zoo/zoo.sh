@@ -182,6 +182,7 @@ ledger_restore() {
 }
 
 cmd_up() {
+  rm -f "$W/cluster-integrity.json"  # a new cluster: its first clean reset takes the new cluster-level baseline (runner integrity.go)
   need docker k3d kubectl helm go git python3 curl nc
   docker info >/dev/null 2>&1 || { log "docker is not running (or this user may not use it)"; exit 1; }
   mkdir -p "$W"; chmod 700 "$W"

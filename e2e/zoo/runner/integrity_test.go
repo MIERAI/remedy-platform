@@ -116,3 +116,24 @@ func TestParseInventory(t *testing.T) {
 		t.Fatal("a broken answer must be an error, never an empty inventory")
 	}
 }
+
+func TestIntegrityDefaultOnAndStaleBaseline(t *testing.T) {
+	t.Setenv("ZOO_INTEGRITY", "")
+	if !integrityOn() {
+		t.Fatal("integrity is on by default")
+	}
+	for _, off := range []string{"off", "0", "false", "no", "OFF"} {
+		t.Setenv("ZOO_INTEGRITY", off)
+		if integrityOn() {
+			t.Fatalf("ZOO_INTEGRITY=%s must switch it off", off)
+		}
+	}
+	for _, c := range []struct {
+		was, now string
+		want     bool
+	}{{"a", "b", true}, {"a", "a", false}, {"", "b", false}, {"a", "", false}} {
+		if got := baselineStale(c.was, c.now); got != c.want {
+			t.Errorf("baselineStale(%q,%q)=%v", c.was, c.now, got)
+		}
+	}
+}
