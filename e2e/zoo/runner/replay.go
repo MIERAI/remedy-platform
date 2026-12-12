@@ -54,6 +54,10 @@ type replayer struct {
 	catalog                        []*Scenario
 	deadline                       time.Time // no replay job starts after it (zero = none)
 
+	// snaps: scenario id → its frozen evidence (snapshot.go; <fixtures>/<id>.snapshot). With one, the replayed remedy's logs /
+	// kube_objects / external_actors / db_observe answer from it (fake kubectl / psql); without, those sections are dropped.
+	snaps map[string]string
+
 	mu     sync.Mutex
 	proms  map[string]string // tsdb id → base URL
 	mapper *intake.Mapper    // the config's alert intake: alerts it ignores are not replayed
@@ -426,7 +430,7 @@ func (rp *replayer) replayIncident(ctx context.Context, s *Scenario, f Fixture, 
 	srv := &http.Server{Handler: promProxy(upstream, fi), ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = srv.Serve(ln) }()
 	defer srv.Close()
-	cfg, err := rp.renderConfig(dir, ln.Addr().(*net.TCPAddr).Port, f.TSDB != "", l)
+	cfg, err := rp.renderConfig(dir, ln.Addr().(*net.TCPAddr).Port, f.TSDB != "", l, rp.snaps[f.Scenario])
 	if err != nil {
 		return nil, "", []string{err.Error()}
 	}
@@ -521,7 +525,7 @@ func (rp *replayer) once(ctx context.Context, args []string, logPath string) (se
 // proxy as Prometheus, no alert intake (the symptom comes from the fixture, already enriched: alert rule and
 // recent change are in its annotations), no recent_change / signals lookup without a TSDB (same reason). @NS@ is
 // the namespace of the fixture's lane.
-func (rp *replayer) renderConfig(dir string, port int, tsdb bool, l lane) (string, error) {
+func (rp *replayer) renderConfig(dir string, port int, tsdb bool, l lane, snap string) (string, error) {
 	tpl := rp.config
 	if tpl == "" {
 		tpl = filepath.Join(rp.zoo, "remedy.zoo.yaml")
@@ -542,7 +546,29 @@ func (rp *replayer) renderConfig(dir string, port int, tsdb bool, l lane) (strin
 	delete(m, "regression")      // the replay's incidents are no new cases
 	delete(m, "horizontal_scan") // nothing is verified in a replay
 	delete(m, "kube_state")      // the API answers "now" (the live cluster, not the fixture's time): the recorded labels / text stay
-	delete(m, "logs")            // same: container logs are "now"; the recorded labels / document stay
+	if snap != "" {              // frozen evidence: the sources answer from the snapshot through fake kubectl / psql
+		self, _ := os.Executable()
+		kc, pg, err := writeFakeBins(dir, self, snap)
+		if err != nil {
+			return "", err
+		}
+		for _, sec := range []string{"logs", "kube_objects", "external_actors"} {
+			if sm, ok := m[sec].(map[string]any); ok {
+				sm["kubectl"] = kc
+				if sec != "logs" {
+					sm["kubeconfig"] = "snapshot"
+				}
+			}
+		}
+		if sm, ok := m["db_observe"].(map[string]any); ok {
+			sm["command"] = []any{pg}
+		}
+	} else {
+		delete(m, "logs")            // same: container logs are "now"; the recorded labels / document stay
+		delete(m, "kube_objects")    // live cluster objects: no snapshot, no source
+		delete(m, "db_observe")      // the live database
+		delete(m, "external_actors") // live custom resources
+	}
 	if !tsdb {
 		delete(m, "recent_change") // the fixture's recorded record stays; with a TSDB it is looked up again
 		delete(m, "signals")       // same: queries at fixed times relative to the symptom start, answerable only from a TSDB
@@ -857,6 +883,7 @@ func replayMain(r *runner, mkFix string, doReplay bool, fixtures, replayDir, tsd
 		return err
 	}
 	var all []Fixture
+	snaps := map[string]string{}
 	for _, d := range strings.Split(fixtures, ",") { // several directories: e.g. a run's fixtures + the regression set
 		if d = strings.TrimSpace(d); d == "" {
 			continue
@@ -864,6 +891,11 @@ func replayMain(r *runner, mkFix string, doReplay bool, fixtures, replayDir, tsd
 		some, err := loadFixtures(d)
 		if err != nil {
 			return err
+		}
+		for _, f := range some {
+			if sd := filepath.Join(d, f.Scenario+".snapshot"); dirExists(sd) {
+				snaps[f.Scenario] = sd
+			}
 		}
 		all = append(all, some...)
 	}
@@ -903,7 +935,7 @@ func replayMain(r *runner, mkFix string, doReplay bool, fixtures, replayDir, tsd
 		os.Setenv("OLLAMA_URL", "http://127.0.0.1:11434")
 	}
 	rp := &replayer{zoo: r.zoo, repo: r.repo, out: out, replayDir: replayDir, bin: bin, config: r.config, model: r.model, language: r.language, n: n, jobs: jobs,
-		label: label, catalog: catalog, proms: map[string]string{}}
+		label: label, catalog: catalog, proms: map[string]string{}, snaps: snaps}
 	if ro.deadline != "" {
 		if rp.deadline, err = parseDeadline(ro.deadline, time.Now()); err != nil {
 			return err
