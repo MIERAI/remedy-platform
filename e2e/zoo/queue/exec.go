@@ -202,7 +202,7 @@ func tarGz(dir string) (string, error) {
 
 // ProbeScript / CollectScript / StopScript: the small scripts with their environment.
 func ProbeScript(cl *Cluster) string {
-	return exports(map[string]string{"ZQ_WORK": cl.WorkDir, "ZQ_BUSY": cl.BusyCmd, "ZQ_HEALTH": cl.HealthCmd}) + script("probe.sh")
+	return exports(map[string]string{"ZQ_WORK": cl.WorkDir, "ZQ_BUSY": cl.BusyCmd, "ZQ_HEALTH": cl.HealthCmd, "ZQ_HEALTH_WHY": cl.HealthWhy}) + script("probe.sh")
 }
 
 func CollectScript(cl *Cluster, batch string) string {
@@ -223,6 +223,7 @@ type Probe struct {
 	OtherRun  int
 	BusyCmd   bool
 	Unhealthy bool
+	Why       string // health_why output, one line
 }
 
 func ParseProbe(out string) (Probe, error) {
@@ -251,6 +252,8 @@ func ParseProbe(out string) (Probe, error) {
 			p.BusyCmd = v == "1"
 		case "unhealthy":
 			p.Unhealthy = v == "1"
+		case "why":
+			p.Why = strings.TrimSpace(v)
 		}
 	}
 	if seen < 2 {
@@ -271,6 +274,9 @@ func Judge(p Probe, g Guard, busyLocal bool) (free bool, reason string) {
 	case p.Hold:
 		return false, "hold file present"
 	case p.Unhealthy:
+		if p.Why != "" {
+			return false, "cluster unhealthy: " + p.Why
+		}
 		return false, "cluster unhealthy (health_cmd failed)"
 	case g.MinFreeMemMB > 0 && p.FreeMB < g.MinFreeMemMB:
 		return false, fmt.Sprintf("memory guard (%d MB free < %d)", p.FreeMB, g.MinFreeMemMB)

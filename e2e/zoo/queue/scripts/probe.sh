@@ -18,5 +18,11 @@ if [ -n "${ZQ_BUSY:-}" ]; then
   if bash -c "$ZQ_BUSY" >/dev/null 2>&1; then echo "busy_cmd=1"; else echo "busy_cmd=0"; fi
 fi
 if [ -n "${ZQ_HEALTH:-}" ]; then
-  if bash -c "$ZQ_HEALTH" >/dev/null 2>&1; then echo "unhealthy=0"; else echo "unhealthy=1"; fi
+  if bash -c "$ZQ_HEALTH" >/dev/null 2>&1; then echo "unhealthy=0"; else
+    echo "unhealthy=1"
+    if [ -n "${ZQ_HEALTH_WHY:-}" ]; then
+      w=$(bash -c "$ZQ_HEALTH_WHY" 2>&1 | tr '\n' ' ' | tr -s ' ' | cut -c1-300)
+      [ -n "$w" ] && echo "why=$w"
+    fi
+  fi
 fi

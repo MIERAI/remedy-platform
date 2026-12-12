@@ -1010,3 +1010,70 @@ func TestBatchScriptOneRunForLaneDispatch(t *testing.T) {
 		}
 	}
 }
+
+// 2026-12-12: an unhealthy cluster says why (health_why) and, with auto_reset, an idle one is reset by the queue itself.
+func TestUnhealthyReasonAndAutoReset(t *testing.T) {
+	p, err := ParseProbe("hold=0\nfree_mb=8000\nload=0.5\nrunners=0\nlocks=0\nunhealthy=1\nwhy=ErrorBudgetBurn order-freshness storefront-zoob | NetworkPolicy web-egress 22h\n")
+	must(t, err)
+	free, why := Judge(p, Guard{}, false)
+	if free || !strings.Contains(why, "cluster unhealthy: ErrorBudgetBurn order-freshness") {
+		t.Fatalf("the reason of an unhealthy cluster is lost: %v %q", free, why)
+	}
+	cfg := testCfg(t)
+	cfg.AutoReset = AutoReset{UnhealthyProbes: 3}
+	cfg.JobsFile = filepath.Join(t.TempDir(), "jobs.yaml")
+	must(t, os.WriteFile(cfg.JobsFile, []byte("jobs: []\n"), 0o644))
+	bad := "hold=0\nfree_mb=8000\nload=0.5\nrunners=0\nlocks=0\nunhealthy=1\nwhy=stuck worker\n"
+	tr := &fakeTr{probe: map[string]string{"m1": bad}}
+	e := newEngine(t, cfg, tr, "2026-12-12 14:00")
+	resets := func() int {
+		n := 0
+		for _, s := range tr.scripts {
+			if strings.Contains(s, "zoo.sh start") {
+				n++
+			}
+		}
+		return n
+	}
+	for i := 1; i <= 2; i++ {
+		_, _ = e.Tick(context.Background())
+		if resets() != 0 {
+			t.Fatalf("reset after %d unhealthy probes, want 3", i)
+		}
+	}
+	_, _ = e.Tick(context.Background())
+	if resets() == 0 {
+		t.Fatal("no reset after 3 unhealthy probes of an idle cluster")
+	}
+	n := resets()
+	for i := 0; i < 4; i++ { // still unhealthy after the reset: no reset loop within min_interval
+		_, _ = e.Tick(context.Background())
+	}
+	if resets() != n {
+		t.Fatalf("reset again within min_interval: %d -> %d", n, resets())
+	}
+	// a cluster with a runner on it is never reset, and auto_reset off does nothing
+	cfg2 := testCfg(t)
+	cfg2.JobsFile = cfg.JobsFile
+	tr2 := &fakeTr{probe: map[string]string{"m1": bad}}
+	e2 := newEngine(t, cfg2, tr2, "2026-12-12 14:00")
+	for i := 0; i < 5; i++ {
+		_, _ = e2.Tick(context.Background())
+	}
+	for _, s := range tr2.scripts {
+		if strings.Contains(s, "zoo.sh start") {
+			t.Fatal("auto_reset is off but a reset was started")
+		}
+	}
+	busy := "hold=0\nfree_mb=8000\nload=0.5\nrunners=1\nlocks=0\nunhealthy=1\n"
+	tr3 := &fakeTr{probe: map[string]string{"m1": busy}}
+	e3 := newEngine(t, cfg, tr3, "2026-12-12 14:00")
+	for i := 0; i < 5; i++ {
+		_, _ = e3.Tick(context.Background())
+	}
+	for _, s := range tr3.scripts {
+		if strings.Contains(s, "zoo.sh start") {
+			t.Fatal("a cluster with a runner on it was reset")
+		}
+	}
+}
