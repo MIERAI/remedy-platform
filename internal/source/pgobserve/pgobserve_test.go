@@ -76,3 +76,44 @@ func TestFixedSQLIsReadOnly(t *testing.T) {
 		t.Error("session options must make the session read-only and bounded")
 	}
 }
+
+func TestFreeSQLAcceptedAndRejected(t *testing.T) {
+	for _, ok := range []string{"select pid, state from pg_stat_activity", "SELECT 1;", "with x as (select 1) select * from x", "explain select * from orders",
+		"show max_connections", "select * from pg_locks where granted = false", "select pg_blocking_pids(41)"} {
+		if _, err := ValidateSQL(ok); err != nil {
+			t.Errorf("%q must be accepted: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", "drop table orders", "update orders set a=1", "select 1; select 2", "select pg_terminate_backend(41)", "select set_config('a','b',false)",
+		"select pg_read_file('/etc/passwd')", "copy orders to '/tmp/x'", "select nextval('s')", "select dblink('x','y')", "insert into t values (1)", "delete from t", "set default_transaction_read_only=off",
+		strings.Repeat("select 1 ", 400)} {
+		if _, err := ValidateSQL(bad); err == nil {
+			t.Errorf("%q must be rejected", bad)
+		}
+	}
+}
+
+func TestFreeSQLOnlyWhenEnabledAndRawKeepsLiterals(t *testing.T) {
+	f := &fakeRun{out: "customer|n\nalice@example.com|42\n"}
+	off := &Source{R: f}
+	if _, err := q(off, "pg:sql:select 1"); err == nil {
+		t.Error("free statements are off by default")
+	}
+	if len(f.sqls) != 0 {
+		t.Error("a refused statement never reaches the database")
+	}
+	on := &Source{R: f, Free: true, Raw: true}
+	r, err := q(on, "pg:sql:select customer, count(*) n from orders group by 1")
+	if err != nil || *r.Value != 2 || !strings.Contains(r.Text, "alice@example.com|42") {
+		t.Fatalf("raw keeps the values: %+v %v", r, err)
+	}
+	if f.sqls[0] != "select customer, count(*) n from orders group by 1" {
+		t.Errorf("the model's statement is run as written: %q", f.sqls[0])
+	}
+	if _, err := q(on, "pg:sql:drop table orders"); err == nil {
+		t.Error("a write is refused even in free mode")
+	}
+	if !strings.Contains(on.QueryLanguage(), "pg:sql:<statement>") || strings.Contains((&Source{}).QueryLanguage(), "pg:sql") {
+		t.Error("the query language mentions pg:sql only when it is enabled")
+	}
+}

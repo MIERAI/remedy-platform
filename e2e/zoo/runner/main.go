@@ -841,6 +841,9 @@ func (r *runner) renderConfig(state string) (string, error) {
 	if s, err = externalActorsOn(s, os.Getenv); err != nil {
 		return "", err
 	}
+	if s, err = observeRestricted(s, os.Getenv); err != nil {
+		return "", err
+	}
 	if s, err = aiChallengeOn(s, os.Getenv); err != nil {
 		return "", err
 	}

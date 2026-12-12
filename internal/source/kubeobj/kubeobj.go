@@ -62,7 +62,7 @@ func (k Kubectl) Get(ctx context.Context, namespace, kind string) ([]byte, error
 	if k.Kubeconfig == "" {
 		return nil, fmt.Errorf("kube: kubeconfig is required")
 	}
-	if !dnsRe.MatchString(namespace) || !extraRe.MatchString(kind) {
+	if (namespace != "_" && !dnsRe.MatchString(namespace)) || !extraRe.MatchString(kind) {
 		return nil, fmt.Errorf("kube: namespace or kind not allowed")
 	}
 	to := k.Timeout
@@ -79,7 +79,12 @@ func (k Kubectl) Get(ctx context.Context, namespace, kind string) ([]byte, error
 	if k.Context != "" {
 		args = append(args, "--context", k.Context)
 	}
-	args = append(args, fmt.Sprintf("--request-timeout=%ds", int(to/time.Second)), "get", kind, "-n", namespace, "-o", "json")
+	nsArgs := []string{"-n", namespace}
+	if namespace == "_" {
+		nsArgs = []string{"-A"} // every namespace; cluster-scoped kinds ignore it
+	}
+	args = append(args, fmt.Sprintf("--request-timeout=%ds", int(to/time.Second)), "get", kind)
+	args = append(append(args, nsArgs...), "-o", "json")
 	var out, errb bytes.Buffer
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Stdout, cmd.Stderr = &out, &errb
@@ -100,9 +105,15 @@ func allowed(kind string) bool {
 
 // Source: port.Source "kube". Extra: more kinds the operator allows (custom resources such as podchaos.chaos-mesh.org);
 // each is a lowercase plural name, optionally with an API group. Secrets and ConfigMaps can never be added.
+//
+// Broad and Raw are for environments whose data class is synthetic (the config refuses them otherwise): Broad lets the
+// model read any kind an on-call engineer can `kubectl get` (ConfigMaps, nodes, storage classes, custom resources ...,
+// namespace "_" = every namespace / cluster-wide), Raw lifts the line cut. Secrets are never readable, in any mode.
 type Source struct {
 	F     Fetcher
 	Extra []string
+	Broad bool
+	Raw   bool
 }
 
 var extraRe = regexp.MustCompile(`^[a-z][a-z0-9]*(\.[a-z0-9]([-a-z0-9.]*[a-z0-9])?)?$`)
@@ -119,6 +130,12 @@ func CheckExtra(kinds []string) error {
 }
 
 func (s *Source) allows(kind string) bool {
+	if base := strings.SplitN(kind, ".", 2)[0]; base == "secrets" {
+		return false
+	}
+	if s.Broad {
+		return extraRe.MatchString(kind)
+	}
 	if allowed(kind) {
 		return true
 	}
@@ -130,7 +147,7 @@ func (s *Source) allows(kind string) bool {
 	return false
 }
 
-var exprRe = regexp.MustCompile(`^kube:([a-z0-9][-a-z0-9.]*)/([a-z][-a-z0-9.]*)(?:/([a-z0-9][-a-z0-9.]*))?:(list|grep:(.+))$`)
+var exprRe = regexp.MustCompile(`^kube:([a-z0-9_][-a-z0-9.]*)/([a-z][-a-z0-9.]*)(?:/([a-z0-9][-a-z0-9.]*))?:(list|grep:(.+))$`)
 
 // Name implements port.Source.
 func (s *Source) Name() string { return SourceName }
@@ -155,6 +172,9 @@ func (s *Source) Query(ctx context.Context, q port.Query) (port.Result, error) {
 		if re, err = regexp.Compile(pat); err != nil {
 			return port.Result{}, fmt.Errorf("kube: regex: %v", err)
 		}
+	}
+	if ns == "_" && !s.Broad {
+		return port.Result{}, fmt.Errorf("kube: one namespace per query")
 	}
 	raw, err := s.F.Get(ctx, ns, kind)
 	if err != nil {
@@ -181,7 +201,7 @@ func (s *Source) Query(ctx context.Context, q port.Query) (port.Result, error) {
 		if re == nil {
 			continue
 		}
-		for _, l := range Flatten(it) {
+		for _, l := range s.flatten(it) {
 			if re.MatchString(l) {
 				n++
 				if len(hits) < maxMatches {
@@ -208,9 +228,19 @@ func objName(it map[string]any) string {
 	return "?"
 }
 
+func (s *Source) flatten(it map[string]any) []string {
+	if s.Raw {
+		return FlattenWith(it, 800)
+	}
+	return Flatten(it)
+}
+
 // Flatten renders an object as sorted "path: value" lines, managedFields and the last-applied annotation dropped,
 // every line redacted and cut.
-func Flatten(obj map[string]any) []string {
+func Flatten(obj map[string]any) []string { return FlattenWith(obj, maxLine) }
+
+// FlattenWith: Flatten with the line cut given.
+func FlattenWith(obj map[string]any, cut int) []string {
 	var out []string
 	var walk func(path string, v any)
 	walk = func(path string, v any) {
@@ -251,8 +281,8 @@ func Flatten(obj map[string]any) []string {
 		if len(r) > 0 {
 			l = strings.Join(r, " ")
 		}
-		if rr := []rune(l); len(rr) > maxLine {
-			l = string(rr[:maxLine]) + "…"
+		if rr := []rune(l); len(rr) > cut {
+			l = string(rr[:cut]) + "…"
 		}
 		out[i] = l
 	}
@@ -267,12 +297,16 @@ func (s *Source) QueryLanguage() string {
 			"  When objects were changed in place or fail with nothing changed in the repository, list these kinds before you name drift or a\n"+
 			"  bad change as the cause: an object of such a kind that targets the failing workload is the cause, and who owns it decides the fix.\n", strings.Join(s.Extra, ", "))
 	}
+	kinds := fmt.Sprintf("  kinds: %s. Secrets and ConfigMaps cannot be read.", strings.Join(append(append([]string{}, Kinds...), s.Extra...), ", "))
+	if s.Broad {
+		kinds = "  any kind you could `kubectl get` (ConfigMaps, nodes, namespaces, storage classes, custom resources ...); namespace _ = every namespace / cluster-wide, e.g. kube:_/nodes:grep:taint.\n  Secrets cannot be read."
+	}
 	return fmt.Sprintf(`QUERY LANGUAGE (source %[1]q: Kubernetes objects, read-only; every query and claim uses "source":%[1]q):
   kube:<namespace>/<kind>:list                    the names of the objects of the kind (value = how many)
   kube:<namespace>/<kind>[/<name>]:grep:<regex>   RE2 over the object's flattened fields, one "path: value" per line, e.g.
                                                   kube:shop/networkpolicies:grep:egress   kube:shop/endpoints/api:grep:addresses
   value = number of matching lines (">= 1" means "occurs"), text = the first matches. Use (?i) for case-insensitive.
-  kinds: %[2]s. Secrets and ConfigMaps cannot be read. The objects are as they are now, not a history ("at" does not apply).
+%[4]s The objects are as they are now, not a history ("at" does not apply).
   Use it for what the prompt does not show: what a policy allows, whether a Service has endpoints, what the events say.
-%[3]s`, SourceName, strings.Join(append(append([]string{}, Kinds...), s.Extra...), ", "), hint)
+%[3]s`, SourceName, strings.Join(append(append([]string{}, Kinds...), s.Extra...), ", "), hint, kinds)
 }

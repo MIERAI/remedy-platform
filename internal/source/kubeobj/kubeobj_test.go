@@ -93,3 +93,27 @@ func TestQueryLanguageHintOnlyWithExtraKinds(t *testing.T) {
 		t.Errorf("hint missing: %s", h)
 	}
 }
+
+func TestBroadReadsAnyKindButNeverSecrets(t *testing.T) {
+	f := &fake{}
+	s := &Source{F: f, Broad: true, Raw: true}
+	for _, e := range []string{"kube:shop/configmaps:list", "kube:_/nodes:grep:taint", "kube:shop/storageclasses.storage.k8s.io:list"} {
+		if _, err := q(t, s, e); err != nil {
+			t.Errorf("%q must be readable in broad mode: %v", e, err)
+		}
+	}
+	for _, e := range []string{"kube:shop/secrets:list", "kube:_/secrets:grep:x", "kube:shop/secrets.v1:list"} {
+		if _, err := q(t, s, e); err == nil {
+			t.Errorf("%q must be refused in every mode", e)
+		}
+	}
+	if len(f.got) != 3 || f.got[1] != "_/nodes" {
+		t.Errorf("cluster-wide is the namespace _: %v", f.got)
+	}
+	if _, err := q(t, &Source{F: &fake{}}, "kube:_/pods:list"); err == nil {
+		t.Error("not broad: one namespace per query")
+	}
+	if !strings.Contains(s.QueryLanguage(), "any kind you could `kubectl get`") {
+		t.Error("the query language says what broad allows")
+	}
+}

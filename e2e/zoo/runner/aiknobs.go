@@ -195,3 +195,19 @@ func aiChallengeOn(rendered string, getenv func(string) string) (string, error) 
 func stripSection(rendered, key string) string {
 	return regexp.MustCompile(`(?m)^`+regexp.QuoteMeta(key)+`: .*\n?`).ReplaceAllString(rendered, "")
 }
+
+// observeRestricted: ZOO_OBSERVE=restricted takes the role-parity flags out of the rendered config (kube_objects broad/raw,
+// db_observe free_sql/raw): the model then has only the kind list, the fixed database queries and the masking, the
+// "present evidence" condition. Empty or parity = the template as it is. Another value is an error.
+func observeRestricted(rendered string, getenv func(string) string) (string, error) {
+	switch v := strings.TrimSpace(getenv("ZOO_OBSERVE")); v {
+	case "", "parity":
+		return rendered, nil
+	case "restricted":
+		rendered = strings.ReplaceAll(rendered, ", broad: true, raw: true", "")
+		rendered = strings.ReplaceAll(rendered, ", free_sql: true, raw: true", "")
+		return rendered, nil
+	default:
+		return "", fmt.Errorf("ZOO_OBSERVE=%q: want parity or restricted", v)
+	}
+}

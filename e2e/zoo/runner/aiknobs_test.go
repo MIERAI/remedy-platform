@@ -178,3 +178,19 @@ func TestOffRemovesTheDefaultSections(t *testing.T) {
 		t.Error("off on a config without the section is a no-op")
 	}
 }
+
+func TestObserveRestricted(t *testing.T) {
+	cfg := "kube_objects: {kubeconfig: \"/w/k\", broad: true, raw: true}\ndb_observe: {command: [kubectl], free_sql: true, raw: true}\n"
+	got, err := observeRestricted(cfg, env(map[string]string{"ZOO_OBSERVE": "restricted"}))
+	if err != nil || got != "kube_objects: {kubeconfig: \"/w/k\"}\ndb_observe: {command: [kubectl]}\n" {
+		t.Fatalf("%q %v", got, err)
+	}
+	for _, v := range []string{"", "parity"} {
+		if g, _ := observeRestricted(cfg, env(map[string]string{"ZOO_OBSERVE": v})); g != cfg {
+			t.Errorf("%q leaves the template alone", v)
+		}
+	}
+	if _, err := observeRestricted(cfg, env(map[string]string{"ZOO_OBSERVE": "x"})); err == nil {
+		t.Error("a bad value is an error")
+	}
+}
