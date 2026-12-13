@@ -29,6 +29,7 @@ func runLearn(args []string) error {
 	model := fs.String("model", "claude-opus-5-5", "起草规则的强模型 id")
 	budget := fs.Float64("budget", 3, "费用上限(USD)")
 	minCases := fs.Int("min-cases", 3, "至少几个确认正确的 AI 案例")
+	verifiedOnly := fs.Bool("verified-only", false, "只算修复确实去掉了原因的案例(已修好且原因检查成立; 只是告警消失或换 pod 后好的不算)")
 	timeout := fs.Duration("timeout", 15*time.Minute, "每次模型调用的超时")
 	effort := fs.String("effort", "medium", "模型推理强度(claude --effort; 空 = CLI 默认)")
 	perCat := fs.Float64("category-budget", 1, "每个类别的费用上限(USD)")
@@ -71,7 +72,7 @@ func runLearn(args []string) error {
 	}
 	defer m.Close()
 	props, notes, err := learn.Run(ctx, learn.Config{
-		Data: data, Rules: set, Dataset: *dataset, Model: m, MinCases: *minCases, CategoryBudget: *perCat,
+		Data: data, Rules: set, Dataset: *dataset, Model: m, MinCases: *minCases, VerifiedOnly: *verifiedOnly, CategoryBudget: *perCat,
 		Proposer: learn.ForgeProposer{Forge: forge, Repo: repo}, Log: os.Stdout,
 	})
 	for _, n := range notes {

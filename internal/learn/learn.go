@@ -14,6 +14,12 @@
 // A draft that fails is sent back once or twice with the validation table; one that passes is written
 // with its cases onto a branch of the ledger repo and proposed as a PR through a Proposer (a forge).
 // Nothing is ever merged here: a human reviews the rule.
+//
+// VerifiedOnly (off by default): a case counts only if the fix verifiably removed the cause — the outcome is
+// resolved and its cause check held (contract.VerifiedCause). A resolution on the alert alone, or one that rests
+// on the fix having replaced the pods (Cure rollout), may be a wrong diagnosis whose symptom went away anyway; drafting
+// rules from such cases would turn a lucky success into a rule (self-improving agents amplify exactly these
+// over-credited episodes).
 package learn
 
 import (
@@ -104,13 +110,15 @@ func LoadFromForge(ctx context.Context, f port.Forge, repo string) (*Data, error
 
 // Config of a learn run.
 type Config struct {
-	Data        *Data
-	Rules       *rule.Set // existing rules (coverage check)
-	Dataset     string    // bundle directory (evidence of drafted rules is evaluated on bundles)
-	Model       port.Model
-	Proposer    Proposer
-	MinCases    int // default 3
-	MaxAttempts int // drafts per category, default 3
+	Data     *Data
+	Rules    *rule.Set // existing rules (coverage check)
+	Dataset  string    // bundle directory (evidence of drafted rules is evaluated on bundles)
+	Model    port.Model
+	Proposer Proposer
+	MinCases int // default 3
+	// VerifiedOnly: count only cases whose fix verifiably removed the cause (see the package comment).
+	VerifiedOnly bool
+	MaxAttempts  int // drafts per category, default 3
 	// CategoryBudget: stop drafting a category once its calls cost this many USD (0 = no cap).
 	CategoryBudget float64
 	Log            io.Writer
@@ -153,6 +161,24 @@ type Candidate struct {
 
 // Candidates: categories with ≥ min correct AI outcomes that no rule covers.
 func Candidates(d *Data, set *rule.Set, minCases int) ([]Candidate, []string) {
+	return CandidatesOf(d, set, minCases, false)
+}
+
+// causeRemoved: the outcome is a resolution whose cause check held (not the alert alone, not the pods' rollout).
+func causeRemoved(o contract.Outcome) bool {
+	if o.State != contract.OutcomeResolved || o.Cure == contract.CureRollout {
+		return false
+	}
+	for _, v := range o.Verified {
+		if v == contract.VerifiedCause {
+			return true
+		}
+	}
+	return false
+}
+
+// CandidatesOf: Candidates, with verifiedOnly counting only the cases whose fix verifiably removed the cause.
+func CandidatesOf(d *Data, set *rule.Set, minCases int, verifiedOnly bool) ([]Candidate, []string) {
 	covered := map[string]string{}
 	if set != nil {
 		for _, r := range set.Rules {
@@ -160,11 +186,16 @@ func Candidates(d *Data, set *rule.Set, minCases int) ([]Candidate, []string) {
 		}
 	}
 	by := map[string][]string{}
+	unverified := map[string]int{}
 	for _, o := range d.Outcomes {
 		if o.By != "ai" || o.Human != "correct" || o.Category == "" || o.Track == contract.TrackMitigation {
 			continue // a mitigation's label judges the mitigation, not the category
 		}
 		if _, ok := d.Cases[o.Incident]; !ok {
+			continue
+		}
+		if verifiedOnly && !causeRemoved(o) {
+			unverified[o.Category]++
 			continue
 		}
 		by[o.Category] = append(by[o.Category], o.Incident)
@@ -175,6 +206,11 @@ func Candidates(d *Data, set *rule.Set, minCases int) ([]Candidate, []string) {
 	for c := range by {
 		cats = append(cats, c)
 	}
+	for c := range unverified {
+		if _, ok := by[c]; !ok {
+			cats = append(cats, c)
+		}
+	}
 	sort.Strings(cats)
 	for _, c := range cats {
 		ids := by[c]
@@ -182,6 +218,8 @@ func Candidates(d *Data, set *rule.Set, minCases int) ([]Candidate, []string) {
 		switch {
 		case covered[c] != "":
 			notes = append(notes, fmt.Sprintf("%s: 已有规则 %s 覆盖，跳过", c, covered[c]))
+		case len(ids) < minCases && unverified[c] > 0:
+			notes = append(notes, fmt.Sprintf("%s: 只有 %d 个确认正确且原因确已去掉的 AI 案例（需要 %d；另有 %d 个只是告警消失或换 pod 后好的，不算），跳过", c, len(ids), minCases, unverified[c]))
 		case len(ids) < minCases:
 			notes = append(notes, fmt.Sprintf("%s: 只有 %d 个确认正确的 AI 案例（需要 %d），跳过", c, len(ids), minCases))
 		default:
@@ -218,7 +256,7 @@ func Run(ctx context.Context, cfg Config) ([]Proposal, []string, error) {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	cands, notes := Candidates(cfg.Data, cfg.Rules, cfg.MinCases)
+	cands, notes := CandidatesOf(cfg.Data, cfg.Rules, cfg.MinCases, cfg.VerifiedOnly)
 	var out []Proposal
 	for _, c := range cands {
 		fmt.Fprintf(cfg.Log, "== %s: %d 个案例 %v\n", c.Category, len(c.Cases), c.Cases)
