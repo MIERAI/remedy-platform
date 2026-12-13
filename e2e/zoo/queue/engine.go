@@ -25,13 +25,14 @@ type Engine struct {
 	now       func() time.Time
 	logf      func(format string, args ...any)
 	scen      func(set string) ([]ScItem, error)
-	busy      func(cmd string) bool // controller-side busy check (exit 0 = busy)
-	idle      map[string]string     // last idle message per cluster (log once per change)
-	stopMk    map[string]bool       // batches already told to stop
-	refOK     map[string]bool       // machine@ref known to be present
-	refWarned map[string]string     // job -> the edited ref already warned about
-	coll      map[string]Collected  // collect output per machine/cluster/batch, this tick (tasks fed into one batch share it)
-	hot       bool                  // something is going on: the next tick comes after fast_poll_seconds (NextDelay)
+	busy      func(cmd string) bool                      // controller-side busy check (exit 0 = busy)
+	pause     func(ctx context.Context, d time.Duration) // the wait before a probe's retry (tests: none)
+	idle      map[string]string                          // last idle message per cluster (log once per change)
+	stopMk    map[string]bool                            // batches already told to stop
+	refOK     map[string]bool                            // machine@ref known to be present
+	refWarned map[string]string                          // job -> the edited ref already warned about
+	coll      map[string]Collected                       // collect output per machine/cluster/batch, this tick (tasks fed into one batch share it)
+	hot       bool                                       // something is going on: the next tick comes after fast_poll_seconds (NextDelay)
 
 	// The config file is re-read when its mtime changes, for its sets only (2026-12-09: a job on a set added after the
 	// start was refused with "no scenarios in <scenarios_root>/<set>" until the controller was restarted).
@@ -58,6 +59,12 @@ func NewEngine(cfg *Config, tr Transport, logf func(string, ...any)) (*Engine, e
 		idle: map[string]string{}, stopMk: map[string]bool{}, refOK: map[string]bool{}, refWarned: map[string]string{},
 		met: newEngineMetrics()}
 	e.scen = func(set string) ([]ScItem, error) { return LoadScenarios(cfg.SetSrc(set)) }
+	e.pause = func(ctx context.Context, d time.Duration) {
+		select {
+		case <-ctx.Done():
+		case <-time.After(d):
+		}
+	}
 	e.busy = func(cmd string) bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -401,6 +408,21 @@ func (e *Engine) windowNow() string {
 	return "day"
 }
 
+// probeRetryWait: the wait before the second try of a failed probe.
+const probeRetryWait = 5 * time.Second
+
+// probeRetryIfFaster: only a probe that failed faster than this is tried again (ssh's ConnectTimeout is 15 s).
+const probeRetryIfFaster = 10 * time.Second
+
+// runProbe: one probe of the cluster, parsed.
+func (e *Engine) runProbe(ctx context.Context, m *Machine, cl *Cluster) (Probe, error) {
+	out, err := e.tr.Run(ctx, m, ProbeScript(cl))
+	if err != nil {
+		return Probe{}, err
+	}
+	return ParseProbe(out)
+}
+
 // probe updates the machine snapshot of one free-of-own-work cluster.
 func (e *Engine) probe(ctx context.Context, m *Machine, cl *Cluster) *MachineState {
 	key := clusterKey(m.Label, cl.Name)
@@ -412,14 +434,26 @@ func (e *Engine) probe(ctx context.Context, m *Machine, cl *Cluster) *MachineSta
 	ms.At, ms.Task = e.now(), ""
 	defer func(t0 time.Time) { ms.ProbeSec = e.now().Sub(t0).Seconds() }(ms.At) // probe, heal and auto reset of this cluster
 	e.adoptManualReset(m, cl, ms)
-	out, err := e.tr.Run(ctx, m, ProbeScript(cl))
-	var p Probe
-	if err == nil {
-		p, err = ParseProbe(out)
+	t0 := e.now()
+	p, err := e.runProbe(ctx, m, cl)
+	// a failure that passes at once (2026-12-13: a cluster failed two probes in under a second each, ssh up) is not
+	// "unreachable": one more try. Not after a slow failure (a machine that is off: ssh waits its connect timeout,
+	// and a second try would double every probe round while it is off)
+	if err != nil && e.now().Sub(t0) < probeRetryIfFaster {
+		e.logf("probe of %s/%s failed (%s), retrying in %s", m.Label, cl.Name, firstLine(err.Error()), probeRetryWait)
+		e.pause(ctx, probeRetryWait)
+		p, err = e.runProbe(ctx, m, cl)
 	}
 	if err != nil {
-		ms.Free, ms.Quiet, ms.Reason, ms.State = false, 0, "unreachable: "+firstLine(err.Error()), StUnreachable
+		why := "unreachable: " + firstLine(err.Error())
+		if ms.State != StUnreachable || ms.Reason != why { // the reason was only in the state, overwritten by the next probe
+			e.logf("%s/%s unreachable (failed twice): %s", m.Label, cl.Name, firstLine(err.Error()))
+		}
+		ms.Free, ms.Quiet, ms.Reason, ms.State = false, 0, why, StUnreachable
 		return ms
+	}
+	if ms.State == StUnreachable {
+		e.logf("%s/%s reachable again", m.Label, cl.Name)
 	}
 	busyLocal := cl.BusyLocal != "" && e.busy(cl.BusyLocal)
 	free, class, why := judge(p, m.Guard, busyLocal)
