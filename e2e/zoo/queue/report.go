@@ -96,6 +96,12 @@ func WriteStatus(w io.Writer, cfg *Config, st *State, ctlAlive bool, now time.Ti
 		}
 	}
 	tw.Flush()
+	if n := len(st.Unfetched); n > 0 {
+		fmt.Fprintf(w, "\n!! %d batch result(s) not copied back yet (the controller keeps trying; do not score these jobs before they are):\n", n)
+		for _, u := range st.Unfetched {
+			fmt.Fprintf(w, "   %s attempt %d on %s/%s, since %s, %d tries: %s\n", u.Task, u.Attempt, u.Machine, u.Cluster, u.Since.Local().Format("01-02 15:04"), u.Tries, u.Err)
+		}
+	}
 	if stale > 0 {
 		fmt.Fprintf(w, "\n!! %d running task(s) are STALE: the controller has not been able to read their batch for a while. Their progress (n/m ok) and the job rows below may be out of date; the batches themselves may have finished or died. Check the machine before saying anything about them.\n", stale)
 	}

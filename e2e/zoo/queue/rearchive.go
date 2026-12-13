@@ -7,7 +7,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 )
 
 // Rearchive archives again every finished task of the job that owns its batch (a task fed into another task's batch
@@ -29,11 +28,7 @@ func (e *Engine) Rearchive(ctx context.Context, jobID string) (done, failed int,
 			failed++
 			continue
 		}
-		dir := filepath.Join(e.cfg.StateDir, "results", batchSafe.ReplaceAllString(t.ID, "_"), fmt.Sprintf("a%d", t.Attempt))
-		out, rerr := e.tr.Run(ctx, m, ArchiveScript(cl, t.Batch))
-		if rerr == nil {
-			rerr = ExtractArchive(out, dir)
-		}
+		rerr := e.fetchArchive(ctx, m, cl, t.Batch, archiveDir(e.cfg, t.ID, t.Attempt))
 		if rerr != nil {
 			e.logf("rearchive %s: %v", t.ID, rerr)
 			failed++

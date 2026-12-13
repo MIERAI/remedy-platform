@@ -32,6 +32,9 @@ type State struct {
 	Updated  time.Time                `json:"updated"`
 	// Counts: event counters kept with the state so the metrics (metrics.go) survive a controller restart.
 	Counts *Counts `json:"counts,omitempty"`
+	// Unfetched: batch archives that could not be copied to the controller when their batch ended (archive.go); the
+	// controller tries them again until they are fetched.
+	Unfetched []Unfetched `json:"unfetched,omitempty"`
 }
 
 // Counts: what the controller saw happen, by label set (metrics.go). Kept in the state, so they only grow.

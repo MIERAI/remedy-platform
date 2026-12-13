@@ -131,6 +131,7 @@ type Snapshot struct {
 	Tasks      []TaskSnap // running
 	Jobs       []JobSnap
 	TaskStatus map[string]int
+	Unfetched  int // batch archives not copied back yet (archive.go)
 	Resets     []ResetCount
 	Batches    []BatchCount
 	Ticks      map[string]*histogram
@@ -169,7 +170,7 @@ type JobSnap struct {
 func (e *Engine) snapshot() *Snapshot {
 	st := e.st
 	s := &Snapshot{Updated: st.Updated, StaleAfter: staleLimit(e.cfg), TaskStatus: map[string]int{},
-		Ticks: map[string]*histogram{}, LastTick: map[string]float64{}, ResetDur: map[[2]string]*histogram{}}
+		Ticks: map[string]*histogram{}, LastTick: map[string]float64{}, ResetDur: map[[2]string]*histogram{}, Unfetched: len(st.Unfetched)}
 	for i := range e.cfg.Machines {
 		m := &e.cfg.Machines[i]
 		ms0 := MachineSnap{Machine: m.Label}
@@ -422,6 +423,8 @@ func RenderMetrics(w io.Writer, s *Snapshot, now, tickSince time.Time) error {
 	}
 	p.family("zoo_queue_stale_after_seconds", "gauge", "A running task whose batch was not read for this long is stale.")
 	p.sample("zoo_queue_stale_after_seconds", s.StaleAfter.Seconds())
+	p.family("zoo_queue_results_unfetched", "gauge", "Batch results that could not be copied back to the controller yet (it keeps trying).")
+	p.sample("zoo_queue_results_unfetched", float64(s.Unfetched))
 	p.family("zoo_queue_tasks", "gauge", "Tasks by status (pending, running, done, incomplete).")
 	for _, k := range []string{TaskPending, TaskRunning, TaskDone, TaskIncomplete} {
 		p.sample("zoo_queue_tasks", float64(s.TaskStatus[k]), "status", k)
