@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -78,4 +79,14 @@ func (r *runner) pokePrometheus(ctx context.Context) {
 		"remedy.zoo/poked="+fmt.Sprint(time.Now().Unix()), "--overwrite"); err != nil {
 		log.Printf("reset: poke prometheus: %v", err)
 	}
+}
+
+// needsPoke: the alerts the quiet wait sees that a Prometheus without its newest config would also show.
+func needsPoke(alerts []string) bool {
+	for _, a := range alerts {
+		if strings.HasPrefix(a, "not observed: ") || strings.HasPrefix(a, "SLOMetricAbsent") {
+			return true
+		}
+	}
+	return false
 }

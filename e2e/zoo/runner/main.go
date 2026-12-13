@@ -823,11 +823,13 @@ func (r *runner) resetAt(ctx context.Context) (time.Time, error) {
 		if err == nil && len(f) == 0 {
 			if why := r.observed(); why != "" { // no alert because nothing looks yet is not quiet (observed.go)
 				f = []string{"not observed: " + why}
-				if time.Since(poked) >= 20*time.Second {
-					r.pokePrometheus(ctx)
-					poked = time.Now()
-				}
 			}
+		}
+		// a lane not observed yet, or an SLI metric absent: Prometheus may not have the newest config yet (a Probe made
+		// just before the reset left web-probe absent for 3 minutes, 2026-12-13): make the kubelet hand it over now
+		if needsPoke(f) && time.Since(poked) >= 20*time.Second {
+			r.pokePrometheus(ctx)
+			poked = time.Now()
 		}
 		if d := time.Since(tp); d > 2*time.Second {
 			log.Printf("reset: the alert query took %s", d.Round(100*time.Millisecond))
