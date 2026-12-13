@@ -228,6 +228,7 @@ func (e *Engine) poll(ctx context.Context, js *JobState, t *Task, stopping bool)
 			e.coll[ck] = c
 		}
 	}
+	t.Polled = e.now() // the batch was read just now (a machine that cannot be reached returned above)
 	if c.Meta != "" {
 		t.Gitops = c.Meta
 	}
