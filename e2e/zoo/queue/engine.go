@@ -152,6 +152,7 @@ func (e *Engine) Tick(ctx context.Context) (done bool, err error) {
 		}
 	}
 	e.cancels(ctx)
+	e.retryUnfetched(ctx)
 	stop := e.stopping()
 	running := 0
 	for _, js := range e.st.Jobs {
@@ -314,13 +315,10 @@ func (e *Engine) endFed(js *JobState, t *Task, c Collected) {
 // archive pulls the batch's result files to the controller (state/results/<task>/aN) and adds a line to results/README.md
 // with the refs and commits that were used.
 func (e *Engine) archive(ctx context.Context, js *JobState, t *Task, m *Machine, cl *Cluster) {
-	dir := filepath.Join(e.cfg.StateDir, "results", batchSafe.ReplaceAllString(t.ID, "_"), fmt.Sprintf("a%d", t.Attempt))
-	out, err := e.tr.Run(ctx, m, ArchiveScript(cl, t.Batch))
-	if err == nil {
-		err = ExtractArchive(out, dir)
-	}
-	if err != nil {
-		e.logf("task %s: archive failed: %v", t.ID, err)
+	dir := archiveDir(e.cfg, t.ID, t.Attempt)
+	if err := e.fetchArchive(ctx, m, cl, t.Batch, dir); err != nil {
+		e.logf("task %s: archive failed: %v (tried again from the next tick until it is fetched)", t.ID, err)
+		e.addUnfetched(js.Job.ID, t, err)
 	}
 	fed := ""
 	if len(t.Fed) > 0 {
