@@ -64,6 +64,12 @@ func (r *runner) integrityPath() string { return filepath.Join(r.work, "cluster-
 // laneOwned: the namespaces whose content belongs to a lane (their gate and stamp cover them).
 func laneOwned(ns string) bool { return strings.HasPrefix(ns, "storefront-zoo") }
 
+// isCoreDNS: k3s' CoreDNS ConfigMap. Its NodeHosts key lists the nodes and their container addresses; k3s rewrites it
+// (and its own "applied" record) every time a node container restarts, so it differs from the baseline after any
+// restart of the machine's containers (after a collective container restart every cluster's baseline was stale and
+// every batch was judged "unclean"). Nobody changes it by hand: what counts is the Corefile, still fingerprinted.
+func isCoreDNS(ns, name string) bool { return ns == "kube-system" && name == "coredns" }
+
 // fingerprint: the object's id and a hash of what defines it. ok=false: leave it out.
 func fingerprint(kind string, o map[string]any) (id, fp string, ok bool) {
 	md, _ := o["metadata"].(map[string]any)
@@ -104,6 +110,9 @@ func fingerprint(kind string, o map[string]any) (id, fp string, ok bool) {
 			}
 			clean[k] = v
 		}
+		if kind == "configmaps" && isCoreDNS(ns, name) { // k3s' own record of what it applied includes the node list too
+			delete(clean, "objectset.rio.cattle.io/applied")
+		}
 		norm["annotations"] = clean
 	}
 	switch kind {
@@ -114,6 +123,17 @@ func fingerprint(kind string, o map[string]any) (id, fp string, ok bool) {
 		for k, v := range o { // content kinds have no spec: everything but the server's fields and apiVersion/kind
 			if k != "metadata" && k != "status" && k != "apiVersion" && k != "kind" {
 				norm[k] = v
+			}
+		}
+		if kind == "configmaps" && isCoreDNS(ns, name) { // the Corefile stays in, the node list goes (see isCoreDNS)
+			if d, ok := o["data"].(map[string]any); ok {
+				nd := map[string]any{}
+				for k, v := range d {
+					if k != "NodeHosts" {
+						nd[k] = v
+					}
+				}
+				norm["data"] = nd
 			}
 		}
 	default:
