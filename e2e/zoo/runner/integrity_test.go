@@ -187,3 +187,28 @@ func TestFingerprintSkipsLaneBoundVolumes(t *testing.T) {
 		t.Fatal("a volume claimed outside the lanes must be kept")
 	}
 }
+
+func TestFingerprintCoreDNSIgnoresNodeHosts(t *testing.T) {
+	cm := func(hosts, corefile, applied string) map[string]any {
+		return map[string]any{"metadata": map[string]any{"name": "coredns", "namespace": "kube-system",
+			"annotations": map[string]any{"objectset.rio.cattle.io/applied": applied}},
+			"data": map[string]any{"Corefile": corefile, "NodeHosts": hosts}}
+	}
+	_, a, _ := fingerprint("configmaps", cm("10.0.0.1 n1\n", ".:53 {}", "x"))
+	_, b, _ := fingerprint("configmaps", cm("10.0.0.9 n1\n10.0.0.2 n2\n", ".:53 {}", "y"))
+	if a != b {
+		t.Fatal("a rewritten node list must not change the CoreDNS fingerprint")
+	}
+	_, c, _ := fingerprint("configmaps", cm("10.0.0.1 n1\n", ".:53 { forward . 1.1.1.1 }", "x"))
+	if a == c {
+		t.Fatal("a changed Corefile must change the CoreDNS fingerprint")
+	}
+	other := cm("a", "b", "x")
+	other["metadata"].(map[string]any)["name"] = "other"
+	_, d, _ := fingerprint("configmaps", other)
+	other["data"].(map[string]any)["NodeHosts"] = "z"
+	_, e, _ := fingerprint("configmaps", other)
+	if d == e {
+		t.Fatal("only CoreDNS is exempt: another ConfigMap's NodeHosts key still counts")
+	}
+}
