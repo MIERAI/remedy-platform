@@ -51,6 +51,11 @@ verify:
   # 修法上线后 namespace 里出现上线前没有的告警(含 SLO 消耗)并持续 hold → 回退(regressed): 重新诊断, 并经同样的
   # 闸门提出撤销这个修法的 PR(gitops revert)。trigger 开时默认开。
   regression_watch: true
+  # discriminating: true             # 确认查询在检测时(修法上线前)就已成立 → 不算证据(outcome 的 verified 不含 symptom,
+  #                                  # note 写明); runtime_config 类的提案不再借 crash_loop_bad_config 的「重启 == 0」,
+  #                                  # 改用触发告警的恢复(告警来的症状; 该类别自己配了 defaults 时仍用自己的)。默认关
+  # cure: true                       # 修好时记 outcome 的 cure: cause_removed(原因检查成立)或 rollout(修法换了 pod,
+  #                                  # 没有原因检查: 可能是新 pod 顺带治好的)。默认关
   # health_window: 5m               # 重启的回看窗口(不早于修法上线)
   # 按类别的默认确认条件: 诊断自己没有 verify 时(AI 诊断都没有)用这里的; 规则自己的 verify 优先。
   # 没有确认条件的类别一律不开 PR, 只出报告(合并后无法判断是否修好)。
@@ -186,6 +191,10 @@ signals:
 #   lookback: 2h                     # Service / NetworkPolicy 在症状前这么久以内改过 = 「不久前改过」
 propose:
   issues: true                     # L3/L4(代码)的结论永远不开 PR; false = 报告里也不附 issue 草稿
+# 准确率闸门(design §5)的口径:
+# gate:
+#   exclude_rollout_cures: true      # 有 PR 且判为修好、但 outcome 的 cure 是 rollout(换了 pod)又没有原因检查的样本,
+#                                    # 计为样本但不算「准确」(配合 verify.cure)。默认关
 # 允许动作策略(运维方自己写的配置, 不是场景或答案): 平台的动作决定(decide.Decide)之后再过一遍, 不允许的
 # 撤销提交(revert)/ 修法(fix)改成只出报告。不写 allow = 关(和以前一样)。
 # action_policy:

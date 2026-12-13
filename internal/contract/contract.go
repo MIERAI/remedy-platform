@@ -400,6 +400,11 @@ type Outcome struct {
 	Verified []string  `json:"verified,omitempty"`
 	Cost     *Cost     `json:"cost,omitempty"` // every model call made for the incident so far
 	At       time.Time `json:"at"`
+
+	// Cure (verify.cure; "" = not recorded): what the resolution rests on — CureCauseRemoved (a check of the cause
+	// itself held: VerifiedCause) or CureRollout (the fix replaced the target's pods / changed their template, and no
+	// check of the cause held: the symptom may have gone with the old pods, whatever the cause was).
+	Cure string `json:"cure,omitempty"`
 }
 
 // Outcome.Verified checks.
@@ -409,6 +414,12 @@ const (
 	VerifiedCause   = "cause"           // the cause signal (VerifySpec.Cause)
 	VerifiedHealth  = "workload_health" // the workload had no other symptom (verify.workload_health)
 	VerifiedState   = "k8s_state"       // the fields a resync had to remove are gone from the live object
+)
+
+// Outcome.Cure values.
+const (
+	CureCauseRemoved = "cause_removed" // a check of the cause held (VerifiedCause)
+	CureRollout      = "rollout"       // the pods were replaced by the fix; nothing checked the cause
 )
 
 // LedgerKey: the outcome's identity in the experience library — the incident, plus ".mitigation" for the

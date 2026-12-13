@@ -53,6 +53,9 @@ type Proposer struct {
 	// VerifyDefaults: per-category verify spec templates (user config verify.defaults) for diagnoses
 	// without their own verify (AI). A category without any verify spec never gets a PR.
 	VerifyDefaults map[string]contract.VerifySpec
+	// DiscriminatingVerify (verify.discriminating): a runtime_config proposal whose default would be borrowed from
+	// another category gets the triggering alert's recovery instead (DefaultVerifyOpts). Off = as before.
+	DiscriminatingVerify bool
 	// NoIssues: code-level (L3 / L4) conclusions are reported without an issue draft (propose.issues:
 	// false). They never become PRs either way.
 	NoIssues bool

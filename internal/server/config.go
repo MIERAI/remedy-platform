@@ -481,6 +481,15 @@ type VerifyConfig struct {
 	// RegressionWatch: new alerts in the namespace after a fix went live, held for the hold window → regressed, and
 	// a revert of the fix is proposed through the normal gates (design §6.3). Default: on when trigger is on.
 	RegressionWatch *bool `yaml:"regression_watch,omitempty"`
+	// Discriminating: a verify query that already held at detection (before the fix went live) is not counted as
+	// evidence: left out of the outcome's verified checks, said in its note. And a runtime_config proposal whose verify
+	// default would be borrowed from another category (crash_loop_bad_config: restarts == 0, true for a fault that
+	// never restarts anything) gets the triggering alert's recovery as its default instead (alert-born symptoms; the
+	// borrowed default's source / within / hold). A category's own default still wins. Default off.
+	Discriminating bool `yaml:"discriminating,omitempty"`
+	// Cure: a resolution records what it rests on (outcome cure): cause_removed (a cause check held) or rollout (the
+	// fix replaced the target's pods, nothing checked the cause). Default off.
+	Cure bool `yaml:"cure,omitempty"`
 }
 
 // RegressionOn: the regression watch is on (explicit, else with the trigger check).
@@ -510,6 +519,9 @@ type ConsistencyConfig struct {
 type GateConfig struct {
 	// LabBypass: LAB ONLY (lab.go).
 	LabBypass bool `yaml:"lab_bypass,omitempty"`
+	// ExcludeRolloutCures: in the accuracy gate, a resolved PR whose outcome says cure rollout with no cause check
+	// (verify.cure) is not counted as accurate (gate.AccurateStrict). Default off.
+	ExcludeRolloutCures bool `yaml:"exclude_rollout_cures,omitempty"`
 	// OpPrecision: per-op precision (gate.OpPrecision); nil = off. Needs the ledger.
 	OpPrecision *OpPrecisionConfig `yaml:"op_precision,omitempty"`
 }
@@ -1013,7 +1025,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 				eng.Fallback = aiFB
 				d.Reviser = aiFB
 				if d.Ledger != nil {
-					eng.Gate = c.gate(&gate.Accuracy{Ledger: d.Ledger}, log) // lab.go: lab_bypass
+					eng.Gate = c.gate(&gate.Accuracy{Ledger: d.Ledger, ExcludeRolloutCures: c.Gate.ExcludeRolloutCures}, log) // lab.go: lab_bypass
 				} // no ledger: the engine makes every AI conclusion report-only
 			}
 		}
@@ -1063,7 +1075,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 			}
 		}
 		d.Verifier = &verify.Verifier{Sources: srcs, Hold: hold, HoldOverride: time.Duration(c.Verify.Hold), WithinOverride: time.Duration(c.Verify.Within),
-			Trigger: c.Verify.Trigger}
+			Trigger: c.Verify.Trigger, Discriminating: c.Verify.Discriminating, Cure: c.Verify.Cure}
 		d.Verifier.Regression = c.Verify.RegressionOn()
 		if ksProv != nil && ksProv.Desired != nil { // a resync that had to remove fields: are they gone? (design §6.16)
 			d.Verifier.Remaining = remainingFields(ksProv)
