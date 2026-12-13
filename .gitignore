@@ -6,3 +6,6 @@ bin/
 /runner
 /e2e/zoo/runner/runner
 /e2e/zoo/queue/queue
+
+# go build ./e2e/zoo/queue/ in the repo root writes this binary
+/queue
