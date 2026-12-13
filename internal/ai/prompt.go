@@ -11,9 +11,19 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/port"
 )
 
-// systemPrompt: the static instructions (sent as the system prompt so the provider caches it).
+// systemPrompt: the static instructions (sent as the system prompt so the provider caches it), with the where
+// vocabulary as it has been.
 func systemPrompt(maxTurns, maxQueries int, sources []string, srcs port.Sources) string {
+	return systemPromptIn(decide.VocabV1, maxTurns, maxQueries, sources, srcs)
+}
+
+// systemPromptIn: systemPrompt with the where vocabulary v (VocabV1 = systemPrompt, byte for byte).
+func systemPromptIn(v decide.Vocab, maxTurns, maxQueries int, sources []string, srcs port.Sources) string {
 	lang := languageOf(sources, srcs)
+	culprit := ""
+	if v.On() {
+		culprit = `"culprit_object":"<Kind>/<namespace>/<name> or empty",`
+	}
 	var sb strings.Builder
 	sb.WriteString(`You are the diagnoser of remedy-platform. You investigate ONE incident with read-only queries, then conclude.
 You have no other tools. You never change anything; the platform only opens a pull request for a human to review.
@@ -24,7 +34,7 @@ PROTOCOL — every reply is exactly ONE JSON object, no prose, no code fences.
 2. Conclude:
    {"action":"conclude",
     "hypotheses":[{"statement":"...","claims":[` + lang.claim + `, ...]}, ...],
-    "conclusion":{"hypothesis":0,"cause":"one or two sentences","category":"<vocabulary id>","where":"<axis>","origin":"<axis>","confidence":0.0-1.0},
+    "conclusion":{"hypothesis":0,"cause":"one or two sentences","category":"<vocabulary id>","where":"<axis>","origin":"<axis>",` + culprit + `"confidence":0.0-1.0},
     "excludes":["fixes that would be wrong here, and why (short)"],
     "fix":null}
 3. Give up when the evidence supports nothing: {"action":"give_up","reason":"..."}
@@ -69,7 +79,7 @@ from the incident and serve only as evidence.
 	sb.WriteString(`Use the most specific category the evidence supports. The platform derives the layer from the category.
 
 `)
-	sb.WriteString(axesPrompt())
+	sb.WriteString(axesPrompt(v))
 	sb.WriteString(templatePrompt())
 	sb.WriteString(`
 FIX (other categories) — optional, only as a structured op from this allowlist (otherwise "fix": null; free-form diffs or commands are rejected):
@@ -228,21 +238,39 @@ func recheckRules(l promptLang) string {
 
 // templateOp: a gitops op that a fix template builds (the model chooses the template, not the op).
 // axesPrompt: the two axes of the conclusion (internal/decide). The platform derives what it does from them.
-func axesPrompt() string {
+func axesPrompt(v decide.Vocab) string {
 	var b strings.Builder
 	b.WriteString("TWO AXES of the cause — give both in the conclusion; the platform derives its action from them (you never write it):\n")
 	b.WriteString("  where (what has to change to cure it, not where the symptom shows):\n")
-	for _, w := range decide.Wheres {
-		fmt.Fprintf(&b, "    %-15s %s\n", w, decide.WhereDesc[w])
+	for _, w := range v.Wheres() {
+		fmt.Fprintf(&b, "    %-15s %s\n", w, v.Desc(w))
 	}
 	b.WriteString("  origin (how the faulty state got into the system):\n")
 	for _, o := range decide.Origins {
 		fmt.Fprintf(&b, "    %-15s %s\n", o, decide.OriginDesc[o])
 	}
 	b.WriteString("  The platform checks origin against its facts: gitops_change needs a recent rollout of the target in the context, " +
-		"out_of_band a Drift line in k8s_state (except inside the database or for an undeclared object); otherwise it becomes unknown.\n\n")
+		"out_of_band a Drift line in k8s_state (except inside the database or for an undeclared object); otherwise it becomes unknown.\n")
+	if v.On() {
+		b.WriteString(vocabV02Rules)
+	}
+	b.WriteString("\n")
 	return b.String()
 }
+
+// vocabV02Rules: what the where vocabulary v0.2 adds to the axes section (taxonomy contract v0.2 §3.8, §3.10, §4).
+const vocabV02Rules = `  Constraint objects (NetworkPolicy, ResourceQuota, LimitRange, admission policies / webhooks) are never stray_object,
+    even when made by hand outside the repository: give the place they constrain (network, scheduling, admission) and
+    origin out_of_band. stray_object is only for an undeclared object that runs or is selected (a workload, job, schedule).
+  admission vs its neighbours: the API server rejects creating / updating the object (FailedCreate with "admission webhook
+    ... denied", "violates PodSecurity", a ValidatingAdmissionPolicy) → admission; a ResourceQuota / LimitRange rejection
+    ("exceeded quota") → scheduling; a pod the API accepted that cannot start on the node (CreateContainerConfigError,
+    runAsNonRoot) → startup_config.
+  culprit_object (in the conclusion): the one object whose removal or restore cures it, as <Kind>/<namespace>/<name>
+    with the Kubernetes kind as its API names it (Deployment/shop/worker, NetworkPolicy/shop/web-egress); "-" as the
+    namespace of a cluster-level object (ValidatingAdmissionPolicy/-/require-cost-center-label). Empty ("") when the
+    evidence does not name it: never guess. It says which object; where still says which kind of place.
+`
 
 func templateOp(op string) bool {
 	for _, t := range Templates {

@@ -196,15 +196,22 @@ propose:
 #   exclude_rollout_cures: true      # 有 PR 且判为修好、但 outcome 的 cure 是 rollout(换了 pod)又没有原因检查的样本,
 #                                    # 计为样本但不算「准确」(配合 verify.cure)。默认关
 # 允许动作策略(运维方自己写的配置, 不是场景或答案): 平台的动作决定(decide.Decide)之后再过一遍, 不允许的
-# 撤销提交(revert)/ 修法(fix)改成只出报告。不写 allow = 关(和以前一样)。
+# 撤销提交(revert)/ 修法(fix)改成只出报告; 诊断结束后对最终的修法(含规则自带的修法、漂移对账得出的 resync)再过一遍。
+# 不写 allow = 关(和以前一样)。
 # action_policy:
 #   allow:
 #     min_confidence: 0.8            # AI 结论的置信度低于它 → 只出报告(规则没有置信度, 不受它限制)
 #     needs_human: true              # 修法里有要人填的字段(needs_human) → 只出报告
-#     rules:                         # 按类别 / where, 第一条匹配的决定; actions: revert | fix, [] = 只出报告
-#       - {where: runtime_config, actions: []}
+#     rules:                         # 按类别 / where, 第一条匹配的决定; [] = 只出报告
+#       - {where: runtime_config, actions: []}   # actions: revert | fix | <插件>/<操作>(只允许这一个操作)
 #       - {category: probe_misconfiguration, actions: [fix]}
-#     default: [revert, fix]         # 没有规则匹配时允许的动作(不写 = 全部允许)
+#     default: [revert, gitops/resync]   # 没有规则匹配时允许的动作(不写 = 全部允许); 例: 只允许撤销提交和单对象同步
+#     mitigations: [gitops/rollback] # 允许开 PR 的止血操作(不写 = 不检查, 和以前一样; [] = 一个都不允许)
+# where 词表(design 两轴): 不写 / v1 = 现在的 17 个位置词。v0.2 = 词表契约 v0.2: 加位置 admission(准入 webhook /
+# 准入策略 / PodSecurity 拒绝创建或更新; 集群级对象, 只出报告)、结论字段 culprit_object(<Kind>/<namespace>/<name>,
+# 集群级对象 namespace 写 -)、约束类对象(NetworkPolicy / ResourceQuota / LimitRange / 准入策略)不算 stray_object、
+# 平台与评分器共用一张漂移推位置表。关时提示词与行为和以前逐字节相同
+# vocab: v0.2
 # AI 诊断(design §4.2): 规则都不命中时才用。结论都要过证据复核和按类别 × 模型的准确率闸门(§5)。
 # ai:
 #   model: qwen3.6:35b               # 主模型(固定 id), 先诊断

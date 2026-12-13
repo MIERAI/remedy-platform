@@ -149,8 +149,9 @@ const (
 )
 
 // driftBlind: where the drift check compares nothing at all (inside the database, objects the repository does not
-// declare): an out_of_band origin there needs no drift finding.
-var driftBlind = map[Where]bool{DBInternal: true, StrayObject: true}
+// declare; admission policies and webhooks, cluster-level objects the drift check does not compare — vocabulary v0.2
+// only): an out_of_band origin there needs no drift finding.
+var driftBlind = map[Where]bool{DBInternal: true, StrayObject: true, Admission: true}
 
 // driftPartial: where a live edit can be a field the drift check does not compare (a credential in a Secret or the
 // database, a network object, a downstream service, env values, volumes, args, taints): the model's out_of_band
@@ -196,10 +197,15 @@ func Resolve(category, where, origin string, f Facts) (a Axes, note string) {
 // origin (step 2 does not apply) and the origin is unknown, whatever the model said: the commit came before the symptom,
 // but what the pods read may have been changed around the repository. Without the check (no label) nothing changes.
 func ResolveFull(category, where, origin string, f Facts) Resolution {
+	return ResolveFullIn(VocabV1, category, where, origin, f)
+}
+
+// ResolveFullIn: ResolveFull with the model's where checked against vocabulary v (VocabV1 = ResolveFull).
+func ResolveFullIn(v Vocab, category, where, origin string, f Facts) Resolution {
 	implied, _ := AxesOf(category)
 	r := Resolution{Source: SourceCategory}
 	r.Where = implied.Where
-	if ValidWhere(where) {
+	if v.ValidWhere(where) {
 		r.Where = Where(where)
 	}
 	o := implied.Origin
@@ -356,4 +362,81 @@ func WhereOfDrift(diffs string) Where {
 		}
 	}
 	return ""
+}
+
+// WhereOfDriftIn: the place a drift finding is about under vocabulary v. VocabV1: WhereOfDrift, unchanged. VocabV02:
+// the one table (driftTable) the platform and the scorer share (taxonomy contract §5.4 / §10 item 4): the platform's
+// structured reading of each diff (first recognised diff decides) with the fields WhereOfDrift did not know (args /
+// command, envFrom, volumes, ConfigMap / Secret references), then, for a diff in no known shape, the scorer's keyword
+// reading over the whole text.
+func WhereOfDriftIn(v Vocab, diffs string) Where {
+	if !v.On() {
+		return WhereOfDrift(diffs)
+	}
+	return WhereOfDriftV2(diffs)
+}
+
+// WhereOfDriftV2: the shared drift table (WhereOfDriftIn with VocabV02); the scorer's taxonomy-v2 reading calls it.
+func WhereOfDriftV2(diffs string) Where {
+	for _, d := range strings.Split(diffs, ";") {
+		if w := driftItemWhere(strings.TrimSpace(d)); w != "" {
+			return w
+		}
+	}
+	low := strings.ToLower(diffs)
+	for _, r := range driftKeywords {
+		for _, k := range r.keys {
+			if strings.Contains(low, k) {
+				return r.where
+			}
+		}
+	}
+	return ""
+}
+
+// driftItemWhere: one diff item of a known shape (kube_state's drift texts: "replicas …", "nodeSelector …",
+// "selector …", "port … targetPort …", "container <name> <field> …").
+func driftItemWhere(d string) Where {
+	switch {
+	case strings.HasPrefix(d, "replicas"):
+		return Capacity
+	case strings.HasPrefix(d, "nodeSelector"), strings.HasPrefix(d, "affinity"), strings.HasPrefix(d, "tolerations"):
+		return Scheduling
+	case strings.HasPrefix(d, "selector"), strings.HasPrefix(d, "port "):
+		return Network
+	case strings.HasPrefix(d, "container "):
+		f := strings.Fields(d)
+		if len(f) < 3 {
+			return ""
+		}
+		switch {
+		case f[2] == "image":
+			return Image
+		case strings.HasPrefix(f[2], "limits.") || strings.HasPrefix(f[2], "requests."):
+			return Resources
+		case strings.Contains(f[2], "Probe"):
+			return Probe
+		case f[2] == "env", f[2] == "args", f[2] == "command":
+			return RuntimeConfig
+		case f[2] == "envFrom", strings.HasPrefix(f[2], "volume"):
+			return StartupConfig
+		}
+	}
+	return ""
+}
+
+// driftKeywords: the scorer's former keyword table (yardstick v1's driftWhere, in its order) for diffs of no known
+// shape, with the routing words the scorer did not have (network) checked before env (a "targetPort" holds no env).
+var driftKeywords = []struct {
+	where Where
+	keys  []string
+}{
+	{Image, []string{"image"}},
+	{Probe, []string{"probe"}},
+	{Resources, []string{"limit", "request", "cpu", "memory"}},
+	{Scheduling, []string{"affinity", "toleration", "nodeselector", "taint"}},
+	{Capacity, []string{"replicas"}},
+	{StartupConfig, []string{"secret", "volume", "configmap"}},
+	{Network, []string{"selector", "targetport"}},
+	{RuntimeConfig, []string{"env", "args", "command"}},
 }

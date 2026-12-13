@@ -129,8 +129,12 @@ type Config struct {
 	DataClass string `yaml:"data_class,omitempty"`
 	// ActionPolicy: the action policy tier (tier.go; default = the policy as it is, lab = LAB ONLY).
 	ActionPolicy ActionPolicyConfig `yaml:"action_policy,omitempty"`
-	AI           *AIConfig          `yaml:"ai"`
-	Extra        map[string]any     `yaml:",inline"`
+	// Vocab: the where vocabulary — "" / v1 (the default: as it has been) or v0.2 (the taxonomy contract v0.2: the
+	// place admission, the conclusion field culprit_object, constraint objects never stray_object, one drift table).
+	// Off, the prompt, the parsing and every decision are byte for byte as before.
+	Vocab string         `yaml:"vocab,omitempty"`
+	AI    *AIConfig      `yaml:"ai"`
+	Extra map[string]any `yaml:",inline"`
 
 	// PR scope (scope.go): propose switches.
 	Propose ProposeConfig `yaml:"propose"`
@@ -1043,7 +1047,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	}
 	b.closers = append(b.closers, d.Store.Close)
 
-	opts := Options{Interval: time.Duration(c.Interval), ReportOnly: reportOnly, PolicyTier: c.PolicyTier(), Workers: c.Diagnosis.Workers, Cascade: c.Cascade.options(),
+	opts := Options{Interval: time.Duration(c.Interval), ReportOnly: reportOnly, PolicyTier: c.PolicyTier(), Allow: c.AllowPolicy(), Workers: c.Diagnosis.Workers, Cascade: c.Cascade.options(),
 		Rescan: time.Duration(c.Diagnosis.Rescan), PassMax: time.Duration(c.Diagnosis.PassMax)}
 	if a := c.Intake.Alerts; a != nil {
 		opts.Settle = time.Duration(a.Settle)
@@ -1155,7 +1159,7 @@ func ruleEngine(c *Config, srcs port.Sources) (*diagnose.Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &diagnose.Engine{Rules: set, Sources: srcs, PolicyTier: c.PolicyTier(), Allow: c.AllowPolicy()}, nil
+	return &diagnose.Engine{Rules: set, Sources: srcs, PolicyTier: c.PolicyTier(), Allow: c.AllowPolicy(), Vocab: c.VocabOf()}, nil
 }
 
 // remainingFields: verify.Verifier.Remaining over kube_state — the fields of the resynced object still live and

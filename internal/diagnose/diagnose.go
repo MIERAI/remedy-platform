@@ -39,8 +39,12 @@ type Engine struct {
 	// its checks.
 	PolicyTier decide.Tier
 	// Allow: the operator's allow-list of actions (action_policy.allow; nil = off). Read by the revert a rule without
-	// a fix of its own may get (ruleDecide); a rule's own fix is not changed by it.
+	// a fix of its own may get (ruleDecide). A rule's own fix is checked by the server after the diagnosis
+	// (decide.AllowPolicy.Final), with every other change, not here.
 	Allow *decide.AllowPolicy
+	// Vocab: the where vocabulary ("" = as it has been). decide.VocabV02: a config_drift rule's where comes from the one
+	// drift table (decide.WhereOfDriftIn).
+	Vocab decide.Vocab
 	Now   func() time.Time
 }
 
@@ -212,7 +216,7 @@ func (e *Engine) fromRule(s contract.Symptom, rr *RuleResult) (contract.Diagnosi
 		Target:     rr.rendered.Target,
 		At:         e.now(),
 	}
-	d.Conclusion = ruleAxes(d.Conclusion, s)
+	d.Conclusion = ruleAxesIn(e.Vocab, d.Conclusion, s)
 	own := d.Fix != nil || d.Mitigation != nil // the rule brings its own action: nothing for decide to add
 	if rr.rendered.Manual != "" {
 		d.Reason = i18n.T("dg.manual", r.ID, rr.rendered.Manual)
@@ -267,11 +271,16 @@ func ruleDecide(d *contract.Diagnosis, s contract.Symptom, t decide.Tier, allow 
 // the drift items). The platform's facts then settle the origin (repository commit, drift). The rule's action is
 // unchanged; the axes are the record the diagnosis is scored and reported by.
 func ruleAxes(c *contract.Conclusion, s contract.Symptom) *contract.Conclusion {
+	return ruleAxesIn(decide.VocabV1, c, s)
+}
+
+// ruleAxesIn: ruleAxes with the where vocabulary v (its drift table).
+func ruleAxesIn(v decide.Vocab, c *contract.Conclusion, s contract.Symptom) *contract.Conclusion {
 	where := ""
 	if c.Category == "config_drift" {
-		where = string(decide.WhereOfDrift(s.Target.Labels["remedy_k8s_drift_diffs"]))
+		where = string(decide.WhereOfDriftIn(v, s.Target.Labels["remedy_k8s_drift_diffs"]))
 	}
-	res := decide.ResolveFull(c.Category, where, "", decide.FactsOfTarget(s.Target.Name, s.Target.Labels))
+	res := decide.ResolveFullIn(v, c.Category, where, "", decide.FactsOfTarget(s.Target.Name, s.Target.Labels))
 	cc := *c
 	cc.Where, cc.Origin, cc.OriginSource = string(res.Where), string(res.Origin), res.Source
 	return &cc

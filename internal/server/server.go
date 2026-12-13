@@ -124,6 +124,10 @@ type Options struct {
 	PassMax time.Duration
 	// PolicyTier: the action policy tier, written into every incident record (port.Incident.PolicyTier; "" = default).
 	PolicyTier decide.Tier
+	// Allow: the operator's allow-list of actions (action_policy.allow; nil = off): applied once more to the finished
+	// diagnosis (decide.AllowPolicy.Final), so a rule's own fix, the drift reconciliation's resync and a mitigation go
+	// through it too.
+	Allow *decide.AllowPolicy
 }
 
 // Reporter writes the report of a diagnosed incident (report-only mode).
@@ -450,6 +454,7 @@ func (s *Server) diagnose(ctx context.Context, r *Report, inc port.Incident, now
 	}
 	ai.ReconcileDrift(&d, sy) // an out-of-band change is not a bad deployment (design §6.16)
 	ai.ResyncRemovals(&d, sy) // undeclared out-of-band fields: removed explicitly, not only re-applied
+	allowFinal(s.o.Allow, &d)
 	inc.Diagnosis, inc.UpdatedAt = &d, now
 	inc.Cost = inc.Cost.Add(d.Cost)
 	s.sink.Lock() // the rest writes the ledger, reports and gap incidents: one diagnosis at a time
@@ -817,4 +822,15 @@ func (t tierStore) PutIncident(ctx context.Context, inc port.Incident) error {
 		inc.PolicyTier = t.tier
 	}
 	return t.Store.PutIncident(ctx, inc)
+}
+
+// allowFinal: the allow-list (action_policy.allow) over the finished diagnosis (decide.AllowPolicy.Final); nil = off.
+func allowFinal(p *decide.AllowPolicy, d *contract.Diagnosis) {
+	fixWhy, mitWhy := p.Final(d)
+	if fixWhy != "" {
+		d.Reason = joinReasonCN(d.Reason, i18n.T("ai.allow-report", fixWhy))
+	}
+	if mitWhy != "" && d.Mitigation != nil {
+		d.Mitigation.Reason = i18n.T("ai.allow-report", mitWhy)
+	}
 }

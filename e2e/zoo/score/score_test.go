@@ -435,3 +435,28 @@ func TestCorrelatedSiblingsCountAsDuplicates(t *testing.T) {
 		t.Errorf("%+v", c)
 	}
 }
+
+// -drift-table v2 reads a config_drift W from the platform's one table; v1 (the default) is the frozen yardstick-v1
+// table.
+func TestDriftTableSwitch(t *testing.T) {
+	defer func() { driftV2 = false }()
+	for _, c := range []struct{ diffs, v1, v2 string }{
+		{"selector app=x (desired app=api)", "", "network"},
+		{"container api image a (desired b)", "image", "image"},
+		{"container worker args --x (desired --y)", "runtime_config", "runtime_config"},
+		{"port 80 targetPort 9100 (desired 8080)", "", "network"},
+	} {
+		driftV2 = false
+		if got := driftWhereOf(c.diffs); got != c.v1 || got != driftWhere(c.diffs) {
+			t.Errorf("v1 %q: %q", c.diffs, got)
+		}
+		driftV2 = true
+		if got := driftWhereOf(c.diffs); got != c.v2 {
+			t.Errorf("v2 %q: %q", c.diffs, got)
+		}
+	}
+	driftV2 = false
+	if err := run([]string{"-drift-table", "v3", "-key", "k.tsv", "a=b"}, nil); err == nil || !strings.Contains(err.Error(), "drift-table") {
+		t.Errorf("unknown table: %v", err)
+	}
+}

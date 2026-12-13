@@ -48,8 +48,11 @@ func (m *multi) Set(v string) error {
 
 // jsonOut is the machine-readable report.
 type jsonOut struct {
-	Key         string       `json:"key"`
-	Yardstick   string       `json:"yardstick"` // version of the consensus rule
+	Key       string `json:"key"`
+	Yardstick string `json:"yardstick"` // version of the consensus rule
+	// DriftTable: "taxonomy-v2" when -drift-table v2 read a config_drift conclusion's W from the platform's one drift
+	// table (decide.WhereOfDriftV2); absent = the frozen yardstick-v1 table (driftWhere).
+	DriftTable  string       `json:"drift_table,omitempty"`
 	Arms        []*arm       `json:"arms"`
 	Comparisons []comparison `json:"comparisons,omitempty"`
 }
@@ -69,10 +72,23 @@ func run(args []string, stdout *os.File) error {
 	mdOut := fs.String("md", "", "write the Markdown report here (default: stdout)")
 	jsonPath := fs.String("json", "", "write the machine-readable report here")
 	ref := fs.String("ref", "", "reference arm for the side-by-side comparison (default: the first label)")
+	driftTable := fs.String("drift-table", "v1", "W of a config_drift conclusion from the drift diffs: v1 (the frozen yardstick-v1 table) | v2 (the platform's one table, taxonomy contract v0.2)")
 	var markers markerFlag
 	fs.Var(&markers, "marker", "NAME=STRING (repeatable): count the runs per scenario whose incidents.json contains STRING")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	switch *driftTable {
+	case "v1":
+		driftV2 = false
+	case "v2":
+		driftV2 = true
+	default:
+		return fmt.Errorf("-drift-table %q: v1 | v2", *driftTable)
+	}
+	dtName := ""
+	if driftV2 {
+		dtName = driftTableV2
 	}
 	var runs multi
 	for _, a := range fs.Args() {
@@ -108,7 +124,7 @@ func run(args []string, stdout *os.File) error {
 		fmt.Fprint(stdout, md)
 	}
 	if *jsonPath != "" {
-		b, err := json.MarshalIndent(jsonOut{Key: store.names(), Yardstick: yardstickVersion, Arms: arms, Comparisons: cmps}, "", " ")
+		b, err := json.MarshalIndent(jsonOut{Key: store.names(), Yardstick: yardstickVersion, DriftTable: dtName, Arms: arms, Comparisons: cmps}, "", " ")
 		if err != nil {
 			return err
 		}

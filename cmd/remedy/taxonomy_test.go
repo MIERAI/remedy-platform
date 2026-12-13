@@ -41,3 +41,19 @@ func TestTaxonomyExpect(t *testing.T) {
 		t.Error("accepted a bad W")
 	}
 }
+
+// -vocab v0.2 accepts the place admission (report-only); without it admission is not an axis value.
+func TestTaxonomyExpectVocab(t *testing.T) {
+	in := "id\tW\tO\nS1\tadmission\tout_of_band\n"
+	var out strings.Builder
+	if err := runTaxonomy(strings.NewReader(in), &out, []string{"expect"}); err == nil {
+		t.Error("admission accepted without -vocab")
+	}
+	out.Reset()
+	if err := runTaxonomy(strings.NewReader(in), &out, []string{"expect", "-vocab", "v0.2"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "S1\treport-only\treport-only\n") {
+		t.Errorf("%q", out.String())
+	}
+}

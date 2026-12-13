@@ -69,8 +69,16 @@ func runTaxonomy(in io.Reader, out io.Writer, args []string) error {
 		}
 		return nil
 	}
+	vocab := decide.VocabV1
+	if len(args) == 3 && args[0] == "expect" && args[1] == "-vocab" {
+		v, err := decide.ParseVocab(args[2])
+		if err != nil {
+			return err
+		}
+		vocab, args = v, args[:1]
+	}
 	if len(args) != 1 || args[0] != "expect" {
-		return errors.New("usage: remedy taxonomy expect < labels.tsv   (columns id, W, O[, W_alt, O_alt]; prints id, expected_pr, expected_suggest)\n" +
+		return errors.New("usage: remedy taxonomy expect [-vocab v0.2] < labels.tsv   (columns id, W, O[, W_alt, O_alt]; prints id, expected_pr, expected_suggest; -vocab v0.2 accepts W admission)\n" +
 			"       remedy taxonomy names                (new category names and the 1.1 category each is scored as)\n" +
 			"       remedy taxonomy axes                 (the axes every category implies; empty = not implied)\n" +
 			"       remedy taxonomy legacy               (new category × where whose 1.1 category differs from names)")
@@ -106,7 +114,7 @@ func runTaxonomy(in io.Reader, out io.Writer, args []string) error {
 			ors = append(ors, a)
 		}
 		for _, w := range ws {
-			if !decide.ValidWhere(w) {
+			if !vocab.ValidWhere(w) {
 				return fmt.Errorf("line %d: W %q is not an axis value", line+1, w)
 			}
 		}

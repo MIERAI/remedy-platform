@@ -107,6 +107,8 @@ type IncidentResult struct {
 	Reason   string             `json:"reason,omitempty"` // report-only / no-conclusion reason
 	Seen     map[string]float64 `json:"seen"`             // state → first seen (s after injection)
 	Label    string             `json:"label,omitempty"`  // zoo ledger label written
+	// CulpritObject: the conclusion's culprit_object (only with the where vocabulary v0.2, ZOO_VOCAB; "" = none).
+	CulpritObject string `json:"culprit_object,omitempty"`
 	// the mitigation track (design §6.7): op proposed (diagnosis.mitigation or tried), and how it ended
 	Mitigation        string   `json:"mitigation,omitempty"`
 	MitigationOutcome string   `json:"mitigation_outcome,omitempty"`
@@ -697,6 +699,7 @@ func incidentResult(s *Scenario, inc port.Incident, seen map[string]map[string]t
 		ir.By, ir.Rule, ir.Model = d.By, d.Rule, d.Model
 		if d.Conclusion != nil {
 			ir.Category, ir.Layer = d.Conclusion.Category, string(d.Conclusion.Layer)
+			ir.CulpritObject = d.Conclusion.CulpritObject
 		}
 		if d.Fix != nil {
 			ir.Fix, ir.Change = d.Fix.Plugin+"/"+d.Fix.Op, d.Fix

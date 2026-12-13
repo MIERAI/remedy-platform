@@ -129,7 +129,8 @@ func TestLegacyAxes(t *testing.T) {
 	}
 }
 
-// The diagnosis schema lists the same axis values as this package.
+// The diagnosis schema lists the same axis values as this package (every place of the newest vocabulary: a
+// diagnosis written with the vocabulary switch on must validate too).
 func TestSchemaAxisEnums(t *testing.T) {
 	data, err := contracts.FS.ReadFile("diagnosis.schema.json")
 	if err != nil {
@@ -147,7 +148,7 @@ func TestSchemaAxisEnums(t *testing.T) {
 	}
 	p := root.Defs["Conclusion"].Properties
 	var ws, os []string
-	for _, w := range decide.Wheres {
+	for _, w := range decide.VocabV02.Wheres() {
 		ws = append(ws, string(w))
 	}
 	for _, o := range decide.Origins {
