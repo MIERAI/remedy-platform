@@ -30,6 +30,60 @@ type State struct {
 	Pins     map[string]string        `json:"pins"`     // comparison unit -> machine label
 	Machines map[string]*MachineState `json:"machines"` // last probe, key machine/cluster
 	Updated  time.Time                `json:"updated"`
+	// Counts: event counters kept with the state so the metrics (metrics.go) survive a controller restart.
+	Counts *Counts `json:"counts,omitempty"`
+}
+
+// Counts: what the controller saw happen, by label set (metrics.go). Kept in the state, so they only grow.
+type Counts struct {
+	Resets  []ResetCount `json:"resets,omitempty"`
+	Batches []BatchCount `json:"batches,omitempty"`
+}
+
+// ResetCount: resets of one cluster by trigger (auto | cancel | manual) and result (success | failure).
+type ResetCount struct {
+	Machine string `json:"machine"`
+	Cluster string `json:"cluster"`
+	Trigger string `json:"trigger"`
+	Result  string `json:"result"`
+	N       int    `json:"n"`
+}
+
+// BatchCount: batches of this controller that ended on one cluster with exit code Code.
+type BatchCount struct {
+	Machine string `json:"machine"`
+	Cluster string `json:"cluster"`
+	Code    string `json:"code"`
+	N       int    `json:"n"`
+}
+
+func (s *State) counts() *Counts {
+	if s.Counts == nil {
+		s.Counts = &Counts{}
+	}
+	return s.Counts
+}
+
+func (c *Counts) addReset(machine, cluster, trigger, result string) {
+	for i := range c.Resets {
+		r := &c.Resets[i]
+		if r.Machine == machine && r.Cluster == cluster && r.Trigger == trigger && r.Result == result {
+			r.N++
+			return
+		}
+	}
+	c.Resets = append(c.Resets, ResetCount{machine, cluster, trigger, result, 1})
+}
+
+func (c *Counts) addBatch(machine, cluster, code string) {
+	for i := range c.Batches {
+		b := &c.Batches[i]
+		if b.Machine == machine && b.Cluster == cluster && b.Code == code {
+			b.N++
+			return
+		}
+	}
+	c.Batches = append(c.Batches, BatchCount{machine, cluster, code, 1})
 }
 
 type JobState struct {
@@ -99,6 +153,20 @@ type MachineState struct {
 	// the queue last reset it by itself (auto_reset).
 	Unhealthy   int       `json:"unhealthy,omitempty"`
 	AutoResetAt time.Time `json:"auto_reset_at,omitempty"`
+	// State: the class of the last probe's verdict (Judge: free, busy, hold, blocked, unhealthy, guard; or unreachable).
+	// ProbeOK: when a probe last got an answer; ProbeSec: how long the last probe took; LoadOK: it reported a load.
+	State    string    `json:"state,omitempty"`
+	ProbeOK  time.Time `json:"probe_ok,omitempty"`
+	ProbeSec float64   `json:"probe_s,omitempty"`
+	LoadOK   bool      `json:"load_ok,omitempty"`
+	// Reset: a reset of this cluster was started and its end has not been seen yet (reset.go resetProgress).
+	Reset *ResetTrack `json:"reset,omitempty"`
+}
+
+// ResetTrack: when a reset was started and what started it (auto | cancel | manual).
+type ResetTrack struct {
+	At      time.Time `json:"at"`
+	Trigger string    `json:"trigger"`
 }
 
 func NewState() *State {

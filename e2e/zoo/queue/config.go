@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -43,7 +44,10 @@ type Config struct {
 	Sets      map[string]SetDef `yaml:"sets"`
 	Machines  []Machine         `yaml:"machines"`
 	RefSource string            `yaml:"ref_source"` // the controller's repository refs are shipped from to machines that lack them; default: the repo of the first machine without ssh
-	dir       string
+	// Metrics: host:port the controller serves GET /metrics on (Prometheus text format, metrics.go). Empty = off, the
+	// default. No authentication: bind it to a loopback or private address.
+	Metrics string `yaml:"metrics"`
+	dir     string
 }
 
 // AutoReset: UnhealthyProbes consecutive unhealthy probes of an otherwise idle cluster start a reset; the same cluster
@@ -342,6 +346,11 @@ func (c *Config) Validate() error {
 	}
 	if len(c.Machines) == 0 {
 		return fmt.Errorf("no machines")
+	}
+	if c.Metrics != "" {
+		if _, port, err := net.SplitHostPort(c.Metrics); err != nil || port == "" {
+			return fmt.Errorf("metrics: %q is not host:port", c.Metrics)
+		}
 	}
 	return nil
 }

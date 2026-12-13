@@ -403,6 +403,57 @@ chunk 跑的时候 hold 文件出现过（GPU / 资源争用）、没有结果�
 **记账**（`status` / `report`）：每个场景记 API 用量的 tokens in / out、调用次数、墙钟时间、尝试次数、被丢弃的重跑里花掉的 tokens，
 以及这次有效运行落在夜间窗口（`night` 全在窗口内 / `day` / `mixed`）。不假设任何价格。
 
+**指标**（`queue.yaml` 顶层 `metrics: 127.0.0.1:9469`，默认不写 = 关，什么都不监听）：控制器在这个地址上只提供 `GET /metrics`（Prometheus 文本格式，只用标准库），
+内容是控制器自己看到的：机器连不上、集群在复位、自动复位、批次读不到（`status` 里的 STALE）、一轮探测拖得很长。没有认证，只绑本机或私网地址。
+控制器每轮结束时把状态做成快照，抓取时渲染快照，不会和控制器抢状态；控制器卡在一轮里时 `zoo_queue_tick_running_seconds` 照样在涨。
+标签只有配置里的机器名（`label`）、集群名、作业 id、任务 id 和固定的词；ssh 目标、路径、key、模型地址、探测输出的原文都不出现。
+计数器（`resets_total`、`batches_total`）存在 `state.json` 的 `counts` 里，控制器重启后接着数；直方图只算这次启动以来的。
+
+| 指标 | 类型 | 标签 | 含义 |
+|---|---|---|---|
+| `zoo_queue_up` | gauge | | 能抓到就是 1 |
+| `zoo_queue_state_updated_timestamp_seconds` | gauge | | 状态最后一次保存（每轮结束）的时间 |
+| `zoo_queue_tick_running_seconds` | gauge | | 正在进行的这一轮已经跑了多久，两轮之间为 0 |
+| `zoo_queue_tick_last_duration_seconds` | gauge | `kind` | 上一轮的秒数；`full` = 完整一轮（作业、在跑的批次、探测每个空闲集群、派发），`light` = 只看在跑的批次 |
+| `zoo_queue_tick_duration_seconds` | histogram | `kind` | 每一轮的秒数 |
+| `zoo_queue_cluster_state` | gauge | `machine` `cluster` `state` | 当前状态为 1，其余为 0（见下） |
+| `zoo_queue_cluster_free` | gauge | `machine` `cluster` | 上次探测判定可以接手（且上面没有本控制器的任务） |
+| `zoo_queue_cluster_unhealthy_probes` | gauge | `machine` `cluster` | 空闲时连续判定不健康的次数（`auto_reset` 数的就是它） |
+| `zoo_queue_cluster_probe_timestamp_seconds` | gauge | `machine` `cluster` | 上次探测的时间（不论连没连上；在跑任务的集群不探测） |
+| `zoo_queue_cluster_probe_success_timestamp_seconds` | gauge | `machine` `cluster` | 上次探测拿到回答的时间 |
+| `zoo_queue_cluster_probe_duration_seconds` | gauge | `machine` `cluster` | 上一轮在这个集群上花的时间（探测、修复、发起自动复位），找拖慢整轮的那台机器 |
+| `zoo_queue_machine_free_memory_bytes` | gauge | `machine` | 探测报告的可用内存；没探测到就不出 |
+| `zoo_queue_machine_load` | gauge | `machine` | 探测报告的负载（Linux 1 分钟、macOS 5 分钟）；没有就不出 |
+| `zoo_queue_machine_probe_timestamp_seconds` | gauge | `machine` | 上面两个值来自哪次探测 |
+| `zoo_queue_resets_total` | counter | `machine` `cluster` `trigger` `result` | 复位次数；`trigger`：`auto`（自动复位）、`cancel`（取消作业后）、`manual`（`zoo-queue reset`）；`result`：`success` / `failure` |
+| `zoo_queue_reset_duration_seconds` | histogram | `machine` `cluster` | 复位从开始到结束的秒数 |
+| `zoo_queue_batches_total` | counter | `machine` `cluster` `code` | 结束的批次，按结束码（`137` = 批次进程消失；不是数字的记 `other`） |
+| `zoo_queue_task_polled_timestamp_seconds` | gauge | `job` `task` `machine` `cluster` | 在跑任务的批次最后一次读成功的时间 |
+| `zoo_queue_task_stale` | gauge | `job` `task` `machine` `cluster` | 1 = 超过 `zoo_queue_stale_after_seconds` 没读到（`status` 里的 STALE） |
+| `zoo_queue_stale_after_seconds` | gauge | | 判 STALE 的门槛：3 个轮询间隔，至少 3 分钟 |
+| `zoo_queue_tasks` | gauge | `status` | 各状态的任务数（`pending` `running` `done` `incomplete`） |
+| `zoo_queue_job_scenarios` | gauge | `job` `status` | 作业的场景数：`valid` 有效、`invalid` 最终无效（重跑用完）、`remaining` 还要跑 |
+
+集群状态（`state`）：`free` 可以接手；`quiet` 空闲但还没安静够（`quiet_probes` / `quiet_seconds`）；`running` 本控制器的任务在上面；`stale` 任务在跑但批次读不到了；
+`busy` 有 zoo runner、zoo 锁或外部驱动；`hold` 有 hold 文件；`blocked` 游离锁持有者或坏规则，批次起不来；`unhealthy` `health_cmd` 失败；`guard` 内存或负载门槛；
+`unreachable` 连不上机器；`resetting` 复位已发起、还没看到结束；`unknown` 控制器启动后或自己的批次结束后还没探测过。
+**复位结果怎么判定**：复位在 zoo 锁下跑。复位发起后（至少 30 秒后，避免 `zoo.sh` 还没拿到锁）第一次发现集群上没有 zoo runner 也没有 zoo 锁的探测就是复位结束：
+这次探测健康（`health_cmd` 通过，或没配）= `success`，仍不健康 = `failure`；耗时 = 那次探测的时间减去发起时间，精度是一个轮询间隔。复位脚本根本起不来（比如 ssh 失败）当场记 `failure`。
+`zoo-queue reset` 是另一个进程：它在 `state/resets/` 留一个记录，控制器下次探测这个集群时接手跟踪（`trigger="manual"`）；起不来的手工复位不记。
+
+```yaml
+# prometheus.yml（地址是占位）
+scrape_configs:
+  - job_name: zoo-queue
+    scrape_interval: 30s
+    static_configs:
+      - targets: ["controller.example:9469"]
+```
+
+告警例子：`time() - zoo_queue_state_updated_timestamp_seconds > 900`（控制器停了或卡住）、`zoo_queue_tick_running_seconds > 600`（一轮拖太久，
+再看 `zoo_queue_cluster_probe_duration_seconds` 是哪台）、`max_over_time(zoo_queue_cluster_state{state="unreachable"}[15m]) == 1`、`zoo_queue_task_stale == 1`、
+`increase(zoo_queue_resets_total{result="failure"}[1h]) > 0`。
+
 `stop`：只写停止标记；批次是分离的进程，在当前 chunk 结束后自己停下，不会在场景中间被杀，集群留在干净状态
 （下一次 run 会复位）；控制器在批次都结束后退出。`stop -no-wait` 立即退出，之后 `start` 会接着管这些批次。
 暂停的任务保留进度，在原机器上继续。

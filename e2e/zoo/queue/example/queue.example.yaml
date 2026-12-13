@@ -4,6 +4,7 @@ night: {start: "22:00", end: "08:00", tz: "Asia/Tokyo"}   # the cheap window; `w
 poll_seconds: 60
 quiet_probes: 3               # a cluster must look free this many probes in a row before the queue takes it
 deny_models: []               # models no job may use
+# metrics: 127.0.0.1:9469     # serve GET /metrics (Prometheus text format) here; unset = off. No auth: loopback or a private address
 state_dir: ./state            # state.json, exam-ledger.json, queue.log, controller.pid
 jobs_file: ./jobs.yaml
 scenarios_root: ./e2e/zoo/scenarios   # local copy, only to read ids/categories for the split
