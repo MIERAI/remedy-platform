@@ -274,6 +274,7 @@ func newEngine(t *testing.T, cfg *Config, tr Transport, now string) *Engine {
 	e.win = jstWindow(t)
 	e.now = func() time.Time { return tm(now) }
 	e.busy = func(string) bool { return false }
+	e.pause = func(context.Context, time.Duration) {}
 	return e
 }
 
