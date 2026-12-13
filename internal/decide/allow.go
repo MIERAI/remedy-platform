@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/MIERAI/remedy-platform/internal/contract"
 )
 
 // Actions an allow-list (AllowPolicy) names.
@@ -14,6 +16,29 @@ const (
 	// keeps.
 	ActionFix = "fix"
 )
+
+// An action can also be one change op, written <plugin>/<op> (the ops of the fixer plugins: gitops/resync,
+// gitops/set-resources, gitops/revert-change, api-factory/add-rule, …): it allows that op only. gitops/revert-change is
+// the op of the revert (the same as revert); any other op names a kept fix. "fix" stays every kept fix.
+
+// opAction: an action of the form <plugin>/<op>.
+func opAction(a string) bool {
+	plugin, op, ok := strings.Cut(a, "/")
+	return ok && name(plugin) && name(op)
+}
+
+// name: a plugin or op name (lower case letters, digits, '-').
+func name(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
 
 // AllowPolicy: the operator's allow-list of actions (action_policy.allow). Decide reads it after its axis rules: an
 // action the policy does not allow — not listed for the conclusion's category / where, a confidence below the
@@ -30,6 +55,9 @@ type AllowPolicy struct {
 	Rules []AllowRule
 	// Default: the actions allowed when no rule matches; nil = every action.
 	Default []string
+	// Mitigations: the mitigation ops (<plugin>/<op>, e.g. gitops/rollback) that may become a PR; nil = mitigations are
+	// not checked (as before), [] = none. Read only by Final.
+	Mitigations []string
 }
 
 // AllowRule: one row of the allow-list.
@@ -49,14 +77,21 @@ func (p *AllowPolicy) Validate() error {
 	}
 	check := func(where string, acts []string) error {
 		for _, a := range acts {
-			if a != ActionRevert && a != ActionFix {
-				return fmt.Errorf("action_policy.allow%s: unknown action %q (%s | %s)", where, a, ActionRevert, ActionFix)
+			if a != ActionRevert && a != ActionFix && !opAction(a) {
+				return fmt.Errorf("action_policy.allow%s: unknown action %q (%s | %s | <plugin>/<op>)", where, a, ActionRevert, ActionFix)
 			}
 		}
 		return nil
 	}
+	for _, m := range p.Mitigations {
+		if !opAction(m) {
+			return fmt.Errorf("action_policy.allow.mitigations: %q is not <plugin>/<op>", m)
+		}
+	}
 	for i, r := range p.Rules {
-		if r.Where != "" && !ValidWhere(r.Where) {
+		// a where of the newest vocabulary: the same allow-list works with the vocabulary switch on or off (a rule for
+		// a place the vocabulary in use does not have never matches)
+		if r.Where != "" && !VocabV02.ValidWhere(r.Where) {
 			return fmt.Errorf("action_policy.allow.rules[%d]: unknown where %q", i, r.Where)
 		}
 		if r.Category == "" && r.Where == "" {
@@ -86,31 +121,85 @@ func (p *AllowPolicy) allowed(category string, w Where) (acts []string, all bool
 // checked; one without an action (report-only, keep without a fix, suggest) is returned as it is.
 func (p *AllowPolicy) apply(in Input, dec Decision) Decision {
 	var action string
+	var fix *contract.FixSpec
 	switch {
 	case dec.Kind == Revert:
-		action = ActionRevert
+		action, fix = ActionRevert, dec.Fix
 	case dec.Kind == Keep && in.Fix != nil && !For(in.Category).Manual && in.Axes.Where != NotAFault:
-		action = ActionFix
+		action, fix = ActionFix, in.Fix
 	default:
 		return dec
 	}
-	report := func(why string) Decision {
+	if why := p.deny(in.Category, in.Axes.Where, in.Confidence, action, fix); why != "" {
 		return Decision{Kind: ReportOnly, Suggest: dec.Suggest, Policy: why}
 	}
-	if p.MinConfidence > 0 && in.Confidence != nil && *in.Confidence < p.MinConfidence {
-		return report(fmt.Sprintf("confidence %.2f below action_policy.allow.min_confidence %.2f", *in.Confidence, p.MinConfidence))
+	return dec
+}
+
+// deny: why the policy does not allow the action (revert / fix) with the change fix for a conclusion; "" = allowed.
+func (p *AllowPolicy) deny(category string, w Where, confidence *float64, action string, fix *contract.FixSpec) string {
+	if p.MinConfidence > 0 && confidence != nil && *confidence < p.MinConfidence {
+		return fmt.Sprintf("confidence %.2f below action_policy.allow.min_confidence %.2f", *confidence, p.MinConfidence)
 	}
-	if p.NeedsHuman && in.Fix != nil && len(in.Fix.NeedsHuman) > 0 {
-		return report("the fix has fields a human must fill (" + strings.Join(in.Fix.NeedsHuman, ", ") + ")")
+	if p.NeedsHuman && fix != nil && len(fix.NeedsHuman) > 0 {
+		return "the fix has fields a human must fill (" + strings.Join(fix.NeedsHuman, ", ") + ")"
 	}
-	acts, all, rule := p.allowed(in.Category, in.Axes.Where)
+	acts, all, rule := p.allowed(category, w)
 	if all {
-		return dec
+		return ""
+	}
+	op := ""
+	if fix != nil {
+		op = fix.Plugin + "/" + fix.Op
 	}
 	for _, a := range acts {
-		if a == action {
-			return dec
+		if a == action || (op != "" && a == op) {
+			return ""
 		}
 	}
-	return report(fmt.Sprintf("action %s is not allowed for category %s / where %s (action_policy.allow.%s)", action, in.Category, in.Axes.Where, rule))
+	what := action
+	if op != "" {
+		what += " (" + op + ")"
+	}
+	return fmt.Sprintf("action %s is not allowed for category %s / where %s (action_policy.allow.%s)", what, category, w, rule)
+}
+
+// Final: the allow-list over a finished diagnosis, after everything that may still have set its change (a rule's own
+// fix, the drift reconciliation's resync, a mitigation): a fix it does not allow is dropped and the diagnosis is
+// report-only (fixWhy says why); a mitigation is made report-only (still shown in reports; mitWhy says why) when
+// Mitigations is set and does not list its op. English, for the caller's reason text; "" = unchanged. A diagnosis
+// Decide already passed passes again unchanged.
+func (p *AllowPolicy) Final(d *contract.Diagnosis) (fixWhy, mitWhy string) {
+	if p == nil || d == nil || d.Conclusion == nil {
+		return "", ""
+	}
+	c := d.Conclusion
+	if f := d.Fix; f != nil && !d.ReportOnly && !For(c.Category).Manual && c.Where != string(NotAFault) {
+		action := ActionFix
+		if f.Plugin == "gitops" && f.Op == OpRevertChange {
+			action = ActionRevert
+		}
+		var conf *float64
+		if d.By == "ai" {
+			v := c.Confidence
+			conf = &v
+		}
+		if fixWhy = p.deny(c.Category, Where(c.Where), conf, action, f); fixWhy != "" {
+			d.Fix, d.Target, d.ReportOnly = nil, nil, true
+		}
+	}
+	if m := d.Mitigation; m != nil && !m.ReportOnly && p.Mitigations != nil {
+		op := m.Fix.Plugin + "/" + m.Fix.Op
+		ok := false
+		for _, a := range p.Mitigations {
+			ok = ok || a == op
+		}
+		if !ok {
+			mitWhy = "mitigation " + op + " is not in action_policy.allow.mitigations"
+			mm := *m
+			mm.ReportOnly, mm.Reason = true, mitWhy
+			d.Mitigation = &mm
+		}
+	}
+	return fixWhy, mitWhy
 }

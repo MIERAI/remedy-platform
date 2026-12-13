@@ -32,6 +32,9 @@ const (
 	Observability Where = "observability"  // the monitoring is wrong (metric missing / renamed), the system is not
 	NotAFault     Where = "not_a_fault"    // normal termination, no traffic, already recovered
 	StrayObject   Where = "stray_object"   // an object the repository does not declare; deleting it cures the fault
+	// Admission (vocabulary v0.2 only, VocabV02): an admission webhook / policy / pod-security standard rejects the
+	// creation or update of an object. Not in Wheres: with the vocabulary off it is not a where at all.
+	Admission Where = "admission"
 )
 
 // Wheres: every Where, in the order above (contracts/diagnosis.schema.json lists the same values).
@@ -57,6 +60,7 @@ var WhereDesc = map[Where]string{
 	Observability: "the monitoring is wrong (metric missing / renamed, scrape config); the system itself is fine",
 	NotAFault:     "not a fault: normal termination, no traffic, already recovered, only a stale object keeps an alert firing",
 	StrayObject:   "an object the repository does not declare (hand-made copy, leftover workload / schedule) causes it; deleting it cures it",
+	Admission:     "an admission webhook / admission policy / pod-security standard rejects the creation or update of the object; the object never reaches scheduling",
 }
 
 // Origin: how the faulty state got into the system.

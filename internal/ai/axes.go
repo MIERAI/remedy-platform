@@ -21,7 +21,7 @@ func (d *Diagnoser) applyAxes(diag *contract.Diagnosis, s contract.Symptom) {
 		return
 	}
 	facts := decide.FactsOfTarget(s.Target.Name, s.Target.Labels)
-	res := decide.ResolveFull(c.Category, c.Where, c.Origin, facts)
+	res := decide.ResolveFullIn(d.Vocab, c.Category, c.Where, c.Origin, facts)
 	a := res.Axes
 	cc := *c
 	cc.Where, cc.Origin = string(a.Where), string(a.Origin)

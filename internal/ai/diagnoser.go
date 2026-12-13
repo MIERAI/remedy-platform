@@ -94,6 +94,9 @@ type Diagnoser struct {
 	// Allow: the operator's allow-list of actions (action_policy.allow; nil = off): a revert or a fix it does not allow,
 	// a confidence below its threshold, a fix with fields only a human fills → report-only (decide.AllowPolicy).
 	Allow *decide.AllowPolicy
+	// Vocab: the where vocabulary ("" = as it has been; decide.VocabV02 adds the place admission and the conclusion
+	// field culprit_object to the prompt and the parsing). Off, the prompt and every conclusion are as before.
+	Vocab decide.Vocab
 	Now   func() time.Time
 	// NoEvidenceTrace: do not record Run.ContextDocs / PromptLabels / CitedDocs (ai.evidence_trace: false). The
 	// record is observation only, so the prompt, the calls and the conclusion are the same either way.
@@ -194,6 +197,8 @@ type concReq struct {
 	Where      string  `json:"where"`
 	Origin     string  `json:"origin"`
 	Confidence float64 `json:"confidence"`
+	// CulpritObject: read only with the vocabulary v0.2 (Diagnoser.Vocab); otherwise ignored.
+	CulpritObject string `json:"culprit_object"`
 }
 
 type reply struct {
@@ -251,7 +256,7 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 	for _, a := range d.Allowed {
 		st.allowed[a] = true
 	}
-	st.system = systemPrompt(maxTurns, maxQ, d.Allowed, d.Sources)
+	st.system = systemPromptIn(d.Vocab, maxTurns, maxQ, d.Allowed, d.Sources)
 	st.header = st.renderIncident()
 	var before float64
 	if sp, ok := d.Model.(Spender); ok {
@@ -886,8 +891,36 @@ func (st *runState) evaluate(ctx context.Context, rep reply, attempt int, repair
 		conf = min(conf, UnverifiedConfidenceCap)
 		st.run.Unverified = append(st.run.Unverified, unverified[hi]...)
 	}
-	return hyps, &contract.Conclusion{Cause: truncate(c.Cause, 400), Category: category, Layer: layer, Confidence: conf,
-		Where: where, Origin: c.Origin}, nil
+	conc := &contract.Conclusion{Cause: truncate(c.Cause, 400), Category: category, Layer: layer, Confidence: conf,
+		Where: where, Origin: c.Origin}
+	if st.d.Vocab.On() && strings.TrimSpace(c.CulpritObject) != "" {
+		if o, ok := CulpritObject(c.CulpritObject); ok {
+			conc.CulpritObject = o
+		} else {
+			st.run.Repairs = append(st.run.Repairs, fmt.Sprintf("culprit_object %q is not <Kind>/<namespace>/<name>: left empty", truncate(c.CulpritObject, 120)))
+		}
+	}
+	return hyps, conc, nil
+}
+
+// CulpritObject: a conclusion's culprit_object in its one form "<Kind>/<namespace>/<name>" ("-" = a cluster-level
+// object). Three non-empty parts without blanks, at most 253 characters each; a leading "namespace/Kind/name" or
+// "Kind/name" form is not guessed into it (false).
+func CulpritObject(s string) (string, bool) {
+	s = strings.TrimSpace(s)
+	p := strings.Split(s, "/")
+	if len(p) != 3 {
+		return "", false
+	}
+	for _, x := range p {
+		if x == "" || len(x) > 253 || strings.ContainsAny(x, " \t\n\r\"'`<>") {
+			return "", false
+		}
+	}
+	if k := p[0][0]; k < 'A' || k > 'Z' {
+		return "", false // a kind is PascalCase (Deployment, NetworkPolicy); a namespace first is not taken
+	}
+	return s, true
 }
 
 // UnverifiedConfidenceCap: the most confidence a conclusion keeps when a claim of its hypothesis could not be

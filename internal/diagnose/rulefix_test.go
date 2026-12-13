@@ -160,3 +160,18 @@ func TestRuleConclusionThroughDecide(t *testing.T) {
 		t.Errorf("rule with its own fix: %+v", d.Fix)
 	}
 }
+
+// The where vocabulary v0.2 reads a config_drift rule's where from the one drift table: a diff the old table did not
+// know (args) gets a place; v1 (ruleAxes) leaves it to the category as before.
+func TestRuleConclusionAxesVocab(t *testing.T) {
+	s := contract.Symptom{Target: contract.Target{Name: "worker", Labels: map[string]string{
+		"remedy_k8s_drift": "1", "remedy_k8s_drift_objects": "Deployment/worker",
+		"remedy_k8s_drift_diffs": "container worker args --fast (desired --slow)"}}}
+	c := &contract.Conclusion{Category: "config_drift", Layer: contract.L1Config}
+	if off, v1 := ruleAxes(c, s), ruleAxesIn(decide.VocabV1, c, s); off.Where != "" || *off != *v1 {
+		t.Errorf("v1: %+v %+v", off, v1)
+	}
+	if on := ruleAxesIn(decide.VocabV02, c, s); on.Where != "runtime_config" || on.Origin != "out_of_band" {
+		t.Errorf("v0.2: %+v", on)
+	}
+}

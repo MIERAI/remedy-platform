@@ -908,6 +908,18 @@ func (r *runner) renderConfig(state string) (string, error) {
 	if s, err = aiChallengeOn(s, os.Getenv); err != nil {
 		return "", err
 	}
+	if s, err = vocabOn(s, os.Getenv); err != nil {
+		return "", err
+	}
+	if s, err = gen1FixesOn(s, os.Getenv); err != nil {
+		return "", err
+	}
+	if s, err = actionAllowOn(s, os.Getenv, os.ReadFile); err != nil {
+		return "", err
+	}
+	if sum := gen1EnvSummary(os.Getenv); sum != "" {
+		log.Printf("conditions from the environment: %s", sum)
+	}
 	if sum := aiEnvSummary(os.Getenv); sum != "" {
 		log.Printf("ai settings from the environment: %s", sum)
 	}

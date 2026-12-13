@@ -12,8 +12,12 @@ package server
 import (
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/MIERAI/remedy-platform/internal/decide"
+	"github.com/MIERAI/remedy-platform/internal/fixer/apifactory"
+	"github.com/MIERAI/remedy-platform/internal/fixer/gitops"
+	"github.com/MIERAI/remedy-platform/internal/fixer/sloplatform"
 )
 
 // ActionPolicyConfig: action_policy.
@@ -29,15 +33,21 @@ type ActionPolicyConfig struct {
 //	  allow:
 //	    min_confidence: 0.8          # an AI conclusion below this is report-only (0 = no threshold)
 //	    needs_human: true            # a fix with fields a human must fill is report-only
-//	    rules:                       # the first match decides; actions: revert | fix ([] = report-only)
+//	    rules:                       # the first match decides; actions: revert | fix | <plugin>/<op> ([] = report-only)
 //	      - {where: runtime_config, actions: []}
 //	      - {category: probe_misconfiguration, actions: [fix]}
+//	      - {where: capacity, actions: [revert, gitops/resync]}   # an op allows that op only (gitops/set-replicas is not)
 //	    default: [revert, fix]       # no rule matched (omitted = every action)
+//	    mitigations: [gitops/rollback]  # mitigation ops that may become a PR (omitted = not checked; [] = none)
+//
+// The allow-list is applied to the conclusion's action (decide.Decide) and once more to the finished diagnosis
+// (decide.AllowPolicy.Final): a rule's own fix and the drift reconciliation's resync go through it too.
 type AllowConfig struct {
 	MinConfidence float64            `yaml:"min_confidence,omitempty"`
 	NeedsHuman    bool               `yaml:"needs_human,omitempty"`
 	Rules         []decide.AllowRule `yaml:"rules,omitempty"`
 	Default       []string           `yaml:"default,omitempty"`
+	Mitigations   []string           `yaml:"mitigations,omitempty"`
 }
 
 // AllowPolicy: the configured allow-list (nil = off).
@@ -46,7 +56,62 @@ func (c *Config) AllowPolicy() *decide.AllowPolicy {
 	if a == nil {
 		return nil
 	}
-	return &decide.AllowPolicy{MinConfidence: a.MinConfidence, NeedsHuman: a.NeedsHuman, Rules: a.Rules, Default: a.Default}
+	return &decide.AllowPolicy{MinConfidence: a.MinConfidence, NeedsHuman: a.NeedsHuman, Rules: a.Rules, Default: a.Default, Mitigations: a.Mitigations}
+}
+
+// CheckAllow: an allow section as the configuration check takes it (actions, wheres, threshold, ops); nil = off.
+func CheckAllow(a *AllowConfig) error {
+	if a == nil {
+		return nil
+	}
+	p := &decide.AllowPolicy{MinConfidence: a.MinConfidence, NeedsHuman: a.NeedsHuman, Rules: a.Rules, Default: a.Default, Mitigations: a.Mitigations}
+	if err := p.Validate(); err != nil {
+		return err
+	}
+	return checkAllowOps(a)
+}
+
+// checkAllowOps: every <plugin>/<op> the allow-list names is an op of a fixer plugin the platform knows.
+func checkAllowOps(a *AllowConfig) error {
+	if a == nil {
+		return nil
+	}
+	known := map[string]bool{"issue/open-issue": true}
+	for _, op := range gitops.Ops() {
+		known["gitops/"+op] = true
+	}
+	for _, op := range apifactory.Ops() {
+		known["api-factory/"+op] = true
+	}
+	for _, op := range sloplatform.Ops() {
+		known["slo-platform/"+op] = true
+	}
+	check := func(where string, acts []string) error {
+		for _, x := range acts {
+			if strings.Contains(x, "/") && !known[x] {
+				return fmt.Errorf("action_policy.allow%s: %q is not an op of a fixer plugin", where, x)
+			}
+		}
+		return nil
+	}
+	for i, r := range a.Rules {
+		if err := check(fmt.Sprintf(".rules[%d]", i), r.Actions); err != nil {
+			return err
+		}
+	}
+	if err := check(".default", a.Default); err != nil {
+		return err
+	}
+	return check(".mitigations", a.Mitigations)
+}
+
+// VocabOf: the where vocabulary (remedy.yaml vocab; checked at load, the vocabulary as it has been when not set).
+func (c *Config) VocabOf() decide.Vocab {
+	v, err := decide.ParseVocab(c.Vocab)
+	if err != nil {
+		return decide.VocabV1
+	}
+	return v
 }
 
 // Data classes, widest (least sensitive) first.
@@ -107,6 +172,12 @@ func (c *Config) checkPolicyTier(lab bool) error {
 		return err
 	}
 	if err := c.AllowPolicy().Validate(); err != nil {
+		return err
+	}
+	if err := checkAllowOps(c.ActionPolicy.Allow); err != nil {
+		return err
+	}
+	if _, err := decide.ParseVocab(c.Vocab); err != nil {
 		return err
 	}
 	if t == decide.TierLab {

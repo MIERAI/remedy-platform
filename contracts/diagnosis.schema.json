@@ -76,6 +76,9 @@
           "minimum": 0,
           "type": "number"
         },
+        "culprit_object": {
+          "type": "string"
+        },
         "layer": {
           "$ref": "#/$defs/Layer"
         },
@@ -120,7 +123,8 @@
             "spec",
             "observability",
             "not_a_fault",
-            "stray_object"
+            "stray_object",
+            "admission"
           ],
           "type": "string"
         }

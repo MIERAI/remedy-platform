@@ -131,6 +131,21 @@ func opOf(s string) string {
 func branchKey(b string) string   { return strings.TrimPrefix(b, "remedy/") }
 func proposalKey(p string) string { return strings.ReplaceAll(p, "/", "-") }
 
+// driftV2: -drift-table v2 — a config_drift conclusion's W comes from the platform's one drift table
+// (decide.WhereOfDriftV2, taxonomy contract v0.2 §5.4); off = driftWhere, frozen with yardstick-v1.
+var driftV2 bool
+
+// driftTableV2: the name the JSON report records for -drift-table v2.
+const driftTableV2 = "taxonomy-v2"
+
+// driftWhereOf: the W of the drift diffs under the table in use.
+func driftWhereOf(diffs string) string {
+	if driftV2 {
+		return string(decide.WhereOfDriftV2(diffs))
+	}
+	return driftWhere(diffs)
+}
+
 // driftWhere: the W a config_drift conclusion stands for, from what differs (symptom label remedy_k8s_drift_diffs).
 // The 1.1 category config_drift implies only the origin (out_of_band); the place is in the diff text.
 func driftWhere(diffs string) string {
@@ -181,7 +196,7 @@ func axesOf(inc incident) (w, o, wsrc, osrc string) {
 		o, osrc = string(ax.Origin), "legacy"
 	}
 	if w == "" && c.Category == "config_drift" {
-		if dw := driftWhere(inc.Symptom.Target.Labels["remedy_k8s_drift_diffs"]); dw != "" {
+		if dw := driftWhereOf(inc.Symptom.Target.Labels["remedy_k8s_drift_diffs"]); dw != "" {
 			w, wsrc = dw, "drift-diffs"
 		}
 	}

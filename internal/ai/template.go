@@ -435,7 +435,7 @@ func (d *Diagnoser) Revise(ctx context.Context, s contract.Symptom, diag contrac
 	if maxQ == 0 {
 		maxQ = 16
 	}
-	st.system = systemPrompt(maxTurns, maxQ, d.Allowed, d.Sources)
+	st.system = systemPromptIn(d.Vocab, maxTurns, maxQ, d.Allowed, d.Sources)
 	st.header = st.renderIncident()
 	prompt := st.header + "\n## The plugin's refusal\n" + st.wrap("refusal", refusal) + ReviseTurnPrompt(c, track, change, refusal)
 	text, err := st.complete(ctx, prompt)
