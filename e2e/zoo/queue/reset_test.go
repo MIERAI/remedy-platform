@@ -12,7 +12,7 @@ import (
 func TestResetScript(t *testing.T) {
 	m := &Machine{Label: "m1", Repo: "~/my repo's"}
 	cl := &Cluster{Name: "c1", WorkDir: "~/w 1"}
-	s := ResetScript(m, cl)
+	s := ResetScript(m, cl, "")
 	for _, want := range []string{
 		`W="$(x '~/w 1')"`,          // the work dir, quoted and ~ expanded by the machine
 		`R="$(x '~/my repo'\''s')"`, // a quote in the path survives
@@ -26,6 +26,20 @@ func TestResetScript(t *testing.T) {
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("script lacks %q:\n%s", want, s)
+		}
+	}
+}
+
+// reset: rebuild runs zoo.sh rebuild (no lanes named: the ones the cluster had, then the reset); anything else is start.
+func TestResetScriptRebuild(t *testing.T) {
+	m := &Machine{Label: "m1", Repo: "r"}
+	cl := &Cluster{Name: "c1", WorkDir: "w"}
+	if s := ResetScript(m, cl, ResetRebuild); !strings.Contains(s, `./e2e/zoo/zoo.sh rebuild'`) || strings.Contains(s, "zoo.sh start") {
+		t.Errorf("rebuild script:\n%s", s)
+	}
+	for _, mode := range []string{"", ResetStart, "bogus"} {
+		if s := ResetScript(m, cl, mode); !strings.Contains(s, `./e2e/zoo/zoo.sh start'`) {
+			t.Errorf("mode %q: not zoo.sh start:\n%s", mode, s)
 		}
 	}
 }
@@ -100,5 +114,23 @@ func TestResetTargets(t *testing.T) {
 	}
 	if _, err := cfg.ResetTargets("c1"); err == nil {
 		t.Error("a bare cluster name without the machine must be an error")
+	}
+}
+
+// config reset: start by default, rebuild when asked, anything else refused.
+func TestConfigResetMode(t *testing.T) {
+	dir := t.TempDir()
+	base := "machines:\n - {label: m1, repo: r, clusters: [{name: c1, work_dir: w}]}\n"
+	p := filepath.Join(dir, "q.yaml")
+	for in, want := range map[string]string{"": ResetStart, "reset: start\n": ResetStart, "reset: rebuild\n": ResetRebuild} {
+		must(t, os.WriteFile(p, []byte(base+in), 0o644))
+		c, err := LoadConfig(p)
+		if err != nil || c.Reset != want {
+			t.Errorf("%q: %v %q, want %q", in, err, c.Reset, want)
+		}
+	}
+	must(t, os.WriteFile(p, []byte(base+"reset: recreate\n"), 0o644))
+	if _, err := LoadConfig(p); err == nil {
+		t.Error("reset: recreate accepted")
 	}
 }

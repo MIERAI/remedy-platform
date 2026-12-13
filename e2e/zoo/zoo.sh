@@ -3,7 +3,8 @@
 #   zoo.sh up                 k3d cluster remedy-zoo (memory-capped) + kube-prometheus-stack (trimmed) + Chaos Mesh +
 #                             storefront v1 from the zoo's local gitops repo + SLO rules + constant load
 #   zoo.sh cache              once per machine: image pull caches (docker network zoo-net), `up` then takes ~45 s instead of ~120 s
-#   zoo.sh rebuild [LANE…]    delete the cluster and build it again (+ the lanes named), gitops back at its baseline
+#   zoo.sh rebuild [LANE…]    delete the cluster and build it again (+ the lanes named), gitops back at its baseline;
+#                             no LANE: the lanes it had, then reset to the baseline as `start` (the queue's `reset: rebuild`)
 #   zoo.sh run [scenario…]    run scenarios (default: all of scenarios/), results → $DATA/zoo/<date>/ (DATA: $W/results)
 #   zoo.sh replay [-n 3] [-label L] [scenario…]
 #                             re-run only the post-alert pipeline from recorded fixtures (no cluster; README「回放」)
@@ -139,12 +140,29 @@ import_images() {
   # breaks the whole import under Docker's containerd image store — "content digest … not found" — and k3d still
   # reports success, so the result is checked.)
   local imgs=(remedy-zoo/storefront-web:$t remedy-zoo/storefront-api:$t remedy-zoo/storefront-api:$t-bad remedy-zoo/storefront-worker:$t remedy-zoo/loadgen:$t)
-  k3d image import -c "$CLUSTER" "${imgs[@]}" >&2
-  local have i
-  have=$(docker exec "k3d-$CLUSTER-server-0" crictl images -o json 2>/dev/null) || { log "cannot list the node's images"; exit 1; }
-  for i in "${imgs[@]}"; do
-    grep -qF "\"docker.io/$i\"" <<<"$have" || { log "image $i did not reach the cluster (k3d image import)"; exit 1; }
+  # One import at a time per machine, and up to three tries: four clusters of one machine rebuilt at once lost two
+  # imports ("ctr: failed to ingest … short read"), the same cluster alone imported fine (2026-12-13).
+  local a have i miss
+  for a in 1 2 3; do
+    machine_lock "$ZOO_CACHE_DIR/import.lock" k3d image import -c "$CLUSTER" "${imgs[@]}" >&2 || true
+    have=$(docker exec "k3d-$CLUSTER-server-0" crictl images -o json 2>/dev/null) || { log "cannot list the node's images"; exit 1; }
+    miss=""
+    for i in "${imgs[@]}"; do grep -qF "\"docker.io/$i\"" <<<"$have" || miss="$miss $i"; done
+    [ -z "$miss" ] && return 0
+    log "image import (try $a of 3): did not reach the cluster:$miss"
+    sleep 5
   done
+  log "image import failed"; exit 1
+}
+
+# machine_lock FILE CMD...: CMD runs while no other zoo of this machine holds FILE (waits up to 15 min, then runs anyway)
+machine_lock() {
+  local f=$1; shift
+  mkdir -p "$(dirname "$f")"
+  if [ -x /usr/bin/lockf ]; then /usr/bin/lockf -k -t 900 "$f" "$@" && return 0; local rc=$?; [ $rc = 75 ] || return $rc
+  elif command -v flock >/dev/null 2>&1; then flock -w 900 -E 75 "$f" "$@" && return 0; local rc=$?; [ $rc = 75 ] || return $rc
+  fi
+  "$@"
 }
 
 # the gitops repo remedy opens PRs against: e2e/zoo/gitops with the image tag, tag `baseline` (reset target)
@@ -191,6 +209,7 @@ cmd_up() {
   # creation, then the image import, kube-prometheus-stack and Chaos Mesh side by side, then the rollout waits
   build_images_local & local bp=$!
   if ! exists; then
+    ensure_cache
     log "creating k3d cluster $CLUSTER (memory $MEMORY)"
     k3d cluster create "$CLUSTER" --image "$K3S_IMAGE" --servers 1 --agents 0 --servers-memory "$MEMORY" --no-lb \
       --api-port "127.0.0.1:$API_PORT" --k3s-arg "--disable=traefik@server:0" --k3s-arg "--disable=servicelb@server:0" \
@@ -461,19 +480,24 @@ cmd_down() {
 ZOO_CACHE_DIR=${ZOO_CACHE_DIR:-$HOME/.cache/remedy-zoo}
 cache_args() {
   [ -z "${ZOO_NO_CACHE:-}" ] && [ -f "$ZOO_CACHE_DIR/registries.yaml" ] && docker network inspect zoo-net >/dev/null 2>&1 \
+    && docker ps --format '{{.Names}}' | grep -q '^zoo-cache-' \
     && printf '%s' "--network zoo-net --registry-config $ZOO_CACHE_DIR/registries.yaml"
   return 0
 }
-cmd_cache() {
-  docker network inspect zoo-net >/dev/null 2>&1 || docker network create zoo-net >/dev/null
-  local n up
-  for n in "docker https://registry-1.docker.io" "quay https://quay.io" "ghcr https://ghcr.io" "k8s https://registry.k8s.io"; do
-    set -- $n; up=$2
-    if docker inspect "zoo-cache-$1" >/dev/null 2>&1; then docker start "zoo-cache-$1" >/dev/null 2>&1 || true
-    else docker run -d --restart unless-stopped --name "zoo-cache-$1" --network zoo-net -v "zoo-cache-$1:/var/lib/registry" \
-           -e REGISTRY_PROXY_REMOTEURL="$up" registry:2 >/dev/null && log "cache zoo-cache-$1 <- $up"
-    fi
-  done
+# ensure_cache: say when a new cluster will pull from the internet, and repair the one way that happened unnoticed: the
+# cache containers ran on three machines but registries.yaml was missing, so every rebuild there pulled ~600 MB from the
+# internet (one cluster: 411 s and a timed-out postgres pull; with the file: 67 s) (2026-12-13).
+ensure_cache() {
+  [ -n "${ZOO_NO_CACHE:-}" ] && return 0
+  local n; n=$(docker ps --format '{{.Names}}' | grep -c '^zoo-cache-' || true)
+  if [ "$n" -eq 0 ]; then
+    log "no image pull cache running on this machine: the new cluster pulls its images from the internet (\`$0 cache\` once per machine)"
+  elif [ ! -f "$ZOO_CACHE_DIR/registries.yaml" ]; then
+    write_registries
+    log "image pull cache: $n containers run but $ZOO_CACHE_DIR/registries.yaml was missing (the cluster would not use them): written"
+  fi
+}
+write_registries() {
   mkdir -p "$ZOO_CACHE_DIR"
   cat > "$ZOO_CACHE_DIR/registries.yaml" <<'YAML'
 mirrors:
@@ -486,13 +510,34 @@ mirrors:
   registry.k8s.io:
     endpoint: ["http://zoo-cache-k8s:5000"]
 YAML
+}
+cmd_cache() {
+  docker network inspect zoo-net >/dev/null 2>&1 || docker network create zoo-net >/dev/null
+  local n up
+  for n in "docker https://registry-1.docker.io" "quay https://quay.io" "ghcr https://ghcr.io" "k8s https://registry.k8s.io"; do
+    set -- $n; up=$2
+    if docker inspect "zoo-cache-$1" >/dev/null 2>&1; then docker start "zoo-cache-$1" >/dev/null 2>&1 || true
+    else docker run -d --restart unless-stopped --name "zoo-cache-$1" --network zoo-net -v "zoo-cache-$1:/var/lib/registry" \
+           -e REGISTRY_PROXY_REMOTEURL="$up" registry:2 >/dev/null && log "cache zoo-cache-$1 <- $up"
+    fi
+  done
+  write_registries
   log "image pull cache ready ($(docker ps --format '{{.Names}}' | grep -c '^zoo-cache-') containers, $ZOO_CACHE_DIR/registries.yaml); \`up\` uses it from now on"
 }
 
 # rebuild [LANE...]: delete the cluster and build it again, then add the lanes named (zoob, zooc, ...). The work dir (gitops,
 # database baseline, ledgers, results) stays; the gitops repo goes back to its baseline tag. A cancelled or broken cluster
 # is faster to rebuild (about a minute) than to reset.
+# rebuild (no LANE): the lanes the cluster had (the gitops overlays besides zoo), and then the reset `start` does, all under
+# one zoo lock: what the queue runs with `reset: rebuild`. Unlike a reset it also drops what nobody knows of (a load
+# generator a killed batch left in zoo-load kept two clusters unhealthy through every reset, 2026-12-13).
 cmd_rebuild() {
+  local lanes=() then_reset= d
+  if [ $# -gt 0 ]; then lanes=("$@")
+  else
+    then_reset=1
+    for d in "$W/gitops/storefront/overlays"/zoo?*; do [ -d "$d" ] && lanes+=("$(basename "$d")"); done
+  fi
   exists && { k3d cluster delete "$CLUSTER" >&2 || { log "could not delete $CLUSTER"; exit 1; }; }
   local g=$W/gitops
   if [ -d "$g/.git" ]; then
@@ -500,7 +545,9 @@ cmd_rebuild() {
     log "gitops back at its baseline"
   fi
   cmd_up
-  if [ $# -gt 0 ]; then ZOO_SKIP_LANES_HELM=1 cmd_lanes "$@"; fi
+  if [ ${#lanes[@]} -gt 0 ]; then ZOO_SKIP_LANES_HELM=1 cmd_lanes "${lanes[@]}"; fi
+  # the new database is at its baseline already: the reset does not rebuild it (runner ZOO_RESET_FRESH_DB)
+  if [ -n "$then_reset" ]; then ZOO_RESET_FRESH_DB=1 cmd_start; fi
 }
 
 case "${1:-}" in

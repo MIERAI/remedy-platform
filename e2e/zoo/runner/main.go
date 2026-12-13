@@ -727,10 +727,19 @@ func (r *runner) resetAt(ctx context.Context) (time.Time, error) {
 	// undeclared objects first too: a quota or LimitRange left behind would block the pods the rebuild creates
 	r.sweep(ctx, time.Now())
 	pt.mark("sweep1")
-	// the database is rebuilt, not undone: an empty volume, initdb, the apps' migrations (clean.go)
-	vols, err := r.dropVolumes(ctx)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("rebuild: %w", err)
+	// the database is rebuilt, not undone: an empty volume, initdb, the apps' migrations (clean.go). Not on a cluster
+	// that was just built (ZOO_RESET_FRESH_DB=1, zoo.sh rebuild): its database is new already, and rebuilding it while the
+	// load generator places orders fails a few of them; on a young cluster the 5m window holds too few good orders to
+	// dilute them, so the order-intake burn alert held the quiet wait for 3 minutes (2026-12-13, against 20-65 s on a
+	// cluster that has run a while).
+	var vols []volumeWorkload
+	if os.Getenv("ZOO_RESET_FRESH_DB") == "1" {
+		log.Printf("reset: the cluster was just built: its database is new, not rebuilt")
+	} else {
+		var err error
+		if vols, err = r.dropVolumes(ctx); err != nil {
+			return time.Time{}, fmt.Errorf("rebuild: %w", err)
+		}
 	}
 	pt.mark("dropvol")
 	if err := r.applyMain(ctx); err != nil {

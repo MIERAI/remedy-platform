@@ -1119,7 +1119,7 @@ func TestPreflightStrayLockAndBadRules(t *testing.T) {
 			t.Fatal("a cluster with a runner on it was healed")
 		}
 	}
-	if !strings.Contains(ResetScript(&Machine{Repo: "r"}, &Cluster{WorkDir: "w"}), "heal_cluster") {
+	if !strings.Contains(ResetScript(&Machine{Repo: "r"}, &Cluster{WorkDir: "w"}, ""), "heal_cluster") {
 		t.Fatal("a reset must heal first (a stray lock holder would block the reset itself)")
 	}
 }
