@@ -552,11 +552,8 @@ func (r *runner) step(ctx context.Context, st Step) error {
 		_, err := r.cmd(ctx, r.subst(st.Create), "kubectl", "create", "-f", "-")
 		return err
 	case st.Delete != nil:
-		n := st.Delete.Namespace
-		if n == "" {
-			n = r.ns
-		}
-		_, err := r.kubectl(ctx, "-n", n, "delete", st.Delete.Kind, st.Delete.Name, "--ignore-not-found", "--wait=false")
+		// rendered: a literal @NS@ in the name matched nothing and --ignore-not-found hid it (residue.go)
+		_, err := r.kubectl(ctx, deleteArgs(r.renderDelete(*st.Delete), r.ns, false)...)
 		return err
 	}
 	return errors.New("empty step")

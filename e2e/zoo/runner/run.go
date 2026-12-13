@@ -185,6 +185,7 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 	t0 := time.Now()
 	res.Started = t0.UTC()
 	log.Printf("%s: inject (%s)", s.ID, s.Inject.How)
+	r.beginFault(s) // the cleanup's deletes are leased until the cleanup finished (residue.go)
 	for _, st := range s.Inject.Steps {
 		if err := r.step(ctx, st); err != nil {
 			res.Invalid = "inject: " + err.Error()
@@ -463,11 +464,16 @@ func (r *runner) cleanup(ctx context.Context, s *Scenario) {
 			r.dirty = true
 		}
 	}
+	ok := true
 	for _, st := range s.Cleanup {
-		if err := r.step(ctx, st); err != nil {
+		// a transport error (the API server swamped by the fault itself) is retried; any other error is the step's own
+		err := retryTransient(ctx, cleanupRetryWaits, time.Sleep, func() error { return r.step(ctx, st) })
+		if err != nil {
+			ok = false
 			log.Printf("%s: cleanup: %v", s.ID, err)
 		}
 	}
+	r.endFault(s, ok) // a cleanup that did not finish leaves its deletes to the next reset (residue.go)
 }
 
 func (r *runner) snapshot(ctx context.Context, path string) {
