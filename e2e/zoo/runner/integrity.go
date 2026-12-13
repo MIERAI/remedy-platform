@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -58,6 +59,9 @@ type integrityBaseline struct {
 	Ref     string           `json:"ref,omitempty"` // the code the baseline was taken under (the queue applies the alert rules of the ref it runs)
 	Items   clusterInventory `json:"items"`
 }
+
+// integrityMu: one baseline file per work dir, shared by the lanes of this runner.
+var integrityMu sync.Mutex
 
 func (r *runner) integrityPath() string { return filepath.Join(r.work, "cluster-integrity.json") }
 
@@ -224,6 +228,8 @@ func (r *runner) writeIntegrityBaseline(ctx context.Context) (int, error) {
 
 // integrityProblems: what differs from the baseline ("" baseline: it is written now from the cluster as it is, loudly).
 func (r *runner) integrityProblems(ctx context.Context) []string {
+	integrityMu.Lock() // lanes reset at the same time: one writes a missing baseline, the other then compares with it
+	defer integrityMu.Unlock()
 	b, err := os.ReadFile(r.integrityPath())
 	if err != nil {
 		n, werr := r.writeIntegrityBaseline(ctx)

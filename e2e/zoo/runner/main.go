@@ -238,21 +238,36 @@ func main() {
 		if cur, err := r.kubectl(context.Background(), "config", "current-context"); err != nil || cur != wantContext {
 			log.Fatalf("KUBECONFIG must point at the zoo cluster (%s), got %q %v", wantContext, cur, err)
 		}
-		defer r.stopPF()
-		if err := r.resetClean(context.Background(), ""); err != nil {
-			log.Fatal(err)
-		}
-		// the other lanes, when `zoo.sh lanes` added them
-		for _, l := range lanes[1:] {
+		// every lane at the same time (the lanes are independent; batches run them side by side too): one after the
+		// other they took twice as long, most of it each lane's own quiet wait (2026-12-13: 37 s + 37 s)
+		rs := []*runner{r}
+		for _, l := range lanes[1:] { // the other lanes, when `zoo.sh lanes` added them
 			if _, err := r.kubectl(context.Background(), "get", "namespace", l.ns()); err != nil {
 				continue
 			}
 			lr := *r
 			lr.lane, lr.ns, lr.pf, lr.prs = l, l.ns(), nil, nil
-			if err := lr.resetClean(context.Background(), ""); err != nil {
-				log.Fatal(err)
-			}
+			rs = append(rs, &lr)
+		}
+		errs := make([]error, len(rs))
+		var wg sync.WaitGroup
+		for i, lr := range rs {
+			wg.Add(1)
+			go func() { defer wg.Done(); errs[i] = lr.resetClean(context.Background(), "") }()
+		}
+		wg.Wait()
+		for _, lr := range rs { // the forwards end after every lane: they share the port
 			lr.stopPF()
+		}
+		failed := false
+		for i, err := range errs {
+			if err != nil {
+				log.Printf("reset %s: %v", rs[i].ns, err)
+				failed = true
+			}
+		}
+		if failed {
+			os.Exit(1)
 		}
 		log.Printf("reset: baseline, clean")
 		return
@@ -724,17 +739,21 @@ func (r *runner) resetAt(ctx context.Context) (time.Time, error) {
 	}
 	r.sweepLoad(ctx)
 	pt.mark("chaos")
-	// undeclared objects first too: a quota or LimitRange left behind would block the pods the rebuild creates
-	r.sweep(ctx, time.Now())
+	// undeclared objects first too: a quota or LimitRange left behind would block the pods the rebuild creates (a new
+	// cluster has none, and its database is not rebuilt)
+	fresh := freshCluster()
+	if !fresh {
+		r.sweep(ctx, time.Now())
+	}
 	pt.mark("sweep1")
 	// the database is rebuilt, not undone: an empty volume, initdb, the apps' migrations (clean.go). Not on a cluster
-	// that was just built (ZOO_RESET_FRESH_DB=1, zoo.sh rebuild): its database is new already, and rebuilding it while the
+	// that was just built (freshCluster, zoo.sh rebuild): its database is new already, and rebuilding it while the
 	// load generator places orders fails a few of them; on a young cluster the 5m window holds too few good orders to
 	// dilute them, so the order-intake burn alert held the quiet wait for 3 minutes (2026-12-13, against 20-65 s on a
 	// cluster that has run a while).
 	var vols []volumeWorkload
-	if os.Getenv("ZOO_RESET_FRESH_DB") == "1" {
-		log.Printf("reset: the cluster was just built: its database is new, not rebuilt")
+	if fresh {
+		log.Printf("reset: the cluster was just built: its database, pods and sessions are new; not rebuilt, not restarted")
 	} else {
 		var err error
 		if vols, err = r.dropVolumes(ctx); err != nil {
@@ -753,6 +772,9 @@ func (r *runner) resetAt(ctx context.Context) (time.Time, error) {
 	swept := time.Now()
 	r.sweep(ctx, swept)
 	pt.mark("sweep2")
+	if fresh {
+		r.dirty = false // new pods: nothing of a last scenario in them
+	}
 	if strings.TrimSpace(chaos) != "" || r.dirty {
 		log.Printf("reset: replacing pods after chaos (%s)", strings.Join(strings.Fields(chaos), " "))
 		time.Sleep(15 * time.Second)
@@ -761,32 +783,14 @@ func (r *runner) resetAt(ctx context.Context) (time.Time, error) {
 	pt.mark("chaoswait")
 	r.waitRollouts(ctx, 150*time.Second)
 	pt.mark("wait1")
-	r.terminateSessions(ctx)
-	pt.mark("sessions")
-	// every other workload restarts: fresh connection pools on the new database, no log lines of the last scenario
-	isVol := map[string]bool{}
-	for _, v := range vols {
-		isVol[v.name] = true
+	if fresh { // the database, its sessions and every process are new: the restarts below would only replace new pods
+		pt.mark("sessions")
+		pt.mark("restart")
+		pt.mark("wait2")
+		pt.mark("stale")
+	} else {
+		r.restartAll(ctx, vols, pt)
 	}
-	restart := []string{"-n", r.ns, "rollout", "restart"}
-	if out, err := r.outOnly(ctx, "", "kubectl", "-n", r.ns, "get", "deploy", "-o", "name"); err == nil {
-		for _, d := range strings.Fields(out) {
-			if !isVol[strings.TrimPrefix(d, "deployment.apps/")] {
-				restart = append(restart, d)
-			}
-		}
-	}
-	if len(restart) > 4 {
-		if _, err := r.kubectl(ctx, restart...); err != nil {
-			log.Printf("reset: %v", err)
-		}
-	}
-	pt.mark("restart")
-	r.waitRollouts(ctx, 150*time.Second)
-	pt.mark("wait2")
-	// pods that read a Secret / ConfigMap at start and started before it was put back (stale.go)
-	r.replaceStalePods(ctx)
-	pt.mark("stale")
 	// pods with restarts (or not ready) carry the last scenario's history into restart-count queries
 	out, err := r.kubectl(ctx, "-n", r.ns, "get", "pods", "-o", `jsonpath={range .items[*]}{.metadata.name} {.metadata.ownerReferences[0].kind} {range .status.containerStatuses[*]}{.restartCount}{" "}{.ready}{end}{"\n"}{end}`)
 	if err == nil {
@@ -1048,6 +1052,40 @@ func startGate(stopAt time.Time, stopFile, unrunFile, holdFile string, poll time
 		return skip(s, "deadline "+stopAt.Format("15:04"))
 	}
 }
+
+// restartAll: no database session left; every workload but the volume ones restarted (fresh connection pools on the new
+// database, no log lines of the last scenario); pods that read a Secret / ConfigMap before it was put back replaced.
+func (r *runner) restartAll(ctx context.Context, vols []volumeWorkload, pt *phaseTimer) {
+	r.terminateSessions(ctx)
+	pt.mark("sessions")
+	// every other workload restarts: fresh connection pools on the new database, no log lines of the last scenario
+	isVol := map[string]bool{}
+	for _, v := range vols {
+		isVol[v.name] = true
+	}
+	restart := []string{"-n", r.ns, "rollout", "restart"}
+	if out, err := r.outOnly(ctx, "", "kubectl", "-n", r.ns, "get", "deploy", "-o", "name"); err == nil {
+		for _, d := range strings.Fields(out) {
+			if !isVol[strings.TrimPrefix(d, "deployment.apps/")] {
+				restart = append(restart, d)
+			}
+		}
+	}
+	if len(restart) > 4 {
+		if _, err := r.kubectl(ctx, restart...); err != nil {
+			log.Printf("reset: %v", err)
+		}
+	}
+	pt.mark("restart")
+	r.waitRollouts(ctx, 150*time.Second)
+	pt.mark("wait2")
+	// pods that read a Secret / ConfigMap at start and started before it was put back (stale.go)
+	r.replaceStalePods(ctx)
+	pt.mark("stale")
+}
+
+// freshCluster: zoo.sh rebuild resets a cluster it has just built (ZOO_RESET_FRESH=1): new database, new pods.
+func freshCluster() bool { return os.Getenv("ZOO_RESET_FRESH") == "1" }
 
 // quietTimes: how often the reset looks at the alerts, and how long the namespace must have been clean when it looks
 // again. The confirmation has to span at least one evaluation of the alert rules (15 s in the zoo): it is what the old
