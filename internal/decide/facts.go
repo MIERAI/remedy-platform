@@ -37,6 +37,31 @@ type Facts struct {
 	// a NetworkPolicy, another workload); empty while CommitPaths is known = a single-workload change. Only meaningful
 	// with CommitPaths.
 	CommitOthers []string
+	// ConfigRefs: whether a ConfigMap / Secret the target references was written outside the repository after the
+	// repository commit (recentchange.LabelConfigRefsChanged, written only with recent_change.config_refs and a RepoYes
+	// finding). ConfigRefsUnchecked (no label) = the check is off: everything as before.
+	ConfigRefs ConfigRefFact
+}
+
+// ConfigRefFact: the referenced-configuration check (Facts.ConfigRefs).
+type ConfigRefFact int
+
+const (
+	ConfigRefsUnchecked ConfigRefFact = iota // the check did not run (off, or no repository finding)
+	ConfigRefsClean                          // every reference checked: none was written after the commit
+	ConfigRefsChanged                        // one was written (or created) after the commit
+	ConfigRefsUnknown                        // not confirmed: references not known, or one without data
+)
+
+// labelConfigRefsChanged: recentchange.LabelConfigRefsChanged (not imported: decide does not depend on context
+// providers; a test checks the two agree).
+const labelConfigRefsChanged = "remedy_change_config_refs"
+
+// configNotFromRepo: the referenced-configuration check ran and did not confirm that the configuration the target
+// reads is what the repository commit left: a commit and the rollout after it are then not enough to take the origin
+// as gitops_change.
+func (f Facts) configNotFromRepo() bool {
+	return f.ConfigRefs == ConfigRefsChanged || f.ConfigRefs == ConfigRefsUnknown
 }
 
 // RepoFact: what the repository history says about a gitops change.
@@ -83,6 +108,16 @@ func FactsOfTarget(name string, labels map[string]string) Facts {
 	case "0":
 		f.Repo = RepoNo
 	}
+	if v, ok := labels[labelConfigRefsChanged]; ok {
+		switch v {
+		case "0":
+			f.ConfigRefs = ConfigRefsClean
+		case "1":
+			f.ConfigRefs = ConfigRefsChanged
+		default:
+			f.ConfigRefs = ConfigRefsUnknown
+		}
+	}
 	return f
 }
 
@@ -99,6 +134,9 @@ type Resolution struct {
 	// Unverified: the model's origin stands, but the platform's checks cannot see this kind of fault (the drift check
 	// does not compare these fields): kept, not confirmed.
 	Unverified bool
+	// ConfigRefs: the origin is unknown because the referenced-configuration check (Facts.ConfigRefs) did not confirm
+	// that the configuration the target reads is the repository commit's (only with recent_change.config_refs).
+	ConfigRefs bool
 }
 
 // Origin sources.
@@ -152,6 +190,11 @@ func Resolve(category, where, origin string, f Facts) (a Axes, note string) {
 //     model said;
 //  3. otherwise the model's (else the category's) when the facts allow it, else unknown — the model cannot raise it
 //     to gitops_change against the repository (RepoNo), and not against pods changed in place.
+//
+// With the referenced-configuration check (recent_change.config_refs) a repository finding whose check found a
+// ConfigMap / Secret of the target written after the commit, or could not confirm none was, is not taken as the
+// origin (step 2 does not apply) and the origin is unknown, whatever the model said: the commit came before the symptom,
+// but what the pods read may have been changed around the repository. Without the check (no label) nothing changes.
 func ResolveFull(category, where, origin string, f Facts) Resolution {
 	implied, _ := AxesOf(category)
 	r := Resolution{Source: SourceCategory}
@@ -168,6 +211,12 @@ func ResolveFull(category, where, origin string, f Facts) Resolution {
 		r.Origin, r.Source = OutOfBand, SourceDrift
 		if o != OutOfBand && o != "" {
 			r.Note = "origin " + string(o) + " replaced by out_of_band: a live object of the target differs from the repository, which takes priority over the repository commit"
+		}
+	case f.Repo == RepoYes && r.Where != NotAFault && f.configNotFromRepo():
+		r.Origin, r.Source, r.ConfigRefs = UnknownO, SourceFacts, true
+		r.Note = "origin taken as unknown: a repository commit changed the target and a rollout followed it, but a ConfigMap / Secret the target references was written after the commit, or that could not be ruled out"
+		if o != "" {
+			r.Note = "origin " + string(o) + " not taken: " + r.Note[len("origin taken as unknown: "):] + "; taken as unknown"
 		}
 	case f.Repo == RepoYes && r.Where != NotAFault && !f.PodMutated && f.commitFits(r.Where):
 		r.Origin, r.Source = GitopsChange, SourceRepo

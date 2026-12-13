@@ -33,13 +33,20 @@ func (d *Diagnoser) applyAxes(diag *contract.Diagnosis, s contract.Symptom) {
 		diag.Reason = joinReason(diag.Reason, i18n.T("ai.origin-from-repo", c.Origin))
 	case res.Source == decide.SourceDrift:
 		diag.Reason = joinReason(diag.Reason, i18n.T("ai.origin-from-drift", c.Origin))
+	case res.ConfigRefs:
+		diag.Reason = joinReason(diag.Reason, i18n.T("ai.origin-config-refs", originOrNone(c.Origin)))
 	case res.Unverified:
 		diag.Reason = joinReason(diag.Reason, i18n.T("ai.origin-unverified", c.Origin))
 	default:
 		diag.Reason = joinReason(diag.Reason, i18n.T("ai.origin-unsupported", c.Origin))
 	}
 	tpl := diag.Fix != nil && diag.Fix.Plugin == "gitops" && templateOp(diag.Fix.Op) && diag.Fix.Op != "restore-probe"
-	dec := decide.Decide(decide.Input{Category: cc.Category, Axes: a, Fix: diag.Fix, Template: tpl, Mode: d.TemplateFixes, Facts: facts, Tier: d.PolicyTier})
+	in := decide.Input{Category: cc.Category, Axes: a, Fix: diag.Fix, Template: tpl, Mode: d.TemplateFixes, Facts: facts, Tier: d.PolicyTier}
+	if d.Allow != nil {
+		conf := c.Confidence
+		in.Allow, in.Confidence = d.Allow, &conf
+	}
+	dec := decide.Decide(in)
 	if dec.Suggest && diag.Fix != nil {
 		diag.Reason = joinReason(diag.Reason, i18n.T("ai.template-suggest", fixText(*diag.Fix)))
 	}
@@ -47,7 +54,11 @@ func (d *Diagnoser) applyAxes(diag *contract.Diagnosis, s contract.Symptom) {
 	case decide.ReportOnly:
 		diag.Fix, diag.Target = nil, nil
 		diag.ReportOnly = true
-		diag.Reason = joinReason(diag.Reason, i18n.T("ai.axis-report", cc.Where))
+		if dec.Policy != "" {
+			diag.Reason = joinReason(diag.Reason, i18n.T("ai.allow-report", dec.Policy))
+		} else {
+			diag.Reason = joinReason(diag.Reason, i18n.T("ai.axis-report", cc.Where))
+		}
 	case decide.Revert:
 		diag.Fix, diag.Target = dec.Fix, nil
 		if cc.Layer == contract.L0NoFix {
@@ -57,6 +68,14 @@ func (d *Diagnoser) applyAxes(diag *contract.Diagnosis, s contract.Symptom) {
 	case decide.Suggest:
 		diag.Fix = nil
 	}
+}
+
+// originOrNone: the model's origin for a reason text ("-" when it gave none).
+func originOrNone(o string) string {
+	if o == "" {
+		return "-"
+	}
+	return o
 }
 
 // fixText: a fix as one line for a report (op and its values).

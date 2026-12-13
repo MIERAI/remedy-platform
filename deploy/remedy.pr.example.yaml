@@ -127,6 +127,12 @@ verify:
 recent_change:
   source: prometheus
   lookback: 2h
+  # facts_only: true                 # 给模型的「最近变更」材料只写事实(提交、之后的滚动、模板改了几次), 不写平台的结论
+  #                                  # (「平台采信 origin=gitops_change」之类)。标签和动作不变。默认关
+  # config_refs: true                # 仓库里有改了目标的提交、之后有滚动时, 还要确认它引用的 ConfigMap / Secret
+  #                                  # (env valueFrom / envFrom / volume)在提交之后没在仓库外被改过(kube-state-metrics 的
+  #                                  # 元数据, 不读值); 被改过或确认不了 → 来源按 unknown, 不出撤销提交的 PR。
+  #                                  # 需要 workload_spec: true。默认关
 # 目标的信号(design §6.13, 只读): 请求量相对平时(症状开始时刻的 5 分钟速率 / 症状前 1h15m〜15m 里最忙的一分钟)
 # 和 kubelet 的探针结果(prober_probe_total, 需要抓 kubelet 的 /metrics/probes)。规则 traffic-spike-scale-out /
 # probe-liveness-wrong-path 和 AI 的文档 load / probes 靠它; 不配置 → 这两条规则不命中。
@@ -180,6 +186,16 @@ signals:
 #   lookback: 2h                     # Service / NetworkPolicy 在症状前这么久以内改过 = 「不久前改过」
 propose:
   issues: true                     # L3/L4(代码)的结论永远不开 PR; false = 报告里也不附 issue 草稿
+# 允许动作策略(运维方自己写的配置, 不是场景或答案): 平台的动作决定(decide.Decide)之后再过一遍, 不允许的
+# 撤销提交(revert)/ 修法(fix)改成只出报告。不写 allow = 关(和以前一样)。
+# action_policy:
+#   allow:
+#     min_confidence: 0.8            # AI 结论的置信度低于它 → 只出报告(规则没有置信度, 不受它限制)
+#     needs_human: true              # 修法里有要人填的字段(needs_human) → 只出报告
+#     rules:                         # 按类别 / where, 第一条匹配的决定; actions: revert | fix, [] = 只出报告
+#       - {where: runtime_config, actions: []}
+#       - {category: probe_misconfiguration, actions: [fix]}
+#     default: [revert, fix]         # 没有规则匹配时允许的动作(不写 = 全部允许)
 # AI 诊断(design §4.2): 规则都不命中时才用。结论都要过证据复核和按类别 × 模型的准确率闸门(§5)。
 # ai:
 #   model: qwen3.6:35b               # 主模型(固定 id), 先诊断

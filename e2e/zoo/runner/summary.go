@@ -217,7 +217,14 @@ func pr(r Result) string {
 	if !r.PROpened {
 		return "—"
 	}
-	return "✅ " + secs(r.PRSec)
+	s := "✅ " + secs(r.PRSec)
+	if r.Merged != nil && !*r.Merged { // ZOO_NO_MERGE=on
+		s += i18n.T("zoo.pr.unmerged")
+	}
+	if r.GateBypassed { // ZOO_MARK_GATE_BYPASS=on
+		s += i18n.T("zoo.pr.gate-bypassed")
+	}
+	return s
 }
 
 func marks(v []bool) string {

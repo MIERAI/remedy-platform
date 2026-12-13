@@ -91,7 +91,10 @@ type Diagnoser struct {
 	// PolicyTier: the action policy tier ("" = default; decide.Tier). The lab tier is set only by a server whose
 	// configuration passed its checks (lab, synthetic data, PR mode).
 	PolicyTier decide.Tier
-	Now        func() time.Time
+	// Allow: the operator's allow-list of actions (action_policy.allow; nil = off): a revert or a fix it does not allow,
+	// a confidence below its threshold, a fix with fields only a human fills → report-only (decide.AllowPolicy).
+	Allow *decide.AllowPolicy
+	Now   func() time.Time
 	// NoEvidenceTrace: do not record Run.ContextDocs / PromptLabels / CitedDocs (ai.evidence_trace: false). The
 	// record is observation only, so the prompt, the calls and the conclusion are the same either way.
 	NoEvidenceTrace bool

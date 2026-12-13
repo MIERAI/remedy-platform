@@ -56,6 +56,14 @@ type Provider struct {
 	// delay); default DefaultSyncWindow. A rollout of the commit's change that starts later is not taken as its
 	// rollout.
 	SyncWindow time.Duration
+	// FactsOnly (recent_change.facts_only): the repository finding in the text for the model states facts only (the
+	// commit, its rollout, how many template changes followed), never what the platform concludes from them ("the
+	// platform takes the origin as gitops_change"). The label is the same either way. Off = the text as before.
+	FactsOnly bool
+	// ConfigRefs (recent_change.config_refs): when the repository finding is "1", also check the ConfigMaps / Secrets
+	// the workload references (workloadspec.LabelConfigRefs) for writes after the commit (configrefs.go) and write
+	// LabelConfigRefsChanged. Off = no query, no label, the text as before.
+	ConfigRefs bool
 }
 
 // DefaultSyncWindow: how long after a commit the first ReplicaSet of its change may be created.
@@ -152,9 +160,14 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 		labels[contract.LabelChangeImage] = "1"
 	}
 	text := c.Text(ns, name, s.StartsAt, p.lookback())
-	if g, line := GitopsFact(labels, c, p.lookback(), p.syncWindow()); g != "" {
+	if g, line := gitopsFact(labels, c, p.lookback(), p.syncWindow(), p.FactsOnly); g != "" {
 		labels[contract.LabelChangeGitops] = g
 		text += line
+		if p.ConfigRefs && g == "1" {
+			fact, line := p.configRefsFact(ctx, ns, labels, s.StartsAt)
+			labels[LabelConfigRefsChanged] = fact
+			text += line
+		}
 	}
 	s.Target.Labels = labels
 	ann := make(map[string]string, len(s.Annotations)+1)
@@ -177,6 +190,16 @@ const clockSkew = time.Minute
 // not looked at. Without ReplicaSet series the pods' start time stands in for the rollout. line: the finding for the
 // AI (and reports).
 func GitopsFact(labels map[string]string, c Change, lookback, syncWindow time.Duration) (fact, line string) {
+	return gitopsFact(labels, c, lookback, syncWindow, false)
+}
+
+// GitopsFactsOnly: GitopsFact with the line stating facts only (Provider.FactsOnly): the same fact, no conclusion of
+// the platform in the text.
+func GitopsFactsOnly(labels map[string]string, c Change, lookback, syncWindow time.Duration) (fact, line string) {
+	return gitopsFact(labels, c, lookback, syncWindow, true)
+}
+
+func gitopsFact(labels map[string]string, c Change, lookback, syncWindow time.Duration, factsOnly bool) (fact, line string) {
 	commit, ok := labels[contract.LabelRepoCommit]
 	if !ok || commit == "" {
 		return "", ""
@@ -196,7 +219,11 @@ func GitopsFact(labels map[string]string, c Change, lookback, syncWindow time.Du
 		fmt.Fprintf(&b, " Fields it changed: %s.", paths)
 	}
 	if cl < 0 || cl > lookback {
-		b.WriteString(" It is outside the lookback: not taken as the change behind the symptom.\n")
+		if factsOnly {
+			fmt.Fprintf(&b, " It is outside the lookback (%s).\n", lookback)
+		} else {
+			b.WriteString(" It is outside the lookback: not taken as the change behind the symptom.\n")
+		}
 		return "0", b.String()
 	}
 	var delay time.Duration // commit → the rollout of its change
@@ -232,6 +259,9 @@ func GitopsFact(labels map[string]string, c Change, lookback, syncWindow time.Du
 	} else if (c.Kind == "image" || c.Kind == "restart") && c.Lead >= 0 && c.Lead <= cl+clockSkew {
 		after, delay = 1, cl-c.Lead
 	}
+	if factsOnly {
+		return factsOnlyEnd(&b, after, delay, syncWindow)
+	}
 	switch {
 	case after == 0:
 		b.WriteString(" No rollout of the workload followed it before the symptom: not taken as the change behind the symptom.\n")
@@ -245,6 +275,24 @@ func GitopsFact(labels map[string]string, c Change, lookback, syncWindow time.Du
 		return "0", b.String()
 	}
 	b.WriteString(" The pods were replaced after it (the rollout above): the platform takes the origin as gitops_change.\n")
+	return "1", b.String()
+}
+
+// factsOnlyEnd: the end of the repository finding with facts only (FactsOnly): the same fact as gitopsFact's
+// conclusions, the text without them.
+func factsOnlyEnd(b *strings.Builder, after int, delay, syncWindow time.Duration) (string, string) {
+	switch {
+	case after == 0:
+		b.WriteString(" No rollout of the workload followed it before the symptom.\n")
+		return "0", b.String()
+	case delay > syncWindow:
+		fmt.Fprintf(b, " The first rollout after it started %s later (the sync window is %s).\n", delay.Round(time.Second), syncWindow)
+		return "0", b.String()
+	case after > 1:
+		fmt.Fprintf(b, " The pod template changed %d times after it (the first %s after the commit).\n", after, delay.Round(time.Second))
+		return "0", b.String()
+	}
+	fmt.Fprintf(b, " The pods were replaced once after it (the rollout above, %s after the commit).\n", delay.Round(time.Second))
 	return "1", b.String()
 }
 

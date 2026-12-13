@@ -38,7 +38,10 @@ type Engine struct {
 	// PolicyTier: the action policy tier ("" = default; decide.Tier), set only by a server whose configuration passed
 	// its checks.
 	PolicyTier decide.Tier
-	Now        func() time.Time
+	// Allow: the operator's allow-list of actions (action_policy.allow; nil = off). Read by the revert a rule without
+	// a fix of its own may get (ruleDecide); a rule's own fix is not changed by it.
+	Allow *decide.AllowPolicy
+	Now   func() time.Time
 }
 
 var _ port.Diagnoser = (*Engine)(nil)
@@ -227,7 +230,7 @@ func (e *Engine) fromRule(s contract.Symptom, rr *RuleResult) (contract.Diagnosi
 		}
 	}
 	if !own && d.Fix == nil {
-		ruleDecide(&d, s, e.PolicyTier)
+		ruleDecide(&d, s, e.PolicyTier, e.Allow)
 	}
 	if d.Fix != nil && d.Fix.Op == "resync" && e.PolicyTier.Diff().EnvValueDrift && decide.EnvDrift(s.Target.Labels) {
 		// the rule's resync exists only because the lab tier counts env values changed live as drift: logged every time
@@ -245,13 +248,13 @@ func (e *Engine) fromRule(s contract.Symptom, rr *RuleResult) (contract.Diagnosi
 // objects, load imbalance) decides to report-only, which is what a rule without a fix already is: nothing is added. A
 // rule with its own fix or mitigation (template fixes, drift resync, rollback) is never touched here, and without a
 // repository fact nothing changes.
-func ruleDecide(d *contract.Diagnosis, s contract.Symptom, t decide.Tier) {
+func ruleDecide(d *contract.Diagnosis, s contract.Symptom, t decide.Tier, allow *decide.AllowPolicy) {
 	c := d.Conclusion
 	if c == nil || c.Layer == contract.L0NoFix {
 		return
 	}
 	facts := decide.FactsOfTarget(s.Target.Name, s.Target.Labels)
-	dec := decide.Decide(decide.Input{Category: c.Category, Axes: decide.Axes{Where: decide.Where(c.Where), Origin: decide.Origin(c.Origin)}, Facts: facts, Tier: t})
+	dec := decide.Decide(decide.Input{Category: c.Category, Axes: decide.Axes{Where: decide.Where(c.Where), Origin: decide.Origin(c.Origin)}, Facts: facts, Tier: t, Allow: allow})
 	if dec.Kind != decide.Revert {
 		return
 	}
