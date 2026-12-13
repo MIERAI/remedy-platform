@@ -273,12 +273,13 @@ func staleAge(cfg *Config, t *Task, now time.Time) time.Duration {
 	if t.Polled.IsZero() || t.Status != TaskRunning {
 		return 0
 	}
-	limit := 3 * time.Duration(max(cfg.PollSeconds, 1)) * time.Second
-	if limit < 3*time.Minute {
-		limit = 3 * time.Minute
-	}
-	if age := now.Sub(t.Polled); age > limit {
+	if age := now.Sub(t.Polled); age > staleLimit(cfg) {
 		return age
 	}
 	return 0
+}
+
+// staleLimit: three full poll intervals, at least three minutes.
+func staleLimit(cfg *Config) time.Duration {
+	return max(3*time.Duration(max(cfg.PollSeconds, 1))*time.Second, 3*time.Minute)
 }

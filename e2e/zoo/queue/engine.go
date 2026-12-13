@@ -37,6 +37,8 @@ type Engine struct {
 	// start was refused with "no scenarios in <scenarios_root>/<set>" until the controller was restarted).
 	cfgPath string    // empty = no reload (tests that build a Config in memory)
 	cfgMod  time.Time // mtime of the config file last looked at
+
+	met *engineMetrics // durations seen by this process and the published snapshot (metrics.go); never nil
 }
 
 func NewEngine(cfg *Config, tr Transport, logf func(string, ...any)) (*Engine, error) {
@@ -53,7 +55,8 @@ func NewEngine(cfg *Config, tr Transport, logf func(string, ...any)) (*Engine, e
 		return nil, err
 	}
 	e := &Engine{cfg: cfg, tr: tr, st: st, ledger: led, win: win, now: time.Now, logf: logf,
-		idle: map[string]string{}, stopMk: map[string]bool{}, refOK: map[string]bool{}, refWarned: map[string]string{}}
+		idle: map[string]string{}, stopMk: map[string]bool{}, refOK: map[string]bool{}, refWarned: map[string]string{},
+		met: newEngineMetrics()}
 	e.scen = func(set string) ([]ScItem, error) { return LoadScenarios(cfg.SetSrc(set)) }
 	e.busy = func(cmd string) bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -115,6 +118,7 @@ func (e *Engine) stopping() int {
 
 // Tick is one pass. It returns done=true when the controller should exit (stop finished).
 func (e *Engine) Tick(ctx context.Context) (done bool, err error) {
+	defer e.tickDone("full", e.tickStart()) // runs after the return values (and the save) are done
 	e.reloadConfig()
 	e.hot = false
 	e.coll = map[string]Collected{}
@@ -245,6 +249,9 @@ func (e *Engine) poll(ctx context.Context, js *JobState, t *Task, stopping bool)
 	if c.RC == "" {
 		c.RC = "137" // the batch process is gone without writing rc: crashed
 		e.logf("task %s: batch process vanished", t.ID)
+	}
+	if t.Host == "" { // a batch is counted once, by the task that owns it (fed tasks end with it)
+		e.st.counts().addBatch(m.Label, cl.Name, exitCode(c.RC))
 	}
 	if t.Host != "" {
 		e.endFed(js, t, c)
@@ -403,18 +410,22 @@ func (e *Engine) probe(ctx context.Context, m *Machine, cl *Cluster) *MachineSta
 		e.st.Machines[key] = ms
 	}
 	ms.At, ms.Task = e.now(), ""
+	defer func(t0 time.Time) { ms.ProbeSec = e.now().Sub(t0).Seconds() }(ms.At) // probe, heal and auto reset of this cluster
+	e.adoptManualReset(m, cl, ms)
 	out, err := e.tr.Run(ctx, m, ProbeScript(cl))
 	var p Probe
 	if err == nil {
 		p, err = ParseProbe(out)
 	}
 	if err != nil {
-		ms.Free, ms.Quiet, ms.Reason = false, 0, "unreachable: "+firstLine(err.Error())
+		ms.Free, ms.Quiet, ms.Reason, ms.State = false, 0, "unreachable: "+firstLine(err.Error()), StUnreachable
 		return ms
 	}
 	busyLocal := cl.BusyLocal != "" && e.busy(cl.BusyLocal)
-	free, why := Judge(p, m.Guard, busyLocal)
-	ms.FreeMB, ms.Load, ms.Free, ms.Reason = p.FreeMB, p.Load, free, why
+	free, class, why := judge(p, m.Guard, busyLocal)
+	ms.FreeMB, ms.Load, ms.Free, ms.Reason, ms.State = p.FreeMB, p.Load, free, why, class
+	ms.ProbeOK, ms.LoadOK = e.now(), p.LoadOK
+	e.resetProgress(m, cl, ms, p)
 	e.heal(ctx, m, cl, p, busyLocal)
 	e.autoReset(ctx, m, cl, ms, p, busyLocal)
 	if free {
@@ -459,7 +470,7 @@ func (e *Engine) autoReset(ctx context.Context, m *Machine, cl *Cluster, ms *Mac
 		return
 	}
 	why := fmt.Sprintf("unhealthy in %d probes in a row: %s", ms.Unhealthy, p.Why)
-	if e.startReset(ctx, m, cl, why) {
+	if e.startReset(ctx, m, cl, TriggerAuto, why) {
 		ms.AutoResetAt, ms.Unhealthy = e.now(), 0
 		ms.Reason = "auto reset started (" + why + ")"
 	}
@@ -479,7 +490,7 @@ func (e *Engine) release(m *Machine, cl *Cluster) {
 		ms = &MachineState{}
 		e.st.Machines[key] = ms
 	}
-	ms.Task, ms.Free = "", false
+	ms.Task, ms.Free, ms.State = "", false, "" // not known until the next probe
 	ms.Quiet = e.cfg.quietProbes() - e.cfg.handoffProbes()
 	ms.FreeSince = e.now().Add(-e.cfg.quietSeconds())
 	e.hot = true
@@ -501,6 +512,7 @@ func (e *Engine) hasRunning() bool {
 // that ended is folded in and its cluster released as in a full tick, and hot asks for the full tick right away (the
 // freed cluster may take the next task). A stop request is left to the full tick.
 func (e *Engine) TickLight(ctx context.Context) (hot bool, err error) {
+	defer e.tickDone("light", e.tickStart())
 	e.hot = false
 	e.coll = map[string]Collected{}
 	if e.stopping() != 0 {

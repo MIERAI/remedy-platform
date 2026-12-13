@@ -218,6 +218,7 @@ type Probe struct {
 	Hold      bool
 	FreeMB    int
 	Load      float64
+	LoadOK    bool // the probe reported a load it could parse
 	Runners   int
 	Locks     int
 	OtherRun  int
@@ -243,7 +244,9 @@ func ParseProbe(out string) (Probe, error) {
 		case "free_mb":
 			p.FreeMB, seen = n, seen+1
 		case "load":
-			p.Load, _ = strconv.ParseFloat(v, 64)
+			var err error
+			p.Load, err = strconv.ParseFloat(v, 64)
+			p.LoadOK = err == nil
 		case "runners":
 			p.Runners = n
 		case "locks":
@@ -270,30 +273,47 @@ func ParseProbe(out string) (Probe, error) {
 
 // Judge: is the cluster free to take, and why not. busyLocal is the result of the controller-side check.
 func Judge(p Probe, g Guard, busyLocal bool) (free bool, reason string) {
+	free, _, reason = judge(p, g, busyLocal)
+	return free, reason
+}
+
+// Probe verdict classes (MachineState.State, the zoo_queue_cluster_state metric).
+const (
+	StFree        = "free"
+	StBusy        = "busy"      // a zoo runner, a zoo lock holder or an external driver
+	StHold        = "hold"      // the hold file is present
+	StBlocked     = "blocked"   // a stray lock holder or a stale rule: a batch could not start
+	StUnhealthy   = "unhealthy" // health_cmd failed
+	StGuard       = "guard"     // memory or load guard
+	StUnreachable = "unreachable"
+)
+
+// judge is Judge with the class of the verdict.
+func judge(p Probe, g Guard, busyLocal bool) (free bool, state, reason string) {
 	switch {
 	case busyLocal:
-		return false, "busy (external driver, local check)"
+		return false, StBusy, "busy (external driver, local check)"
 	case p.BusyCmd:
-		return false, "busy (external driver)"
+		return false, StBusy, "busy (external driver)"
 	case p.Runners > 0 || p.Locks > 0:
-		return false, "busy (zoo runner / lock active)"
+		return false, StBusy, "busy (zoo runner / lock active)"
 	case p.Hold:
-		return false, "hold file present"
+		return false, StHold, "hold file present"
 	case p.Stray != "":
-		return false, "a stray port-forward holds the zoo lock (pid " + p.Stray + "), a batch could not start"
+		return false, StBlocked, "a stray port-forward holds the zoo lock (pid " + p.Stray + "), a batch could not start"
 	case p.BadRules != "":
-		return false, "prometheusrule with a stale resourceVersion (" + p.BadRules + "), the rule sync would fail"
+		return false, StBlocked, "prometheusrule with a stale resourceVersion (" + p.BadRules + "), the rule sync would fail"
 	case p.Unhealthy:
 		if p.Why != "" {
-			return false, "cluster unhealthy: " + p.Why
+			return false, StUnhealthy, "cluster unhealthy: " + p.Why
 		}
-		return false, "cluster unhealthy (health_cmd failed)"
+		return false, StUnhealthy, "cluster unhealthy (health_cmd failed)"
 	case g.MinFreeMemMB > 0 && p.FreeMB < g.MinFreeMemMB:
-		return false, fmt.Sprintf("memory guard (%d MB free < %d)", p.FreeMB, g.MinFreeMemMB)
+		return false, StGuard, fmt.Sprintf("memory guard (%d MB free < %d)", p.FreeMB, g.MinFreeMemMB)
 	case g.MaxLoad > 0 && p.Load > g.MaxLoad:
-		return false, fmt.Sprintf("load guard (%.1f > %.1f)", p.Load, g.MaxLoad)
+		return false, StGuard, fmt.Sprintf("load guard (%.1f > %.1f)", p.Load, g.MaxLoad)
 	}
-	return true, "free"
+	return true, StFree, "free"
 }
 
 // Collected is the parsed output of collect.sh.

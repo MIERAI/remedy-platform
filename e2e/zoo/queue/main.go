@@ -140,6 +140,9 @@ func cmdReset(cfg *Config, args []string) {
 			continue
 		}
 		fmt.Printf("%s: %s", key, out)
+		if err := noteManualReset(cfg.StateDir, key, time.Now()); err != nil { // the controller follows it (metrics)
+			fmt.Printf("%s: note for the controller not written: %v\n", key, err)
+		}
 	}
 }
 
@@ -226,6 +229,15 @@ func cmdRun(cfg *Config, cfgPath string) {
 	e.watchConfig(cfgPath)
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
+	e.publish()
+	stopMetrics, err := serveMetrics(cfg.Metrics, e.met)
+	if err != nil {
+		fatal(fmt.Errorf("metrics: %w", err))
+	}
+	if stopMetrics != nil {
+		defer stopMetrics()
+		logf("metrics: GET /metrics on %s", cfg.Metrics)
+	}
 	logf("controller up: %d machine(s), poll %ds, night %s-%s %s", len(cfg.Machines), cfg.PollSeconds, cfg.Night.Start, cfg.Night.End, cfg.Night.TZ)
 	wk := newWaker(cfg.JobsFile, cfg.StateDir)
 	for {
