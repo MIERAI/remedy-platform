@@ -56,6 +56,7 @@ type Task struct {
 	Ended     time.Time           `json:"ended,omitempty"`
 	Gitops    string              `json:"gitops,omitempty"` // gitops head / commit count after the per-batch reset (last batch)
 	Cur       []string            `json:"cur,omitempty"`    // scenario ids of the running batch not folded yet
+	Polled    time.Time           `json:"polled,omitempty"` // the last time the controller reached the machine and read this task's batch (status shows a running task as STALE when it is old)
 	// lane-level pull (2026-12-09): a task whose scenarios were fed into another task's batch runs in that batch;
 	// Host is that task's id (empty = the task owns its batch). Fed: the tasks fed into this task's current batch.
 	// Seen (host only): per scenario id, the start of the result last folded from the current batch, by any task. A

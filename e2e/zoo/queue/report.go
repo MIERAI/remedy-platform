@@ -63,6 +63,7 @@ func WriteStatus(w io.Writer, cfg *Config, st *State, ctlAlive bool, now time.Ti
 	}
 	fmt.Fprintf(w, "controller: %s    state updated %s    now: %s window (night %s-%s %s)\n\n", map[bool]string{true: "running", false: "NOT running"}[ctlAlive],
 		st.Updated.Local().Format("01-02 15:04:05"), nw, cfg.Night.Start, cfg.Night.End, cfg.Night.TZ)
+	stale := 0
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "CLUSTER\tSTATE\tTASK\tDETAIL")
 	for _, m := range cfg.Machines {
@@ -79,6 +80,12 @@ func WriteStatus(w io.Writer, cfg *Config, st *State, ctlAlive bool, now time.Ti
 				state, task = "running", ms.Task
 				if t := findTask(st, ms.Task); t != nil {
 					task = fmt.Sprintf("%s (%d/%d ok, attempt %d)", t.ID, countStatus(t, ScOK), len(t.Order), t.Attempt)
+					if age := staleAge(cfg, t, now); age > 0 {
+						// the numbers are what the controller last read, not what is true now: say so in the row itself
+						state = "running?"
+						task += fmt.Sprintf(" STALE: last read %s (%s ago), the machine may be unreachable; progress unknown", t.Polled.Local().Format("15:04:05"), fmtDur(age.Seconds()))
+						stale++
+					}
 				}
 			case !ms.Free:
 				state = "not free"
@@ -89,6 +96,9 @@ func WriteStatus(w io.Writer, cfg *Config, st *State, ctlAlive bool, now time.Ti
 		}
 	}
 	tw.Flush()
+	if stale > 0 {
+		fmt.Fprintf(w, "\n!! %d running task(s) are STALE: the controller has not been able to read their batch for a while. Their progress (n/m ok) and the job rows below may be out of date; the batches themselves may have finished or died. Check the machine before saying anything about them.\n", stale)
+	}
 	fmt.Fprintln(w)
 	tw = tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "JOB\tSTATUS\tPRIO\tWINDOW\tARM\tTASKS\tVALID/TOTAL\tTO DO\tETA\tNOTE")
@@ -255,4 +265,20 @@ func (r Report) JSON(w io.Writer) error {
 	}
 	_, err = fmt.Fprintln(w, strings.TrimSpace(string(b)))
 	return err
+}
+
+// staleAge: how long a running task has not been read (0 = fresh, or never recorded). A task is stale after three full
+// poll intervals (at least three minutes) without a successful read of its batch.
+func staleAge(cfg *Config, t *Task, now time.Time) time.Duration {
+	if t.Polled.IsZero() || t.Status != TaskRunning {
+		return 0
+	}
+	limit := 3 * time.Duration(max(cfg.PollSeconds, 1)) * time.Second
+	if limit < 3*time.Minute {
+		limit = 3 * time.Minute
+	}
+	if age := now.Sub(t.Polled); age > limit {
+		return age
+	}
+	return 0
 }

@@ -1123,3 +1123,31 @@ func TestPreflightStrayLockAndBadRules(t *testing.T) {
 		t.Fatal("a reset must heal first (a stray lock holder would block the reset itself)")
 	}
 }
+
+// A running task whose batch the controller could not read for a while must not be shown as if its numbers were
+// current (2026-12-13: a status said 10/12 for half an hour while the batches had finished; the machine was unreachable).
+func TestStatusMarksStaleRunningTask(t *testing.T) {
+	cfg := testCfg(t)
+	cfg.PollSeconds = 60
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	mk := func(polled time.Time) string {
+		st := NewState()
+		task := &Task{ID: "j#1#0", Job: "j", Status: TaskRunning, Machine: "m1", Cluster: "c1", Order: []string{"a1", "a2"},
+			Scenarios: map[string]*ScState{"a1": {Status: ScOK}, "a2": {Status: ScPending}}, Polled: polled}
+		st.Jobs["j"] = &JobState{Job: Job{ID: "j", Lanes: 1}, Tasks: []*Task{task}}
+		st.Machines["m1/c1"] = &MachineState{Task: "j#1#0", At: now, Reason: "running queue task"}
+		var b strings.Builder
+		WriteStatus(&b, cfg, st, true, now)
+		return b.String()
+	}
+	if out := mk(now.Add(-30 * time.Second)); strings.Contains(out, "STALE") {
+		t.Fatalf("a task read 30 s ago is fresh:\n%s", out)
+	}
+	out := mk(now.Add(-40 * time.Minute))
+	if !strings.Contains(out, "STALE") || !strings.Contains(out, "running?") || !strings.Contains(out, "!! 1 running task(s) are STALE") {
+		t.Fatalf("a task not read for 40 min must be marked stale in its row and in the footer:\n%s", out)
+	}
+	if strings.Contains(mk(time.Time{}), "STALE") {
+		t.Fatal("a task with no recorded read yet (state written by an older controller) is not marked")
+	}
+}
