@@ -245,3 +245,36 @@ func TestDataRuleDropsCompanyCases(t *testing.T) {
 		t.Fatalf("company case not dropped: %v %v %v", props, err, d.Cases)
 	}
 }
+
+// VerifiedOnly: only cases whose fix verifiably removed the cause count; an alert-only resolution, a rollout cure
+// and a report-only outcome do not. Off: every correct AI case counts, as before.
+func TestCandidatesVerifiedOnly(t *testing.T) {
+	cases := map[string]*contract.Case{}
+	var outs []contract.Outcome
+	add := func(id, state, cure string, verified ...string) {
+		cases[id] = &contract.Case{ID: id}
+		outs = append(outs, contract.Outcome{Incident: id, Category: "memory_leak", By: "ai", Human: "correct", State: state, Cure: cure, Verified: verified})
+	}
+	add("INC-1", contract.OutcomeResolved, contract.CureCauseRemoved, contract.VerifiedSymptom, contract.VerifiedCause)
+	add("INC-2", contract.OutcomeResolved, "", contract.VerifiedSymptom, contract.VerifiedCause)   // verify.cure off: the cause check decides
+	add("INC-3", contract.OutcomeResolved, "", contract.VerifiedSymptom, contract.VerifiedTrigger) // the alert alone
+	add("INC-4", contract.OutcomeResolved, contract.CureRollout, contract.VerifiedSymptom)         // the pods were replaced
+	add("INC-5", "report-only", "")                                                                // never acted on
+	d := &Data{Outcomes: outs, Cases: cases}
+
+	if c, _ := CandidatesOf(d, nil, 3, false); len(c) != 1 || len(c[0].Cases) != 5 {
+		t.Fatalf("off: %+v", c)
+	}
+	c, notes := CandidatesOf(d, nil, 3, true)
+	if len(c) != 0 || !strings.Contains(strings.Join(notes, " "), "只有 2 个确认正确且原因确已去掉") || !strings.Contains(strings.Join(notes, " "), "另有 3 个") {
+		t.Fatalf("on: %+v %v", c, notes)
+	}
+	if c, _ := CandidatesOf(d, nil, 2, true); len(c) != 1 || strings.Join(c[0].Cases, ",") != "INC-1,INC-2" {
+		t.Fatalf("on, min 2: %+v", c)
+	}
+	// a category with no verified case at all is still reported, not silently dropped
+	d2 := &Data{Outcomes: outs[2:], Cases: cases}
+	if c, notes := CandidatesOf(d2, nil, 1, true); len(c) != 0 || !strings.Contains(strings.Join(notes, " "), "只有 0 个") {
+		t.Fatalf("none verified: %+v %v", c, notes)
+	}
+}
