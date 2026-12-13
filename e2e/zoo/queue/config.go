@@ -47,7 +47,14 @@ type Config struct {
 	// Metrics: host:port the controller serves GET /metrics on (Prometheus text format, metrics.go). Empty = off, the
 	// default. No authentication: bind it to a loopback or private address.
 	Metrics string `yaml:"metrics"`
-	dir     string
+	// Reset: what the queue's reset of a cluster runs (a cancel, auto_reset, zoo-queue reset). "start" (the default):
+	// zoo.sh start, every lane back to its baseline in the cluster as it is. "rebuild": zoo.sh rebuild, the cluster is
+	// deleted and built again with the lanes it had, then reset the same way. A reset can only undo what it knows of; a
+	// rebuild also drops what a killed batch left behind (2026-12-13: a load generator of a cancelled scenario kept two
+	// clusters unhealthy through every reset). With the image pull cache it took 67-297 s on 13 clusters rebuilt at once
+	// on four machines, against a 254-343 s median for the reset.
+	Reset string `yaml:"reset"`
+	dir   string
 }
 
 // AutoReset: UnhealthyProbes consecutive unhealthy probes of an otherwise idle cluster start a reset; the same cluster
@@ -346,6 +353,13 @@ func (c *Config) Validate() error {
 	}
 	if len(c.Machines) == 0 {
 		return fmt.Errorf("no machines")
+	}
+	switch c.Reset {
+	case "":
+		c.Reset = ResetStart
+	case ResetStart, ResetRebuild:
+	default:
+		return fmt.Errorf("reset: %q is not %s or %s", c.Reset, ResetStart, ResetRebuild)
 	}
 	if c.Metrics != "" {
 		if _, port, err := net.SplitHostPort(c.Metrics); err != nil || port == "" {

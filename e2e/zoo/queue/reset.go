@@ -3,8 +3,9 @@ package main
 // Resetting a cluster is the queue's business, not a hand-typed command (2026-12-11: cancelling a job killed its batch
 // and left the cluster dirty, the controller then found it "unhealthy" and never gave it work again until somebody
 // reset it by hand). The reset is `zoo.sh start`: the cluster is started if it is stopped, the rules are applied, and
-// the runner resets every lane to the baseline (and writes the clean stamps). It runs detached on the machine and
-// holds the zoo lock, so the probe finds the cluster busy until it is done.
+// the runner resets every lane to the baseline (and writes the clean stamps). With `reset: rebuild` it is
+// `zoo.sh rebuild`: the cluster is deleted and built again with the lanes it had, then reset the same way, under one
+// zoo lock. It runs detached on the machine and holds the zoo lock, so the probe finds the cluster busy until it is done.
 
 import (
 	"context"
@@ -16,17 +17,27 @@ import (
 	"time"
 )
 
-// ResetScript starts the reset of cl on m, detached; its log is <work>/queue/reset-<time>.log.
-func ResetScript(m *Machine, cl *Cluster) string {
+// Reset modes (config reset:).
+const (
+	ResetStart   = "start"   // zoo.sh start: every lane back to the baseline in the cluster as it is
+	ResetRebuild = "rebuild" // zoo.sh rebuild: a new cluster with the same lanes, then the same reset
+)
+
+// ResetScript starts the reset of cl on m, detached; its log is <work>/queue/reset-<time>.log. mode: ResetStart or
+// ResetRebuild ("" = ResetStart).
+func ResetScript(m *Machine, cl *Cluster, mode string) string {
+	if mode != ResetRebuild {
+		mode = ResetStart
+	}
 	return fmt.Sprintf(`W="$(x %s)"; R="$(x %s)"; mkdir -p "$W/queue"; L="$W/queue/reset-$(date +%%Y%%m%%d-%%H%%M%%S).log"
 # detached the way a batch is (exec.go LaunchScript): setsid where it exists. A plain nohup is killed with its session
 # when the ssh / wsl.exe call ends: on the Windows machine (WSL) neither the auto reset nor a hand-typed reset ever ran
 # (2026-12-12: no log file, no process, the cluster stayed unhealthy)
 heal_cluster "$W" >> "$L" 2>&1
-CMD='cd "$1" && REMEDY_ZOO_DIR="$2" ./e2e/zoo/zoo.sh start'
+CMD='cd "$1" && REMEDY_ZOO_DIR="$2" ./e2e/zoo/zoo.sh %s'
 if command -v setsid >/dev/null 2>&1; then setsid -f bash -c "$CMD" _ "$R" "$W" > "$L" 2>&1 < /dev/null; else nohup bash -c "$CMD" _ "$R" "$W" > "$L" 2>&1 < /dev/null & fi
 echo "reset started: $L"
-`, shq(cl.WorkDir), shq(m.Repo))
+`, shq(cl.WorkDir), shq(m.Repo), mode)
 }
 
 // HealScript: stop what keeps a batch from starting on an idle cluster (a stray port-forward holding the zoo lock, a rule no
@@ -48,7 +59,7 @@ const resetSettle = 30 * time.Second
 
 // startReset runs ResetScript and logs what happened; false = it could not be started (counted as a failed reset).
 func (e *Engine) startReset(ctx context.Context, m *Machine, cl *Cluster, trigger, why string) bool {
-	out, err := e.tr.Run(ctx, m, ResetScript(m, cl))
+	out, err := e.tr.Run(ctx, m, ResetScript(m, cl, e.cfg.Reset))
 	if err != nil {
 		e.logf("reset of %s/%s (%s) could not be started: %v", m.Label, cl.Name, why, err)
 		e.st.counts().addReset(m.Label, cl.Name, trigger, "failure")

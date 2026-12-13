@@ -134,7 +134,7 @@ func cmdReset(cfg *Config, args []string) {
 			fmt.Printf("%s: skipped, the queue runs %s on it (-force resets it anyway)\n", key, id)
 			continue
 		}
-		out, err := tr.Run(context.Background(), x.M, ResetScript(x.M, x.Cl))
+		out, err := tr.Run(context.Background(), x.M, ResetScript(x.M, x.Cl, cfg.Reset))
 		if err != nil {
 			fmt.Printf("%s: could not start: %v\n", key, err)
 			continue
