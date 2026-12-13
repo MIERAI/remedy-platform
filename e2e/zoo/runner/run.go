@@ -81,6 +81,13 @@ type Result struct {
 	Scans       []string         `json:"scans,omitempty"` // horizontal scan reports remedy wrote (design §6.9)
 	Notes       []string         `json:"notes,omitempty"`
 	Validate    *Validation      `json:"validate,omitempty"` // validation mode (validate.go)
+
+	// Merged (ZOO_NO_MERGE=on only; nil = off, the runner merged every PR): whether the primary incident's PR was
+	// merged. The runner does not merge with the switch on, so a PR opened and not merged is pr_opened true, merged false.
+	Merged *bool `json:"merged,omitempty"`
+	// GateBypassed (ZOO_MARK_GATE_BYPASS=on only): the accuracy gate was bypassed by gate.lab_bypass in this run: under a
+	// production configuration that step stops at a report-only answer.
+	GateBypassed bool `json:"gate_bypassed,omitempty"`
 }
 
 type IncidentResult struct {
@@ -211,6 +218,7 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 	snappedDetect := false
 	snapTaken := false
 	var passes []remedyPass // remedy's own health (remedyhealth.go, 2026-12-09)
+	noMerge := noMergeOn()  // review.go
 	exit := "done"          // how the loop ended: done | remedy-down | invalid (only the invalid endings are acted on below)
 loop:
 	for {
@@ -317,7 +325,7 @@ loop:
 				m[inc.State] = time.Now()
 				log.Printf("%s: %s → %s%s", s.ID, inc.ID, inc.State, diagText(inc))
 			}
-			if inc.State == server.StatePROpen && inc.PR != nil && !merged[inc.PR.Branch] {
+			if inc.State == server.StatePROpen && inc.PR != nil && !merged[inc.PR.Branch] && shouldMerge(noMerge) {
 				merged[inc.PR.Branch] = true
 				r.prs[inc.ID] = append(r.prs[inc.ID], inc.PR.Branch)
 				if err := r.mergePR(ctx, dir, inc); err != nil {
@@ -325,8 +333,16 @@ loop:
 					log.Printf("%s: merge: %v", s.ID, err)
 				}
 				event("merged", inc.PR.Branch)
+			} else if inc.State == server.StatePROpen && inc.PR != nil && !merged[inc.PR.Branch] {
+				merged[inc.PR.Branch] = true // seen: kept as evidence once, left open (ZOO_NO_MERGE=on)
+				if err := r.keepPR(ctx, dir, inc); err != nil {
+					errs["pr: "+err.Error()] = true
+					log.Printf("%s: pr: %v", s.ID, err)
+				}
+				log.Printf("%s: PR %s left open (ZOO_NO_MERGE=on)", s.ID, inc.PR.Branch)
+				event("pr-left-open", inc.PR.Branch)
 			}
-			if !terminal(inc.State, healPending || (!healedAt.IsZero() && time.Since(healedAt) < 5*time.Minute)) {
+			if !runTerminal(inc.State, healPending || (!healedAt.IsZero() && time.Since(healedAt) < 5*time.Minute), noMerge) {
 				allTerminal = false
 			}
 		}
@@ -403,6 +419,10 @@ loop:
 		return res
 	}
 	_ = writeJSON(filepath.Join(dir, "incidents.json"), incs)
+	if markGateBypassOn() && gateBypassed(remedyLog) { // review.go: record only
+		res.GateBypassed = true
+		res.Notes = append(res.Notes, i18n.T("zoo.run.gate-bypassed"))
+	}
 	r.score(ctx, s, &res, incs, seen, t0, cfg)
 	for e := range errs {
 		res.Errors = append(res.Errors, e)
@@ -453,27 +473,45 @@ func (r *runner) snapshot(ctx context.Context, path string) {
 	_ = os.WriteFile(path, []byte(out+"\n"), 0o644)
 }
 
+// keepPR: the PR (body + diff) kept as evidence under prs/, not merged (ZOO_NO_MERGE=on).
+func (r *runner) keepPR(ctx context.Context, dir string, inc port.Incident) error {
+	r.gitMu.Lock()
+	defer r.gitMu.Unlock()
+	_, err := r.savePR(ctx, dir, localgit.New(), inc.PR.Branch)
+	return err
+}
+
+// savePR: write the PR's title, body and diff against main to prs/<branch>.md. The caller holds gitMu.
+func (r *runner) savePR(ctx context.Context, dir string, f *localgit.Forge, branch string) (string, error) {
+	repo := r.gitops()
+	m, err := f.Show(ctx, repo, branch)
+	if err != nil {
+		return "", err
+	}
+	diff, _ := gitOut(ctx, repo, "diff", "main..."+branch)
+	_ = os.MkdirAll(filepath.Join(dir, "prs"), 0o755)
+	name := strings.ReplaceAll(branch, "/", "_") + ".md"
+	_ = os.WriteFile(filepath.Join(dir, "prs", name), []byte(fmt.Sprintf("# %s\n\nbranch: %s\n\n%s\n\n## diff\n\n```diff\n%s\n```\n", m.Title, branch, m.Body, diff)), 0o644)
+	return m.Title, nil
+}
+
 // mergePR: the runner plays the reviewer — keep the PR (body + diff) as evidence, merge, sync.
 func (r *runner) mergePR(ctx context.Context, dir string, inc port.Incident) error {
 	f := localgit.New()
 	repo := r.gitops()
 	branch := inc.PR.Branch
 	r.gitMu.Lock()
-	m, err := f.Show(ctx, repo, branch)
+	title, err := r.savePR(ctx, dir, f, branch)
 	if err != nil {
 		r.gitMu.Unlock()
 		return err
 	}
-	diff, _ := gitOut(ctx, repo, "diff", "main..."+branch)
-	_ = os.MkdirAll(filepath.Join(dir, "prs"), 0o755)
-	name := strings.ReplaceAll(branch, "/", "_") + ".md"
-	_ = os.WriteFile(filepath.Join(dir, "prs", name), []byte(fmt.Sprintf("# %s\n\nbranch: %s\n\n%s\n\n## diff\n\n```diff\n%s\n```\n", m.Title, branch, m.Body, diff)), 0o644)
 	err = f.Merge(ctx, repo, branch)
 	r.gitMu.Unlock()
 	if err != nil {
 		return err
 	}
-	log.Printf("merged %s: %s", branch, m.Title)
+	log.Printf("merged %s: %s", branch, title)
 	return r.applyMain(ctx)
 }
 
@@ -554,6 +592,7 @@ func (r *runner) score(ctx context.Context, s *Scenario, res *Result, incs []por
 			res.PRSec = &v
 		}
 	}
+	res.Merged = mergedField(noMergeOn(), p.Seen) // review.go: opened and merged recorded apart
 	inc := incs[0]
 	for _, x := range incs {
 		if x.ID == p.ID {

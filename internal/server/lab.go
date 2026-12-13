@@ -168,6 +168,13 @@ func (c *Config) gate(inner diagnose.Gate, log *slog.Logger) diagnose.Gate {
 	return &labBypassGate{inner: inner, log: log}
 }
 
+// LogGateBypassed: the message logged every time the lab bypass turns the gate's report-only answer into a PR (the zoo
+// runner looks for it to mark a run: ZOO_MARK_GATE_BYPASS).
+const LogGateBypassed = "LAB ONLY: accuracy gate bypassed"
+
+// LogMitigationGateBypassed: the same for the mitigation track's gate.
+const LogMitigationGateBypassed = "LAB ONLY: mitigation gate bypassed"
+
 type labBypassGate struct {
 	inner diagnose.Gate
 	log   *slog.Logger
@@ -181,7 +188,7 @@ func (g *labBypassGate) Allow(ctx context.Context, category string, layer contra
 	if layer != contract.L0NoFix && layer != contract.L1Config && layer != contract.L2Spec {
 		return false, why, nil
 	}
-	g.log.Warn("LAB ONLY: accuracy gate bypassed", "category", category, "layer", layer, "by", by, "gate_said", why)
+	g.log.Warn(LogGateBypassed, "category", category, "layer", layer, "by", by, "gate_said", why)
 	return true, i18n.T("lab.bypass", why), nil
 }
 
@@ -198,7 +205,7 @@ func (g *labBypassGate) AllowModel(ctx context.Context, category string, layer c
 		if layer != contract.L0NoFix && layer != contract.L1Config && layer != contract.L2Spec {
 			return false, why, nil
 		}
-		g.log.Warn("LAB ONLY: accuracy gate bypassed", "category", category, "layer", layer, "by", by, "model", model, "gate_said", why)
+		g.log.Warn(LogGateBypassed, "category", category, "layer", layer, "by", by, "model", model, "gate_said", why)
 		return true, i18n.T("lab.bypass", why), nil
 	}
 	return g.Allow(ctx, category, layer, by)
@@ -227,6 +234,6 @@ func (g *labBypassGate) mitigation(ctx context.Context, op, by, model string) (b
 	if err != nil || ok {
 		return ok, why, err
 	}
-	g.log.Warn("LAB ONLY: mitigation gate bypassed", "op", op, "by", by, "model", model, "gate_said", why)
+	g.log.Warn(LogMitigationGateBypassed, "op", op, "by", by, "model", model, "gate_said", why)
 	return true, i18n.T("lab.bypass-mit", why), nil
 }
