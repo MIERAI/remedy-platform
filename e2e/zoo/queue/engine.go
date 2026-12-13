@@ -434,6 +434,12 @@ func (e *Engine) probe(ctx context.Context, m *Machine, cl *Cluster) *MachineSta
 	e.adoptManualReset(m, cl, ms)
 	t0 := e.now()
 	p, err := e.runProbe(ctx, m, cl)
+	// the controller itself is stopping (its context is cancelled): the probe was cut off, the cluster was not
+	// unreachable. Keep the last state; no retry, no log line, no metric change (2026-12-13: every restart logged all
+	// remote clusters "unreachable" for a moment)
+	if err != nil && ctx.Err() != nil {
+		return ms
+	}
 	// a failure that passes at once (2026-12-13: a cluster failed two probes in under a second each, ssh up) is not
 	// "unreachable": one more try. Not after a slow failure (a machine that is off: ssh waits its connect timeout,
 	// and a second try would double every probe round while it is off)
@@ -441,6 +447,9 @@ func (e *Engine) probe(ctx context.Context, m *Machine, cl *Cluster) *MachineSta
 		e.logf("probe of %s/%s failed (%s), retrying in %s", m.Label, cl.Name, firstLine(err.Error()), probeRetryWait)
 		e.pause(ctx, probeRetryWait)
 		p, err = e.runProbe(ctx, m, cl)
+		if err != nil && ctx.Err() != nil {
+			return ms
+		}
 	}
 	if err != nil {
 		why := "unreachable: " + firstLine(err.Error())
