@@ -55,3 +55,36 @@ func TestProbeRetriesOnceAndLogsWhy(t *testing.T) {
 		t.Errorf("no recovery line: %v", logs)
 	}
 }
+
+// cancelTr fails every probe the way a cut-off ssh does when the controller stops: the context is cancelled.
+type cancelTr struct {
+	fakeTr
+	cancel context.CancelFunc
+}
+
+func (c *cancelTr) Run(ctx context.Context, m *Machine, s string) (string, error) {
+	if strings.Contains(s, "free_mb=") {
+		c.cancel()
+		return "", context.Canceled
+	}
+	return c.fakeTr.Run(ctx, m, s)
+}
+
+// a probe cut off by the controller's own shutdown is not "unreachable": no state change, no log line, no retry
+func TestProbeCancelledByShutdownIsNotUnreachable(t *testing.T) {
+	cfg := testCfg(t)
+	cfg.JobsFile = filepath.Join(t.TempDir(), "jobs.yaml")
+	ctx, cancel := context.WithCancel(context.Background())
+	tr := &cancelTr{cancel: cancel}
+	e := newEngine(t, cfg, tr, "2026-12-08 14:00")
+	var logs []string
+	e.logf = func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }
+	m := &e.cfg.Machines[0]
+	ms := e.probe(ctx, m, &m.Clusters[0])
+	if ms.State == StUnreachable || strings.Contains(ms.Reason, "unreachable") {
+		t.Errorf("cancelled probe marked unreachable: %+v", ms)
+	}
+	if all := strings.Join(logs, "\n"); strings.Contains(all, "unreachable") || strings.Contains(all, "retrying") {
+		t.Errorf("cancelled probe logged:\n%s", all)
+	}
+}
