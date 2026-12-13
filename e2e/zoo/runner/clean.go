@@ -703,6 +703,8 @@ type GateRecord struct {
 	SkipDenied string `json:"skip_denied,omitempty"`
 	// Phases: seconds spent in each part of the reset and the gate (phases.go).
 	Phases []phaseSec `json:"phases,omitempty"`
+	// Residue: the leased cleanup deletes of earlier scenarios this reset ran first (residue.go).
+	Residue []string `json:"residue,omitempty"`
 }
 
 // resetClean: reset and gate, a second reset when the first did not leave the room clean. The error says why the
@@ -720,7 +722,12 @@ func (r *runner) resetClean(ctx context.Context, dir string) error {
 	}
 	denied := ""
 	if skipEnabled() {
-		if st, why := r.skipCheck(ctx); why == "" {
+		residueMu.Lock()
+		pending := r.pendingLeases()
+		residueMu.Unlock()
+		if len(pending) > 0 { // a cleanup did not finish: sweep it and check the cluster in full
+			denied = "the cleanup of an earlier scenario did not finish (lease " + strings.Join(pending, ", ") + ")"
+		} else if st, why := r.skipCheck(ctx); why == "" {
 			if ps := r.settle(ctx, st.Swept, r.gate(ctx, st.Swept)); len(ps) == 0 {
 				recs = append(recs, GateRecord{Attempt: 0, At: time.Now().UTC(), Skipped: true, SkipFrom: st.At})
 				log.Printf("gate: clean (reset skipped: stamp of %s holds, pods, gitops and overlay unchanged)", st.At.Local().Format("15:04:05"))
@@ -740,6 +747,7 @@ func (r *runner) resetClean(ctx context.Context, dir string) error {
 			rec.SkipDenied = denied
 		}
 		t0 := time.Now()
+		rec.Residue = r.sweepLeases(ctx) // before the reset: what a scenario's cleanup left is gone before the gate looks
 		swept, err := r.resetAt(ctx)
 		rec.At = time.Now().UTC()
 		rec.Phases = r.lastPhases

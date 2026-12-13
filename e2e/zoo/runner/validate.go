@@ -163,6 +163,7 @@ func (r *runner) validateScenario(ctx context.Context, s *Scenario, dir string, 
 		_ = os.WriteFile(filepath.Join(dir, "validation.json"), b, 0o644)
 	}()
 	fail := func(f string, a ...any) { v.Failures = append(v.Failures, fmt.Sprintf(f, a...)) }
+	r.beginFault(s) // residue.go
 	defer r.cleanup(ctx, s)
 	t0 := time.Now()
 	res.Started = t0.UTC()
