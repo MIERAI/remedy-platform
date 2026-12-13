@@ -813,12 +813,22 @@ func (r *runner) resetAt(ctx context.Context) (time.Time, error) {
 	start := time.Now()
 	poll, confirm := quietTimes()
 	var cleanSince time.Time // when the run of clean polls began
+	var poked time.Time      // the last pokePrometheus (observed.go)
 	deadline, restarted := start.Add(12*time.Minute), false
 	var last []string
 	lastKey := "-"
 	for time.Now().Before(deadline) {
 		tp := time.Now()
 		f, err := r.alertsIn("firing|pending", swept)
+		if err == nil && len(f) == 0 {
+			if why := r.observed(); why != "" { // no alert because nothing looks yet is not quiet (observed.go)
+				f = []string{"not observed: " + why}
+				if time.Since(poked) >= 20*time.Second {
+					r.pokePrometheus(ctx)
+					poked = time.Now()
+				}
+			}
+		}
 		if d := time.Since(tp); d > 2*time.Second {
 			log.Printf("reset: the alert query took %s", d.Round(100*time.Millisecond))
 		}
