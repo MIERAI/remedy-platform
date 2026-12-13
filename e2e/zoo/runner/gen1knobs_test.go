@@ -146,3 +146,50 @@ func TestGen1KnobsRefuse(t *testing.T) {
 		t.Errorf("%v\n%s", err, got)
 	}
 }
+
+// ZOO_GEN1_FIXES=<part>: only that fix is on (the examination compares each fix alone); a list combines them.
+func TestGen1FixesParts(t *testing.T) {
+	dir := t.TempDir()
+	cfg := zooTemplate(t, dir)
+	load := func(v string) *server.Config {
+		t.Helper()
+		got, err := gen1FixesOn(cfg, env(map[string]string{"ZOO_GEN1_FIXES": v}))
+		if err != nil {
+			t.Fatalf("%s: %v", v, err)
+		}
+		p := filepath.Join(dir, "remedy.yaml")
+		if err := os.WriteFile(p, []byte(got), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		c, err := server.LoadConfig(p)
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", v, err, got)
+		}
+		return c
+	}
+	type on struct{ refs, facts, resolved bool }
+	for v, want := range map[string]on{
+		"config_refs":          {refs: true},
+		"facts_only":           {facts: true},
+		"resolved":             {resolved: true},
+		"config_refs,resolved": {refs: true, resolved: true},
+		"on":                   {true, true, true},
+	} {
+		c := load(v)
+		rc := c.RecentChange
+		got := on{
+			refs:     rc != nil && rc.ConfigRefs && c.WorkloadSpec,
+			facts:    rc != nil && rc.FactsOnly,
+			resolved: c.Verify.Discriminating && c.Verify.Cure && c.Gate.ExcludeRolloutCures,
+		}
+		if got != want {
+			t.Errorf("%s: got %+v, want %+v", v, got, want)
+		}
+		if !want.resolved && (c.Verify.Discriminating || c.Verify.Cure || c.Gate.ExcludeRolloutCures) {
+			t.Errorf("%s: a resolved switch is on", v)
+		}
+	}
+	if _, err := gen1FixesOn(cfg, env(map[string]string{"ZOO_GEN1_FIXES": "config_refs,nope"})); err == nil {
+		t.Error("an unknown part must be refused")
+	}
+}

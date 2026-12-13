@@ -5,7 +5,8 @@ package main
 //	ZOO_VOCAB=v0.2           vocab: v0.2 — the where vocabulary of the taxonomy contract v0.2 (the place admission, the
 //	                         conclusion field culprit_object, constraint objects never stray_object, one drift table)
 //	ZOO_GEN1_FIXES=on        every platform switch of #155 / #156: workload_spec + recent_change.config_refs,
-//	                         recent_change.facts_only, verify.discriminating, verify.cure, gate.exclude_rollout_cures
+//	                         recent_change.facts_only, verify.discriminating, verify.cure, gate.exclude_rollout_cures;
+//	                         or a comma list of config_refs, facts_only, resolved (one fix at a time)
 //	ZOO_ACTION_ALLOW=<file>  action_policy.allow from that YAML file (the allow section itself: min_confidence,
 //	                         needs_human, rules, default, mitigations); the file lives on the machine that runs the zoo
 //
@@ -41,40 +42,82 @@ func vocabOn(rendered string, getenv func(string) string) (string, error) {
 	return appendTop(rendered, "vocab: "+v), nil
 }
 
-// gen1FixesOn: ZOO_GEN1_FIXES=on turns on the switches of #155 / #156 in the rendered config. "" / off = as rendered.
-func gen1FixesOn(rendered string, getenv func(string) string) (string, error) {
-	switch v := strings.TrimSpace(getenv("ZOO_GEN1_FIXES")); v {
+// gen1FixParts: the parts ZOO_GEN1_FIXES can name, one at a time or comma-separated (2026-12-13: the examination
+// compares each fix alone); on = all of them.
+//
+//	config_refs  workload_spec + recent_change.config_refs (no forced origin when a referenced ConfigMap / Secret changed)
+//	facts_only   recent_change.facts_only (the model gets the facts of a recent change, not the platform's conclusion)
+//	resolved     verify.discriminating, verify.cure, gate.exclude_rollout_cures (what "resolved" rests on)
+var gen1FixParts = []string{"config_refs", "facts_only", "resolved"}
+
+func gen1FixesWanted(v string) (map[string]bool, error) {
+	want := map[string]bool{}
+	switch v = strings.TrimSpace(v); v {
 	case "", "off":
-		return rendered, nil
+		return want, nil
 	case "on":
-	default:
-		return "", fmt.Errorf("ZOO_GEN1_FIXES=%q: want on or off", v)
+		for _, p := range gen1FixParts {
+			want[p] = true
+		}
+		return want, nil
+	}
+	for _, p := range strings.Split(v, ",") {
+		p = strings.TrimSpace(p)
+		known := false
+		for _, k := range gen1FixParts {
+			known = known || p == k
+		}
+		if !known {
+			return nil, fmt.Errorf("ZOO_GEN1_FIXES=%q: want on, off or a comma list of %s", v, strings.Join(gen1FixParts, ", "))
+		}
+		want[p] = true
+	}
+	return want, nil
+}
+
+// gen1FixesOn: ZOO_GEN1_FIXES turns on the switches of #155 / #156 it names (on = all) in the rendered config.
+// "" / off = as rendered.
+func gen1FixesOn(rendered string, getenv func(string) string) (string, error) {
+	want, err := gen1FixesWanted(getenv("ZOO_GEN1_FIXES"))
+	if err != nil || len(want) == 0 {
+		return rendered, err
 	}
 	s := rendered
-	// workload_spec: true (config_refs takes the references from the rendered workload)
-	ws := regexp.MustCompile(`(?m)^workload_spec:.*$`)
-	switch m := ws.FindString(s); {
-	case m == "":
-		s = appendTop(s, "workload_spec: true")
-	case !regexp.MustCompile(`^workload_spec:\s*true\b`).MatchString(m):
-		s = ws.ReplaceAllString(s, "workload_spec: true")
+	if want["config_refs"] {
+		// workload_spec: true (config_refs takes the references from the rendered workload)
+		ws := regexp.MustCompile(`(?m)^workload_spec:.*$`)
+		switch m := ws.FindString(s); {
+		case m == "":
+			s = appendTop(s, "workload_spec: true")
+		case !regexp.MustCompile(`^workload_spec:\s*true\b`).MatchString(m):
+			s = ws.ReplaceAllString(s, "workload_spec: true")
+		}
 	}
 	// recent_change: a one-line section; config_refs and facts_only go into it
-	rc := regexp.MustCompile(`(?m)^recent_change: \{(.*)\}(.*)$`)
-	m := rc.FindStringSubmatch(s)
-	if m == nil {
-		return "", fmt.Errorf("ZOO_GEN1_FIXES=on: the config has no one-line `recent_change: {...}` section to put config_refs / facts_only into")
+	var rcKeys []string
+	for _, k := range []string{"config_refs", "facts_only"} {
+		if want[k] {
+			rcKeys = append(rcKeys, k+": true")
+		}
 	}
-	if strings.Contains(m[1], "config_refs") || strings.Contains(m[1], "facts_only") {
-		return "", fmt.Errorf("ZOO_GEN1_FIXES=on: recent_change already sets config_refs / facts_only")
+	if len(rcKeys) > 0 {
+		rc := regexp.MustCompile(`(?m)^recent_change: \{(.*)\}(.*)$`)
+		m := rc.FindStringSubmatch(s)
+		if m == nil {
+			return "", fmt.Errorf("ZOO_GEN1_FIXES: the config has no one-line `recent_change: {...}` section to put config_refs / facts_only into")
+		}
+		if strings.Contains(m[1], "config_refs") || strings.Contains(m[1], "facts_only") {
+			return "", fmt.Errorf("ZOO_GEN1_FIXES: recent_change already sets config_refs / facts_only")
+		}
+		s = strings.Replace(s, m[0], "recent_change: {"+m[1]+", "+strings.Join(rcKeys, ", ")+"}"+m[2], 1)
 	}
-	s = strings.Replace(s, m[0], "recent_change: {"+m[1]+", config_refs: true, facts_only: true}"+m[2], 1)
-	var err error
-	if s, err = blockKeys(s, "verify", "discriminating: true", "cure: true"); err != nil {
-		return "", err
-	}
-	if s, err = blockKeys(s, "gate", "exclude_rollout_cures: true"); err != nil {
-		return "", err
+	if want["resolved"] {
+		if s, err = blockKeys(s, "verify", "discriminating: true", "cure: true"); err != nil {
+			return "", err
+		}
+		if s, err = blockKeys(s, "gate", "exclude_rollout_cures: true"); err != nil {
+			return "", err
+		}
 	}
 	return s, nil
 }
@@ -86,7 +129,7 @@ func blockKeys(s, section string, keys ...string) (string, error) {
 	for _, k := range keys {
 		name, _, _ := strings.Cut(k, ":")
 		if regexp.MustCompile(`(?m)^  ` + regexp.QuoteMeta(name) + `:`).MatchString(sectionBody(s, section)) {
-			return "", fmt.Errorf("ZOO_GEN1_FIXES=on: %s.%s is already set", section, name)
+			return "", fmt.Errorf("ZOO_GEN1_FIXES: %s.%s is already set", section, name)
 		}
 	}
 	head := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(section) + `:(.*)$`)
@@ -95,7 +138,7 @@ func blockKeys(s, section string, keys ...string) (string, error) {
 	case m == nil:
 		return appendTop(s, section+": {"+strings.Join(keys, ", ")+"}"), nil
 	case strings.TrimSpace(stripComment(m[1])) != "":
-		return "", fmt.Errorf("ZOO_GEN1_FIXES=on: the config's %s: section is not a block section", section)
+		return "", fmt.Errorf("ZOO_GEN1_FIXES: the config's %s: section is not a block section", section)
 	}
 	return strings.Replace(s, m[0], m[0]+"\n  "+strings.Join(keys, "\n  "), 1), nil
 }
