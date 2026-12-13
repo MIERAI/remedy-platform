@@ -243,6 +243,14 @@ type RecentChangeConfig struct {
 	// SyncWindow: how long after a repository commit the rollout it causes may start (the gitops controller's sync
 	// delay; default 5m). A later rollout is not taken as the commit's.
 	SyncWindow Duration `yaml:"sync_window,omitempty"`
+	// FactsOnly: the repository finding in the text for the model states facts only, never the platform's conclusion
+	// ("the platform takes the origin as gitops_change"). Default off (the text as before).
+	FactsOnly bool `yaml:"facts_only,omitempty"`
+	// ConfigRefs: a repository commit followed by a rollout is taken as the origin (gitops_change) only when none of
+	// the ConfigMaps / Secrets the workload references was written after the commit (kube-state-metrics metadata, never
+	// a value); one that was, or a check that cannot confirm it, makes the origin unknown (no revert). Needs
+	// workload_spec (the references come from the rendered workload). Default off.
+	ConfigRefs bool `yaml:"config_refs,omitempty"`
 }
 
 // SignalsConfig: where the signals context reads the request rate and the kubelet probe results.
@@ -626,6 +634,9 @@ func (c *Config) check() error {
 		if rc.Lookback < 0 {
 			return fmt.Errorf("recent_change.lookback: negative")
 		}
+		if rc.ConfigRefs && !c.WorkloadSpec {
+			return fmt.Errorf("recent_change.config_refs needs workload_spec: true (the references come from the rendered workload)")
+		}
 	}
 	if sg := c.Signals; sg != nil {
 		if _, ok := c.Sources[sg.Source]; !ok {
@@ -910,7 +921,9 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		if err != nil {
 			return nil, fmt.Errorf("workload_spec: %w", err)
 		}
-		d.Context = append(d.Context, workloadspec.New(f)) // after workload_repos: it reads Target.Repo
+		ws := workloadspec.New(f) // after workload_repos: it reads Target.Repo
+		ws.ConfigRefs = c.RecentChange != nil && c.RecentChange.ConfigRefs
+		d.Context = append(d.Context, ws)
 		desired = func(ctx context.Context, s contract.Symptom) ([]map[string]any, error) {
 			if s.Target.Repo == "" {
 				return nil, nil
@@ -935,6 +948,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		rcp := recentchange.New(proms[rc.Source], time.Duration(rc.Lookback))
 		rcp.MinHealthy = time.Duration(rc.MinHealthy)
 		rcp.SyncWindow = time.Duration(rc.SyncWindow)
+		rcp.FactsOnly, rcp.ConfigRefs = rc.FactsOnly, rc.ConfigRefs
 		d.Context = append(d.Context, rcp)
 	}
 	if sg := c.Signals; sg != nil {
@@ -1129,7 +1143,7 @@ func ruleEngine(c *Config, srcs port.Sources) (*diagnose.Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &diagnose.Engine{Rules: set, Sources: srcs, PolicyTier: c.PolicyTier()}, nil
+	return &diagnose.Engine{Rules: set, Sources: srcs, PolicyTier: c.PolicyTier(), Allow: c.AllowPolicy()}, nil
 }
 
 // remainingFields: verify.Verifier.Remaining over kube_state — the fields of the resynced object still live and

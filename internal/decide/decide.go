@@ -42,6 +42,10 @@ type Input struct {
 	// Tier: the action policy tier ("" = default). The lab tier's difference table (TierDiff) changes nothing Decide
 	// reads yet: Decide is the same in both tiers.
 	Tier Tier
+	// Allow: the operator's allow-list (action_policy.allow); nil = off, Decide as before. Confidence: the
+	// conclusion's confidence (AI; nil = none, e.g. a rule), read only by Allow. Fix.NeedsHuman is read only by Allow.
+	Allow      *AllowPolicy
+	Confidence *float64
 }
 
 // Decision: what the platform does.
@@ -51,6 +55,9 @@ type Decision struct {
 	// Suggest: the model-filled fix that was there goes into the report as a suggestion (Kind Suggest, or a Revert
 	// that replaced it in suggest mode).
 	Suggest bool
+	// Policy: why the allow-list (Input.Allow) made the decision report-only ("" = it did not; English, for logs and
+	// reasons).
+	Policy string
 }
 
 // configWheres: where a revert is the usual fix when the platform does not know which fields the commit changed (older
@@ -104,7 +111,19 @@ func revertable(w Where, f Facts) bool {
 //     not traded for a refusal);
 //  4. a model-filled template fix in suggest mode → suggestion only;
 //  5. otherwise the category's action stands.
+//
+// With an allow-list (Input.Allow) the result then goes through it: a revert or a kept fix it does not allow is
+// report-only (AllowPolicy.apply).
 func Decide(in Input) Decision {
+	dec := decideAxes(in)
+	if in.Allow != nil {
+		dec = in.Allow.apply(in, dec)
+	}
+	return dec
+}
+
+// decideAxes: the axis rules (Decide without the allow-list).
+func decideAxes(in Input) Decision {
 	if For(in.Category).Manual || in.Axes.Where == NotAFault {
 		return Decision{Kind: Keep}
 	}

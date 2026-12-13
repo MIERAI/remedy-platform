@@ -19,6 +19,34 @@ import (
 // ActionPolicyConfig: action_policy.
 type ActionPolicyConfig struct {
 	Tier string `yaml:"tier,omitempty"` // default (the default) | lab
+	// Allow: the allow-list of actions (decide.AllowPolicy); nil = off (the action policy as before). Every tier.
+	Allow *AllowConfig `yaml:"allow,omitempty"`
+}
+
+// AllowConfig: action_policy.allow.
+//
+//	action_policy:
+//	  allow:
+//	    min_confidence: 0.8          # an AI conclusion below this is report-only (0 = no threshold)
+//	    needs_human: true            # a fix with fields a human must fill is report-only
+//	    rules:                       # the first match decides; actions: revert | fix ([] = report-only)
+//	      - {where: runtime_config, actions: []}
+//	      - {category: probe_misconfiguration, actions: [fix]}
+//	    default: [revert, fix]       # no rule matched (omitted = every action)
+type AllowConfig struct {
+	MinConfidence float64            `yaml:"min_confidence,omitempty"`
+	NeedsHuman    bool               `yaml:"needs_human,omitempty"`
+	Rules         []decide.AllowRule `yaml:"rules,omitempty"`
+	Default       []string           `yaml:"default,omitempty"`
+}
+
+// AllowPolicy: the configured allow-list (nil = off).
+func (c *Config) AllowPolicy() *decide.AllowPolicy {
+	a := c.ActionPolicy.Allow
+	if a == nil {
+		return nil
+	}
+	return &decide.AllowPolicy{MinConfidence: a.MinConfidence, NeedsHuman: a.NeedsHuman, Rules: a.Rules, Default: a.Default}
 }
 
 // Data classes, widest (least sensitive) first.
@@ -76,6 +104,9 @@ func (c *Config) checkPolicyTier(lab bool) error {
 	}
 	t, err := decide.ParseTier(c.ActionPolicy.Tier)
 	if err != nil {
+		return err
+	}
+	if err := c.AllowPolicy().Validate(); err != nil {
 		return err
 	}
 	if t == decide.TierLab {
