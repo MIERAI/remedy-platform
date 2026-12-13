@@ -546,8 +546,8 @@ cmd_rebuild() {
   fi
   cmd_up
   if [ ${#lanes[@]} -gt 0 ]; then ZOO_SKIP_LANES_HELM=1 cmd_lanes "${lanes[@]}"; fi
-  # the new database is at its baseline already: the reset does not rebuild it (runner ZOO_RESET_FRESH_DB)
-  if [ -n "$then_reset" ]; then ZOO_RESET_FRESH_DB=1 cmd_start; fi
+  # a new cluster: the reset does not rebuild its database or restart its new pods (runner ZOO_RESET_FRESH)
+  if [ -n "$then_reset" ]; then ZOO_RESET_FRESH=1 cmd_start; fi
 }
 
 case "${1:-}" in
