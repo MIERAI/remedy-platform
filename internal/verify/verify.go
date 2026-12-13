@@ -64,6 +64,12 @@ type Verifier struct {
 	// server answers from kube_state). Resolved only when none remain; the alert gone with the fields still there →
 	// mitigated (a server-side-apply sync keeps fields it does not own). nil = not checked.
 	Remaining func(ctx context.Context, inc port.Incident, fields []string) ([]string, error)
+	// Discriminating (verify.discriminating; discriminate.go): a verify query that already held at detection is not
+	// counted as evidence (left out of Outcome.Verified, said in the note). Off = as before.
+	Discriminating bool
+	// Cure (verify.cure; discriminate.go): a resolution records Outcome.Cure (cause_removed / rollout). Off = not
+	// recorded.
+	Cure bool
 }
 
 // TriggerQuery: the triggering alert of an alert-born symptom, as "is it still firing" (> 0 = firing). Identity:
@@ -253,9 +259,19 @@ func (v *Verifier) Check(ctx context.Context, inc port.Incident) (Decision, erro
 			}
 			stateChecked = true
 		}
+		var before bool // discriminate.go: the verify query held already at detection
+		var beforeAt time.Time
+		if v.Discriminating {
+			held, ok, at := heldBefore(ctx, src, inc, spec.Source, query, spec.Expect)
+			before, beforeAt = held && ok, at
+		}
 		d = v.decide(d, inc, contract.OutcomeResolved, StateResolved, now,
 			i18n.T("vf.resolved", query, spec.Expect, hold, since.Format(time.RFC3339), causeNote(spec, d)))
 		d.Outcome.Verified = []string{contract.VerifiedSymptom}
+		if before {
+			d.Outcome.Verified = nil
+			d.Outcome.Note = joinNote(d.Outcome.Note, nonDiscriminatingNote(beforeAt))
+		}
 		if triggerChecked {
 			d.Outcome.Verified = append(d.Outcome.Verified, contract.VerifiedTrigger)
 		}
@@ -267,6 +283,9 @@ func (v *Verifier) Check(ctx context.Context, inc port.Incident) (Decision, erro
 		}
 		if stateChecked {
 			d.Outcome.Verified = append(d.Outcome.Verified, contract.VerifiedState)
+		}
+		if v.Cure {
+			d.Outcome.Cure = cure(ctx, src, spec.Source, inc, spec.Cause != nil, now)
 		}
 		d.Incident.Outcome = d.Outcome
 		return d, nil

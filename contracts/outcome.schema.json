@@ -96,6 +96,9 @@
     "cost": {
       "$ref": "#/$defs/Cost"
     },
+    "cure": {
+      "type": "string"
+    },
     "human": {
       "enum": [
         "correct",

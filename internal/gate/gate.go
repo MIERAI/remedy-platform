@@ -6,12 +6,14 @@
 // falls below 90% goes back to report-only by itself (the reason then says it was downgraded).
 //
 // Accurate = Human == "correct" and, for outcomes that had a PR, State == resolved. Outcomes without
-// a human label (Human "" or "unknown") are not samples yet.
+// a human label (Human "" or "unknown") are not samples yet. With ExcludeRolloutCures a resolution that rests on a
+// rollout alone (Outcome.Cure rollout, no cause check) is not accurate either.
 package gate
 
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
@@ -27,6 +29,10 @@ type Accuracy struct {
 	// Gated: diagnosers subject to the gate (default: only "ai"). Others are allowed (rules are
 	// deterministic and covered by case tests instead).
 	Gated map[string]bool
+	// ExcludeRolloutCures (gate.exclude_rollout_cures): a resolved PR whose cure is a rollout with no check of the cause
+	// (Outcome.Cure rollout, no VerifiedCause) is a sample but not accurate (AccurateStrict): the pods were replaced and
+	// the symptom went, which does not show that the diagnosed cause was the one. Off = Accurate as before.
+	ExcludeRolloutCures bool
 }
 
 func (g *Accuracy) params() (int, int, float64) {
@@ -64,9 +70,28 @@ func Accurate(o contract.Outcome) (accurate, sample bool) {
 	return false, false
 }
 
+// AccurateStrict: Accurate, except that a resolved PR cured by a rollout with no check of the cause (Outcome.Cure
+// rollout and no VerifiedCause in Outcome.Verified) is not accurate (still a sample).
+func AccurateStrict(o contract.Outcome) (accurate, sample bool) {
+	acc, sample := Accurate(o)
+	if acc && o.PR != "" && o.Cure == contract.CureRollout && !slices.Contains(o.Verified, contract.VerifiedCause) {
+		return false, sample
+	}
+	return acc, sample
+}
+
 // Compute returns the stats over the most recent window samples of outcomes (most recent first),
 // keeping only the given layer.
 func Compute(outcomes []contract.Outcome, layer contract.Layer, window int) Stats {
+	return compute(outcomes, layer, window, Accurate)
+}
+
+// ComputeStrict: Compute with AccurateStrict.
+func ComputeStrict(outcomes []contract.Outcome, layer contract.Layer, window int) Stats {
+	return compute(outcomes, layer, window, AccurateStrict)
+}
+
+func compute(outcomes []contract.Outcome, layer contract.Layer, window int, accurate func(contract.Outcome) (bool, bool)) Stats {
 	var s Stats
 	for _, o := range outcomes {
 		if s.Samples >= window {
@@ -75,7 +100,7 @@ func Compute(outcomes []contract.Outcome, layer contract.Layer, window int) Stat
 		if o.Layer != layer {
 			continue
 		}
-		acc, sample := Accurate(o)
+		acc, sample := accurate(o)
 		if !sample {
 			continue
 		}
@@ -88,6 +113,14 @@ func Compute(outcomes []contract.Outcome, layer contract.Layer, window int) Stat
 		s.Accuracy = float64(s.Correct) / float64(s.Samples)
 	}
 	return s
+}
+
+// compute: Compute or ComputeStrict as configured.
+func (g *Accuracy) compute(outcomes []contract.Outcome, layer contract.Layer, window int) Stats {
+	if g.ExcludeRolloutCures {
+		return ComputeStrict(outcomes, layer, window)
+	}
+	return Compute(outcomes, layer, window)
 }
 
 // Allow: may a diagnosis of this category / layer by this diagnoser lead to a PR? Samples of every
@@ -126,7 +159,7 @@ func (g *Accuracy) AllowModel(ctx context.Context, category string, layer contra
 			mine = append(mine, o)
 		}
 	}
-	now := Compute(mine, layer, w)
+	now := g.compute(mine, layer, w)
 	key := i18n.T("gate.key", category, layer)
 	if model != "" {
 		key += i18n.T("gate.model", model)
@@ -138,7 +171,7 @@ func (g *Accuracy) AllowModel(ctx context.Context, category string, layer contra
 	// Was it open one outcome ago? Then this is an automatic downgrade.
 	downgraded := false
 	if len(mine) > 1 {
-		prev := Compute(mine[1:], layer, w)
+		prev := g.compute(mine[1:], layer, w)
 		downgraded = prev.Samples >= minN && prev.Accuracy >= th
 	}
 	switch {
