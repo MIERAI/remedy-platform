@@ -24,6 +24,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/context/workloadspec"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/decide"
+	"github.com/MIERAI/remedy-platform/internal/deploc"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/source/kubelogs"
@@ -357,6 +358,9 @@ func AlertDocs(s contract.Symptom) map[string]string {
 	}
 	if r := s.Annotations[dbstate.AnnotationState]; r != "" {
 		docs["db_state"] = r
+	}
+	if r := s.Annotations[deploc.Annotation]; r != "" { // dep_localization
+		docs["dependencies"] = r
 	}
 	if r := s.Annotations[traces.Annotation]; r != "" {
 		docs["traces"] = r

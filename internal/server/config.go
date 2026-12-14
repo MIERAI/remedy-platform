@@ -29,6 +29,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/context/workloadspec"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/decide"
+	"github.com/MIERAI/remedy-platform/internal/deploc"
 	"github.com/MIERAI/remedy-platform/internal/diagnose"
 	"github.com/MIERAI/remedy-platform/internal/fixer/gitops"
 	"github.com/MIERAI/remedy-platform/internal/gate"
@@ -92,6 +93,8 @@ type Config struct {
 	KubeState *KubeStateConfig `yaml:"kube_state,omitempty"`
 	// Fixes20261214: fixes_2026_12_14 (fixes20261214.go); nil = all off.
 	Fixes20261214 *Fixes20261214Config `yaml:"fixes_2026_12_14,omitempty"`
+	// DepLocalization: dependency-based localization (internal/deploc, deploc.go); nil = off.
+	DepLocalization *deploc.Config `yaml:"dep_localization,omitempty"`
 	// WorkloadSpec: give the diagnoser the target workload as its gitops repo renders it (probes, env, image,
 	// resources, replicas; context/workloadspec). Needs Target.Repo (workload_repos) and kustomize / kubectl /
 	// helm on PATH for the rendering (else the base manifest).
@@ -812,6 +815,9 @@ func (c *Config) check() error {
 	if err := c.checkFixes20261214(); err != nil {
 		return err
 	}
+	if err := c.checkDepLoc(); err != nil { // deploc.go
+		return err
+	}
 	if err := c.checkObsGap(); err != nil { // obsgap.go
 		return err
 	}
@@ -976,6 +982,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	if x := c.ExternalActors; x != nil {
 		d.Context = append(d.Context, &externalactors.Provider{Kinds: x.Kinds, F: kubeobj.Kubectl{Bin: x.Kubectl, Kubeconfig: c.Path(x.Kubeconfig), Context: x.Context, Timeout: time.Duration(x.Timeout)}})
 	}
+	var rcProv *recentchange.Provider // dep_localization reads the suspect's change through it
 	if rc := c.RecentChange; rc != nil {
 		rcp := recentchange.New(proms[rc.Source], time.Duration(rc.Lookback))
 		rcp.MinHealthy = time.Duration(rc.MinHealthy)
@@ -983,6 +990,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		rcp.FactsOnly, rcp.ConfigRefs = rc.FactsOnly, rc.ConfigRefs
 		rcp.TemplateRollout = c.FixesOf().Origin
 		d.Context = append(d.Context, rcp)
+		rcProv = rcp
 		if c.fixes().UpstreamFacts && upstreamForge != nil { // after the target's own recent change: it appends to that document
 			d.Context = append(d.Context, &upstream.Provider{Forge: upstreamForge, Changes: rcp})
 		}
@@ -1016,6 +1024,9 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 			ClusterWide: c.fixes().StrayCluster,
 			Get:         kubestate.Kubectl{Bin: ks.Kubectl, Kubeconfig: c.Path(ks.Kubeconfig), Context: ks.Context, Timeout: time.Duration(ks.Timeout)}}
 		d.Context = append(d.Context, ksProv)
+		if p := c.depLocProvider(upstreamForge, ksProv.Get, proms, rcProv); p != nil { // deploc.go
+			d.Context = append(d.Context, p)
+		}
 	}
 	if c.Logs != nil {
 		d.Context = append(d.Context, &kubelogs.Provider{R: c.logsReader(), Lines: c.Logs.Lines})
@@ -1184,7 +1195,8 @@ func ruleEngine(c *Config, srcs port.Sources) (*diagnose.Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &diagnose.Engine{Rules: set, Sources: srcs, PolicyTier: c.PolicyTier(), Allow: c.AllowPolicy(), Vocab: c.VocabOf(), Fixes: c.FixesOf()}, nil
+	return &diagnose.Engine{Rules: set, Sources: srcs, PolicyTier: c.PolicyTier(), Allow: c.AllowPolicy(), Vocab: c.VocabOf(), Fixes: c.FixesOf(),
+		NoMatch: c.depLocStage()}, nil
 }
 
 // driftedFields: verify.Verifier.Drifted over kube_state — what the resynced object (the proposal's kind / name) still

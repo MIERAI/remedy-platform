@@ -48,7 +48,10 @@ type Engine struct {
 	// Fixes: the switches of fixes_2026_12_14 the rule conclusions' facts are read under (decide.Facts.WithFixes; zero =
 	// as before).
 	Fixes decide.Fixes
-	Now   func() time.Time
+	// NoMatch: a model-free stage consulted when no rule matched and there is no fallback (dep_localization:
+	// deploc.Stage.Conclude); false = abstain, the diagnosis is "no conclusion" as before. nil = off.
+	NoMatch func(contract.Symptom) (contract.Diagnosis, bool)
+	Now     func() time.Time
 }
 
 var _ port.Diagnoser = (*Engine)(nil)
@@ -150,6 +153,11 @@ func (e *Engine) Trace(ctx context.Context, s contract.Symptom) (contract.Diagno
 		// Everything from the fallback is gated, whatever its By says: only the engine's own rule
 		// matches skip the gate.
 		return e.gate(ctx, d), results, nil
+	}
+	if e.NoMatch != nil {
+		if d, ok := e.NoMatch(s); ok {
+			return d, results, nil
+		}
 	}
 	return contract.Diagnosis{
 		Schema:     contract.SchemaDiagnosis,

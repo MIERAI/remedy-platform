@@ -12,6 +12,7 @@ Read `docs/design.md` first. It is the spec; this file is how we build it.
 | `internal/rule`, `internal/diagnose`, `internal/source/casesrc`, `rules/`, `testdata/cases/` | rule engine, orchestrator, offline case source, initial rules + cases | engine |
 | `internal/propose`, `internal/store`, `internal/forge`, `internal/fixer`, `internal/ledger`, `cmd/remedy-fixer-api-factory` | proposals, SQLite store, PR forges, plugin client, experience ledger, api-factory fixer plugin | propose |
 | `internal/source/prometheus`, `internal/intake`, `internal/context`, `internal/verify`, `internal/server`, `deploy/`, `e2e/zoo/` | live sources, intake, context, effect verification, the loop, deployment, the fault zoo | runtime |
+| `internal/deploc` | dependency localization: graph + health → a document / labels, and a model-free stage (self-contained; glue only in `internal/server/deploc.go`) | runtime |
 | `internal/ai`, `internal/source/bundle`, `internal/gate`, `internal/learn`, `eval/` | AI diagnosis, bundle source, accuracy gate, experience migration, evaluation | ai |
 | `internal/source/capture`, capture rules | error-capture source (api-factory side lives in the api-factory repo) | capture |
 | `cmd/remedy` | CLI; each workstream adds its own subcommand file `cmd/remedy/<name>.go` | shared (one file per subcommand) |
