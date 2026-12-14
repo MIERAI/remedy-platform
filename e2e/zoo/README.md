@@ -455,7 +455,7 @@ chunk 跑的时候 hold 文件出现过（GPU / 资源争用）、没有结果�
 | `zoo_queue_task_polled_timestamp_seconds` | gauge | `job` `task` `machine` `cluster` | 在跑任务的批次最后一次读成功的时间 |
 | `zoo_queue_task_stale` | gauge | `job` `task` `machine` `cluster` | 1 = 超过 `zoo_queue_stale_after_seconds` 没读到（`status` 里的 STALE） |
 | `zoo_queue_stale_after_seconds` | gauge | | 判 STALE 的门槛：3 个轮询间隔，至少 3 分钟 |
-| `zoo_queue_tasks` | gauge | `status` | 各状态的任务数（`pending` `running` `done` `incomplete`） |
+| `zoo_queue_tasks` | gauge | `status` | 各状态的任务数（`pending` `running` `done` `incomplete`，另有 `cancelled` `disabled`：已取消/已停用作业中仍未开始、引擎不会再取的任务，取消优先；`pending` 只算真实待做） |
 | `zoo_queue_job_scenarios` | gauge | `job` `status` | 作业的场景数：`valid` 有效、`invalid` 最终无效（重跑用完）、`remaining` 还要跑 |
 | `zoo_queue_invalid_reasons` | gauge | `machine` `cluster` `class` | 状态里记下的无效尝试原因个数，按集群和类别：`integrity`（完整性检查：回不到基线）、`unclean`（复位没干净的其他原因：告警不安静、卷）、`inject`（注入失败 / 没生效）、`no_result`（没留下结果）、`other`；只出类别，不出原文；删作业时会变小，告警用 `delta`/`offset` 而不是 `increase` |
 
