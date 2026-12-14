@@ -55,3 +55,28 @@ func TestGen2KnobsDetectParts(t *testing.T) {
 		t.Errorf("all: %+v", x)
 	}
 }
+
+// container_scope: only when named; sets only its key, which decide reads (axisrules.Fixes.ContainerScope).
+func TestGen2KnobsContainerScope(t *testing.T) {
+	dir := t.TempDir()
+	cfg := zooTemplate(t, dir)
+	on, err := gen2FixesOn(cfg, env(map[string]string{"ZOO_GEN2_FIXES": "on"}))
+	if err != nil || strings.Contains(on, "container_scope") {
+		t.Fatalf("on: %v %v", err, strings.Contains(on, "container_scope"))
+	}
+	got, err := gen2FixesOn(cfg, env(map[string]string{"ZOO_GEN2_FIXES": "container_scope"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "remedy.yaml")
+	if err := os.WriteFile(p, []byte(got), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := server.LoadConfig(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.FixesOf() != (axisrules.Fixes{ContainerScope: true}) || !strings.Contains(got, "fixes_2026_12_14: {container_scope: true}") {
+		t.Errorf("%+v %s", c.FixesOf(), got[len(cfg)-10:])
+	}
+}

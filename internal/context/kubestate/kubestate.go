@@ -196,8 +196,11 @@ type Provider struct {
 	// take the capacity the namespace's Pending pods need, cluster-level admission objects changed shortly before that
 	// apply to the namespace. Needs a Getter that is a ClusterGetter. false = the namespace only, as before.
 	ClusterWide bool
-	warned      sync.Map         // namespaces warned about (AppliersSeen)
-	Now         func() time.Time // tests
+	// ContainerScope (fixes_2026_12_14.container_scope): the names of the target's failing containers
+	// (LabelFailingContainers, container_scope.go). false = no label, as before.
+	ContainerScope bool
+	warned         sync.Map         // namespaces warned about (AppliersSeen)
+	Now            func() time.Time // tests
 }
 
 // DefaultLookback: how far before the symptom a Service / NetworkPolicy change counts as recent.
@@ -280,6 +283,9 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 	}
 	fxLabels, fxLines := p.fixes20261214(ns, snap, f, s.StartsAt, now)
 	for k, v := range fxLabels {
+		labels[k] = v
+	}
+	for k, v := range p.containerScopeLabel(snap, f) {
 		labels[k] = v
 	}
 	s.Target.Labels = labels

@@ -47,6 +47,10 @@ type Facts struct {
 	// fixes_2026_12_14.drift_memory): a drift fact that existed for this fault even though this snapshot no longer
 	// shows it (re-applied by a resync for another incident while the pods still crash).
 	DriftRestored bool
+	// FailingContainers: the target's containers (and init containers) that are waiting, crash-looping, restarting or
+	// not ready, by name (kubestate LabelFailingContainers, written only with fixes_2026_12_14.container_scope; "none"
+	// = known, none failing). Read only with Fixes.ContainerScope; without the label nil = not known.
+	FailingContainers []string
 	// fx: the switches the facts are read under (WithFixes; zero = off).
 	fx Fixes
 	// Upstream / UpstreamPaths (fixes_2026_12_14.upstream_facts; upstream.LabelChange): a workload the target depends on had a
@@ -85,7 +89,7 @@ func (f Facts) upstreamFits(w decide.Where) bool {
 		return true
 	}
 	for _, p := range f.UpstreamPaths {
-		if pathFits(p, surface) {
+		if f.fits(w, p, surface, false) {
 			return true
 		}
 	}
@@ -165,6 +169,9 @@ func FactsOfTarget(name string, labels map[string]string) Facts {
 		if p := labels[labelUpstreamPaths]; p != "" && !strings.HasSuffix(p, "…") {
 			f.UpstreamPaths = strings.Split(p, ",")
 		}
+	}
+	if v := labels[labelFailingContainers]; v != "" && v != "none" {
+		f.FailingContainers = strings.Split(v, "+")
 	}
 	if v, ok := labels[labelConfigRefsChanged]; ok {
 		switch v {
@@ -324,7 +331,7 @@ func (f Facts) commitFits(w decide.Where) bool {
 		return true
 	}
 	for _, p := range f.CommitPaths {
-		if pathFits(p, surface) {
+		if f.fits(w, p, surface, true) {
 			return true
 		}
 	}
@@ -369,7 +376,8 @@ func FaultRelated(path string) bool {
 	return false
 }
 
-// pathFits: a changed path is in the surface. A whole container added or removed fits every place.
+// pathFits: a changed path is in the surface. A whole container added or removed fits every place (Facts.fits narrows
+// that with Fixes.ContainerScope).
 func pathFits(path string, surface []string) bool {
 	rest := path
 	if strings.HasPrefix(path, "containers[") || strings.HasPrefix(path, "initContainers[") {

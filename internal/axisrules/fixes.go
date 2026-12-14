@@ -2,6 +2,7 @@ package axisrules
 
 import (
 	"github.com/MIERAI/remedy-platform/internal/decide"
+	"slices"
 	"strings"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
@@ -27,10 +28,17 @@ type Fixes struct {
 	// DriftMemory: a drift the kube_state context saw shortly before, on an object that matches the repository again
 	// (kubestate LabelDriftRestored), still counts as the drift finding an out_of_band origin needs.
 	DriftMemory bool
+	// ContainerScope: a whole container added or removed by the repository commit (a path "containers[X]" /
+	// "initContainers[X]" with nothing after it) fits a place of one container's own fields (perContainerWheres: its
+	// configuration, credentials, probes, image, code) only when X is one of the target's failing containers
+	// (Facts.FailingContainers, kubestate LabelFailingContainers); unknown = it does not fit. An added sidecar cannot
+	// change another container's env, args, probes or image. Pod-level places (scheduling, resources, capacity, network,
+	// observability) as before.
+	ContainerScope bool
 }
 
 // Any: whether one of the switches is on.
-func (x Fixes) Any() bool { return x.Origin || x.StrayOverDrift || x.DriftMemory }
+func (x Fixes) Any() bool { return x.Origin || x.StrayOverDrift || x.DriftMemory || x.ContainerScope }
 
 // WithFixes: the facts read under the switches x.
 func (f Facts) WithFixes(x Fixes) Facts {
@@ -41,9 +49,37 @@ func (f Facts) WithFixes(x Fixes) Facts {
 // Labels of the kube_state context read with the switches (kubestate.LabelDriftRestored / LabelStrayDrives; not
 // imported: decide does not depend on context providers; a test checks they agree). Written only with the switch on.
 const (
-	labelDriftRestored = "remedy_k8s_drift_restored"
-	labelStrayDrives   = "remedy_k8s_stray_drives"
+	labelDriftRestored     = "remedy_k8s_drift_restored"
+	labelStrayDrives       = "remedy_k8s_stray_drives"
+	labelFailingContainers = "remedy_k8s_failing_containers"
 )
+
+// perContainerWheres: places whose fix surface is fields of one container (ContainerScope).
+var perContainerWheres = map[decide.Where]bool{decide.StartupConfig: true, decide.RuntimeConfig: true, decide.Credentials: true,
+	decide.Probe: true, decide.Image: true, decide.Code: true}
+
+// wholeContainer: the container name of a path that adds or removes a whole container ("containers[X]",
+// "initContainers[X]"); ok false for any other path.
+func wholeContainer(path string) (name string, ok bool) {
+	for _, pre := range []string{"containers[", "initContainers["} {
+		if rest, found := strings.CutPrefix(path, pre); found && strings.HasSuffix(rest, "]") && !strings.Contains(rest[:len(rest)-1], "]") {
+			return rest[:len(rest)-1], true
+		}
+	}
+	return "", false
+}
+
+// fits: pathFits for a fault of place w under the facts' switches (ContainerScope: a whole container fits a
+// per-container place only when it is one of the target's failing containers). own: the path is of the target's own
+// workload; an upstream workload's whole container is never one of the target's containers.
+func (f Facts) fits(w decide.Where, path string, surface []string, own bool) bool {
+	if f.fx.ContainerScope && perContainerWheres[w] {
+		if name, ok := wholeContainer(path); ok {
+			return own && slices.Contains(f.FailingContainers, name)
+		}
+	}
+	return pathFits(path, surface)
+}
 
 // schedulingSurfaceAll: every pod spec field the scheduler reads when it places a pod (Kubernetes PodSpec: node
 // selection, affinity, taints, priority and preemption, topology spread, scheduling gates, runtime class and its

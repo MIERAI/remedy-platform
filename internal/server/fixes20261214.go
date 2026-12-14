@@ -24,6 +24,9 @@ import (
 //	upstream_facts    the change facts (repository commit + rollout) of the workloads the target depends on
 //	                  (context/upstream); decide keeps a gitops_change backed by them but never reverts the target for
 //	                  it (needs workload_spec and recent_change)
+//	container_scope   a commit that added or removed a whole container explains a fault of one container's own fields
+//	                  only when that container is failing (axisrules.Fixes.ContainerScope; the failing containers come
+//	                  from kube_state, without it they are not known and such a commit explains no such fault)
 //	resync_cause      a resolved resync whose object no longer differs from the repository records a check of the cause
 //	                  (verified cause; cure cause_removed with verify.cure) (needs kube_state and workload_spec)
 type Fixes20261214Config struct {
@@ -33,6 +36,7 @@ type Fixes20261214Config struct {
 	StrayCluster   bool `yaml:"stray_cluster,omitempty"`
 	UpstreamFacts  bool `yaml:"upstream_facts,omitempty"`
 	ResyncCause    bool `yaml:"resync_cause,omitempty"`
+	ContainerScope bool `yaml:"container_scope,omitempty"`
 }
 
 // FixesOf: the switches as decide reads them (zero = off).
@@ -41,7 +45,7 @@ func (c *Config) FixesOf() axisrules.Fixes {
 	if x == nil {
 		return axisrules.Fixes{}
 	}
-	return axisrules.Fixes{Origin: x.Origin, StrayOverDrift: x.StrayOverDrift, DriftMemory: x.DriftMemory}
+	return axisrules.Fixes{Origin: x.Origin, StrayOverDrift: x.StrayOverDrift, DriftMemory: x.DriftMemory, ContainerScope: x.ContainerScope}
 }
 
 // checkFixes20261214: the switches that need the drift check have it; baseline markers need the workload spec.

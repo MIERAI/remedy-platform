@@ -803,6 +803,8 @@ recent_change: {source: prometheus, baseline_markers: ["Remedy-Baseline: {namesp
 
 **合约**：`remedy_change` 多了值 `rollout`（只在开关打开时出现；contract 包的注释由主线更新）。
 
+**整个容器的提交只解释出问题的那个容器（`container_scope`，2026-12-14，默认关，`fixes_2026_12_14.container_scope`）**：仓库提交的字段路径里，`containers[X]` / `initContainers[X]` 后面什么都没有，表示加上或去掉了整个容器 X。以前这样的路径适合所有位置（`pathFits`），于是一个只加了无关 `debug` sidecar 的提交，能被当成「worker 的环境变量错了」（runtime_config）的来源，并被回退；回退带来的滚动重启让 pod 拿到了新的环境，碰巧「恢复」。因果上，加一个 sidecar 改不了另一个容器的 env、args、探针、镜像。打开后：整个容器的路径对 pod 级的位置（scheduling、resources、capacity、network、observability）和以前一样；对单个容器自己字段的位置（startup_config、runtime_config、credentials、probe、image、code）只有在 X 是目标**出问题的容器**之一时才适合，否则不适合——`commitFits`（来源）、`revertable`（回退）、`upstreamFits`（被依赖 workload 的提交；它的容器不是目标的容器，所以对这些位置一律不适合）同样处理。出问题的容器来自 kube_state 的新标签 `remedy_k8s_failing_containers`（只在开关打开时写；目标的活 pod 里，等待中（不算 ContainerCreating / PodInitializing）、以错误结束、出错后重启过、或主容器在跑但没就绪的容器名，`+` 连接，没有就 `none`；只有名字，不含消息和值）。没有这个标签（没开 kube_state、找不到 workload、重放旧记录）= 不知道 = 不适合：保守，只出报告。加上的容器本身就是出问题的那个（新 sidecar 的镜像拉不下来、启动配置错）时照旧：来源是这个提交、回退它；对 image / code，这种路径不再算「镜像改动」（新加或去掉的容器没有可回滚的旧镜像），所以开关打开时这种情况是回退而不是滚动回退。部分回退（`FaultRelated`）不变：整个容器仍算和故障有关，保留在回退里，宁可多退不留半个容器。
+
 **同一段里另外三个开关（检测缺口，2026-12-14）**：`stray_cluster`（namespace 以外的未声明 workload 与集群级准入对象，§6.14）、`upstream_facts`（被依赖的 workload 的变更，§6.15）、`resync_cause`（resync 自带的原因检查，§6.16）。它们补的是「证据到不了模型 / 决定」和「修好的记录说不出原因去掉了」，不改 decide 的开关（`decide.Fixes` 不含它们）；同样默认关、关着逐字节不变。zoo 用 `ZOO_GEN2_FIXES` 点名打开（`on` 不含它们）。
 
 ### 6.25 依赖定位：从告警的 workload 往下走依赖图（`dep_localization`，2026-12-14，默认关，`internal/deploc`）

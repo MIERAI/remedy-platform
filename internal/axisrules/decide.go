@@ -63,7 +63,8 @@ var humanWheres = map[decide.Where]bool{decide.Dependency: true, decide.Network:
 // surface never; image / code faults whose commit changed the image are the rollback mitigation's. Without the
 // commit's fields: the configWheres fallback, and two places with a condition of their own: observability (a revert
 // cannot make a monitoring fault worse; the plugin refuses what it cannot undo cleanly) and image when the repository
-// commit is known (RepoYes) and the target's recent change is not an image change (nothing to roll back to).
+// commit is known (RepoYes) and the target's recent change is not an image change (nothing to roll back to). With
+// Fixes.ContainerScope a whole container added or removed fits a per-container place only when it is failing (Facts.fits).
 func revertable(w decide.Where, f Facts) bool {
 	surface, ok := f.surface(w)
 	if !ok {
@@ -77,13 +78,16 @@ func revertable(w decide.Where, f Facts) bool {
 	}
 	if w == decide.Image || w == decide.Code {
 		for _, p := range f.CommitPaths {
+			if _, whole := wholeContainer(p); whole && f.fx.ContainerScope {
+				continue // a container added or removed: no earlier image of it to roll back to (fits decides)
+			}
 			if pathFits(p, []string{"image"}) {
 				return false // an image change is the rollback mitigation's
 			}
 		}
 	}
 	for _, p := range f.CommitPaths {
-		if pathFits(p, surface) {
+		if f.fits(w, p, surface, true) {
 			return true
 		}
 	}
