@@ -254,6 +254,9 @@ func axesPrompt(v decide.Vocab) string {
 	if v.On() {
 		b.WriteString(vocabV02Rules)
 	}
+	if v.ValidWhere(string(decide.NodeComponent)) {
+		b.WriteString(vocabV03Rules)
+	}
 	b.WriteString("\n")
 	return b.String()
 }
@@ -270,6 +273,20 @@ const vocabV02Rules = `  Constraint objects (NetworkPolicy, ResourceQuota, Limit
     with the Kubernetes kind as its API names it (Deployment/shop/worker, NetworkPolicy/shop/web-egress); "-" as the
     namespace of a cluster-level object (ValidatingAdmissionPolicy/-/require-cost-center-label). Empty ("") when the
     evidence does not name it: never guess. It says which object; where still says which kind of place.
+`
+
+// vocabV03Rules: what the where vocabulary v0.3 adds after v0.2's rules: the place node_component and how it differs
+// from the places a node / control-plane fault is easily mistaken for.
+const vocabV03Rules = `  node_component vs its neighbours: a Kubernetes system component the workloads depend on is down or misbehaving —
+    on a node the kubelet, container runtime, kube-proxy or CNI agent; on the control plane the scheduler, controller
+    manager or another. From the workloads it looks like pods Pending with no scheduling events at all, pods assigned
+    to a node that never start, services not reachable from the pods of one node, or a node NotReady → node_component.
+    The scheduler runs and says why it cannot place the pod (FailedScheduling: taints, selectors, affinity, capacity,
+    quota) → scheduling; a NetworkPolicy or a Service's selector / ports block the traffic → network; a downstream
+    service or middleware itself fails while the nodes are healthy → dependency; the container starts on a healthy
+    node and fails on its own configuration → startup_config. Its culprit_object is Node/-/<node>, or the component's
+    own object when it is a pod / static pod (Pod/kube-system/kube-proxy-x7k2p). A component stopped or changed by
+    hand is out_of_band and needs no Drift line.
 `
 
 func templateOp(op string) bool {

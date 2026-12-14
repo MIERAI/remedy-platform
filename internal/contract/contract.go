@@ -247,9 +247,9 @@ type Conclusion struct {
 	// is the platform's resolved value; these two keep the model's own, so the two can be scored apart.
 	OriginModel  string `json:"origin_model,omitempty"`
 	OriginSource string `json:"origin_source,omitempty"`
-	// CulpritObject (optional; written only with the where vocabulary v0.2, remedy.yaml vocab): the one object whose
-	// removal or restore cures the fault, "<Kind>/<namespace>/<name>" ("-" as the namespace of a cluster-level object,
-	// e.g. ValidatingAdmissionPolicy/-/require-label). "" = not known. A record, never read by a decision.
+	// CulpritObject (optional; written only with the where vocabulary v0.2 or later, remedy.yaml vocab): the one object
+	// whose removal or restore cures the fault, "<Kind>/<namespace>/<name>" ("-" as the namespace of a cluster-level
+	// object, e.g. ValidatingAdmissionPolicy/-/require-label, Node/-/worker-1). "" = not known. A record, never read by a decision.
 	CulpritObject string `json:"culprit_object,omitempty"`
 }
 

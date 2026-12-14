@@ -148,7 +148,7 @@ func TestSchemaAxisEnums(t *testing.T) {
 	}
 	p := root.Defs["Conclusion"].Properties
 	var ws, os []string
-	for _, w := range decide.VocabV02.Wheres() {
+	for _, w := range decide.VocabV03.Wheres() {
 		ws = append(ws, string(w))
 	}
 	for _, o := range decide.Origins {

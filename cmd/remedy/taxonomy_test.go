@@ -57,3 +57,21 @@ func TestTaxonomyExpectVocab(t *testing.T) {
 		t.Errorf("%q", out.String())
 	}
 }
+
+// -vocab v0.3 accepts node_component (report-only); -vocab v0.2 and no -vocab do not.
+func TestTaxonomyExpectVocabV03(t *testing.T) {
+	in := "id\tW\tO\nS1\tnode_component\tunknown\n"
+	var out strings.Builder
+	for _, args := range [][]string{{"expect"}, {"expect", "-vocab", "v0.2"}} {
+		if err := runTaxonomy(strings.NewReader(in), &out, args); err == nil {
+			t.Errorf("%v: node_component accepted", args)
+		}
+	}
+	out.Reset()
+	if err := runTaxonomy(strings.NewReader(in+"S2\tadmission\tout_of_band\n"), &out, []string{"expect", "-vocab", "v0.3"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "S1\treport-only\treport-only\n") || !strings.Contains(out.String(), "S2\treport-only\treport-only\n") {
+		t.Errorf("%q", out.String())
+	}
+}

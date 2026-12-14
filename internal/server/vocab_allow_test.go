@@ -8,7 +8,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/decide"
 )
 
-// vocab: off unless set; v0.2 reaches the diagnoser and the rule engine; anything else is refused.
+// vocab: off unless set; v0.2 / v0.3 reach the diagnoser and the rule engine; anything else is refused.
 func TestVocabConfig(t *testing.T) {
 	for _, tc := range []struct {
 		body string
@@ -18,6 +18,8 @@ func TestVocabConfig(t *testing.T) {
 		{"", decide.VocabV1, ""},
 		{"vocab: v1\n", decide.VocabV1, ""},
 		{"vocab: v0.2\n", decide.VocabV02, ""},
+		{"vocab: v0.3\n", decide.VocabV03, ""},
+		{"vocab: v0.4\n", "", "vocab"},
 		{"vocab: v9\n", "", "vocab"},
 	} {
 		c, err := loadYAML(t, labBase+tc.body)
@@ -36,10 +38,11 @@ func TestVocabConfig(t *testing.T) {
 	}
 }
 
-// action_policy.allow: ops of the fixer plugins (actions and mitigations), the where admission; unknown ops refused.
+// action_policy.allow: ops of the fixer plugins (actions and mitigations), the wheres admission and node_component; unknown ops refused.
 func TestAllowOpsConfig(t *testing.T) {
 	for _, tc := range []struct{ body, err string }{
 		{"action_policy: {allow: {rules: [{where: admission, actions: []}], default: [revert, gitops/resync], mitigations: []}}\n", ""},
+		{"action_policy: {allow: {rules: [{where: node_component, actions: []}]}}\n", ""},
 		{"action_policy: {allow: {default: [api-factory/add-rule, slo-platform/retire-slo, issue/open-issue, gitops/revert-change]}}\n", ""},
 		{"action_policy: {allow: {default: [gitops/drop-table]}}\n", "not an op of a fixer plugin"},
 		{"action_policy: {allow: {mitigations: [gitops/frobnicate]}}\n", "not an op of a fixer plugin"},

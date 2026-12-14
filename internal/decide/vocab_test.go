@@ -16,6 +16,9 @@ func TestVocabOffUnchanged(t *testing.T) {
 	if ValidWhere("admission") || VocabV1.ValidWhere("admission") {
 		t.Error("admission valid with the vocabulary off")
 	}
+	if ValidWhere("node_component") || VocabV1.ValidWhere("node_component") {
+		t.Error("node_component valid with the vocabulary off")
+	}
 	for _, w := range Wheres {
 		if VocabV1.Desc(w) != WhereDesc[w] {
 			t.Errorf("%s: description changed", w)
@@ -71,6 +74,58 @@ func TestVocabV02Admission(t *testing.T) {
 	}
 }
 
+// v0.3: v0.2 with node_component appended after admission, kept from the model, reported (a node / control-plane
+// component), no drift finding needed; v0.2 does not know it.
+func TestVocabV03NodeComponent(t *testing.T) {
+	v, err := ParseVocab("v0.3")
+	if err != nil || v != VocabV03 || !v.On() {
+		t.Fatalf("parse: %q %v", v, err)
+	}
+	ws := VocabV03.Wheres()
+	if len(ws) != 19 || ws[18] != NodeComponent || !reflect.DeepEqual(ws[:18], VocabV02.Wheres()) {
+		t.Fatalf("v0.3 wheres %v", ws)
+	}
+	if len(Wheres) != 17 || len(VocabV02.Wheres()) != 18 {
+		t.Fatal("Wheres / v0.2 changed by v0.3")
+	}
+	for _, w := range VocabV02.Wheres() {
+		if !VocabV03.ValidWhere(string(w)) || VocabV03.Desc(w) != VocabV02.Desc(w) {
+			t.Errorf("v0.3 lost or changed %s", w)
+		}
+	}
+	if !VocabV03.ValidWhere("node_component") || !strings.Contains(VocabV03.Desc(NodeComponent), "kubelet") {
+		t.Error("node_component")
+	}
+	r := ResolveFullIn(VocabV03, "unknown", "node_component", "out_of_band", Facts{})
+	if r.Where != NodeComponent || r.Origin != OutOfBand || r.Unverified || r.Source != SourceModel {
+		t.Errorf("out_of_band node_component without drift: %+v", r)
+	}
+	for _, o := range []Origin{GitopsChange, OutOfBand, NoChange, UnknownO, External} {
+		in := Input{Category: "unknown", Axes: Axes{Where: NodeComponent, Origin: o}, Facts: repoYes,
+			Fix: &contract.FixSpec{Plugin: "gitops", Op: "set-resources"}, Template: true}
+		if d := Decide(in); d.Kind != ReportOnly {
+			t.Errorf("node_component/%s: %+v", o, d)
+		}
+		if e := Expected(TierDefault, Axes{Where: NodeComponent, Origin: o}, true); e != "report-only" {
+			t.Errorf("Expected node_component/%s: %s", o, e)
+		}
+	}
+	// negative: v0.2 does not know the place; a model's node_component is dropped for the category's where, as off
+	if VocabV02.ValidWhere("node_component") {
+		t.Error("node_component valid in v0.2")
+	}
+	for _, v := range []Vocab{VocabV1, VocabV02} {
+		r := ResolveFullIn(v, "scheduling_failure", "node_component", "out_of_band", Facts{})
+		if r.Where != Scheduling || r != ResolveFullIn(v, "scheduling_failure", "", "out_of_band", Facts{}) {
+			t.Errorf("%q: %+v", v, r)
+		}
+	}
+	// the allow-list takes the newest vocabulary's places
+	if err := (&AllowPolicy{Rules: []AllowRule{{Where: "node_component", Actions: []string{}}}}).Validate(); err != nil {
+		t.Error(err)
+	}
+}
+
 // The drift table: v1 is WhereOfDrift as it was; v0.2 the one table (the platform's reading, then the scorer's
 // keywords).
 func TestWhereOfDriftIn(t *testing.T) {
@@ -98,6 +153,9 @@ func TestWhereOfDriftIn(t *testing.T) {
 		}
 		if got := WhereOfDriftIn(VocabV02, c.diffs); got != c.v2 {
 			t.Errorf("v0.2 %q: %q, want %q", c.diffs, got, c.v2)
+		}
+		if got := WhereOfDriftIn(VocabV03, c.diffs); got != c.v2 {
+			t.Errorf("v0.3 %q: %q, want %q (the same table as v0.2)", c.diffs, got, c.v2)
 		}
 	}
 }

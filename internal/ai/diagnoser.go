@@ -95,7 +95,7 @@ type Diagnoser struct {
 	// a confidence below its threshold, a fix with fields only a human fills → report-only (decide.AllowPolicy).
 	Allow *decide.AllowPolicy
 	// Vocab: the where vocabulary ("" = as it has been; decide.VocabV02 adds the place admission and the conclusion
-	// field culprit_object to the prompt and the parsing). Off, the prompt and every conclusion are as before.
+	// field culprit_object to the prompt and the parsing; decide.VocabV03 also the place node_component). Off, the prompt and every conclusion are as before.
 	Vocab decide.Vocab
 	Now   func() time.Time
 	// NoEvidenceTrace: do not record Run.ContextDocs / PromptLabels / CitedDocs (ai.evidence_trace: false). The
@@ -197,7 +197,7 @@ type concReq struct {
 	Where      string  `json:"where"`
 	Origin     string  `json:"origin"`
 	Confidence float64 `json:"confidence"`
-	// CulpritObject: read only with the vocabulary v0.2 (Diagnoser.Vocab); otherwise ignored.
+	// CulpritObject: read only with the vocabulary v0.2 or later (Diagnoser.Vocab); otherwise ignored.
 	CulpritObject string `json:"culprit_object"`
 }
 

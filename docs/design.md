@@ -203,6 +203,12 @@ v0.1 的初始规则（信号在 api-factory runtime 里都已存在）：
   升级模型的诊断照常逐条复核，照常过准确率闸门，`diagnosis.model` / `outcome.model` 记升级模型的 id，**样本按模型分开**（§5）。每个模型有自己的每日额度（`ai.max_per_day` / `ai.escalate.max_per_day`）、预算（`budget`，美元，每个进程）和查询上限（`ai.max_queries` 默认 16，`ai.escalate.max_queries` 默认 24）。升级额度 / 预算用完或升级模型调用失败 → 用主模型的诊断，报告写明原因。只出报告模式的 Markdown 报告有「升级到第二个模型」一节：主模型的结论、为什么升级、升级模型的结论、各自和合计费用；`.ai.json` 里 `escalation.primary` 是主模型的完整记录。
   - **数据规则**：升级会把事件数据（告警标签、查询结果）发给升级模型。升级模型不是本地的（没写 `local: true`；claude CLI 永远不是本地）时，配置必须写 `cloud_ok: true` 和 `max_per_day`，否则拒绝启动。**不能离开环境的数据（业务 / 客户数据）永远不发给云端模型**——只有数据允许外发的环境（个人集群、测试环境）才打开 `cloud_ok`（§9）。
 
+- **位置词表的版本**（remedy.yaml `vocab`，`internal/decide/vocab.go`；默认关，关时提示词、解析和每个决定与以前逐字节相同）：
+  - 不写 / `v1`：现在的 17 个位置（`decide.Wheres`，`contracts/diagnosis.schema.json` 的 `where` 列出全部版本的值）。
+  - `v0.2`（2026-12-13，#158，词表契约 v0.2）：加位置 `admission`（准入 webhook / 准入策略 / PodSecurity 拒绝创建或更新对象）、结论字段 `culprit_object`（`<Kind>/<namespace>/<name>`，集群级对象 namespace 写 `-`）、约束类对象不算 `stray_object`、平台与评分器共用一张漂移推位置表（`decide.WhereOfDriftV2`）。
+  - `v0.3`（2026-12-14）：`v0.2` 的全部，再在 `admission` 之后加位置 `node_component`：工作负载依赖的 Kubernetes 系统组件坏了或异常——节点上的 kubelet、容器运行时、kube-proxy、CNI 代理，控制面的调度器、控制器管理器等。从工作负载看：pod Pending 却完全没有调度事件、pod 分到节点却起不来、某个节点上的 pod 访问不到 Service、节点 NotReady。提示词写明与邻居的区别：调度器在工作、说得出放不下的原因（污点、选择器、亲和、容量、配额）→ `scheduling`；NetworkPolicy 或 Service 的选择器 / 端口挡住流量 → `network`；节点健康而下游服务 / 中间件本身故障 → `dependency`；容器在健康节点上起来、因自己的配置失败 → `startup_config`。它是集群级的位置：Decide 只出报告（`humanWheres`，没有自动修法），`out_of_band` 来源不需要漂移证据（`driftBlind`），和 `admission` 一样。`culprit_object` 写 `Node/-/<节点>`，组件是 pod / 静态 pod 时写组件自己的对象（`Pod/kube-system/<名字>`）。漂移推位置表不产出它（漂移比较的是工作负载的字段，不比较节点组件）。
+  - `action_policy.allow` 的 `where` 按最新词表检查（同一份 allow-list 开关都能用；词表里没有的位置的规则永远不匹配）。`remedy taxonomy expect -vocab v0.2|v0.3`、zoo 的 `ZOO_VOCAB=v0.2|v0.3` 用同样的版本。
+
 
 ### 4.3 经验迁移：从 AI 到规则
 

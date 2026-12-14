@@ -150,8 +150,8 @@ const (
 
 // driftBlind: where the drift check compares nothing at all (inside the database, objects the repository does not
 // declare; admission policies and webhooks, cluster-level objects the drift check does not compare — vocabulary v0.2
-// only): an out_of_band origin there needs no drift finding.
-var driftBlind = map[Where]bool{DBInternal: true, StrayObject: true, Admission: true}
+// only; node / control-plane components — vocabulary v0.3 only): an out_of_band origin there needs no drift finding.
+var driftBlind = map[Where]bool{DBInternal: true, StrayObject: true, Admission: true, NodeComponent: true}
 
 // driftPartial: where a live edit can be a field the drift check does not compare (a credential in a Secret or the
 // database, a network object, a downstream service, env values, volumes, args, taints): the model's out_of_band

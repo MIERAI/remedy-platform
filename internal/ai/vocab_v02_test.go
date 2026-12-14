@@ -112,3 +112,61 @@ func TestVocabConclusion(t *testing.T) {
 		t.Errorf("empty: %+v %v", c, empty.Repairs)
 	}
 }
+
+// v0.3: the v0.2 prompt plus the node_component line in the where list and its rules after v0.2's; v0.2 and off
+// never mention it.
+func TestPromptVocabV03(t *testing.T) {
+	off := systemPrompt(10, 16, []string{"bundle"}, nil)
+	v2 := systemPromptIn(decide.VocabV02, 10, 16, []string{"bundle"}, nil)
+	v3 := systemPromptIn(decide.VocabV03, 10, 16, []string{"bundle"}, nil)
+	for _, p := range []string{off, v2} {
+		if strings.Contains(p, "node_component") {
+			t.Error("off / v0.2 prompt mentions node_component")
+		}
+	}
+	line := "    node_component  " + decide.VocabV03.Desc(decide.NodeComponent) + "\n"
+	for _, s := range []string{line, vocabV03Rules, "Node/-/<node>", "FailedScheduling: taints", "→ startup_config", "→ dependency"} {
+		if !strings.Contains(v3, s) {
+			t.Errorf("v0.3 prompt lacks %q", s)
+		}
+	}
+	if back := strings.Replace(strings.Replace(v3, line, "", 1), vocabV03Rules, "", 1); back != v2 {
+		t.Error("v0.3 prompt is not the v0.2 prompt plus node_component")
+	}
+}
+
+// node_component end to end: v0.3 keeps it and a Node culprit_object, and reports; v0.2 drops it for the category's
+// where, exactly as a reply without it.
+func TestVocabV03Conclusion(t *testing.T) {
+	reply := func(where, culprit string) string {
+		return strings.Replace(concludeLeak, `"category":"memory_leak",`,
+			`"category":"memory_leak","where":"`+where+`","culprit_object":"`+culprit+`",`, 1)
+	}
+	runV := func(v decide.Vocab, r string) *Run {
+		d, s := newDiag(t, "INC-1999.json", scripted(r))
+		d.Vocab = v
+		run, err := d.Run(context.Background(), s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return run
+	}
+	on := runV(decide.VocabV03, reply("node_component", "Node/-/worker-1"))
+	if c := on.Diagnosis.Conclusion; c == nil || c.Where != "node_component" || c.CulpritObject != "Node/-/worker-1" {
+		t.Fatalf("v0.3: %+v", c)
+	}
+	if !on.Diagnosis.ReportOnly || on.Diagnosis.Fix != nil {
+		t.Errorf("node_component is reported: %+v", on.Diagnosis)
+	}
+	pod := runV(decide.VocabV03, reply("node_component", "Pod/kube-system/kube-proxy-x7k2p"))
+	if c := pod.Diagnosis.Conclusion; c == nil || c.CulpritObject != "Pod/kube-system/kube-proxy-x7k2p" {
+		t.Errorf("component pod: %+v", c)
+	}
+	v2 := runV(decide.VocabV02, reply("node_component", "Node/-/worker-1"))
+	base := runV(decide.VocabV02, reply("code", "Node/-/worker-1"))
+	a, _ := json.Marshal(v2.Diagnosis.Conclusion)
+	b, _ := json.Marshal(base.Diagnosis.Conclusion)
+	if c := v2.Diagnosis.Conclusion; c == nil || c.Where != "code" || string(a) != string(b) {
+		t.Errorf("v0.2 kept node_component:\n%s\n%s", a, b)
+	}
+}
