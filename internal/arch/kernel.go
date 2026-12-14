@@ -20,7 +20,7 @@ type KernelPackage struct {
 // safe: the loop's scheduling of the pipeline, the decision and safety rules, the orchestration of diagnosers with
 // the accuracy gate, the verification gate.
 var Kernel = []KernelPackage{
-	{Dir: "internal/server", Files: []string{"server.go", "admission.go", "cascade.go", "concurrent.go", "escalate.go", "correlate.go"}},
+	{Dir: "internal/server", Files: []string{"server.go", "admission.go", "cascade.go", "concurrent.go", "correlate.go"}},
 	{Dir: "internal/decide"},
 	{Dir: "internal/diagnose"},
 	{Dir: "internal/verify"},
@@ -49,7 +49,6 @@ var Plugins = []string{
 var KnownDebt = map[string]string{
 	"internal/verify/health.go → internal/source/prometheus": "the workload health check reads Prometheus vectors",
 	"internal/server/server.go → internal/ai":                "the drift reconciliation after a diagnosis",
-	"internal/server/escalate.go → internal/ai":              "AI escalation configuration",
 	"internal/diagnose/cases.go → internal/source/casesrc":   "the offline case harness",
 	"internal/diagnose/diagnose.go → internal/ai":            "rule fix templates and the accuracy-gate helpers",
 }
