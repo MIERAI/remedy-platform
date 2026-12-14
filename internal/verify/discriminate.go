@@ -3,6 +3,7 @@ package verify
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
@@ -82,6 +83,24 @@ func cure(ctx context.Context, src port.Source, sourceName string, inc port.Inci
 		return contract.CureRollout
 	}
 	return ""
+}
+
+// resyncCause: for a resync (verify.resync_cause), whether the resynced object no longer differs from the repository —
+// the cause the resync names is gone — and the note to add ("" = nothing to say). Not a resync, the switch off, or no
+// Drifted: false, "". The question failing or the object still differing: false, said in the note (the resolution
+// stands on its other checks, as without the switch).
+func (v *Verifier) resyncCause(ctx context.Context, inc port.Incident) (bool, string) {
+	if !v.ResyncCause || v.Drifted == nil || inc.Proposal == nil || inc.Proposal.Change.Op != "resync" {
+		return false, ""
+	}
+	still, err := v.Drifted(ctx, inc)
+	switch {
+	case err != nil:
+		return false, i18n.T("vf.resync-cause-unknown", err.Error())
+	case len(still) > 0:
+		return false, i18n.T("vf.resync-cause-remains", strings.Join(still, "; "))
+	}
+	return true, i18n.T("vf.resync-cause")
 }
 
 // nonDiscriminatingNote: the note of a resolution whose verify query already held at detection.

@@ -25,6 +25,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/context/recentchange"
 	"github.com/MIERAI/remedy-platform/internal/context/siblings"
 	"github.com/MIERAI/remedy-platform/internal/context/signals"
+	"github.com/MIERAI/remedy-platform/internal/context/upstream"
 	"github.com/MIERAI/remedy-platform/internal/context/workloadspec"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/decide"
@@ -256,6 +257,11 @@ type RecentChangeConfig struct {
 	// a value); one that was, or a check that cannot confirm it, makes the origin unknown (no revert). Needs
 	// workload_spec (the references come from the rendered workload). Default off.
 	ConfigRefs bool `yaml:"config_refs,omitempty"`
+	// Upstream: also give the change facts of the workloads the target depends on (a Service its configuration names
+	// as a host, in the repository; context/upstream): their repository commit and its rollout, for the model and the
+	// decision (an upstream commit backs a gitops_change origin; the target itself is not reverted for it). Needs
+	// workload_spec. Default off.
+	Upstream bool `yaml:"upstream,omitempty"`
 }
 
 // SignalsConfig: where the signals context reads the request rate and the kubelet probe results.
@@ -440,6 +446,10 @@ type KubeStateConfig struct {
 	// Without: evidence parts to leave out, to compare runs with and without them on the same build: "blocked" (why
 	// pods do not start), "strays" (objects the repository does not declare). Empty = everything.
 	Without []string `yaml:"without,omitempty"`
+	// ClusterWide: also look outside the namespace (kubestate/cluster.go): workloads of other namespaces that nobody
+	// declared and that take the capacity the namespace's Pending pods need, and cluster-level admission objects changed
+	// shortly before that apply to the namespace. Read-only (get / list across namespaces); default off.
+	ClusterWide bool `yaml:"cluster_wide,omitempty"`
 }
 
 type ReviewConfig struct {
@@ -495,6 +505,10 @@ type VerifyConfig struct {
 	// Cure: a resolution records what it rests on (outcome cure): cause_removed (a cause check held) or rollout (the
 	// fix replaced the target's pods, nothing checked the cause). Default off.
 	Cure bool `yaml:"cure,omitempty"`
+	// ResyncCause: a resolved resync records a check of its cause (verified cause; with cure, cause_removed) when the
+	// resynced object no longer differs from the repository (kube_state's drift check). Needs kube_state and
+	// workload_spec. Default off.
+	ResyncCause bool `yaml:"resync_cause,omitempty"`
 }
 
 // RegressionOn: the regression watch is on (explicit, else with the trigger check).
@@ -654,6 +668,9 @@ func (c *Config) check() error {
 		if rc.ConfigRefs && !c.WorkloadSpec {
 			return fmt.Errorf("recent_change.config_refs needs workload_spec: true (the references come from the rendered workload)")
 		}
+		if rc.Upstream && !c.WorkloadSpec {
+			return fmt.Errorf("recent_change.upstream needs workload_spec: true (the dependencies come from the rendered environment)")
+		}
 	}
 	if sg := c.Signals; sg != nil {
 		if _, ok := c.Sources[sg.Source]; !ok {
@@ -753,6 +770,9 @@ func (c *Config) check() error {
 				return fmt.Errorf("kube_state.without: %q is not one of blocked, strays", w)
 			}
 		}
+	}
+	if c.Verify.ResyncCause && (c.KubeState == nil || !c.WorkloadSpec) {
+		return fmt.Errorf("verify.resync_cause needs kube_state and workload_spec: true (the drift check compares with the rendered repository)")
 	}
 	if _, _, err := c.Live(); err != nil {
 		return err
@@ -930,6 +950,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	}
 	var desired func(context.Context, contract.Symptom) ([]map[string]any, error) // the drift check's desired state
 	var ksProv *kubestate.Provider
+	var upstreamForge workloadspec.Checkouter // recent_change.upstream reads the repository through it
 	if c.WorkloadSpec {
 		if w.Forge == nil {
 			return nil, fmt.Errorf("workload_spec needs a forge (checkout of the gitops repo)")
@@ -938,6 +959,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		if err != nil {
 			return nil, fmt.Errorf("workload_spec: %w", err)
 		}
+		upstreamForge = f
 		ws := workloadspec.New(f) // after workload_repos: it reads Target.Repo
 		ws.ConfigRefs = c.RecentChange != nil && c.RecentChange.ConfigRefs
 		d.Context = append(d.Context, ws)
@@ -967,6 +989,9 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		rcp.SyncWindow = time.Duration(rc.SyncWindow)
 		rcp.FactsOnly, rcp.ConfigRefs = rc.FactsOnly, rc.ConfigRefs
 		d.Context = append(d.Context, rcp)
+		if rc.Upstream && upstreamForge != nil { // after the target's own recent change: it appends to that document
+			d.Context = append(d.Context, &upstream.Provider{Forge: upstreamForge, Changes: rcp})
+		}
 	}
 	if sg := c.Signals; sg != nil {
 		d.Context = append(d.Context, &signals.Provider{Src: proms[sg.Source], Requests: sg.Requests, Window: time.Duration(sg.Window),
@@ -993,6 +1018,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 			Appliers: ks.Appliers, IgnoreManagers: ks.IgnoreManagers,
 			WithoutBlocked: slices.Contains(ks.Without, "blocked"), WithoutStrays: slices.Contains(ks.Without, "strays"),
 			EnvValueDrift: c.PolicyTier().Diff().EnvValueDrift, // lab tier only (tier.go)
+			ClusterWide:   ks.ClusterWide,
 			Get:           kubestate.Kubectl{Bin: ks.Kubectl, Kubeconfig: c.Path(ks.Kubeconfig), Context: ks.Context, Timeout: time.Duration(ks.Timeout)}}
 		d.Context = append(d.Context, ksProv)
 	}
@@ -1084,6 +1110,9 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		d.Verifier.Regression = c.Verify.RegressionOn()
 		if ksProv != nil && ksProv.Desired != nil { // a resync that had to remove fields: are they gone? (design §6.16)
 			d.Verifier.Remaining = remainingFields(ksProv)
+			if c.Verify.ResyncCause { // a resync whose object no longer differs: its cause is gone
+				d.Verifier.ResyncCause, d.Verifier.Drifted = true, driftedFields(ksProv)
+			}
 		}
 		if c.Verify.HealthOn() {
 			d.Verifier.Health = &verify.Health{Window: time.Duration(c.Verify.HealthWindow)}
@@ -1161,6 +1190,16 @@ func ruleEngine(c *Config, srcs port.Sources) (*diagnose.Engine, error) {
 		return nil, err
 	}
 	return &diagnose.Engine{Rules: set, Sources: srcs, PolicyTier: c.PolicyTier(), Allow: c.AllowPolicy(), Vocab: c.VocabOf()}, nil
+}
+
+// driftedFields: verify.Verifier.Drifted over kube_state — what the resynced object (the proposal's kind / name) still
+// differs in from the repository.
+func driftedFields(p *kubestate.Provider) func(context.Context, port.Incident) ([]string, error) {
+	return func(ctx context.Context, inc port.Incident) ([]string, error) {
+		kind, _ := inc.Proposal.Change.Fields["kind"].(string)
+		name, _ := inc.Proposal.Change.Fields["name"].(string)
+		return p.DriftOf(ctx, inc.Symptom, kind, name)
+	}
 }
 
 // remainingFields: verify.Verifier.Remaining over kube_state — the fields of the resynced object still live and

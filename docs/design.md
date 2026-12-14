@@ -616,6 +616,10 @@ HPA 的条件），离线案例是合成的 `k8s-*`（命中 / 反例各有）�
 
 **kube_state.without（2026-12-07）**：`kube_state.without: [blocked, strays]` 去掉「Pod 起不来的原因」（blocked）和「未声明对象」（strays）两块取证，其余照旧。只给同一个构建上做「证据开 / 关」对比用（zoo 的 `ZOO_EVIDENCE=off`）；默认全开，生产配置不需要写。
 
+**namespace 以外（`kube_state.cluster_wide`，2026-12-14，默认关，`kubestate/cluster.go`）**：上面的事实（包括未声明对象）都只看目标的 namespace。两类 namespace 外的对象也能是原因：① 别的 namespace 里没人声明、症状前不久建的 workload / Job，它的 pod 占满节点，本 namespace 新建的 pod 调度不上（Too many pods / Insufficient …）；② 集群级的准入对象（ValidatingAdmissionPolicy 及其 binding、validating / mutating webhook 配置），症状前不久写过、namespace 选择器包含本 namespace，它拒绝本 namespace 控制器的写入（EndpointSlice、pod），而 pod 全都健康。打开后最多多三次只读的 `kubectl get … -A`（所有 namespace 的 workload；namespace 与 webhook 配置；准入策略与 binding），每次可以单独失败（RBAC、API server 没有 ValidatingAdmissionPolicy），失败的那部分就不给并记一次日志。外部 workload 用未声明对象的规则（没有 owner、没有 gitops applier 写过、不在 `kube-*`、创建在 lookback 内），因为别的 namespace 没有 desired state；**只在本 namespace 有因容量调度不上的 pod（`insufficient_resources`）时才读和列出**——这是它影响到别的 namespace 的唯一途径，也让别的团队每天建的对象不进无关的事件。准入对象谁写的都列（平台团队常用 kubectl apply），条件是近期写过、并且适用于本 namespace（binding 的 `matchResources.namespaceSelector` / webhook 的 `namespaceSelector` 按 namespace 的标签判断，空选择器 = 所有 namespace）。各最多 5 个，摘要截断并脱敏。标签只在打开时写：`remedy_k8s_foreign` / `…_foreign_objects`（`Kind/namespace/name`）、`remedy_k8s_admission` / `…_admission_objects`；文本行 `Foreign:` / `Admission:` 加一句读法。不改任何决定：stray_object 与 admission 本来就是 drift 看不到的位置（`driftBlind`），模型给 out_of_band 不需要漂移事实。关着时输出逐字节不变（测试）。
+
+**被依赖的 workload 的变更（`recent_change.upstream`，2026-12-14，默认关，`internal/context/upstream`）**：最近变更只看目标自己。故障来自目标调用的 workload（一个提交把数据库钉到不存在的节点、改了数据目录），而那个 workload 在窗口内自己没有告警时，只有调用方的 SLO 告警响：目标的事实是「仓库里没有改这个 workload 的提交」，模型看不到上游的提交，决定把 gitops_change 来源砍成 unknown。打开后（需要 `workload_spec`）：从仓库渲染出的环境里找目标依赖的 workload——pod 模板里作为主机名出现的 Service（env 值、args、command，以及它引用的 ConfigMap / Secret 的值；Secret 的值只在内存里解析主机名，任何值都不输出，只输出 Service、变量名和对象名），再取这个 Service 选中的 workload；最多 2 跳、最多 3 个。对每个给出和目标同样的最近变更记录（仓库提交 + 之后的 rollout，沿用目标的 recent_change 设置），追加在 recent_change 文档后面；标签 `remedy_change_upstream_checked`（看过的）、`remedy_change_upstream`（仓库结论为 1 的，`none`）、`remedy_change_upstream_paths`（恰好一个时它的字段路径）。决定一侧（`decide.Facts.Upstream`）：目标自己没有被仓库支持的 rollout、但上游有提交 + rollout 时，模型的 gitops_change 不再被砍（字段路径要符合该位置，数据库内部 / 未声明对象除外），说明里写明来自上游；**但不撤销目标**——revert-change 撤销的是目标的历史，撤销上游的提交要由人做（或以后给 revert-change 一个 workload 字段），所以动作和来源为 unknown 时一样。
+
 ### 6.15 同一 namespace 里其他 workload 的错误 / 处理量（2026-12-03）
 
 共用的依赖（数据库、队列、网络）出事时，告警常常只响在一个 workload 上，而事实在别的 workload 的计数器里。12-03 的 A/B：
@@ -689,6 +693,8 @@ set-replicas：「gitops already declares 2 replicas」。需要的修法是**�
 **缩到 0 没有告警**（`deploy/alerts/kube-scaled-to-zero.yaml`，2026-12-03，来自 AIOpsLab 的反馈）：kube-prometheus 的 KubeDeploymentReplicasMismatch 在 desired = 0 = available 时不响，一个依赖被 `kubectl scale --replicas=0` 只能从调用方的 SLO（如果有）看到。附带一条告警 `KubeDeploymentScaledToZero`：spec.replicas 现在是 0、一小时内还 > 0、并且有同名的 Service（有人要调它）；持续 2 分钟。已经 0 超过一小时（有意闲置）或者没有 Service（没有调用方）的不响。intake 的 kube-prometheus 预设把 `KubeDeployment*` 映射到那个 Deployment（rollout-stuck），漂移检查再分「集群外缩的（resync）」和「仓库里声明的」。动物园 `up` / `start` 时应用。在一份 live TSDB 上验证过：db-down（postgres 被缩到 0）期间命中，恢复后不命中。
 
 **闸门照旧**：L 层（L1）、按操作的精度（`gitops/resync` 单独计数）、按提案 id 去重、拒绝记忆、每仓库 PR 上限、永不自动合并、插件的渲染检查。
+
+**resync 的原因检查（`verify.resync_cause`，2026-12-14，默认关）**：resync 自带原因的定义——对象和仓库声明不一样的字段。修好（resolved）时再按 kube_state 的漂移检查看一次被同步的对象（`kubestate.Provider.DriftOf`，不论何时写的）：已经没有差别 → `verified` 加 `cause`，`verify.cure` 打开时 `cure` 记 `cause_removed`（而不是换了 pod 的 `rollout`）；还有差别或查不了 → 不加，说明里写出，其余照旧。只认漂移检查比较的种类（Deployment / StatefulSet / Service）和仓库声明了的对象，否则当作查不了（永远不把「没比较」当成「没差别」）。需要 `kube_state` 和 `workload_spec`。
 
 ### 6.17 日志作为证据（2026-12-03）
 

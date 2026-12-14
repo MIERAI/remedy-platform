@@ -914,6 +914,12 @@ func (r *runner) renderConfig(state string) (string, error) {
 	if s, err = actionAllowOn(s, os.Getenv, os.ReadFile); err != nil {
 		return "", err
 	}
+	if s, err = detectFixesOn(s, os.Getenv); err != nil {
+		return "", err
+	}
+	if v := strings.TrimSpace(os.Getenv("ZOO_DETECT_FIXES")); v != "" {
+		log.Printf("detection switches from the environment: ZOO_DETECT_FIXES=%s", v)
+	}
 	if sum := gen1EnvSummary(os.Getenv); sum != "" {
 		log.Printf("conditions from the environment: %s", sum)
 	}
