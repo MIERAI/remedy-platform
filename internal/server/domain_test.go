@@ -34,11 +34,9 @@ func TestDomainConfigChecks(t *testing.T) {
 	dir := domainCfgDir(t)
 	base := strings.Replace(escalateBase, "%URL%", "http://p", 1)
 	for name, c := range map[string]string{
-		"no experts":         "domain: {triage: true}\n",
 		"unknown expert":     "domain: {triage: true, experts: [magic]}\n",
 		"twice":              "domain: {triage: true, experts: [code, code]}\n",
 		"node without v0.3":  "domain: {triage: true, experts: [node]}\n",
-		"lookalike no file":  "domain: {triage: true, experts: [lookalike]}\n",
 		"missing file":       "domain: {triage: true, experts: [lookalike], checklist: nope.yaml}\n",
 		"group of no domain": "domain: {triage: true, experts: [lookalike], checklist: other.yaml}\n",
 		"bad mode":           "domain: {triage: true, experts: [lookalike], checklist: lookalike.yaml, mode: sometimes}\n",
@@ -47,15 +45,73 @@ func TestDomainConfigChecks(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	if _, err := loadCfg(t, dir, strings.Replace(base, "ai:\n", "", 1)[:strings.Index(base, "ai:")]+"domain: {triage: true, experts: [code]}\n"); err == nil {
+	noAI := strings.Replace(base, "ai:\n", "", 1)[:strings.Index(base, "ai:")]
+	if _, err := loadCfg(t, dir, noAI+"domain: {triage: true, experts: [code]}\n"); err == nil {
 		t.Error("domain without ai accepted")
+	}
+	for name, c := range map[string]string{
+		"off without ai":         noAI + "domain: {enabled: false}\n",
+		"defaults":               base + "domain: {triage: true}\n",
+		"built-in checklist":     base + "domain: {experts: [lookalike, network]}\n",
+		"off with a bad section": base + "domain: {enabled: false, experts: [magic]}\n",
+	} {
+		if _, err := loadCfg(t, dir, c); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 
-// TestDomainOff: no domain section = the diagnoser exactly as before (no Domain, checklist mode untouched).
+// The built-in checklist is the repository's eval/discriminate/k8s-lookalike.yaml.
+func TestDomainBuiltinChecklist(t *testing.T) {
+	b, err := os.ReadFile("../../eval/discriminate/k8s-lookalike.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != string(builtinChecklist) {
+		t.Fatal("internal/server/domain_lookalike.yaml differs from eval/discriminate/k8s-lookalike.yaml: copy it")
+	}
+}
+
+func expertNames(de *ai.DomainExperts) string {
+	var names []string
+	for _, e := range de.Experts {
+		names = append(names, e.Name)
+	}
+	return strings.Join(names, ",")
+}
+
+// TestDomainDefaultOn: an ai section without a domain section = domain diagnosis with the default experts (network,
+// the look-alike checklists, and node with vocab v0.3), triage on, gate mode.
+func TestDomainDefaultOn(t *testing.T) {
+	dir := domainCfgDir(t)
+	base := strings.Replace(escalateBase, "%URL%", "http://p", 1)
+	for vocab, want := range map[string]string{
+		"":              "network,image-pull,scheduling,admission-quota",
+		"vocab: v0.3\n": "network,image-pull,scheduling,admission-quota,node",
+	} {
+		c, err := loadCfg(t, dir, vocab+base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fb, closeFn, err := c.BuildAI()
+		if err != nil {
+			t.Fatal(err)
+		}
+		de := fb.D.Domain
+		if de == nil || de.Triage == nil || fb.D.DiscriminateMode != ai.DiscriminateGate {
+			t.Fatalf("%q: default not on", vocab)
+		}
+		if got := expertNames(de); got != want {
+			t.Errorf("%q: experts %s, want %s", vocab, got, want)
+		}
+		_ = closeFn()
+	}
+}
+
+// TestDomainOff: domain: {enabled: false} = the diagnoser exactly as before (no Domain, checklist mode untouched).
 func TestDomainOff(t *testing.T) {
 	dir := domainCfgDir(t)
-	c, err := loadCfg(t, dir, strings.Replace(escalateBase, "%URL%", "http://p", 1))
+	c, err := loadCfg(t, dir, strings.Replace(escalateBase, "%URL%", "http://p", 1)+"domain: {enabled: false}\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +128,7 @@ func TestDomainOff(t *testing.T) {
 func TestDomainOn(t *testing.T) {
 	dir := domainCfgDir(t)
 	base := strings.Replace(escalateBase, "%URL%", "http://p", 1)
-	c, err := loadCfg(t, dir, "vocab: v0.3\n"+base+"domain: {triage: true, experts: [node, lookalike, code], checklist: lookalike.yaml}\n")
+	c, err := loadCfg(t, dir, "vocab: v0.3\n"+base+"domain: {triage: true, experts: [node, lookalike, network, code], checklist: lookalike.yaml}\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,13 +141,9 @@ func TestDomainOn(t *testing.T) {
 	if de == nil || de.Triage == nil || fb.D.DiscriminateMode != ai.DiscriminateGate {
 		t.Fatal("domain not wired")
 	}
-	var names []string
-	for _, e := range de.Experts {
-		names = append(names, e.Name)
-	}
 	// code is a no-op on the live platform (no code source)
-	if strings.Join(names, ",") != "node,image-pull,scheduling,admission-quota" {
-		t.Fatalf("experts %v", names)
+	if got := expertNames(de); got != "node,image-pull,scheduling,admission-quota,network" {
+		t.Fatalf("experts %v", got)
 	}
 	// the live triage reads the context providers' facts
 	s := contract.Symptom{Labels: map[string]string{kubestate.LabelBlockedReason: "image_pull", kubestate.LabelSvcMisrouted: "1"}}
@@ -99,7 +151,7 @@ func TestDomainOn(t *testing.T) {
 		t.Fatalf("triage %v", got.Domains)
 	}
 	// without triage: the all-experts arm
-	c, _ = loadCfg(t, dir, "vocab: v0.3\n"+base+"domain: {experts: [node]}\n")
+	c, _ = loadCfg(t, dir, "vocab: v0.3\n"+base+"domain: {triage: false, experts: [node]}\n")
 	fb2, closeFn2, err := c.BuildAI()
 	if err != nil {
 		t.Fatal(err)

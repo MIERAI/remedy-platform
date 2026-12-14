@@ -20,10 +20,25 @@ func TestDomainKnob(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// off / unset: byte for byte
-	for _, m := range []map[string]string{nil, {"ZOO_DOMAIN": "off"}, {"ZOO_DOMAIN": " "}} {
+	// unset: byte for byte (the platform's default: on)
+	for _, m := range []map[string]string{nil, {"ZOO_DOMAIN": " "}} {
 		if got, err := domainOn(v03, env(m), repo); err != nil || got != v03 {
-			t.Fatalf("off changed the config: %v", err)
+			t.Fatalf("unset changed the config: %v", err)
+		}
+	}
+	// off: the explicit off switch, with or without vocab v0.3
+	for _, base := range []string{cfg, v03} {
+		got, err := domainOn(base, env(map[string]string{"ZOO_DOMAIN": "off"}), repo)
+		if err != nil || got[len(base):] != "domain: {enabled: false}\n" && got[len(base):] != "\ndomain: {enabled: false}\n" {
+			t.Fatalf("off: %v %q", err, got[len(base):])
+		}
+		p := filepath.Join(dir, "remedy-off.yaml")
+		if err := os.WriteFile(p, []byte(got), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		c, err := server.LoadConfig(p)
+		if err != nil || c.Domain == nil || c.Domain.Enabled == nil || *c.Domain.Enabled {
+			t.Fatalf("off load: %v %+v", err, c)
 		}
 	}
 	for v, triage := range map[string]bool{"on": true, "all": false} {
@@ -36,7 +51,7 @@ func TestDomainKnob(t *testing.T) {
 			t.Fatal(err)
 		}
 		c, err := server.LoadConfig(p)
-		if err != nil || c.Domain == nil || c.Domain.Triage != triage || strings.Join(c.Domain.Experts, ",") != "node,lookalike" {
+		if err != nil || c.Domain == nil || c.Domain.Triage == nil || *c.Domain.Triage != triage || strings.Join(c.Domain.Experts, ",") != "network,lookalike,node" {
 			t.Fatalf("%s load: %v %+v", v, err, c)
 		}
 	}
@@ -47,6 +62,7 @@ func TestDomainKnob(t *testing.T) {
 		"unknown value": {v03, "yes"},
 		"without v0.3":  {cfg, "on"},
 		"domain twice":  {v03 + "domain: {experts: [code]}\n", "on"},
+		"off twice":     {v03 + "domain: {experts: [code]}\n", "off"},
 	} {
 		if _, err := domainOn(c.cfg, env(map[string]string{"ZOO_DOMAIN": c.v}), repo); err == nil {
 			t.Errorf("%s: accepted", name)

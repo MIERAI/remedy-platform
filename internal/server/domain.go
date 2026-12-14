@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	_ "embed"
 	"fmt"
 	"log/slog"
 
@@ -11,17 +12,20 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/domain"
 )
 
-// DomainConfig: domain diagnosis (remedy.yaml `domain:`; design §6.32; off by default — no section, the
-// AI diagnosis is byte for byte as before).
+// DomainConfig: domain diagnosis (remedy.yaml `domain:`; design §6.32). ON by default whenever an ai section is
+// configured: no domain section = the defaults below. `domain: {enabled: false}` turns it off (the AI diagnosis is then
+// byte for byte as it was before domain diagnosis).
 //
 //	domain:
-//	  triage: true                 # false = every listed expert on every incident (the comparison arm)
-//	  experts: [node, lookalike]   # node | lookalike | network | code
-//	  checklist: eval/discriminate/k8s-lookalike.yaml   # the look-alike experts' checklists (lookalike)
+//	  enabled: true                # false = off
+//	  triage: true                 # default true; false = every listed expert on every incident (the comparison arm)
+//	  experts: [network, lookalike, node]   # default: network, lookalike, and node when vocab is v0.3
+//	  checklist: eval/discriminate/k8s-lookalike.yaml   # the look-alike checklists (default: the built-in copy)
 //	  mode: gate                   # how the checklists are given: gate (default) | prompt | both
 type DomainConfig struct {
-	Triage    bool     `yaml:"triage"`
-	Experts   []string `yaml:"experts"`
+	Enabled   *bool    `yaml:"enabled,omitempty"`
+	Triage    *bool    `yaml:"triage,omitempty"`
+	Experts   []string `yaml:"experts,omitempty"`
 	Checklist string   `yaml:"checklist,omitempty"`
 	Mode      string   `yaml:"mode,omitempty"`
 }
@@ -34,6 +38,38 @@ const (
 	ExpertCode      = "code"      // code reading: the live platform has no code source, so a no-op (logged)
 )
 
+// builtinChecklist: the look-alike checklists used when domain.checklist is not set (a copy of
+// eval/discriminate/k8s-lookalike.yaml; a test keeps the two identical).
+//
+//go:embed domain_lookalike.yaml
+var builtinChecklist []byte
+
+// domainOn: domain diagnosis applies (an ai section, and not turned off).
+func (c *Config) domainOn() bool {
+	d := c.Domain
+	return c.AI != nil && (d == nil || d.Enabled == nil || *d.Enabled)
+}
+
+// domainExpertNames: the configured experts, or the defaults (network, lookalike, and node with vocab v0.3).
+func (c *Config) domainExpertNames() []string {
+	if d := c.Domain; d != nil && len(d.Experts) > 0 {
+		return d.Experts
+	}
+	out := []string{ExpertNetwork, ExpertLookalike}
+	if c.VocabOf() == decide.VocabV03 {
+		out = append(out, ExpertNode)
+	}
+	return out
+}
+
+// domainChecklist: the configured checklist file, or the built-in copy.
+func (c *Config) domainChecklist() (*ai.Discrimination, error) {
+	if d := c.Domain; d != nil && d.Checklist != "" {
+		return ai.LoadDiscrimination(c.Path(d.Checklist))
+	}
+	return ai.ParseDiscrimination(builtinChecklist)
+}
+
 // checklistDomains: the look-alike checklist groups and the triage domain each serves.
 var checklistDomains = map[string]string{"image-pull": domain.Image, "scheduling": domain.Scheduling, "admission-quota": domain.Admission}
 
@@ -42,11 +78,11 @@ func (c *Config) checkDomain() error {
 	if d == nil {
 		return nil
 	}
-	if c.AI == nil {
-		return fmt.Errorf("domain: needs an ai section")
+	if d.Enabled != nil && !*d.Enabled {
+		return nil
 	}
-	if len(d.Experts) == 0 {
-		return fmt.Errorf("domain.experts: name at least one of node, lookalike, network, code")
+	if c.AI == nil {
+		return fmt.Errorf("domain: needs an ai section (or domain: {enabled: false})")
 	}
 	seen := map[string]bool{}
 	for _, e := range d.Experts {
@@ -55,13 +91,9 @@ func (c *Config) checkDomain() error {
 			if c.VocabOf() != decide.VocabV03 {
 				return fmt.Errorf("domain.experts node: names faults with the place node_component, which needs vocab: v0.3")
 			}
-		case ExpertLookalike:
-			if d.Checklist == "" {
-				return fmt.Errorf("domain.experts lookalike: needs domain.checklist")
-			}
-		case ExpertNetwork, ExpertCode:
+		case ExpertLookalike, ExpertNetwork, ExpertCode:
 		default:
-			return fmt.Errorf("domain.experts: %q (known: node, lookalike, network, code)", e)
+			return fmt.Errorf("domain.experts: %q (known: network, lookalike, node, code)", e)
 		}
 		if seen[e] {
 			return fmt.Errorf("domain.experts: %q twice", e)
@@ -73,15 +105,13 @@ func (c *Config) checkDomain() error {
 	default:
 		return fmt.Errorf("domain.mode %q: gate | prompt | both", d.Mode)
 	}
-	if d.Checklist != "" {
-		chk, err := ai.LoadDiscrimination(c.Path(d.Checklist))
-		if err != nil {
-			return fmt.Errorf("domain.checklist: %w", err)
-		}
-		for _, g := range chk.Groups {
-			if _, ok := checklistDomains[g.Name]; !ok {
-				return fmt.Errorf("domain.checklist: group %q serves no known domain (known groups: image-pull, scheduling, admission-quota)", g.Name)
-			}
+	chk, err := c.domainChecklist()
+	if err != nil {
+		return fmt.Errorf("domain.checklist: %w", err)
+	}
+	for _, g := range chk.Groups {
+		if _, ok := checklistDomains[g.Name]; !ok {
+			return fmt.Errorf("domain.checklist: group %q serves no known domain (known groups: image-pull, scheduling, admission-quota)", g.Name)
 		}
 	}
 	return nil
@@ -89,12 +119,15 @@ func (c *Config) checkDomain() error {
 
 // domainExperts: the experts of the domain section for the live diagnoser (nil = off), and the checklist mode.
 func (c *Config) domainExperts() (*ai.DomainExperts, string, error) {
-	d := c.Domain
-	if d == nil {
+	if !c.domainOn() {
 		return nil, "", nil
 	}
+	d := c.Domain
+	if d == nil {
+		d = &DomainConfig{}
+	}
 	de := &ai.DomainExperts{}
-	for _, e := range d.Experts {
+	for _, e := range c.domainExpertNames() {
 		switch e {
 		case ExpertNode:
 			// The live platform has no reader of node component states (nodecomponents.Reader is implemented by the
@@ -104,7 +137,7 @@ func (c *Config) domainExperts() (*ai.DomainExperts, string, error) {
 		case ExpertNetwork:
 			de.Experts = append(de.Experts, ai.Expert{Name: e, Domains: []string{domain.Network}, Prompt: ai.NetworkExpertPrompt()})
 		case ExpertLookalike:
-			chk, err := ai.LoadDiscrimination(c.Path(d.Checklist))
+			chk, err := c.domainChecklist()
 			if err != nil {
 				return nil, "", fmt.Errorf("domain.checklist: %w", err)
 			}
@@ -115,7 +148,7 @@ func (c *Config) domainExperts() (*ai.DomainExperts, string, error) {
 			slog.Warn("domain.experts code: no code source on the live platform; the code expert does nothing")
 		}
 	}
-	if d.Triage {
+	if d.Triage == nil || *d.Triage {
 		de.Triage = func(_ context.Context, s contract.Symptom) ai.Triaged {
 			t := domain.Triage(domain.FromSymptom(s))
 			return ai.Triaged{Domains: t.Domains, Reasons: t.Reasons, Signals: t.Signals}
