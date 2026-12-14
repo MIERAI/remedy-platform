@@ -123,6 +123,12 @@ func (e *Engine) publish() {
 }
 
 // Snapshot is everything a scrape renders. It shares nothing with the state.
+// Metric-only values of zoo_queue_tasks{status}: pending tasks the engine never takes.
+const (
+	TaskCancelled = "cancelled" // pending task of a cancelled job
+	TaskDisabled  = "disabled"  // pending task of a disabled job
+)
+
 type Snapshot struct {
 	Updated    time.Time
 	StaleAfter time.Duration
@@ -247,7 +253,16 @@ func (e *Engine) snapshot() *Snapshot {
 					reasons[[3]string{t.Machine, t.Cluster, reasonClass(r)}]++
 				}
 			}
-			s.TaskStatus[t.Status]++
+			// A task the engine will never take (cancelled or disabled job) is not
+			// pending work; running / done / incomplete keep their meaning.
+			switch {
+			case t.Status == TaskPending && js.Cancel:
+				s.TaskStatus[TaskCancelled]++
+			case t.Status == TaskPending && js.Job.Disabled:
+				s.TaskStatus[TaskDisabled]++
+			default:
+				s.TaskStatus[t.Status]++
+			}
 			j.Valid += countStatus(t, ScOK)
 			j.Invalid += countStatus(t, ScFinalInvalid)
 			if !t.Terminal() {
@@ -510,8 +525,8 @@ func RenderMetrics(w io.Writer, s *Snapshot, now, tickSince time.Time) error {
 	p.sample("zoo_queue_stale_after_seconds", s.StaleAfter.Seconds())
 	p.family("zoo_queue_results_unfetched", "gauge", "Batch results that could not be copied back to the controller yet (it keeps trying).")
 	p.sample("zoo_queue_results_unfetched", float64(s.Unfetched))
-	p.family("zoo_queue_tasks", "gauge", "Tasks by status (pending, running, done, incomplete).")
-	for _, k := range []string{TaskPending, TaskRunning, TaskDone, TaskIncomplete} {
+	p.family("zoo_queue_tasks", "gauge", "Tasks by status: pending (real work the engine will take), running, done, incomplete; cancelled / disabled = still-pending tasks of cancelled / disabled jobs (never taken; cancel wins).")
+	for _, k := range []string{TaskPending, TaskRunning, TaskDone, TaskIncomplete, TaskCancelled, TaskDisabled} {
 		p.sample("zoo_queue_tasks", float64(s.TaskStatus[k]), "status", k)
 	}
 	p.family("zoo_queue_job_scenarios", "gauge", "Scenario runs of a job: valid, invalid (final, no rerun left), remaining (still to run).")
