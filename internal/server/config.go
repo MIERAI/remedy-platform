@@ -95,6 +95,8 @@ type Config struct {
 	Fixes20261214 *Fixes20261214Config `yaml:"fixes_2026_12_14,omitempty"`
 	// DepLocalization: dependency-based localization (internal/deploc, deploc.go); nil = off.
 	DepLocalization *deploc.Config `yaml:"dep_localization,omitempty"`
+	// PeerDiff: unhealthy pods vs their healthy peers (peerdiff.go); nil = off.
+	PeerDiff *PeerDiffConfig `yaml:"peer_diff,omitempty"`
 	// WorkloadSpec: give the diagnoser the target workload as its gitops repo renders it (probes, env, image,
 	// resources, replicas; context/workloadspec). Needs Target.Repo (workload_repos) and kustomize / kubectl /
 	// helm on PATH for the rendering (else the base manifest).
@@ -815,6 +817,9 @@ func (c *Config) check() error {
 	if err := c.checkFixes20261214(); err != nil {
 		return err
 	}
+	if err := c.checkPeerDiff(); err != nil { // peerdiff.go
+		return err
+	}
 	if err := c.checkDepLoc(); err != nil { // deploc.go
 		return err
 	}
@@ -1027,6 +1032,9 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		if p := c.depLocProvider(upstreamForge, ksProv.Get, proms, rcProv); p != nil { // deploc.go
 			d.Context = append(d.Context, p)
 		}
+	}
+	if pd := c.peerDiffProvider(desired); pd != nil { // peerdiff.go
+		d.Context = append(d.Context, pd)
 	}
 	if c.Logs != nil {
 		d.Context = append(d.Context, &kubelogs.Provider{R: c.logsReader(), Lines: c.Logs.Lines})

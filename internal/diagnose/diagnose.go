@@ -145,7 +145,6 @@ func (e *Engine) Trace(ctx context.Context, s contract.Symptom) (contract.Diagno
 		d, err := e.fromRule(s, matched[0])
 		return d, results, err
 	}
-
 	if e.Fallback != nil {
 		d, err := e.Fallback.Diagnose(ctx, s)
 		if err != nil {
@@ -157,6 +156,7 @@ func (e *Engine) Trace(ctx context.Context, s contract.Symptom) (contract.Diagno
 	}
 	for _, stage := range e.ModelFreeStages {
 		if d, ok := stage(s); ok {
+			strayOverDrift(&d, s, e.Vocab) // a stage's resync gets the same check as a rule's (no-op without a resync)
 			return d, results, nil
 		}
 	}

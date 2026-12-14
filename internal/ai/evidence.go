@@ -42,6 +42,7 @@ var DocMarkers = map[string][]string{
 	"db_state":          {"Database internals near", "remedy_pg_lock_wait_seconds", "remedy_pg_long_tx_seconds"},
 	"traces":            {"Traces of"},
 	"dependencies":      {"Dependency graph of"},
+	"peer_diff":         {"Peer diff:"},
 	"tried":             {"Fixes already tried"},
 }
 

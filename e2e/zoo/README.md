@@ -385,6 +385,7 @@ experiments:
 另外三个部分只在点名时打开（`on` 仍然只是上面四个，已排的作业含义不变）：`stray_cluster`（`fixes_2026_12_14.stray_cluster`：别的 namespace 里占容量的未声明 workload、近期写过且适用于本 namespace 的集群级准入对象）、`upstream_facts`（`fixes_2026_12_14.upstream_facts` + `workload_spec: true`：目标依赖的 workload 的仓库提交与 rollout）、`resync_cause`（`fixes_2026_12_14.resync_cause`：resync 修好且对象已无漂移时 verified 含 cause、cure 记 cause_removed）。设计见 design §6.14 / §6.15 / §6.16。
 
 **不用模型路径的开关（`ZOO_NOAI_FIXES`，2026-12-14，`noaiknobs.go`）**，默认关；不设 / `off` 时渲染出的 remedy.yaml 逐字节不变。`on` 打开全部，或逗号列出：`deploc`（加一行 `dep_localization: {source: prometheus}`：从仓库得到依赖图、从 Kubernetes API 和 Prometheus 得到每个节点的健康，找出最深的、依赖都健康的不健康 workload；不用模型、规则都不命中时出一个只出报告的结论，指向上游 workload，告警的事件记作它的症状。需要配置里有 `kube_state` 和 `workload_spec: true`，动物园的配置和队列的无模型配置都有）。每个部分只加自己的一段；不认识的部分、配置里已经有那一段都是错误。设计见 design §6.25。
+`peerdiff`（`noaiknobs_peerdiff.go`，只在点名时打开，`on` 不含它）：加一行 `peer_diff: {enabled: true}`：目标不健康的 pod 和健康的同伴逐项比较，没有规则命中、没有模型时，仓库站在健康一边的单一差别 → 重新同步那个对象，只有节点不同且有佐证 → 节点嫌疑只出报告。需要 `kube_state`，有 `workload_spec: true` 时才判断仓库一边。每个部分在自己的 `noaiknobs_<部分>.go` 里登记；配置里各段的顺序和阶段顺序一样（diffdx、peerdiff、deploc）。设计见 design §6.26。
 
 **重新归档**：`zoo-queue archive 作业`：把这个作业已结束的批次的归档从各台机器上再取一遍，盖掉已有的（归档脚本改过之后，或当时某台机器关着）。控制器不用在运行；挂在别的任务批次里的任务结果在那个批次里，不单独取；某台机器连不上只记失败，其余继续。
 **自己放出的集群**：这个控制器的批次刚在集群上结束，批次持有 zoo 锁的整个期间别人跑不进来，所以接着派下一个任务只需要
