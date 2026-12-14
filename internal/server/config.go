@@ -130,7 +130,8 @@ type Config struct {
 	// ActionPolicy: the action policy tier (tier.go; default = the policy as it is, lab = LAB ONLY).
 	ActionPolicy ActionPolicyConfig `yaml:"action_policy,omitempty"`
 	// Vocab: the where vocabulary — "" / v1 (the default: as it has been) or v0.2 (the taxonomy contract v0.2: the
-	// place admission, the conclusion field culprit_object, constraint objects never stray_object, one drift table).
+	// place admission, the conclusion field culprit_object, constraint objects never stray_object, one drift table) or
+	// v0.3 (v0.2 plus the place node_component: a node / control-plane system component, reported).
 	// Off, the prompt, the parsing and every decision are byte for byte as before.
 	Vocab string         `yaml:"vocab,omitempty"`
 	AI    *AIConfig      `yaml:"ai"`

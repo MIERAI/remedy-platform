@@ -107,7 +107,7 @@ type IncidentResult struct {
 	Reason   string             `json:"reason,omitempty"` // report-only / no-conclusion reason
 	Seen     map[string]float64 `json:"seen"`             // state → first seen (s after injection)
 	Label    string             `json:"label,omitempty"`  // zoo ledger label written
-	// CulpritObject: the conclusion's culprit_object (only with the where vocabulary v0.2, ZOO_VOCAB; "" = none).
+	// CulpritObject: the conclusion's culprit_object (only with the where vocabulary v0.2 or later, ZOO_VOCAB; "" = none).
 	CulpritObject string `json:"culprit_object,omitempty"`
 	// the mitigation track (design §6.7): op proposed (diagnosis.mitigation or tried), and how it ended
 	Mitigation        string   `json:"mitigation,omitempty"`

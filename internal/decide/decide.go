@@ -68,8 +68,9 @@ var configWheres = map[Where]bool{StartupConfig: true, RuntimeConfig: true, Reso
 // humanWheres: causes a human fixes (outside what the platform's plugins change); reported, never "no fix". Policy
 // (ACTION-POLICY 3): database objects, credentials, network policies, nodes and cluster-level objects are not changed
 // automatically until a plugin has an object-level revert. Admission (an admission webhook / policy, a cluster-level
-// object; vocabulary v0.2 only — without it no conclusion has that place) is reported the same way.
-var humanWheres = map[Where]bool{Dependency: true, Network: true, DBInternal: true, StrayObject: true, LoadImbalance: true, Credentials: true, Admission: true}
+// object; vocabulary v0.2 only — without it no conclusion has that place) and NodeComponent (a node / control-plane
+// component; vocabulary v0.3 only) are reported the same way.
+var humanWheres = map[Where]bool{Dependency: true, Network: true, DBInternal: true, StrayObject: true, LoadImbalance: true, Credentials: true, Admission: true, NodeComponent: true}
 
 // revertable: whether undoing the repository commit (revert-change) is the fix for a fault of place w that came in
 // through it. It is decided by what the commit is, not by listing places: a single-workload commit (nothing but the

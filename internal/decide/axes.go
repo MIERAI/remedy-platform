@@ -32,9 +32,12 @@ const (
 	Observability Where = "observability"  // the monitoring is wrong (metric missing / renamed), the system is not
 	NotAFault     Where = "not_a_fault"    // normal termination, no traffic, already recovered
 	StrayObject   Where = "stray_object"   // an object the repository does not declare; deleting it cures the fault
-	// Admission (vocabulary v0.2 only, VocabV02): an admission webhook / policy / pod-security standard rejects the
+	// Admission (vocabulary v0.2 and later, VocabV02): an admission webhook / policy / pod-security standard rejects the
 	// creation or update of an object. Not in Wheres: with the vocabulary off it is not a where at all.
 	Admission Where = "admission"
+	// NodeComponent (vocabulary v0.3 only, VocabV03): a Kubernetes system component workloads depend on (kubelet,
+	// container runtime, kube-proxy, CNI agent; scheduler, controller manager) is down or misbehaving. Not in Wheres.
+	NodeComponent Where = "node_component"
 )
 
 // Wheres: every Where, in the order above (contracts/diagnosis.schema.json lists the same values).
@@ -61,6 +64,7 @@ var WhereDesc = map[Where]string{
 	NotAFault:     "not a fault: normal termination, no traffic, already recovered, only a stale object keeps an alert firing",
 	StrayObject:   "an object the repository does not declare (hand-made copy, leftover workload / schedule) causes it; deleting it cures it",
 	Admission:     "an admission webhook / admission policy / pod-security standard rejects the creation or update of the object; the object never reaches scheduling",
+	NodeComponent: "a Kubernetes system component workloads depend on is down or misbehaving: on a node the kubelet, container runtime, kube-proxy or CNI agent; on the control plane the scheduler, controller manager or another; seen as pods Pending with no scheduling events, pods not started, services not reachable, or a node NotReady",
 }
 
 // Origin: how the faulty state got into the system.

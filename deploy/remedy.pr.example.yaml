@@ -210,7 +210,9 @@ propose:
 # where 词表(design 两轴): 不写 / v1 = 现在的 17 个位置词。v0.2 = 词表契约 v0.2: 加位置 admission(准入 webhook /
 # 准入策略 / PodSecurity 拒绝创建或更新; 集群级对象, 只出报告)、结论字段 culprit_object(<Kind>/<namespace>/<name>,
 # 集群级对象 namespace 写 -)、约束类对象(NetworkPolicy / ResourceQuota / LimitRange / 准入策略)不算 stray_object、
-# 平台与评分器共用一张漂移推位置表。关时提示词与行为和以前逐字节相同
+# 平台与评分器共用一张漂移推位置表。v0.3 = v0.2 再加位置 node_component(节点 / 控制面的系统组件: kubelet、容器
+# 运行时、kube-proxy、CNI、调度器、控制器管理器等坏了或异常; 集群级, 只出报告; culprit_object 写 Node/-/<节点>
+# 或组件自己的 pod)。关时提示词与行为和以前逐字节相同
 # vocab: v0.2
 # AI 诊断(design §4.2): 规则都不命中时才用。结论都要过证据复核和按类别 × 模型的准确率闸门(§5)。
 # ai:
