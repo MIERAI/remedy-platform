@@ -113,16 +113,20 @@ func wholeContainer(path string) bool {
 //     ConfigMap / Secret written outside the repository after it, or not known: configNotFromRepo): the commit set up
 //     the condition, the value came from outside.
 //
-// Without the commit's paths the first check has nothing to look at (as revertable's fallback).
+// Not known counts as more than the cause (report-only when unsure): no paths for the commit (not recorded, or the list
+// was cut: FactsOfTarget leaves CommitPaths nil), or a path that does not say what changed ("…", "(object)").
 func (f Facts) revertBeyondCause(w decide.Where) bool {
 	if !f.fx.RevertOnlyCause {
 		return false
 	}
-	if f.configNotFromRepo() {
+	if f.configNotFromRepo() || len(f.CommitPaths) == 0 {
 		return true
 	}
 	surface, _ := f.surface(w)
 	for _, p := range f.CommitPaths {
+		if p == "…" || p == "(object)" {
+			return true
+		}
 		if !FaultRelated(p) {
 			continue // kept by the partial revert
 		}

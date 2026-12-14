@@ -124,3 +124,32 @@ func TestRevertOnlyCauseOffUnchanged(t *testing.T) {
 		}
 	}
 }
+
+// Not known is report-only with the switch: no commit paths, a cut list, a path that does not say what changed. Off:
+// reverted as before (revertable's fallback without paths).
+func TestRevertOnlyCauseUnknownPaths(t *testing.T) {
+	noPaths := FactsOfTarget("worker", map[string]string{contract.LabelChange: "restart", contract.LabelChangeGitops: "1"})
+	cut := causeFacts("containers[worker].env[TX_TIMEOUT],…", "")
+	if cut.CommitPaths != nil {
+		t.Fatalf("cut list read as paths: %v", cut.CommitPaths)
+	}
+	whole := causeFacts("(object)", "")
+	ellipsis := Facts{Rollout: true, Repo: RepoYes, CommitPaths: []string{"containers[worker].env[TX_TIMEOUT]", "…"}}
+	for name, f := range map[string]Facts{"no paths": noPaths, "cut": cut, "(object)": whole, "…": ellipsis} {
+		for _, w := range []decide.Where{decide.RuntimeConfig, decide.StartupConfig, decide.Scheduling} {
+			ax := decide.Axes{Where: w, Origin: decide.GitopsChange}
+			if d := Decide(Input{Category: "runtime_config_value", Axes: ax, Facts: f}); d.Kind != decide.Revert {
+				t.Errorf("%s %s off: %+v", name, w, d)
+			}
+			on := f.WithFixes(fxOnlyCause)
+			if d := Decide(Input{Category: "runtime_config_value", Axes: ax, Facts: on}); d.Kind != decide.ReportOnly || d.Fix != nil {
+				t.Errorf("%s %s on: %+v", name, w, d)
+			}
+		}
+	}
+	// upstream-only stays as it is (never reverted, not report-only by this switch)
+	up := FactsOf(map[string]string{"remedy_change_upstream": "api"}).WithFixes(fxOnlyCause)
+	if d := Decide(Input{Category: "runtime_config_value", Axes: decide.Axes{Where: decide.RuntimeConfig, Origin: decide.GitopsChange}, Facts: up}); d.Kind != decide.Keep {
+		t.Errorf("upstream only: %+v", d)
+	}
+}
