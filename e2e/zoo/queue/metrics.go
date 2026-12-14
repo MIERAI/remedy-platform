@@ -148,6 +148,7 @@ type ClusterSnap struct {
 	ProbeSec         float64
 	Unhealthy        int
 	UnhealthyRun     int
+	UnhealthyRunLast int
 	AutoResetAt      time.Time
 	Details          *ProbeDetails
 	Polled           time.Time // of the running task
@@ -208,7 +209,7 @@ func (e *Engine) snapshot() *Snapshot {
 			own := e.ownTask(m.Label, cl.Name)
 			if ms != nil {
 				cs.Free, cs.Probed, cs.ProbeOK, cs.ProbeSec, cs.Unhealthy = ms.Free && own == nil, ms.At, ms.ProbeOK, ms.ProbeSec, ms.Unhealthy
-				cs.UnhealthyRun, cs.AutoResetAt = ms.UnhealthyRun, ms.AutoResetAt
+				cs.UnhealthyRun, cs.UnhealthyRunLast, cs.AutoResetAt = ms.UnhealthyRun, ms.UnhealthyRunLast, ms.AutoResetAt
 				if ms.Details != nil {
 					d := *ms.Details
 					cs.Details = &d
@@ -394,6 +395,10 @@ func RenderMetrics(w io.Writer, s *Snapshot, now, tickSince time.Time) error {
 	p.family("zoo_queue_cluster_unhealthy_run_probes", "gauge", "The run of unhealthy idle probes; unlike zoo_queue_cluster_unhealthy_probes not zeroed when it starts an auto reset (the count the decision was taken on).")
 	for _, c := range s.Clusters {
 		p.sample("zoo_queue_cluster_unhealthy_run_probes", float64(c.UnhealthyRun), "machine", c.Machine, "cluster", c.Cluster)
+	}
+	p.family("zoo_queue_cluster_unhealthy_run_last_probes", "gauge", "Length of the last run of unhealthy idle probes that ended (healthy, not idle, or under the reset's lock), kept until another run ends: probes seconds apart can start and end a run between two scrapes.")
+	for _, c := range s.Clusters {
+		p.sample("zoo_queue_cluster_unhealthy_run_last_probes", float64(c.UnhealthyRunLast), "machine", c.Machine, "cluster", c.Cluster)
 	}
 	p.family("zoo_queue_cluster_auto_reset_timestamp_seconds", "gauge", "When the controller last started an auto reset of the cluster (auto_reset); absent = never.")
 	for _, c := range s.Clusters {

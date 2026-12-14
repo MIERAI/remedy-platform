@@ -435,6 +435,7 @@ chunk 跑的时候 hold 文件出现过（GPU / 资源争用）、没有结果�
 | `zoo_queue_cluster_free` | gauge | `machine` `cluster` | 上次探测判定可以接手（且上面没有本控制器的任务） |
 | `zoo_queue_cluster_unhealthy_probes` | gauge | `machine` `cluster` | 空闲时连续判定不健康的次数（`auto_reset` 数的就是它） |
 | `zoo_queue_cluster_unhealthy_run_probes` | gauge | `machine` `cluster` | 同一串空闲时不健康的探测次数，但发起自动复位时**不清零**（上面那个会清零），所以外部能看到自动复位是按几次做的决定；下一次健康或不空闲的探测（例如复位拿着 zoo 锁）归 0 |
+| `zoo_queue_cluster_unhealthy_run_last_probes` | gauge | `machine` `cluster` | 上一串（已经结束的）不健康探测有几次，留到下一串结束；探测可能几秒一次（`fast_poll_seconds`），一串连同结束都可能落在两次抓取之间 |
 | `zoo_queue_cluster_auto_reset_timestamp_seconds` | gauge | `machine` `cluster` | 控制器上次对这个集群发起自动复位的时间；从没有就不出 |
 | `zoo_queue_cluster_api_ok` | gauge | `machine` `cluster` | 只在 `probe_details: true`：上次有回答的探测里，集群接口在那台机器上能不能答（端口转发 / docker 端口发布坏了时机器能连上、集群接口不答） |
 | `zoo_queue_cluster_cleanup_leases` | gauge | `machine` `cluster` | 只在 `probe_details: true`：工作目录里还没清掉的场景清理租约（`pending-cleanup/*.json`，下次复位会清） |

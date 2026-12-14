@@ -504,6 +504,9 @@ func (e *Engine) heal(ctx context.Context, m *Machine, cl *Cluster, p Probe, bus
 func (e *Engine) autoReset(ctx context.Context, m *Machine, cl *Cluster, ms *MachineState, p Probe, busyLocal bool) {
 	idle := p.Runners == 0 && p.Locks == 0 && !p.BusyCmd && !busyLocal && !p.Hold
 	if !p.Unhealthy || !idle {
+		if ms.UnhealthyRun > 0 {
+			ms.UnhealthyRunLast = ms.UnhealthyRun
+		}
 		ms.Unhealthy, ms.UnhealthyRun = 0, 0
 		return
 	}

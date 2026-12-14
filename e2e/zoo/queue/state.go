@@ -160,6 +160,10 @@ type MachineState struct {
 	// watcher sees the count the decision was taken on (zoo_queue_cluster_unhealthy_run_probes). It ends (0) with the next
 	// probe that finds the cluster healthy or not idle, e.g. under the reset's zoo lock.
 	UnhealthyRun int `json:"unhealthy_run,omitempty"`
+	// UnhealthyRunLast: the length of the last run that ended, kept until another one ends. Probes can come seconds
+	// apart (fast_poll_seconds), so a run and its end can both fall between two scrapes (2026-12-13: a scrape every 30 s
+	// saw one unhealthy probe, then the reset).
+	UnhealthyRunLast int `json:"unhealthy_run_last,omitempty"`
 	// Details: the last answered probe's details (Config.ProbeDetails); nil when off or not known.
 	Details *ProbeDetails `json:"details,omitempty"`
 	// State: the class of the last probe's verdict (Judge: free, busy, hold, blocked, unhealthy, guard; or unreachable).

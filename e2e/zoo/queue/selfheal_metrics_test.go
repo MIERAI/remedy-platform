@@ -60,6 +60,10 @@ func TestMetricsUnhealthyRunSurvivesTheAutoReset(t *testing.T) {
 	if v := value(t, out, run); v != "0" {
 		t.Errorf("run under the reset's lock %q, want 0", v)
 	}
+	// the run the decision was taken on is still there after it ended (probes seconds apart, a scrape every 30 s)
+	if v := value(t, out, `zoo_queue_cluster_unhealthy_run_last_probes{machine="m1",cluster="c1"}`); v != "3" {
+		t.Errorf("last run %q, want 3", v)
+	}
 	// still unhealthy after the reset, within min_interval: the run grows past the threshold, no second reset
 	tr.probe["m1"] = unhealthy
 	for range 4 {
