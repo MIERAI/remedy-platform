@@ -45,6 +45,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/source/prometheus"
 	"github.com/MIERAI/remedy-platform/internal/source/traces"
 	"github.com/MIERAI/remedy-platform/internal/verify"
+	"github.com/MIERAI/remedy-platform/internal/verifycheck"
 )
 
 // Config: remedy.yaml. Sections other workstreams need (repos, fixers, store, ledger) are kept for their
@@ -1137,7 +1138,9 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		}
 		d.Verifier = &verify.Verifier{Sources: srcs, Hold: hold, HoldOverride: time.Duration(c.Verify.Hold), WithinOverride: time.Duration(c.Verify.Within),
 			Trigger: c.Verify.Trigger, Discriminating: c.Verify.Discriminating, Cure: c.Verify.Cure}
-		d.Verifier.Regression = c.Verify.RegressionOn()
+		if c.Verify.RegressionOn() {
+			d.Verifier.Regression = verifycheck.Regression{}
+		}
 		if ksProv != nil && ksProv.Desired != nil { // a resync that had to remove fields: are they gone? (design §6.16)
 			d.Verifier.Remaining = remainingFields(ksProv)
 			if c.fixes().ResyncCause { // a resync whose object no longer differs: its cause is gone
@@ -1145,7 +1148,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 			}
 		}
 		if c.Verify.HealthOn() {
-			d.Verifier.Health = &verify.Health{Window: time.Duration(c.Verify.HealthWindow)}
+			d.Verifier.Health = &verifycheck.Health{Window: time.Duration(c.Verify.HealthWindow)}
 		}
 		opts.LiveAfter, opts.LiveManual, _ = c.Live()
 	}

@@ -1,10 +1,12 @@
-package verify
+package verifycheck
 
 import (
 	"context"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/MIERAI/remedy-platform/internal/verify"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/port"
@@ -53,9 +55,9 @@ func TestRegressionWatch(t *testing.T) {
 	src := &nsSrc{before: []prometheus.Sample{alert("CPUThrottlingHigh", "pod", "worker-55f8776f8-59xf2")},
 		after: []prometheus.Sample{alert("KubePodCrashLooping", "pod", "api-7d9f8c6b5d-x2k4p"), alert("ErrorBudgetBurn", "slo", "shop-api-availability")}}
 	c := &clock{t: live.Add(30 * time.Second)}
-	v := &Verifier{Sources: reg{"prometheus": src}, Hold: NewMemHold(), Now: c.now, Trigger: true, Regression: true}
+	v := &verify.Verifier{Sources: reg{"prometheus": src}, Hold: verify.NewMemHold(), Now: c.now, Trigger: true, Regression: Regression{}}
 	d := runUntilDecided(t, v, c, cpuFixOnCrashingWorkload(), 30*time.Second, 40)
-	if d.Outcome.State != contract.OutcomeRegressed || d.Incident.State != StateDiagnosing || len(d.Incident.PreviousFixes) != 1 {
+	if d.Outcome.State != contract.OutcomeRegressed || d.Incident.State != verify.StateDiagnosing || len(d.Incident.PreviousFixes) != 1 {
 		t.Fatalf("%s %s: %s", d.Outcome.State, d.Incident.State, d.Outcome.Note)
 	}
 	if !strings.Contains(d.Outcome.Note, "KubePodCrashLooping/api") || !strings.Contains(d.Outcome.Note, "ErrorBudgetBurn/shop-api-availability") ||
@@ -69,7 +71,7 @@ func TestRegressionWatch(t *testing.T) {
 func TestRegressionWatchIgnoresPreexistingOwnSymptoms(t *testing.T) {
 	src := &nsSrc{restartsBefore: 4, after: []prometheus.Sample{alert("KubePodCrashLooping", "pod", "worker-57f4d47496-7n7qh")}}
 	c := &clock{t: live.Add(30 * time.Second)}
-	v := &Verifier{Sources: reg{"prometheus": src}, Hold: NewMemHold(), Now: c.now, Trigger: true, Regression: true}
+	v := &verify.Verifier{Sources: reg{"prometheus": src}, Hold: verify.NewMemHold(), Now: c.now, Trigger: true, Regression: Regression{}}
 	d := runUntilDecided(t, v, c, cpuFixOnCrashingWorkload(), 30*time.Second, 40)
 	if d.Outcome.State == contract.OutcomeRegressed {
 		t.Fatalf("pre-existing symptom of the own workload counted as a regression: %s", d.Outcome.Note)
@@ -77,14 +79,14 @@ func TestRegressionWatchIgnoresPreexistingOwnSymptoms(t *testing.T) {
 	// the same with health on: partial (the crash loop is the fault the CPU fix missed)
 	src2 := &healthSrc{restarts: 3, alerts: []prometheus.Sample{{Labels: map[string]string{"alertname": "KubePodCrashLooping"}, Value: 1}}}
 	c = &clock{t: live.Add(30 * time.Second)}
-	v = &Verifier{Sources: reg{"prometheus": src2}, Hold: NewMemHold(), Now: c.now, Trigger: true, Regression: true, Health: &Health{}}
+	v = &verify.Verifier{Sources: reg{"prometheus": src2}, Hold: verify.NewMemHold(), Now: c.now, Trigger: true, Regression: Regression{}, Health: &Health{}}
 	if d = runUntilDecided(t, v, c, cpuFixOnCrashingWorkload(), 30*time.Second, 40); d.Outcome.State != contract.OutcomeMitigated {
 		t.Fatalf("%s: %s", d.Outcome.State, d.Outcome.Note)
 	}
 	// a transient new alert (shorter than hold) does not regress
 	src3 := &nsSrc{after: []prometheus.Sample{alert("KubePodNotReady", "pod", "api-7d9f8c6b5d-x2k4p")}}
 	c = &clock{t: live.Add(30 * time.Second)}
-	v = &Verifier{Sources: reg{"prometheus": src3}, Hold: NewMemHold(), Now: c.now, Trigger: true, Regression: true}
+	v = &verify.Verifier{Sources: reg{"prometheus": src3}, Hold: verify.NewMemHold(), Now: c.now, Trigger: true, Regression: Regression{}}
 	inc := cpuFixOnCrashingWorkload()
 	d, _ = v.Check(context.Background(), inc)
 	src3.after = nil
@@ -100,7 +102,7 @@ func TestRegressionWatchCountsPendingBeforeMerge(t *testing.T) {
 	src := &nsSrc{before: []prometheus.Sample{alert("ErrorBudgetBurn", "slo", "web-availability", "alertstate", "pending")},
 		after: []prometheus.Sample{alert("ErrorBudgetBurn", "slo", "web-availability", "alertstate", "firing")}}
 	c := &clock{t: live.Add(30 * time.Second)}
-	v := &Verifier{Sources: reg{"prometheus": src}, Hold: NewMemHold(), Now: c.now, Trigger: true, Regression: true}
+	v := &verify.Verifier{Sources: reg{"prometheus": src}, Hold: verify.NewMemHold(), Now: c.now, Trigger: true, Regression: Regression{}}
 	inc := cpuFixOnCrashingWorkload()
 	inc.Symptom.StartsAt = live.Add(-6 * time.Minute)
 	if d := runUntilDecided(t, v, c, inc, 30*time.Second, 40); d.Outcome.State == contract.OutcomeRegressed {
@@ -116,7 +118,7 @@ func TestRegressionWatchCountsPendingBeforeMerge(t *testing.T) {
 func TestRegressionWatchNeedsASingleWriter(t *testing.T) {
 	src := &nsSrc{after: []prometheus.Sample{alert("ErrorBudgetBurn", "slo", "web-latency")}}
 	c := &clock{t: live.Add(30 * time.Second)}
-	v := &Verifier{Sources: reg{"prometheus": src}, Hold: NewMemHold(), Now: c.now, Trigger: true, Regression: true,
+	v := &verify.Verifier{Sources: reg{"prometheus": src}, Hold: verify.NewMemHold(), Now: c.now, Trigger: true, Regression: Regression{},
 		Concurrent: func(context.Context, port.Incident, time.Time, time.Time) ([]string, error) {
 			return []string{"inc-b"}, nil
 		}}

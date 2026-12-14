@@ -10,6 +10,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/verify"
+	"github.com/MIERAI/remedy-platform/internal/verifycheck"
 )
 
 // SourceRegressionWatch: incidents the regression watch opens (a revert of a fix that made the namespace worse).
@@ -36,7 +37,7 @@ func (s *Server) openRevert(ctx context.Context, r *Report, from port.Incident, 
 		return
 	}
 	ns := from.Symptom.Target.Namespace
-	q := verify.RevertVerifyQuery(ns)
+	q := verifycheck.RevertVerifyQuery(ns)
 	n := float64(len(d.Regression.New))
 	ev := contract.Evidence{Name: "new_alerts", Source: from.Proposal.Verify.Source, Query: q, Value: &n, Text: fmt.Sprint(d.Regression.New), At: d.Outcome.At}
 	why := i18n.T("rw.why", p.ID, d.Regression.New, d.Regression.Before)

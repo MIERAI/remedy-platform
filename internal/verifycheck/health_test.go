@@ -1,4 +1,4 @@
-package verify
+package verifycheck
 
 import (
 	"context"
@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/MIERAI/remedy-platform/internal/verify"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/port"
@@ -59,9 +61,9 @@ func cpuFixOnCrashingWorkload() port.Incident {
 func TestColocatedSymptomMakesFixPartial(t *testing.T) {
 	src := &healthSrc{restarts: 3, oom: 1, waiting: []prometheus.Sample{{Labels: map[string]string{"reason": "CrashLoopBackOff"}, Value: 1}}}
 	c := &clock{t: live.Add(30 * time.Second)}
-	v := &Verifier{Sources: reg{"prometheus": src}, Hold: NewMemHold(), Now: c.now, Trigger: true, Health: &Health{}}
+	v := &verify.Verifier{Sources: reg{"prometheus": src}, Hold: verify.NewMemHold(), Now: c.now, Trigger: true, Health: &Health{}}
 	d := runUntilDecided(t, v, c, cpuFixOnCrashingWorkload(), 30*time.Second, 40)
-	if d.Outcome.State != contract.OutcomeMitigated || d.Incident.State != StateDiagnosing {
+	if d.Outcome.State != contract.OutcomeMitigated || d.Incident.State != verify.StateDiagnosing {
 		t.Fatalf("outcome %s, incident %s: %s", d.Outcome.State, d.Incident.State, d.Outcome.Note)
 	}
 	for _, want := range []string{"部分修好", "重启 3 次", "OOMKilled", "CrashLoopBackOff"} {
@@ -90,7 +92,7 @@ func TestColocatedSymptomMakesFixPartial(t *testing.T) {
 func TestHealthyWorkloadResolves(t *testing.T) {
 	src := &healthSrc{oom: 1} // an old OOMKilled termination alone is no symptom
 	c := &clock{t: live.Add(30 * time.Second)}
-	v := &Verifier{Sources: reg{"prometheus": src}, Hold: NewMemHold(), Now: c.now, Trigger: true, Health: &Health{}}
+	v := &verify.Verifier{Sources: reg{"prometheus": src}, Hold: verify.NewMemHold(), Now: c.now, Trigger: true, Health: &Health{}}
 	d := runUntilDecided(t, v, c, cpuFixOnCrashingWorkload(), 30*time.Second, 40)
 	if d.Outcome.State != contract.OutcomeResolved {
 		t.Fatalf("%s: %s", d.Outcome.State, d.Outcome.Note)
@@ -100,7 +102,7 @@ func TestHealthyWorkloadResolves(t *testing.T) {
 func TestOtherAlertOfWorkloadBlocksResolved(t *testing.T) {
 	src := &healthSrc{alerts: []prometheus.Sample{{Labels: map[string]string{"alertname": "KubePodCrashLooping"}, Value: 1}}}
 	c := &clock{t: live.Add(30 * time.Second)}
-	v := &Verifier{Sources: reg{"prometheus": src}, Hold: NewMemHold(), Now: c.now, Trigger: true, Health: &Health{}}
+	v := &verify.Verifier{Sources: reg{"prometheus": src}, Hold: verify.NewMemHold(), Now: c.now, Trigger: true, Health: &Health{}}
 	d := runUntilDecided(t, v, c, cpuFixOnCrashingWorkload(), 30*time.Second, 40)
 	if d.Outcome.State != contract.OutcomeMitigated || !strings.Contains(d.Outcome.Note, "KubePodCrashLooping") {
 		t.Fatalf("%s: %s", d.Outcome.State, d.Outcome.Note)
@@ -116,7 +118,7 @@ func TestOtherAlertOfWorkloadBlocksResolved(t *testing.T) {
 func TestTransientRestartOnlyDelays(t *testing.T) {
 	src := &healthSrc{restarts: 1}
 	c := &clock{t: live.Add(30 * time.Second)}
-	v := &Verifier{Sources: reg{"prometheus": src}, Hold: NewMemHold(), Now: c.now, Trigger: true, Health: &Health{}}
+	v := &verify.Verifier{Sources: reg{"prometheus": src}, Hold: verify.NewMemHold(), Now: c.now, Trigger: true, Health: &Health{}}
 	inc := cpuFixOnCrashingWorkload()
 	d, _ := v.Check(context.Background(), inc)
 	inc = d.Incident
@@ -129,20 +131,16 @@ func TestTransientRestartOnlyDelays(t *testing.T) {
 }
 
 func TestHealthSkipsMitigationsAndNonWorkloads(t *testing.T) {
-	inc := cpuFixOnCrashingWorkload()
-	inc.Proposal.Track = contract.TrackMitigation
-	if healthApplies(inc) {
-		t.Fatal("mitigation checked")
-	}
+	// mitigations are skipped by the verifier (verify's TestHealthSkipsMitigations)
 	src := &healthSrc{restarts: 5}
-	inc = cpuFixOnCrashingWorkload()
+	inc := cpuFixOnCrashingWorkload()
 	inc.Symptom.Target = contract.Target{Kind: "site", Name: "x"}
 	if r, _ := (&Health{}).Check(context.Background(), src, inc, live); r.Checked || !r.OK {
 		t.Fatalf("%+v", r)
 	}
-	if !regexp.MustCompile(`^(?:`+PodRegex("api")+`)$`).MatchString("api-7f9c8d6b5-x2k4p") ||
-		regexp.MustCompile(`^(?:`+PodRegex("api")+`)$`).MatchString("api-gateway-7f9c8d6b5-x2k4p") ||
-		!regexp.MustCompile(`^(?:`+PodRegex("postgres")+`)$`).MatchString("postgres-0") {
+	if !regexp.MustCompile(`^(?:`+verify.PodRegex("api")+`)$`).MatchString("api-7f9c8d6b5-x2k4p") ||
+		regexp.MustCompile(`^(?:`+verify.PodRegex("api")+`)$`).MatchString("api-gateway-7f9c8d6b5-x2k4p") ||
+		!regexp.MustCompile(`^(?:`+verify.PodRegex("postgres")+`)$`).MatchString("postgres-0") {
 		t.Fatal("pod regex")
 	}
 }
@@ -151,7 +149,7 @@ func TestHealthSkipsMitigationsAndNonWorkloads(t *testing.T) {
 // symptom query (CPU throttling) already holds — a symptom-only check could not tell; after, they hold.
 func TestConditionsAt(t *testing.T) {
 	src := &healthSrc{restarts: 3, waiting: []prometheus.Sample{{Labels: map[string]string{"reason": "CrashLoopBackOff"}, Value: 1}}}
-	v := &Verifier{Sources: reg{"prometheus": src}, Trigger: true, Health: &Health{}}
+	v := &verify.Verifier{Sources: reg{"prometheus": src}, Trigger: true, Health: &Health{}}
 	inc := cpuFixOnCrashingWorkload()
 	c, err := v.ConditionsAt(context.Background(), inc, live.Add(-30*time.Second))
 	if err != nil || !c.Symptom || !c.Trigger || c.Health || c.All() {

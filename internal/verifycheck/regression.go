@@ -1,4 +1,4 @@
-package verify
+package verifycheck
 
 import (
 	"context"
@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/MIERAI/remedy-platform/internal/verify"
 
 	"github.com/MIERAI/remedy-platform/internal/port"
 )
@@ -89,21 +91,20 @@ func firing(ctx context.Context, src vectorSource, q string, t time.Time) (map[s
 	return out, nil
 }
 
-// RegressionResult: one evaluation.
-type RegressionResult struct {
-	Checked bool
-	Before  int      // alerts firing before the merge
-	New     []string // alert identities firing now that did not before (after the exclusions)
-	// Concurrent: other changes that went live in the namespace meanwhile: New is then not attributed to this fix.
-	Concurrent []string
+// Regression: the post-merge regression watch of the verifier (verify.RegressionWatcher).
+type Regression struct{}
+
+// Check compares the namespace's alerts now with just before the fix went live.
+func (Regression) Check(ctx context.Context, src port.Source, inc port.Incident, now time.Time) (verify.RegressionResult, error) {
+	return checkRegression(ctx, src, inc, now)
 }
 
 // checkRegression compares the namespace's alerts now with just before the fix went live.
-func checkRegression(ctx context.Context, src port.Source, inc port.Incident, now time.Time) (RegressionResult, error) {
+func checkRegression(ctx context.Context, src port.Source, inc port.Incident, now time.Time) (verify.RegressionResult, error) {
 	vs, ok := src.(vectorSource)
 	ns := inc.Symptom.Target.Namespace
 	if !ok || ns == "" || inc.LiveAt == nil || inc.Proposal == nil || inc.Proposal.Change.Op == "revert" {
-		return RegressionResult{}, nil
+		return verify.RegressionResult{}, nil
 	}
 	before := inc.LiveAt.Add(-time.Minute)
 	if inc.PR != nil && inc.PR.MergedAt != nil && inc.PR.MergedAt.Before(*inc.LiveAt) {
@@ -115,11 +116,11 @@ func checkRegression(ctx context.Context, src port.Source, inc port.Incident, no
 	}
 	was, err := firing(ctx, vs, beforeQuery(ns, window), before)
 	if err != nil {
-		return RegressionResult{}, err
+		return verify.RegressionResult{}, err
 	}
 	is, err := firing(ctx, vs, alertsQuery(ns), now)
 	if err != nil {
-		return RegressionResult{}, err
+		return verify.RegressionResult{}, err
 	}
 	own := inc.Symptom.Target.Name
 	ownWasUnhealthy := false
@@ -136,7 +137,7 @@ func checkRegression(ctx context.Context, src port.Source, inc port.Incident, no
 		}
 	}
 	trigger, _ := alertKey(inc.Symptom.Labels)
-	r := RegressionResult{Checked: true, Before: len(was)}
+	r := verify.RegressionResult{Checked: true, Before: len(was)}
 	for k, w := range is {
 		switch {
 		case hasKey(was, k):

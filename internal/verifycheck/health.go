@@ -1,13 +1,14 @@
-package verify
+package verifycheck
 
 import (
 	"context"
 	"fmt"
 	"math"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/MIERAI/remedy-platform/internal/verify"
 
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
@@ -33,23 +34,9 @@ type Health struct {
 	Window time.Duration // restart window (default DefaultHealthWindow)
 }
 
-// HealthResult: one evaluation.
-type HealthResult struct {
-	Checked  bool     // the target is a Kubernetes workload and the checks ran
-	OK       bool     // no co-located symptom
-	Findings []string // short, human-readable (i18n)
-}
-
-// PodRegex: the pods of a workload named name — Deployment (<name>-<rs hash>-<5>), DaemonSet / ReplicaSet / Job
-// (<name>-<5>), StatefulSet (<name>-<ordinal>) — anchored by Prometheus, so "api" does not match "api-gateway-…".
-func PodRegex(name string) string {
-	n := regexp.QuoteMeta(name)
-	return n + `-([a-z0-9]{1,10}-)?[a-z0-9]{5}|` + n + `-[0-9]+`
-}
-
 // HealthQueries: the checks for a target (exported for docs and tests). window is a PromQL duration.
 func HealthQueries(ns, name, window, triggerAlert string) map[string]string {
-	sel := fmt.Sprintf(`namespace=%q,pod=~%q`, ns, PodRegex(name))
+	sel := fmt.Sprintf(`namespace=%q,pod=~%q`, ns, verify.PodRegex(name))
 	other := fmt.Sprintf(`alertstate="firing",namespace=%q,alertname!~"Watchdog|InfoInhibitor",severity!="none"`, ns)
 	if triggerAlert != "" {
 		other += fmt.Sprintf(`,alertname!=%q`, triggerAlert)
@@ -59,7 +46,7 @@ func HealthQueries(ns, name, window, triggerAlert string) map[string]string {
 		"waiting":  fmt.Sprintf(`sum by (reason) (kube_pod_container_status_waiting_reason{%s,reason=~%q})`, sel, failingWaitReasons),
 		"oom":      fmt.Sprintf(`sum(kube_pod_container_status_last_terminated_reason{%s,reason="OOMKilled"})`, sel),
 		"alerts": fmt.Sprintf(`count by (alertname) (ALERTS{%s,pod=~%q} or ALERTS{%s,deployment=%q} or ALERTS{%s,statefulset=%q} or ALERTS{%s,daemonset=%q})`,
-			other, PodRegex(name), other, name, other, name, other, name),
+			other, verify.PodRegex(name), other, name, other, name, other, name),
 	}
 }
 
@@ -69,10 +56,10 @@ type vectorSource interface {
 }
 
 // Check evaluates the health of inc's target at now. Targets that are not Kubernetes workloads are not checked.
-func (h *Health) Check(ctx context.Context, src port.Source, inc port.Incident, now time.Time) (HealthResult, error) {
+func (h *Health) Check(ctx context.Context, src port.Source, inc port.Incident, now time.Time) (verify.HealthResult, error) {
 	t := inc.Symptom.Target
 	if t.Namespace == "" || t.Name == "" || (t.Kind != "k8s-workload" && t.Kind != "factory-api") {
-		return HealthResult{OK: true}, nil
+		return verify.HealthResult{OK: true}, nil
 	}
 	window := h.Window
 	if window <= 0 {
@@ -82,7 +69,7 @@ func (h *Health) Check(ctx context.Context, src port.Source, inc port.Incident, 
 		window = min(window, max(now.Sub(*inc.LiveAt), time.Minute))
 	}
 	q := HealthQueries(t.Namespace, t.Name, fmt.Sprintf("%ds", int(window.Seconds())), inc.Symptom.Labels["alertname"])
-	r := HealthResult{Checked: true, OK: true}
+	r := verify.HealthResult{Checked: true, OK: true}
 	val := func(name string) (float64, error) {
 		res, err := src.Query(ctx, port.Query{Source: src.Name(), Expr: q[name], At: now, Name: "verify-health-" + name})
 		if err != nil || res.Value == nil || math.IsNaN(*res.Value) {
@@ -138,10 +125,4 @@ func (h *Health) Check(ctx context.Context, src port.Source, inc port.Incident, 
 	}
 	r.OK = len(r.Findings) == 0
 	return r, nil
-}
-
-// healthApplies: the workload health check is for root fixes; a mitigation's best outcome is mitigated anyway and
-// the root track follows it (design §6.7).
-func healthApplies(inc port.Incident) bool {
-	return inc.Proposal != nil && !IsMitigation(inc)
 }

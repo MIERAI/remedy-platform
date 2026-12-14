@@ -22,8 +22,8 @@ type KernelPackage struct {
 var Kernel = []KernelPackage{
 	{Dir: "internal/server", Files: []string{"server.go", "admission.go", "cascade.go", "concurrent.go", "correlate.go"}},
 	{Dir: "internal/decide"},
-	{Dir: "internal/diagnose", Files: []string{"diagnose.go"}}, // rules.go: the rule stage; cases.go: the offline case harness
-	{Dir: "internal/verify"},
+	{Dir: "internal/diagnose", Files: []string{"diagnose.go"}},                       // rules.go: the rule stage; cases.go: the offline case harness
+	{Dir: "internal/verify", Files: []string{"verify.go", "checks.go", "sanity.go"}}, // discriminate.go: the cure / discriminating checks; hold.go: the hold-state stores
 }
 
 // Plugins: packages (and everything under them) the kernel must not import: evidence collection, diagnosis methods,
@@ -38,6 +38,7 @@ var Plugins = []string{
 	"internal/fixer",
 	"internal/forge",
 	"internal/source",
+	"internal/verifycheck",
 	"internal/obsgap",
 	"internal/learn",
 	"internal/scan",
@@ -48,7 +49,6 @@ var Plugins = []string{
 // package>"). The dependency check fails on any import not listed here, and on a listed one that is gone (so the list
 // only shrinks).
 var KnownDebt = map[string]string{
-	"internal/verify/health.go → internal/source/prometheus": "the workload health check reads Prometheus vectors",
-	"internal/diagnose/diagnose.go → internal/axisrules":     "Engine.Fixes (the dated switch group the rule stage reads)",
-	"internal/diagnose/diagnose.go → internal/ai":            "the accuracy-gate helpers (AllowDiagnosis, GateMitigation)",
+	"internal/diagnose/diagnose.go → internal/axisrules": "Engine.Fixes (the dated switch group the rule stage reads)",
+	"internal/diagnose/diagnose.go → internal/ai":        "the accuracy-gate helpers (AllowDiagnosis, GateMitigation)",
 }

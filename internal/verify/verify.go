@@ -49,13 +49,13 @@ type Verifier struct {
 	// when that alert has stopped firing too — the verify query alone can hold while the triggering signal
 	// persists (the fix acted on something else). At the deadline that is not-effective.
 	Trigger bool
-	// Health: the workload health check (health.go): a root fix of a Kubernetes workload is resolved only while no
+	// Health: the workload health check (HealthChecker; verifycheck.Health): a root fix of a Kubernetes workload is resolved only while no
 	// other symptom of the same workload persists or appears; the symptom gone but the workload still unhealthy →
 	// mitigated (partial), re-diagnosed with what was seen. nil = off.
-	Health *Health
-	// Regression: the post-merge regression watch (regression.go): new alerts in the namespace since the fix went
+	Health HealthChecker
+	// Regression: the post-merge regression watch (RegressionWatcher; verifycheck.Regression): new alerts in the namespace since the fix went
 	// live, held for the hold window → regressed (re-diagnosed; the server proposes a revert).
-	Regression bool
+	Regression RegressionWatcher
 	// Concurrent: other changes that went live in the same namespace between from and to (the server answers from its
 	// store). The regression watch attributes new alerts to this fix only when it was the only change: with several
 	// writers the attribution is a guess (STRATUS' TNR assumes mutual exclusion of writers for the same reason).
@@ -201,8 +201,8 @@ func (v *Verifier) Check(ctx context.Context, inc port.Incident) (Decision, erro
 		}
 	}
 	regressOK, regressValid := true, true
-	if v.Regression {
-		rr, err := checkRegression(ctx, src, inc, now)
+	if v.Regression != nil {
+		rr, err := v.Regression.Check(ctx, src, inc, now)
 		switch {
 		case err != nil:
 			regressValid = false

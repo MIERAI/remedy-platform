@@ -27,6 +27,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/server"
 	"github.com/MIERAI/remedy-platform/internal/source/prometheus"
 	"github.com/MIERAI/remedy-platform/internal/verify"
+	"github.com/MIERAI/remedy-platform/internal/verifycheck"
 )
 
 // SanityRow: one incident's check.
@@ -62,7 +63,7 @@ func verifySanity(ctx context.Context, runDir, replayDir, tsdbID string) ([]Sani
 	srvURL, stop := serveLocal(proxy)
 	defer stop()
 	src := prometheus.New("prometheus", srvURL)
-	v := &verify.Verifier{Sources: server.Sources{"prometheus": src}, Trigger: true, Health: &verify.Health{}}
+	v := &verify.Verifier{Sources: server.Sources{"prometheus": src}, Trigger: true, Health: &verifycheck.Health{}}
 	var rows []SanityRow
 	for _, sc := range res.Results {
 		ib, err := os.ReadFile(filepath.Join(runDir, sc.ID, "incidents.json"))
