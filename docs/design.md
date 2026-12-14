@@ -805,6 +805,33 @@ recent_change: {source: prometheus, baseline_markers: ["Remedy-Baseline: {namesp
 
 **同一段里另外三个开关（检测缺口，2026-12-14）**：`stray_cluster`（namespace 以外的未声明 workload 与集群级准入对象，§6.14）、`upstream_facts`（被依赖的 workload 的变更，§6.15）、`resync_cause`（resync 自带的原因检查，§6.16）。它们补的是「证据到不了模型 / 决定」和「修好的记录说不出原因去掉了」，不改 decide 的开关（`decide.Fixes` 不含它们）；同样默认关、关着逐字节不变。zoo 用 `ZOO_GEN2_FIXES` 点名打开（`on` 不含它们）。
 
+### 6.25 健康的同伴和不健康的 pod 比较（peer diff，2026-12-14，默认关）
+
+**问题**：漂移检查只比较仓库写了的字段的值、加上集群外加上的字段；环境变量的值在集群里被改（默认档只当证据，§6.22）、ConfigMap / Secret 的内容被改（漂移检查不比较它们）、tag 不变而镜像被换、某个节点坏了，这几类在 gen2 考试里是主要的失分。共同点：**同一个 workload 有的 pod 坏、有的好**（新 ReplicaSet 起不来、旧的还在服务；重启过的 pod 读到了新值、没重启的还是旧值），或者同一个 workload 在另一个 namespace 里是好的。人在这时做的事是把坏的和好的摆在一起找不同。
+
+**做法**（`internal/context/peerdiff`，一个包；业界的同类：Honeycomb BubbleUp 把选中的一组和基线对比、按差别排序属性；Facebook 的 fast dimensional analysis 先去掉每条记录都不同的标识字段；CMU 的 Draco 统计比较好的和坏的行为）：
+
+- **上下文插件**（只读、有上限）：`kubectl get pods,replicasets,configmaps`，Secret 和事件可以读不了（RBAC），节点只在节点是嫌疑时读一次。目标的 pod 按 owner 链归到 workload，最多 100 个；**坏** = Pending 超过 30s、CrashLoopBackOff / 其他等待原因、创建超过 1 分钟还没 Ready、症状开始前 10 分钟以后重启过；**好** = Running、Ready、没有近期重启。没有好的同伴时才读 `peer_diff.namespaces`（最多 3 个兄弟 namespace，同名 workload 的好 pod）。
+- **比较的项**：每个容器的镜像、镜像 digest（status 里的 imageID）、命令 / 参数（只比哈希）、环境变量（字面值只比哈希；引用比它点名的对象和键）、**这个 pod 读到的配置**（env 在容器启动时解析：容器最近一次启动晚于 ConfigMap / Secret 最后一次写入 → 读的是现在的值，用哈希；早于 → 读的是更早的版本）、envFrom、卷和挂载、resources、探针、调度字段（去掉集群自己加的容忍）、ServiceAccount、节点、模板版本（pod-template-hash / controller-revision-hash）。**不算**：pod 名、启动时刻；模板版本由某个模板字段的差别解释时也不列。
+- **排序**：每一项的分离度 =（值不出现在任何好 pod 里的坏 pod 占比）×（值不出现在任何坏 pod 里的好 pod 占比），1 = 干净地分开；≥ 0.5 的列为嫌疑，同分时有人改出来的（模板 / 配置 / digest）在节点之前。
+- **决定性的差别**：分离度 1 的、有人改出来的差别**只落在一个对象上**（workload 的模板、某个 ConfigMap / Secret），而且最多 3 个字段；或者没有这样的差别、只有节点不同，**而且有佐证**（目标有 ≥ 2 个坏 pod 都在这个节点、别的 workload 在这个节点上坏而在别处好、或节点自己报 NotReady / 压力 / 污点 / 停止调度）——一坏一好两个 pod 在两个节点上，节点必然不同，单独不算。
+- **仓库站在哪一边**（有 `workload_spec` 时）：模板字段用同样的方法取仓库渲染出的模板的值；ConfigMap / Secret 用仓库声明的内容的哈希和活对象比（坏 pod 读的是活对象）。
+- **标签**（只在开关打开时写）：`remedy_peer_diff`（no_bad / no_peer / none / suspects / decisive）、`…_bad` `…_good` `…_from` `…_suspects`，决定性时 `…_kind` `…_object` `…_declared`（good / bad / other / 空）`…_where` `…_action`（resync / report / 空）`…_node_evidence`。**文档 `peer_diff`** 只在有嫌疑时给，最多 6 行；值只在不会是密钥的项上显示（镜像、resources、卷、节点…），环境变量、命令、ConfigMap / Secret 的值**和它们的哈希**都不输出（短的密钥的哈希能被猜出来）。
+
+**确定性的结论**（`peerdiff.Conclude`，规则引擎的 `Stages`：没有规则命中之后、模型之前；**放弃**时什么都不变）：
+
+| 情况 | 结论 | 动作 |
+|---|---|---|
+| 决定性的差别在 Deployment / StatefulSet / DaemonSet / ConfigMap / Secret 上，仓库声明的是好的一边 | `config_drift` L1，位置按差别（env / 配置 / 命令 / 卷：坏 pod 起不来 = startup_config，跑着但不 Ready = runtime_config；镜像 = image；resources / probe / scheduling 同名） | `gitops/resync` 那个对象（可逆：放回仓库的状态），确认 = 触发告警停止（和 drift-resync 一样）；ConfigMap / Secret 的重新同步后，已经读了改过的值、又不重启的 pod 要人重启（说明里写明） |
+| 只有节点不同且有佐证 | 类别 unknown、位置 node_component（词表 v0.3），L0 | 只出报告，目标是那个节点（人排空 / 修理） |
+| 仓库声明的是坏的一边（是仓库的改动）、不知道仓库、多个对象、digest、只有节点没佐证 | 不下结论 | 文档和标签只作证据 |
+
+默认档里环境变量值的集群内改动只是证据（§6.22），因为它和症状之间没有联系；这里的联系是同伴比较给的：坏的 pod 带着集群里的值、好的带着仓库的值。闸门照旧（按操作的精度、去重、PR 上限、永不自动合并、游离对象压过漂移也作用于这个重新同步）。
+
+**配置**：`peer_diff: {enabled: true, namespaces: [...]}`（要 `kube_state`，用它的只读 kubeconfig）。**动物园**：`ZOO_NOAI_FIXES=peerdiff`。关着（没有这一节或 enabled false）时不接线，输出逐字节不变。
+
+**限制**：只看 Kubernetes 层面的健康（就绪、重启、等待），服务级症状（延迟、错误率）而所有 pod 都 Ready 时不比较（以后可以按 pod 的指标分好坏）；只比较主容器（init container 不比）；ConfigMap / Secret 只知道「写入之后 / 之前」，不知道写入改的是哪个键；resources 按字符串比（`0.5` 和 `500m` 算不同，只会少判、不会错判成仓库一侧）；挂载的 ConfigMap 在 namespace 内对所有 pod 相同，只在跨 namespace 时有差别；读的是诊断时的状态，回放没有集群，用 fixture 里记下的标签。
+
 ## 7. 架构
 
 ```

@@ -19,6 +19,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/context/dbstate"
 	"github.com/MIERAI/remedy-platform/internal/context/externalactors"
 	"github.com/MIERAI/remedy-platform/internal/context/kubestate"
+	"github.com/MIERAI/remedy-platform/internal/context/peerdiff"
 	"github.com/MIERAI/remedy-platform/internal/context/siblings"
 	"github.com/MIERAI/remedy-platform/internal/context/signals"
 	"github.com/MIERAI/remedy-platform/internal/context/workloadspec"
@@ -360,6 +361,9 @@ func AlertDocs(s contract.Symptom) map[string]string {
 	}
 	if r := s.Annotations[traces.Annotation]; r != "" {
 		docs["traces"] = r
+	}
+	if r := s.Annotations[peerdiff.Annotation]; r != "" { // only with peer_diff.enabled
+		docs["peer_diff"] = r
 	}
 	return docs
 }

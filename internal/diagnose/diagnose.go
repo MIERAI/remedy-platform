@@ -48,7 +48,10 @@ type Engine struct {
 	// Fixes: the switches of fixes_2026_12_14 the rule conclusions' facts are read under (decide.Facts.WithFixes; zero =
 	// as before).
 	Fixes decide.Fixes
-	Now   func() time.Time
+	// Stages: deterministic diagnosis stages tried in order when no rule matched, before the fallback: each concludes
+	// from the symptom's context facts or abstains (false). nil = none (e.g. peerdiff.Stage, peer_diff.enabled).
+	Stages []func(contract.Symptom) (contract.Diagnosis, bool)
+	Now    func() time.Time
 }
 
 var _ port.Diagnoser = (*Engine)(nil)
@@ -140,6 +143,13 @@ func (e *Engine) Trace(ctx context.Context, s contract.Symptom) (contract.Diagno
 	if len(matched) > 0 {
 		d, err := e.fromRule(s, matched[0])
 		return d, results, err
+	}
+	for _, st := range e.Stages {
+		if d, ok := st(s); ok {
+			d.At = e.now()
+			strayOverDrift(&d, s, e.Vocab)
+			return d, results, nil
+		}
 	}
 
 	if e.Fallback != nil {

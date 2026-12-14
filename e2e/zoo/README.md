@@ -384,6 +384,8 @@ experiments:
 **gen2 之后的平台开关（`ZOO_GEN2_FIXES`，2026-12-14，`gen2knobs.go`）**，默认关；不设 / `off` 时渲染出的 remedy.yaml 逐字节不变、复位也和以前一样。`on` 打开全部，或逗号列出其中几个：`origin`、`stray_over_drift`、`drift_memory`（`fixes_2026_12_14` 的同名开关，design §6.24），`baseline`（`workload_spec: true` 和 `recent_change` 里的 `baseline_markers: ["Remedy-Baseline: {namespace}"]`；runner 在每次复位结束时往 gitops 仓库提交一个空提交，信息里有一行 `Remedy-Baseline: <namespace>`：复位自己的提交和重启不再是「最近的改动」）。不认识的部分、放不进去的配置（没有一行式的 `recent_change: {...}`、已经有 `fixes_2026_12_14:`）是错误。
 另外三个部分只在点名时打开（`on` 仍然只是上面四个，已排的作业含义不变）：`stray_cluster`（`fixes_2026_12_14.stray_cluster`：别的 namespace 里占容量的未声明 workload、近期写过且适用于本 namespace 的集群级准入对象）、`upstream_facts`（`fixes_2026_12_14.upstream_facts` + `workload_spec: true`：目标依赖的 workload 的仓库提交与 rollout）、`resync_cause`（`fixes_2026_12_14.resync_cause`：resync 修好且对象已无漂移时 verified 含 cause、cure 记 cause_removed）。设计见 design §6.14 / §6.15 / §6.16。
 
+**不用模型的路径的开关（`ZOO_NOAI_FIXES`，2026-12-14，`noaiknobs.go`）**，默认关；不设 / `off` 时渲染出的 remedy.yaml 逐字节不变。逗号列出部分，每个部分只加自己的一节（`noaiParts` 里一行一个，别的构建者的部分照这个加）：`peerdiff`（`peer_diff: {enabled: true}`，design §6.25：目标不健康的 pod 和健康的同伴逐项比较；要 `kube_state`，有 `workload_spec` 时才能判断仓库站在哪一边）。不认识的部分、配置里已经有这一节是错误。
+
 **重新归档**：`zoo-queue archive 作业`：把这个作业已结束的批次的归档从各台机器上再取一遍，盖掉已有的（归档脚本改过之后，或当时某台机器关着）。控制器不用在运行；挂在别的任务批次里的任务结果在那个批次里，不单独取；某台机器连不上只记失败，其余继续。
 **自己放出的集群**：这个控制器的批次刚在集群上结束，批次持有 zoo 锁的整个期间别人跑不进来，所以接着派下一个任务只需要
 `handoff_probes`（默认 1，不超过 quiet_probes）次空闲探测，不用重新等完整的安静窗口。
