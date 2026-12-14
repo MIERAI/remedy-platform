@@ -151,9 +151,12 @@ type Config struct {
 	// place admission, the conclusion field culprit_object, constraint objects never stray_object, one drift table) or
 	// v0.3 (v0.2 plus the place node_component: a node / control-plane system component, reported).
 	// Off, the prompt, the parsing and every decision are byte for byte as before.
-	Vocab string         `yaml:"vocab,omitempty"`
-	AI    *AIConfig      `yaml:"ai"`
-	Extra map[string]any `yaml:",inline"`
+	Vocab string `yaml:"vocab,omitempty"`
+	// Domain: domain diagnosis (domain.go): a triage before the AI diagnosis and the experts of the triaged domains;
+	// nil = off (the AI diagnosis exactly as before).
+	Domain *DomainConfig  `yaml:"domain,omitempty"`
+	AI     *AIConfig      `yaml:"ai"`
+	Extra  map[string]any `yaml:",inline"`
 
 	// PR scope (scope.go): propose switches.
 	Propose ProposeConfig `yaml:"propose"`
@@ -651,6 +654,9 @@ func (c *Config) check() error {
 		return err
 	}
 	if err := c.checkCascade(); err != nil {
+		return err
+	}
+	if err := c.checkDomain(); err != nil {
 		return err
 	}
 	for n, s := range c.Sources {

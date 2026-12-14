@@ -208,6 +208,7 @@ v0.1 的初始规则（信号在 api-factory runtime 里都已存在）：
   - `v0.2`（2026-12-13，#158，词表契约 v0.2）：加位置 `admission`（准入 webhook / 准入策略 / PodSecurity 拒绝创建或更新对象）、结论字段 `culprit_object`（`<Kind>/<namespace>/<name>`，集群级对象 namespace 写 `-`）、约束类对象不算 `stray_object`、平台与评分器共用一张漂移推位置表（`decide.WhereOfDriftV2`）。
   - `v0.3`（2026-12-14）：`v0.2` 的全部，再在 `admission` 之后加位置 `node_component`：工作负载依赖的 Kubernetes 系统组件坏了或异常——节点上的 kubelet、容器运行时、kube-proxy、CNI 代理，控制面的调度器、控制器管理器等。从工作负载看：pod Pending 却完全没有调度事件、pod 分到节点却起不来、某个节点上的 pod 访问不到 Service、节点 NotReady。提示词写明与邻居的区别：调度器在工作、说得出放不下的原因（污点、选择器、亲和、容量、配额）→ `scheduling`；NetworkPolicy 或 Service 的选择器 / 端口挡住流量 → `network`；节点健康而下游服务 / 中间件本身故障 → `dependency`；容器在健康节点上起来、因自己的配置失败 → `startup_config`。它是集群级的位置：Decide 只出报告（`humanWheres`，没有自动修法），`out_of_band` 来源不需要漂移证据（`driftBlind`），和 `admission` 一样。`culprit_object` 写 `Node/-/<节点>`，组件是 pod / 静态 pod 时写组件自己的对象（`Pod/kube-system/<名字>`）。漂移推位置表不产出它（漂移比较的是工作负载的字段，不比较节点组件）。
   - `action_policy.allow` 的 `where` 按最新词表检查（同一份 allow-list 开关都能用；词表里没有的位置的规则永远不匹配）。`remedy taxonomy expect -vocab v0.2|v0.3`、zoo 的 `ZOO_VOCAB=v0.2|v0.3` 用同样的版本。
+- **领域诊断**（`domain:`，2026-12-14，默认关）：模型开始前确定性地分诊出领域，只给这次运行加上分到的领域的专家（提示一节、词表、相近故障清单）。见 §6.30。
 
 
 ### 4.3 经验迁移：从 AI 到规则
@@ -918,6 +919,21 @@ dep_localization: {source: prometheus, max_depth: 4, max_nodes: 12, where: suspe
 - **配置**：`pipeline: {diagnose: [rules, differential, peer_diff, dep_localization, model]}`。没有这一节 = 今天的顺序（`diagnose.DefaultPipeline`）：`rules` →（配置了模型时）`model` → 已配置的不用模型的环节（differential → peer_diff → dep_localization）。模型只在崩溃/超时时弃权，所以默认顺序下不用模型的环节只在没有模型、或模型出故障时运行——就是以前的条件，现在由顺序表达，不再写在引擎里。写了这一节，可以把不用模型的环节放到模型前面（"快系统先、慢系统处理剩下的"），环节下结论时省掉一次模型调用；默认不这样。名字不认识、没配置（`model` 要 `ai`，其他要各自的一节）、重复、或列表为空 → 配置错误。
 - **验证**：重放闸门（a11a79f 和 df7e2f2 写的两份语料，各 234 次处理）0 差异；把默认顺序故意改成不用模型的环节在前，闸门报 24 处不一致（证明闸门能发现顺序变化）。新测试：显式顺序改变谁下结论；模型前的环节下结论时模型调用次数为 0；未知环节名是配置错误；默认顺序和显式写出今天的顺序在全部案例上结果相同。
 - **不在这一步**：仲裁（多个结论按把握合并，A2）；把 `stop_when` 做成配置（现在固定为"第一个结论就停"）；领域专家、质疑者等新环节（A2 搬成插件）。
+
+### 6.30 领域诊断：分诊 → 领域专家（`domain:`，2026-12-14，默认关，`internal/domain`；模型环节的选项）
+
+**问题**：通用提示让模型自己判断「这是哪一类故障、该看什么」。Cloud-OpsBench 开发集上，节点 / 控制面组件、镜像拉取、调度、创建被拒这几类，模型常把相近的故障说成最熟悉的那一个，或根本不去看决定性的证据。把每项改进都无条件加进提示，又会让不相关的事件也背上它们。
+
+**做法**：
+
+- **分诊**（`internal/domain`，确定性、不调模型）：把平台在模型开始之前已经看到的东西变成信号（事件原因、pod / 节点 / 组件状态、配额、错误文字、异常告警），按固定优先级映射到最多 2 个领域：`node`、`image`、`scheduling`、`admission`、`app`、`database`、`network`。「下游信号」（Service 没有就绪端点、调用方的连接 / 请求错误）只在没有本地故障信号时才算领域。没有信号 = 不确定 = 不用专家（走原来的通用路径）。线上从上下文插件写在症状上的事实取信号（`domain.FromSymptom`：kube_state、探针、db_state、节点组件文档、告警名），所以分诊在上下文插件之后。
+- **专家**（`ai.Expert`）= 证据文档 + 系统提示的一节 + 需要的词表 + 可选的相近故障清单（`ai.Discrimination`，门控模式下是「答案检查」：一个会被接受的结论属于该组、而且证据里有该组的信号时，带着清单退回一次；同样的答案原样保留、不再复核，改了的答案照常复核、不成立就保留原来的）+ 可选的单事件能力。`ai.DomainExperts`（`Diagnoser.Domain`）只把分到的领域的专家加到这一次运行（用诊断器的副本，共享的诊断器不变）；`triage: false` = 全部专家都开（对照组）。运行记录 `domain`：分诊结果和用了哪些专家；`disc_gates`：退回过的清单和结果（kept / changed / fallback / kept-at-end）。
+- **线上的专家**：`node`（提示一节 + 词表 v0.3，要求 `vocab: v0.3`；线上还没有读节点组件状态的上下文插件，所以只有某个插件把 `node_components` 文档放到症状上时才有这份证据）；`lookalike`（清单文件 `eval/discriminate/k8s-lookalike.yaml` 的每一组是一个专家：image-pull / scheduling / admission-quota）；`code`（线上没有代码来源，是空操作，启动时记一条警告）。数据库、网络 / 性能没有专家：分诊仍会分出这两个领域，只是不路由。
+- **形状：模型环节的选项，不是单独的环节**。分诊本身从不下结论，它只决定模型这一次的提示、词表和答案检查；做成 §6.29 的单独环节，要么是一个永远弃权、靠 `Prior` 传话的空环节，要么得把模型环节（监督、准确率闸门、升级模型、每日额度、运行记录）整个复制一份。所以它是 `ai` 一节旁边的 `domain:` 一节，`BuildAI` 把它装到主模型和升级模型的诊断器上；`pipeline.diagnose` 里仍然是 `model`。内核（`internal/pipeline`、`internal/supervise`、`internal/contract`、`internal/port`）不变。
+- **配置**：`domain: {triage: true, experts: [node, lookalike, code], checklist: eval/discriminate/k8s-lookalike.yaml, mode: gate}`（`mode`：gate 默认 / prompt / both）；要 `ai` 一节。没有这一节 = 关：提示、轮次、运行记录逐字节不变。动物园：`ZOO_DOMAIN=on|all`（要 `ZOO_VOCAB=v0.3`；见 `e2e/zoo/README.md`）。离线：`remedy cobench-triage --bench ROOT --cases LIST`（只算分诊，不调模型）。
+- **验证**：关时重放闸门 0 差异；研究分支上的分诊和新代码在开发集 200 题上逐题输出相同；用只记录提示的假模型渲染开发集 200 题（分诊 / 全部专家 × 门控 / both 四组），系统提示和第一轮提示与研究分支逐字节相同。
+- **没有搬过来的**：`remedy cobench --domain` / `--all-experts`（依赖还没进主线的 `cobench` 命令和它的附加结论字段、节点组件文档、读代码）；质疑者（规格 v1 的第 4 步，已放弃）。
+
 
 ## 7. 架构
 

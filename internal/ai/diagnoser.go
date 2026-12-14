@@ -108,6 +108,15 @@ type Diagnoser struct {
 	// confirmed goes back to the diagnoser (default 1).
 	Challenge     string
 	MaxChallenges int
+	// Discriminate: look-alike checklists (discriminate.go); nil = off. DiscriminateMode: prompt ("" = prompt), gate
+	// or both. Set by domain diagnosis (the look-alike experts' checklists), not configured on their own.
+	Discriminate     *Discrimination
+	DiscriminateMode string
+	// Domain: domain diagnosis (domainexperts.go); nil = off (the run exactly as before). On, a triage names the
+	// incident's domains and only those domains' experts are applied to the run (every expert without a triage).
+	Domain *DomainExperts
+	// expertSections: the prompt sections of the experts applied to this run (set on runDomain's copy only).
+	expertSections []string
 }
 
 // RecheckFailure: a claim whose re-check did not hold.
@@ -167,6 +176,10 @@ type Run struct {
 	CitedDocs []string `json:"cited_docs,omitempty"`
 	// Challenges: the verdicts of the independent reviewer, in order (ai.challenge).
 	Challenges []Challenge `json:"challenges,omitempty"`
+	// DiscGates: the look-alike checklists the platform sent back (Diagnoser.Discriminate in gate mode).
+	DiscGates []DiscGateRecord `json:"disc_gates,omitempty"`
+	// Domain: what domain diagnosis did (Diagnoser.Domain): the triage and the experts applied.
+	Domain *DomainRecord `json:"domain,omitempty"`
 }
 
 func (d *Diagnoser) Diagnose(ctx context.Context, s contract.Symptom) (contract.Diagnosis, error) {
@@ -235,11 +248,18 @@ type runState struct {
 	// chosen hypothesis has unevaluable claims and a repair turn is still available (the feedback to send).
 	repairUsed bool
 	repairNote string
-	cited      map[string]bool // documents the model's replies mention (evidence.go)
+	// discUsed: the one look-alike checklist turn has been spent (Diagnoser.Discriminate, gate mode).
+	discUsed bool
+	// discHeld: the accepted conclusion the gate sent back, until the model concludes again.
+	discHeld *discHeld
+	cited    map[string]bool // documents the model's replies mention (evidence.go)
 }
 
 // Run diagnoses one symptom and returns the full record.
 func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
+	if d.Domain != nil {
+		return d.runDomain(ctx, s)
+	}
 	start := time.Now()
 	maxTurns, maxQ, maxRev := d.MaxTurns, d.MaxQueries, d.MaxRevisions
 	if maxTurns == 0 {
@@ -259,7 +279,7 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 	for _, a := range d.Allowed {
 		st.allowed[a] = true
 	}
-	st.system = systemPromptIn(d.Vocab, maxTurns, maxQ, d.Allowed, d.Sources)
+	st.system = systemPromptIn(d.Vocab, maxTurns, maxQ, d.Allowed, d.Sources) + expertPrompt(d.expertSections) + discPrompt(d.Discriminate, d.DiscriminateMode)
 	st.header = st.renderIncident()
 	var before float64
 	if sp, ok := d.Model.(Spender); ok {
@@ -298,6 +318,66 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 		return st.run, err
 	}
 
+	// accept: the end of a run with an accepted conclusion (fix, mitigation, axes).
+	accept := func(t *Turn, rep reply, hyps []contract.Hypothesis, conc *contract.Conclusion) (*Run, error) {
+		diag.Hypotheses, diag.Conclusion = hyps, conc
+		diag.Excludes = capList(rep.Excludes, 8, 200)
+		fix, ferr := FixFromReply(rep.Fix, conc)
+		if t != nil {
+			st.run.Transcript = append(st.run.Transcript, *t)
+		}
+		if fix == nil && HasTemplates(conc.Category) && conc.Layer != contract.L0NoFix {
+			// an accepted conclusion of a template category without a usable fix: one extra turn
+			// asking for the template's parameters only (not counted against max_turns)
+			problem := ""
+			if ferr != nil {
+				problem = ferr.Error()
+			}
+			fix, ferr = st.fixTurn(ctx, conc, problem)
+		}
+		if fix == nil && ferr == nil {
+			fix = PlatformFix(st.d.PolicyTier, conc, s) // categories whose fix comes from platform facts only (config_drift → resync)
+			diag.Target = PlatformTarget(fix, s)
+			labDecision(st.d.PolicyTier, fix, s)
+			if l := s.Target.Labels; fix == nil && decide.For(conc.Category).Resync {
+				// fixes_2026_12_14.stray_over_drift: the resync was left out because a stray object re-applies the drift
+				if strays := axisrules.StrayDrives(l, l[labelDriftKind], l[labelDriftName]); len(strays) > 0 {
+					diag.Reason = joinReason(diag.Reason, i18n.T("ai.stray-over-drift", l[labelDriftKind], l[labelDriftName], strings.Join(strays, ", ")))
+				}
+			}
+		}
+		switch {
+		case ferr != nil:
+			diag.Reason = joinReason(diag.Reason, i18n.T("ai.fix-dropped")+ferr.Error())
+		case fix != nil:
+			diag.Fix = fix
+		}
+		if a := ManualAction(conc.Category); a != "" {
+			diag.Fix = nil
+			diag.Reason = joinReason(diag.Reason, i18n.T("ai.manual", conc.Category, a))
+		} else if rep.Mitigation != nil {
+			m, merr := CheckMitigation(*rep.Mitigation, conc.Layer, s)
+			if merr != nil {
+				diag.Reason = joinReason(diag.Reason, i18n.T("ai.mit-dropped")+merr.Error())
+			} else {
+				diag.Mitigation = m
+			}
+		}
+		if diag.Mitigation == nil {
+			diag.Mitigation = PlatformMitigation(conc, s) // by category, from platform facts only
+		}
+		st.d.applyAxes(&diag, s)
+		return finish(nil)
+	}
+
+	// endHeld: the accepted conclusion the look-alike gate sent back; it stands when the run ends without a better one.
+	endHeld := func(t *Turn) (*Run, error) {
+		h := st.discHeld
+		st.discHeld = nil
+		st.discOutcome("kept-at-end")
+		return accept(t, h.rep, h.hyps, h.conc)
+	}
+
 	revisions := 0
 	for turn := 1; turn <= maxTurns; turn++ {
 		if err := ctx.Err(); err != nil {
@@ -332,7 +412,43 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 		case "conclude":
 			st.run.Attempts++
 			st.repairNote = ""
-			hyps, conc, failures := st.evaluate(ctx, rep, st.run.Attempts, !st.repairUsed && turn < maxTurns)
+			var hyps []contract.Hypothesis
+			var conc *contract.Conclusion
+			var failures []string
+			if h := st.discHeld; h != nil {
+				// the conclusion after a look-alike checklist: the same answer keeps the accepted conclusion as it was
+				// (no second re-check); a changed answer is re-checked as usual and, if it does not hold, the accepted
+				// conclusion stands
+				st.discHeld = nil
+				if discAnswer(rep.Conclusion) == h.answer {
+					rep, hyps, conc = h.rep, h.hyps, h.conc
+					st.discOutcome("kept")
+				} else if hyps, conc, failures = st.evaluate(ctx, rep, st.run.Attempts, !st.repairUsed && turn < maxTurns); failures != nil {
+					st.repairNote = ""
+					rep, hyps, conc, failures = h.rep, h.hyps, h.conc, nil
+					st.discOutcome("fallback")
+				} else {
+					st.discOutcome("changed")
+				}
+			} else {
+				hyps, conc, failures = st.evaluate(ctx, rep, st.run.Attempts, !st.repairUsed && turn < maxTurns)
+				if failures == nil && !st.discUsed && turn < maxTurns && d.Discriminate.inGate(d.DiscriminateMode) {
+					if gs := discSelect(d.Discriminate, conc, st.evidenceText()); len(gs) > 0 {
+						st.discUsed = true
+						st.discHeld = &discHeld{rep: rep, hyps: hyps, conc: conc, answer: discAnswer(rep.Conclusion)}
+						rec := DiscGateRecord{Turn: turn, Original: st.discHeld.answer}
+						for _, g := range gs {
+							rec.Groups = append(rec.Groups, g.Name)
+						}
+						st.run.DiscGates = append(st.run.DiscGates, rec)
+						fb := discFeedback(gs)
+						t.Feedback = []string{fb}
+						st.log = append(st.log, fmt.Sprintf("[turn %d] you concluded: %s (%s).\n%s", turn, truncate(conc.Cause, 300), conc.Category, fb))
+						st.run.Transcript = append(st.run.Transcript, t)
+						continue
+					}
+				}
+			}
 			if failures == nil && st.d.Challenge != "" {
 				v := st.challenge(ctx, turn, renderConclusionText(conc, hyps))
 				st.blockNote = ""
@@ -367,52 +483,7 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 				st.run.Challenges = append(st.run.Challenges, v)
 			}
 			if failures == nil {
-				diag.Hypotheses, diag.Conclusion = hyps, conc
-				diag.Excludes = capList(rep.Excludes, 8, 200)
-				fix, ferr := FixFromReply(rep.Fix, conc)
-				st.run.Transcript = append(st.run.Transcript, t)
-				if fix == nil && HasTemplates(conc.Category) && conc.Layer != contract.L0NoFix {
-					// an accepted conclusion of a template category without a usable fix: one extra turn
-					// asking for the template's parameters only (not counted against max_turns)
-					problem := ""
-					if ferr != nil {
-						problem = ferr.Error()
-					}
-					fix, ferr = st.fixTurn(ctx, conc, problem)
-				}
-				if fix == nil && ferr == nil {
-					fix = PlatformFix(st.d.PolicyTier, conc, s) // categories whose fix comes from platform facts only (config_drift → resync)
-					diag.Target = PlatformTarget(fix, s)
-					labDecision(st.d.PolicyTier, fix, s)
-					if l := s.Target.Labels; fix == nil && decide.For(conc.Category).Resync {
-						// fixes_2026_12_14.stray_over_drift: the resync was left out because a stray object re-applies the drift
-						if strays := axisrules.StrayDrives(l, l[labelDriftKind], l[labelDriftName]); len(strays) > 0 {
-							diag.Reason = joinReason(diag.Reason, i18n.T("ai.stray-over-drift", l[labelDriftKind], l[labelDriftName], strings.Join(strays, ", ")))
-						}
-					}
-				}
-				switch {
-				case ferr != nil:
-					diag.Reason = joinReason(diag.Reason, i18n.T("ai.fix-dropped")+ferr.Error())
-				case fix != nil:
-					diag.Fix = fix
-				}
-				if a := ManualAction(conc.Category); a != "" {
-					diag.Fix = nil
-					diag.Reason = joinReason(diag.Reason, i18n.T("ai.manual", conc.Category, a))
-				} else if rep.Mitigation != nil {
-					m, merr := CheckMitigation(*rep.Mitigation, conc.Layer, s)
-					if merr != nil {
-						diag.Reason = joinReason(diag.Reason, i18n.T("ai.mit-dropped")+merr.Error())
-					} else {
-						diag.Mitigation = m
-					}
-				}
-				if diag.Mitigation == nil {
-					diag.Mitigation = PlatformMitigation(conc, s) // by category, from platform facts only
-				}
-				st.d.applyAxes(&diag, s)
-				return finish(nil)
+				return accept(&t, rep, hyps, conc)
 			}
 			if st.repairNote != "" {
 				// one repair turn: not a refutation, so it uses no revision; it is a turn like any other
@@ -434,6 +505,9 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 			st.log = append(st.log, fmt.Sprintf("[turn %d] you concluded, but the platform did not accept it:\n%s\n[platform] revise: query more if needed, then conclude again with claims that hold (or give up).",
 				turn, "  - "+strings.Join(failures, "\n  - ")))
 		case "give_up":
+			if st.discHeld != nil {
+				return endHeld(&t)
+			}
 			diag.Reason = i18n.T("ai.gave-up") + truncate(rep.Reason, 300)
 			st.run.Transcript = append(st.run.Transcript, t)
 			return finish(nil)
@@ -444,6 +518,9 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 			st.log = append(st.log, fmt.Sprintf("[turn %d] [platform] %s", turn, fb))
 		}
 		st.run.Transcript = append(st.run.Transcript, t)
+	}
+	if st.discHeld != nil {
+		return endHeld(nil)
 	}
 	diag.Reason = i18n.T("ai.max-turns", maxTurns)
 	return finish(nil)
