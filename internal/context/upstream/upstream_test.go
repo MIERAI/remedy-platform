@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/context/recentchange"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/decide"
@@ -172,11 +173,11 @@ func TestEnrichUpstreamCommit(t *testing.T) {
 		t.Fatal("a secret value in the text")
 	}
 	// decide reads it: the model's gitops_change of a scheduling fault is not cut
-	f := decide.FactsOfTarget("web", l)
+	f := axisrules.FactsOfTarget("web", l)
 	if !f.Upstream || !reflect.DeepEqual(f.UpstreamPaths, []string{"nodeSelector"}) {
 		t.Fatalf("decide facts %+v", f)
 	}
-	if r := decide.ResolveFull("unknown", "scheduling", "gitops_change", f); r.Origin != decide.GitopsChange {
+	if r := axisrules.ResolveFull("unknown", "scheduling", "gitops_change", f); r.Origin != decide.GitopsChange {
 		t.Errorf("resolved %+v", r)
 	}
 }
@@ -191,11 +192,11 @@ func TestEnrichNoUpstreamCommit(t *testing.T) {
 	if l := s.Target.Labels; l[LabelChange] != "none" || l[LabelPaths] != "" {
 		t.Fatalf("labels %v", l)
 	}
-	f := decide.FactsOfTarget("web", s.Target.Labels)
+	f := axisrules.FactsOfTarget("web", s.Target.Labels)
 	if f.Upstream {
 		t.Fatal("upstream fact without a rollout")
 	}
-	if r := decide.ResolveFull("unknown", "scheduling", "gitops_change", f); r.Origin != decide.UnknownO {
+	if r := axisrules.ResolveFull("unknown", "scheduling", "gitops_change", f); r.Origin != decide.UnknownO {
 		t.Errorf("resolved %+v", r)
 	}
 }

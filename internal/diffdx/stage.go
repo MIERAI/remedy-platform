@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/context/kubestate"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/decide"
@@ -56,7 +57,7 @@ func (st *Stage) diagnosis(s contract.Symptom, res Result) contract.Diagnosis {
 	if cause == "" {
 		cause = c.Cause["zh"]
 	}
-	r := decide.ResolveFullIn(st.Vocab, c.Category, c.Where, "", decide.FactsOfTarget(s.Target.Name, s.Target.Labels))
+	r := axisrules.ResolveFullIn(st.Vocab, c.Category, c.Where, "", axisrules.FactsOfTarget(s.Target.Name, s.Target.Labels))
 	con := &contract.Conclusion{Cause: cause, Category: c.Category, Layer: contract.L1Config, Confidence: res.Confidence,
 		Where: string(r.Where), Origin: string(r.Origin), OriginSource: r.Source}
 	if st.Vocab.On() {

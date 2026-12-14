@@ -1,8 +1,10 @@
-package decide
+package axisrules
 
 import (
 	"reflect"
 	"testing"
+
+	"github.com/MIERAI/remedy-platform/internal/decide"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
 )
@@ -20,8 +22,8 @@ func TestFixesOffUnchanged(t *testing.T) {
 		{Repo: RepoNo, Drift: true, DriftOnTarget: true},
 	}
 	for c := range Legacy {
-		for _, w := range append(Wheres, "") {
-			for _, o := range append(Origins, "") {
+		for _, w := range append(decide.Wheres, "") {
+			for _, o := range append(decide.Origins, "") {
 				for _, f := range facts {
 					a, b := ResolveFull(c, string(w), string(o), f), ResolveFull(c, string(w), string(o), f.WithFixes(Fixes{}))
 					if !reflect.DeepEqual(a, b) {
@@ -37,7 +39,7 @@ func TestFixesOffUnchanged(t *testing.T) {
 			}
 		}
 	}
-	for _, w := range Wheres {
+	for _, w := range decide.Wheres {
 		if !reflect.DeepEqual(FixSurface(w), FixSurfaceIn(Fixes{}, w)) {
 			t.Errorf("surface %s", w)
 		}
@@ -52,24 +54,24 @@ func TestFixesSchedulingSurface(t *testing.T) {
 	if !f.Rollout || f.ImageChanged {
 		t.Fatalf("rollout label: %+v", f)
 	}
-	if r := ResolveFull("scheduling_failure", "scheduling", "gitops_change", f); r.Origin != UnknownO {
+	if r := ResolveFull("scheduling_failure", "scheduling", "gitops_change", f); r.Origin != decide.UnknownO {
 		t.Fatalf("off: %+v", r)
 	}
 	r := ResolveFull("scheduling_failure", "scheduling", "gitops_change", f.WithFixes(fxOrigin))
-	if r.Origin != GitopsChange || r.Source != SourceRepo {
+	if r.Origin != decide.GitopsChange || r.Source != SourceRepo {
 		t.Fatalf("on: %+v", r)
 	}
-	if d := Decide(Input{Category: "scheduling_failure", Axes: r.Axes, Facts: f.WithFixes(fxOrigin)}); d.Kind != Revert {
+	if d := Decide(Input{Category: "scheduling_failure", Axes: r.Axes, Facts: f.WithFixes(fxOrigin)}); d.Kind != decide.Revert {
 		t.Fatalf("decide on: %+v", d)
 	}
 	for _, p := range []string{"nodeName", "priority", "preemptionPolicy", "runtimeClassName", "overhead", "resourceClaims", "schedulingGates"} {
-		if !PathFits(p, FixSurfaceIn(fxOrigin, Scheduling)) || PathFits(p, FixSurface(Scheduling)) {
+		if !PathFits(p, FixSurfaceIn(fxOrigin, decide.Scheduling)) || PathFits(p, FixSurface(decide.Scheduling)) {
 			t.Errorf("%s: on in the surface, off not", p)
 		}
 	}
 	// negative: a commit that changed nothing the scheduler reads still does not explain a scheduling fault
 	g := FactsOf(map[string]string{contract.LabelChange: "rollout", contract.LabelChangeGitops: "1", contract.LabelRepoCommitPaths: "strategy,containers[api].env[X]"})
-	if r := ResolveFull("scheduling_failure", "scheduling", "gitops_change", g.WithFixes(fxOrigin)); r.Origin != UnknownO {
+	if r := ResolveFull("scheduling_failure", "scheduling", "gitops_change", g.WithFixes(fxOrigin)); r.Origin != decide.UnknownO {
 		t.Fatalf("unrelated commit, on: %+v", r)
 	}
 }
@@ -80,23 +82,23 @@ func TestFixesConfigRefsOnlyWhereCommitFits(t *testing.T) {
 		contract.LabelRepoCommitPaths: "containers[web].env[X]"}
 	f := FactsOf(l)
 	// database internals: no workload commit reaches them; the model's out_of_band is drift-blind there
-	if r := ResolveFull("db_latency", "db_internal", "out_of_band", f); r.Origin != UnknownO || !r.ConfigRefs {
+	if r := ResolveFull("db_latency", "db_internal", "out_of_band", f); r.Origin != decide.UnknownO || !r.ConfigRefs {
 		t.Fatalf("off: %+v", r)
 	}
-	if r := ResolveFull("db_latency", "db_internal", "out_of_band", f.WithFixes(fxOrigin)); r.Origin != OutOfBand || r.ConfigRefs || r.Source != SourceModel {
+	if r := ResolveFull("db_latency", "db_internal", "out_of_band", f.WithFixes(fxOrigin)); r.Origin != decide.OutOfBand || r.ConfigRefs || r.Source != SourceModel {
 		t.Fatalf("on: %+v", r)
 	}
 	// a commit whose fields are outside the place's surface: not the repository finding for it
-	if r := ResolveFull("probe_misconfiguration", "probe", "no_change", f.WithFixes(fxOrigin)); r.Origin != NoChange || r.ConfigRefs {
+	if r := ResolveFull("probe_misconfiguration", "probe", "no_change", f.WithFixes(fxOrigin)); r.Origin != decide.NoChange || r.ConfigRefs {
 		t.Fatalf("probe, env commit, on: %+v", r)
 	}
 	// negative: a commit that does explain the place is still not trusted when a referenced ConfigMap changed after it
-	if r := ResolveFull("crash_loop_bad_config", "startup_config", "gitops_change", f.WithFixes(fxOrigin)); r.Origin != UnknownO || !r.ConfigRefs {
+	if r := ResolveFull("crash_loop_bad_config", "startup_config", "gitops_change", f.WithFixes(fxOrigin)); r.Origin != decide.UnknownO || !r.ConfigRefs {
 		t.Fatalf("startup_config, on: %+v", r)
 	}
 	// without the commit's fields anything that a commit can reach fits: unchanged
 	delete(l, contract.LabelRepoCommitPaths)
-	if r := ResolveFull("crash_loop_bad_config", "startup_config", "out_of_band", FactsOf(l).WithFixes(fxOrigin)); r.Origin != UnknownO || !r.ConfigRefs {
+	if r := ResolveFull("crash_loop_bad_config", "startup_config", "out_of_band", FactsOf(l).WithFixes(fxOrigin)); r.Origin != decide.UnknownO || !r.ConfigRefs {
 		t.Fatalf("no paths, on: %+v", r)
 	}
 }
@@ -105,18 +107,18 @@ func TestFixesConfigRefsOnlyWhereCommitFits(t *testing.T) {
 // resync, and without the label the origin is cut as before.
 func TestFixesDriftRestored(t *testing.T) {
 	l := map[string]string{labelDrift: "0", labelDriftObjects: "none", contract.LabelChange: "image"}
-	if r := ResolveFull("config_drift", "image", "out_of_band", FactsOf(l)); r.Origin != UnknownO {
+	if r := ResolveFull("config_drift", "image", "out_of_band", FactsOf(l)); r.Origin != decide.UnknownO {
 		t.Fatalf("no drift: %+v", r)
 	}
 	l[labelDriftRestored] = "1"
-	if r := ResolveFull("config_drift", "image", "out_of_band", FactsOf(l)); r.Origin != OutOfBand || r.Unverified {
+	if r := ResolveFull("config_drift", "image", "out_of_band", FactsOf(l)); r.Origin != decide.OutOfBand || r.Unverified {
 		t.Fatalf("restored: %+v", r)
 	}
 	if fix := PlatformFix("", &contract.Conclusion{Category: "config_drift"}, contract.Symptom{Target: contract.Target{Labels: l}}); fix != nil {
 		t.Fatalf("restored drift resynced: %+v", fix)
 	}
 	l[labelDriftRestored] = "0"
-	if r := ResolveFull("config_drift", "image", "out_of_band", FactsOf(l)); r.Origin != UnknownO {
+	if r := ResolveFull("config_drift", "image", "out_of_band", FactsOf(l)); r.Origin != decide.UnknownO {
 		t.Fatalf("restored 0: %+v", r)
 	}
 }

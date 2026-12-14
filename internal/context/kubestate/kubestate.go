@@ -75,7 +75,7 @@ const (
 	// declared env values that differ live and were written recently (drift_env.go). Evidence for the diagnosis only:
 	// not counted in LabelDrift, so no resync follows from it (2026-12-09: diagnosis first, the action unchanged).
 	LabelEnvChanged = "remedy_k8s_env_changed"
-	// LabelDriftEnv: how many diffs of the recent drift are env values changed live (decide.EnvDrift). Written only by
+	// LabelDriftEnv: how many diffs of the recent drift are env values changed live (axisrules.EnvDrift). Written only by
 	// a provider with EnvValueDrift (lab tier), and only when there are some: without it the labels are as before.
 	LabelDriftEnv = "remedy_k8s_drift_env"
 	// pods of the target whose container image is not the one of the ReplicaSet template they were created from (an

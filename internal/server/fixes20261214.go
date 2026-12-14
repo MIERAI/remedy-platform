@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/MIERAI/remedy-platform/internal/decide"
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 )
 
 // Fixes20261214Config: remedy.yaml fixes_2026_12_14 — switches against platform-side mechanisms that turned correct
@@ -13,7 +13,7 @@ import (
 //
 //	origin            a rollout is also read from the pod template when no new pod started; the scheduling place's fix
 //	                  surface has every pod spec field the scheduler reads; the referenced-configuration check overrides
-//	                  the origin only when a workload commit can explain the place (decide.Fixes.Origin)
+//	                  the origin only when a workload commit can explain the place (axisrules.Fixes.Origin)
 //	stray_over_drift  a stray object that names a drifted object in what it runs wins over the drift: no resync of it,
 //	                  the rule engine reports the stray object (needs kube_state and workload_spec)
 //	drift_memory      a drift seen shortly before on an object restored after the symptom started still counts as the
@@ -36,12 +36,12 @@ type Fixes20261214Config struct {
 }
 
 // FixesOf: the switches as decide reads them (zero = off).
-func (c *Config) FixesOf() decide.Fixes {
+func (c *Config) FixesOf() axisrules.Fixes {
 	x := c.Fixes20261214
 	if x == nil {
-		return decide.Fixes{}
+		return axisrules.Fixes{}
 	}
-	return decide.Fixes{Origin: x.Origin, StrayOverDrift: x.StrayOverDrift, DriftMemory: x.DriftMemory}
+	return axisrules.Fixes{Origin: x.Origin, StrayOverDrift: x.StrayOverDrift, DriftMemory: x.DriftMemory}
 }
 
 // checkFixes20261214: the switches that need the drift check have it; baseline markers need the workload spec.

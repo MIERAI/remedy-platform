@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/decide"
 )
@@ -55,7 +56,7 @@ func TestApplyAxes(t *testing.T) {
 		t.Errorf("template pr: %+v", d.Fix)
 	}
 	d = diag("resource_limit_misconfiguration", "resources", "no_change", contract.L1Config, tpl)
-	(&Diagnoser{TemplateFixes: decide.TemplateSuggest}).applyAxes(d, none)
+	(&Diagnoser{TemplateFixes: axisrules.TemplateSuggest}).applyAxes(d, none)
 	if d.Fix != nil || d.ReportOnly || !strings.Contains(d.Reason, "limits.memory=256Mi") {
 		t.Errorf("template suggest: %+v %q", d.Fix, d.Reason)
 	}
@@ -66,7 +67,7 @@ func TestApplyAxes(t *testing.T) {
 		t.Errorf("template over revert: %+v", d.Fix)
 	}
 	d = diag("resource_limit_misconfiguration", "resources", "gitops_change", contract.L1Config, tpl)
-	(&Diagnoser{TemplateFixes: decide.TemplateSuggest}).applyAxes(d, rollout)
+	(&Diagnoser{TemplateFixes: axisrules.TemplateSuggest}).applyAxes(d, rollout)
 	if d.Fix == nil || d.Fix.Op != decide.OpRevertChange || !strings.Contains(d.Reason, "limits.memory=256Mi") {
 		t.Errorf("suggest + revert: %+v %q", d.Fix, d.Reason)
 	}

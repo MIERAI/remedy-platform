@@ -19,7 +19,7 @@ import (
 // `scale deployment api`, or an API path `/deployments/api/scale`), it existed before the drift was written and it is
 // active (a CronJob not suspended, a Job, a workload with replicas), the drift is its doing and it will write it again:
 // re-applying the repository's state is undone at its next run. LabelStrayDrives names such pairs; the resync of that
-// object is then not proposed (decide.PlatformFix, the rule engine), a human removes the stray object first.
+// object is then not proposed (axisrules.PlatformFix, the rule engine), a human removes the stray object first.
 //
 // A drift that was restored (DriftMemory). The drift check reads the cluster now. When a resync for one incident has
 // just put an object back to the repository's state while the pods of another incident of the same fault are still

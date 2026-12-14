@@ -1,6 +1,7 @@
-package decide
+package axisrules
 
 import (
+	"github.com/MIERAI/remedy-platform/internal/decide"
 	"strings"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
@@ -52,8 +53,8 @@ var schedulingSurfaceAll = []string{"nodeSelector", "nodeName", "affinity", "tol
 	"resourceClaims", "resources", "volumes", "replicas"}
 
 // surface: the fix surface of w under the facts' switches.
-func (f Facts) surface(w Where) ([]string, bool) {
-	if f.fx.Origin && w == Scheduling {
+func (f Facts) surface(w decide.Where) ([]string, bool) {
+	if f.fx.Origin && w == decide.Scheduling {
 		return schedulingSurfaceAll, true
 	}
 	s, ok := fixSurface[w]
@@ -61,7 +62,7 @@ func (f Facts) surface(w Where) ([]string, bool) {
 }
 
 // FixSurfaceIn: FixSurface under the switches x (a copy; nil = the place has no field surface).
-func FixSurfaceIn(x Fixes, w Where) []string {
+func FixSurfaceIn(x Fixes, w decide.Where) []string {
 	s, _ := Facts{fx: x}.surface(w)
 	return append([]string(nil), s...)
 }

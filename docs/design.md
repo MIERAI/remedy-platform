@@ -934,6 +934,24 @@ remedy-platform
 
 ---
 
+### 7.3 内核与插件的边界（架构第 2 版"精简内核"，2026-12-14）
+
+**内核**是每个故障都要经过、负责守安全的那一小块（架构第 2 版 §3）：循环对流水线的调度、决策与安全规则、诊断环节的编排和准确率闸门、验证门槛。内核的范围只在一处定义：`internal/arch/kernel.go`。
+
+| 部分 | 内核（计数） | 已搬出 |
+|---|---|---|
+| 循环 `internal/server` | `server.go`、`admission.go`、`cascade.go`、`concurrent.go`、`correlate.go` | 升级模型配置（并入 `ai.go`）、级联 / 诊断配置（并入 `config.go`）、诊断后的漂移调和调用（`ai.go` 的 `reconcileDrift`） |
+| 决策 `internal/decide` | 词汇（where / origin / vocab）、动作策略档位、类别策略、白名单 `AllowPolicy`（`Apply` + `Final`） | 轴规则 → `internal/axisrules`：平台事实（`Facts`、来源判断、修法范围、漂移表）、`fixes_2026_12_14` 开关组、1.1 旧类别名、`Decide` / `Expected`、`PlatformFix` |
+| 诊断 `internal/diagnose` | `diagnose.go`：规则 → 模型兜底 / 不用模型的环节 → 闸门 | 同包未计：`rules.go`（规则环节自己的后处理）、`cases.go`（离线案例工具）；拆成独立包要等 A1 的环节接口 |
+| 验证 `internal/verify` | `verify.go`、`checks.go`、`sanity.go` | 工作负载健康检查、合并后回退监视 → `internal/verifycheck`（内核接口 `HealthChecker` / `RegressionWatcher`）；同包未计：`discriminate.go`（区分性 / 根除记录）、`hold.go`（保持状态的存储） |
+
+**自动检查**（`go test ./internal/arch`）：
+- 内核行数（非测试行）超过 3000 行时**只警告**，暂不失败（`-v` 打印各部分行数）；
+- 内核文件不准导入插件包（`internal/ai`、`internal/axisrules`、`internal/context`、`internal/verifycheck`、`internal/source` 等）；现有的例外列在 `KnownDebt`，只能减少（例外消失而没删会失败）；
+- `internal/decide` 不准导入 `internal/ai`（没有例外）。
+
+**重构的回归闸门**：`REMEDY_REPLAY_CORPUS=<目录> go test ./internal/server -run TestReplayCorpus` 在重构前写一次重放语料（仓库自带的案例在规则 PR 模式 / 只出报告模式 / 开关全开 / 不用模型的环节下各跑一遍，加上用脚本模型的 AI 路径），`scripts/replay-gate.sh <目录>` 用每一步的二进制重放，有差异就失败。验证器不在重放里（重放只到诊断和决定），由它的单元测试把关。
+
 ## 8. 错误记录（M3，属于 api-factory 侧）
 
 只对计算类 API：逻辑是纯函数 `Logic(req, rows)`，记录 `(req, rows)` 就能完整重放。

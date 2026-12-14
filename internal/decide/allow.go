@@ -118,20 +118,22 @@ func (p *AllowPolicy) allowed(category string, w Where) (acts []string, all bool
 	return p.Default, false, "default"
 }
 
-// apply: the decision as the policy lets it stand. Only a decision that changes something (a revert, a kept fix) is
-// checked; one without an action (report-only, keep without a fix, suggest) is returned as it is.
-func (p *AllowPolicy) apply(in Input, dec Decision) Decision {
+// Apply: the decision as the policy lets it stand, for a conclusion of category / where with the fix chosen so far
+// (fix; nil = none) and its confidence (nil = none, e.g. a rule). Only a decision that changes something (a revert, a
+// kept fix) is checked; one without an action (report-only, keep without a fix, suggest) is returned as it is. The
+// axis rules (package axisrules) call it last; the loop applies Final to every finished diagnosis as well.
+func (p *AllowPolicy) Apply(category string, where Where, fix *contract.FixSpec, confidence *float64, dec Decision) Decision {
 	var action string
-	var fix *contract.FixSpec
+	var change *contract.FixSpec
 	switch {
 	case dec.Kind == Revert:
-		action, fix = ActionRevert, dec.Fix
-	case dec.Kind == Keep && in.Fix != nil && !For(in.Category).Manual && in.Axes.Where != NotAFault:
-		action, fix = ActionFix, in.Fix
+		action, change = ActionRevert, dec.Fix
+	case dec.Kind == Keep && fix != nil && !For(category).Manual && where != NotAFault:
+		action, change = ActionFix, fix
 	default:
 		return dec
 	}
-	if why := p.deny(in.Category, in.Axes.Where, in.Confidence, action, fix); why != "" {
+	if why := p.deny(category, where, confidence, action, change); why != "" {
 		return Decision{Kind: ReportOnly, Suggest: dec.Suggest, Policy: why}
 	}
 	return dec

@@ -1,10 +1,12 @@
-package verify
+package verifycheck
 
 import (
 	"context"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/MIERAI/remedy-platform/internal/verify"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/port"
@@ -27,14 +29,14 @@ func TestResyncFieldStillPresent(t *testing.T) {
 		return still, nil
 	}
 	c := &clock{t: live.Add(30 * time.Second)}
-	v := &Verifier{Sources: reg{"prometheus": &healthSrc{}}, Hold: NewMemHold(), Now: c.now, Trigger: true, Remaining: remaining}
+	v := &verify.Verifier{Sources: reg{"prometheus": &healthSrc{}}, Hold: verify.NewMemHold(), Now: c.now, Trigger: true, Remaining: remaining}
 	d := runUntilDecided(t, v, c, resyncRemoving(), 30*time.Second, 40)
 	if d.Outcome.State != contract.OutcomeMitigated || !strings.Contains(d.Outcome.Note, "nodeSelector") || strings.Join(asked, ",") != "nodeSelector" {
 		t.Fatalf("outcome %s: %s", d.Outcome.State, d.Outcome.Note)
 	}
 	still = nil
 	c = &clock{t: live.Add(30 * time.Second)}
-	v = &Verifier{Sources: reg{"prometheus": &healthSrc{}}, Hold: NewMemHold(), Now: c.now, Trigger: true, Remaining: remaining}
+	v = &verify.Verifier{Sources: reg{"prometheus": &healthSrc{}}, Hold: verify.NewMemHold(), Now: c.now, Trigger: true, Remaining: remaining}
 	d = runUntilDecided(t, v, c, resyncRemoving(), 30*time.Second, 40)
 	if d.Outcome.State != contract.OutcomeResolved || !strings.Contains(strings.Join(d.Outcome.Verified, ","), contract.VerifiedState) {
 		t.Fatalf("outcome %s %v: %s", d.Outcome.State, d.Outcome.Verified, d.Outcome.Note)

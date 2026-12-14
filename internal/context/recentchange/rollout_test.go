@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/context/workloadspec"
 	"github.com/MIERAI/remedy-platform/internal/contract"
-	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/source/prometheus"
 )
 
@@ -64,7 +64,7 @@ func TestTemplateRolloutNoContainers(t *testing.T) {
 	if txt := on.Annotations[contract.AnnotationRecentChange]; !strings.Contains(txt, "pod template changed") {
 		t.Fatalf("text: %s", txt)
 	}
-	if fx := decide.FactsOf(l); !fx.Rollout || fx.ImageChanged || fx.Repo != decide.RepoYes {
+	if fx := axisrules.FactsOf(l); !fx.Rollout || fx.ImageChanged || fx.Repo != axisrules.RepoYes {
 		t.Fatalf("decide: %+v", fx)
 	}
 }

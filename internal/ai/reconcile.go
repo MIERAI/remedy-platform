@@ -3,8 +3,8 @@ package ai
 import (
 	"strings"
 
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/contract"
-	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 )
 
@@ -44,7 +44,7 @@ func ReconcileDrift(d *contract.Diagnosis, s contract.Symptom) bool {
 	d.Target = PlatformTarget(d.Fix, s)
 	d.Mitigation = nil
 	d.Reason = joinReason(d.Reason, i18n.T("ai.drift-reconciled", kind, name))
-	if strays := decide.StrayDrives(s.Target.Labels, kind, name); len(strays) > 0 {
+	if strays := axisrules.StrayDrives(s.Target.Labels, kind, name); len(strays) > 0 {
 		// fixes_2026_12_14.stray_over_drift (the label is written only with it): a stray object re-applies the drift
 		d.Fix, d.Target, d.ReportOnly = nil, nil, true
 		d.Reason = joinReason(d.Reason, i18n.T("ai.stray-over-drift", kind, name, strings.Join(strays, ", ")))

@@ -1,4 +1,4 @@
-package verify
+package verifycheck
 
 import (
 	"context"
@@ -7,6 +7,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/MIERAI/remedy-platform/internal/verify"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/port"
@@ -22,7 +24,7 @@ func resyncPlain() port.Incident {
 func resyncOutcome(t *testing.T, inc port.Incident, on bool, drifted func(context.Context, port.Incident) ([]string, error)) *contract.Outcome {
 	t.Helper()
 	c := &clock{t: live.Add(30 * time.Second)}
-	v := &Verifier{Sources: reg{"prometheus": &healthSrc{}}, Hold: NewMemHold(), Now: c.now, Trigger: true, Cure: true,
+	v := &verify.Verifier{Sources: reg{"prometheus": &healthSrc{}}, Hold: verify.NewMemHold(), Now: c.now, Trigger: true, Cure: true,
 		ResyncCause: on, Drifted: drifted}
 	d := runUntilDecided(t, v, c, inc, 30*time.Second, 40)
 	if d.Outcome == nil || d.Outcome.State != contract.OutcomeResolved {

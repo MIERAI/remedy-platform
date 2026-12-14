@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/context/workloadspec"
 	"github.com/MIERAI/remedy-platform/internal/contract"
-	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/source/prometheus"
 )
 
@@ -43,8 +43,8 @@ func TestConfigRefsLabelsAgree(t *testing.T) {
 	if labelConfigRefs != workloadspec.LabelConfigRefs || repoSuffix != workloadspec.RepoSuffix {
 		t.Fatalf("%q/%q vs workloadspec %q/%q", labelConfigRefs, repoSuffix, workloadspec.LabelConfigRefs, workloadspec.RepoSuffix)
 	}
-	f := decide.FactsOf(map[string]string{contract.LabelChangeGitops: "1", LabelConfigRefsChanged: "1"})
-	if f.ConfigRefs != decide.ConfigRefsChanged {
+	f := axisrules.FactsOf(map[string]string{contract.LabelChangeGitops: "1", LabelConfigRefsChanged: "1"})
+	if f.ConfigRefs != axisrules.ConfigRefsChanged {
 		t.Fatalf("decide reads %v from %s", f.ConfigRefs, LabelConfigRefsChanged)
 	}
 }

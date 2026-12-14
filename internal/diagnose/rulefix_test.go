@@ -98,7 +98,7 @@ func TestRuleConclusionAxes(t *testing.T) {
 	}
 }
 
-// A rule conclusion without an action of its own goes through decide.Decide: with the repository's fact (the commit
+// A rule conclusion without an action of its own goes through axisrules.Decide: with the repository's fact (the commit
 // changed the target, a rollout followed, a single-workload change in the fix surface) the candidate is to revert that
 // commit; every other rule keeps what it had. (v5 web-pod-affinity-missing-peer: rule pod-unschedulable, a commit that
 // only added an affinity, no candidate.)

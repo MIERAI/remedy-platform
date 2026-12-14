@@ -1,9 +1,11 @@
-package decide
+package axisrules
 
 import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/MIERAI/remedy-platform/internal/decide"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
 )
@@ -45,20 +47,20 @@ func TestResolveUpstream(t *testing.T) {
 		name   string
 		w      string
 		f      Facts
-		want   Origin
+		want   decide.Origin
 		source string
 		note   string
 	}{
-		{"without the upstream fact: cut (as before)", "scheduling", noTarget, UnknownO, SourceFacts, "not supported"},
-		{"upstream commit: kept", "scheduling", up, GitopsChange, SourceModel, "depends on"},
-		{"dependency place: kept", "dependency", up, GitopsChange, SourceModel, "depends on"},
-		{"paths that fit the place", "scheduling", upPaths("nodeSelector"), GitopsChange, SourceModel, "depends on"},
-		{"paths that do not fit", "scheduling", upPaths("containers[pg].env[X]"), UnknownO, SourceFacts, "not supported"},
-		{"inside the database: never a commit", "db_internal", up, UnknownO, SourceFacts, "not supported"},
-		{"system component: never a workload commit", "node_component", up, UnknownO, SourceFacts, "not supported"},
-		{"the target's own commit wins", "scheduling", own, GitopsChange, SourceRepo, ""},
+		{"without the upstream fact: cut (as before)", "scheduling", noTarget, decide.UnknownO, SourceFacts, "not supported"},
+		{"upstream commit: kept", "scheduling", up, decide.GitopsChange, SourceModel, "depends on"},
+		{"dependency place: kept", "dependency", up, decide.GitopsChange, SourceModel, "depends on"},
+		{"paths that fit the place", "scheduling", upPaths("nodeSelector"), decide.GitopsChange, SourceModel, "depends on"},
+		{"paths that do not fit", "scheduling", upPaths("containers[pg].env[X]"), decide.UnknownO, SourceFacts, "not supported"},
+		{"inside the database: never a commit", "db_internal", up, decide.UnknownO, SourceFacts, "not supported"},
+		{"system component: never a workload commit", "node_component", up, decide.UnknownO, SourceFacts, "not supported"},
+		{"the target's own commit wins", "scheduling", own, decide.GitopsChange, SourceRepo, ""},
 	} {
-		r := ResolveFullIn(VocabV03, "unknown", c.w, "gitops_change", c.f)
+		r := ResolveFullIn(decide.VocabV03, "unknown", c.w, "gitops_change", c.f)
 		if r.Origin != c.want || r.Source != c.source || (c.note == "") != (r.Note == "") || !strings.Contains(r.Note, c.note) {
 			t.Errorf("%s: %+v", c.name, r)
 		}
@@ -67,23 +69,23 @@ func TestResolveUpstream(t *testing.T) {
 
 func TestDecideNoRevertForUpstream(t *testing.T) {
 	up := Facts{Repo: RepoNo, Upstream: true}
-	a := Axes{Where: Scheduling, Origin: GitopsChange}
+	a := decide.Axes{Where: decide.Scheduling, Origin: decide.GitopsChange}
 	// without the target's own change the revert would undo the target's history: not proposed (the category's
 	// action stands, as with an unknown origin)
-	if d := Decide(Input{Category: "scheduling_failure", Axes: a, Facts: up}); d.Kind == Revert {
+	if d := Decide(Input{Category: "scheduling_failure", Axes: a, Facts: up}); d.Kind == decide.Revert {
 		t.Fatalf("revert of the target for an upstream commit: %+v", d)
 	}
-	if d := Decide(Input{Category: "scheduling_failure", Axes: Axes{Where: Scheduling, Origin: UnknownO}, Facts: up}); d.Kind == Revert {
+	if d := Decide(Input{Category: "scheduling_failure", Axes: decide.Axes{Where: decide.Scheduling, Origin: decide.UnknownO}, Facts: up}); d.Kind == decide.Revert {
 		t.Fatalf("unknown origin: %+v", d)
 	}
 	// the target's own rollout and commit: the revert as before
 	own := Facts{Rollout: true, Repo: RepoYes, Upstream: true, CommitPaths: []string{"nodeSelector"}}
-	if d := Decide(Input{Category: "scheduling_failure", Axes: a, Facts: own}); d.Kind != Revert {
+	if d := Decide(Input{Category: "scheduling_failure", Axes: a, Facts: own}); d.Kind != decide.Revert {
 		t.Fatalf("own commit: %+v", d)
 	}
 	ownOff := own
 	ownOff.Upstream = false
-	if d := Decide(Input{Category: "scheduling_failure", Axes: a, Facts: ownOff}); d.Kind != Revert {
+	if d := Decide(Input{Category: "scheduling_failure", Axes: a, Facts: ownOff}); d.Kind != decide.Revert {
 		t.Fatalf("own commit, switch off: %+v", d)
 	}
 }

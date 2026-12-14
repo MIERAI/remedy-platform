@@ -4,7 +4,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/MIERAI/remedy-platform/internal/decide"
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 )
 
 // Statuses of a scenario's detection / diagnosis chain. "undetected" (no alert ever fired) is not the same as
@@ -40,7 +40,7 @@ type scenarioScore struct {
 	DetectS  float64 `json:"detect_s,omitempty"`
 
 	// Root incident and what it concluded. W/O: the effective axes (model conclusion; else the rule path via
-	// decide.Legacy / the drift diffs), with their source.
+	// axisrules.Legacy / the drift diffs), with their source.
 	RootIncident string `json:"root_incident,omitempty"`
 	RootTarget   string `json:"root_target,omitempty"`
 	RootWhy      string `json:"root_why,omitempty"`
@@ -132,7 +132,7 @@ func branchKey(b string) string   { return strings.TrimPrefix(b, "remedy/") }
 func proposalKey(p string) string { return strings.ReplaceAll(p, "/", "-") }
 
 // driftV2: -drift-table v2 — a config_drift conclusion's W comes from the platform's one drift table
-// (decide.WhereOfDriftV2, taxonomy contract v0.2 §5.4); off = driftWhere, frozen with yardstick-v1.
+// (axisrules.WhereOfDriftV2, taxonomy contract v0.2 §5.4); off = driftWhere, frozen with yardstick-v1.
 var driftV2 bool
 
 // driftTableV2: the name the JSON report records for -drift-table v2.
@@ -141,7 +141,7 @@ const driftTableV2 = "taxonomy-v2"
 // driftWhereOf: the W of the drift diffs under the table in use.
 func driftWhereOf(diffs string) string {
 	if driftV2 {
-		return string(decide.WhereOfDriftV2(diffs))
+		return string(axisrules.WhereOfDriftV2(diffs))
 	}
 	return driftWhere(diffs)
 }
@@ -169,7 +169,7 @@ func driftWhere(diffs string) string {
 }
 
 // axesOf: the effective (W, O) of one incident and where each came from: the conclusion itself (model path), else
-// the axes its category implies (rule path: decide.Legacy / NewCategories), else the drift diffs (config_drift).
+// the axes its category implies (rule path: axisrules.Legacy / NewCategories), else the drift diffs (config_drift).
 func axesOf(inc incident) (w, o, wsrc, osrc string) {
 	d := inc.Diagnosis
 	if d == nil || d.Conclusion == nil {
@@ -185,7 +185,7 @@ func axesOf(inc incident) (w, o, wsrc, osrc string) {
 	if c.Category == "" || (w != "" && o != "") {
 		return
 	}
-	ax, ok := decide.AxesOf(c.Category)
+	ax, ok := axisrules.AxesOf(c.Category)
 	if !ok {
 		return
 	}

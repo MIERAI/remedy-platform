@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/context/recentchange"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/decide"
@@ -337,7 +338,7 @@ func TestEnrichSuspectChangeAndStage(t *testing.T) {
 		t.Fatal("no conclusion")
 	}
 	c := d.Conclusion
-	if c.Where != "scheduling" || c.Category != "scheduling_failure" || c.Origin != "gitops_change" || c.OriginSource != decide.SourceRepo ||
+	if c.Where != "scheduling" || c.Category != "scheduling_failure" || c.Origin != "gitops_change" || c.OriginSource != axisrules.SourceRepo ||
 		c.CulpritObject != "Deployment/shop/postgres" || c.Layer != contract.L1Config {
 		t.Fatalf("conclusion %+v", c)
 	}

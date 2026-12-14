@@ -1,6 +1,7 @@
 package propose
 
 import (
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
@@ -25,7 +26,7 @@ func CodeLevel(p contract.Proposal) bool {
 // diagnosis brought none — AI diagnoses never do, and the platform does not invent queries. The
 // template is expanded for the symptom like a rule's verify ($api, $namespace, $name, $label_x, ...);
 // the memory_leak mitigation default applies on top. A diagnosis's own verify always wins. A category without a
-// default of its own takes its 1.1 counterpart's, then its where's (decide.VerifyCategories).
+// default of its own takes its 1.1 counterpart's, then its where's (axisrules.VerifyCategories).
 func DefaultVerify(p *contract.Proposal, s contract.Symptom, defaults map[string]contract.VerifySpec) error {
 	return DefaultVerifyOpts(p, s, defaults, false)
 }
@@ -42,7 +43,7 @@ func DefaultVerifyOpts(p *contract.Proposal, s contract.Symptom, defaults map[st
 	}
 	var tmpl contract.VerifySpec
 	ok, borrowed := false, false
-	for i, c := range decide.VerifyCategories(p.Category, p.Where) { // a new category name / its where fall back to 1.1 defaults
+	for i, c := range axisrules.VerifyCategories(p.Category, p.Where) { // a new category name / its where fall back to 1.1 defaults
 		if tmpl, ok = defaults[c]; ok {
 			borrowed = i > 0
 			break
@@ -71,7 +72,7 @@ func configValue(p *contract.Proposal) bool {
 	if p.Where != "" {
 		return decide.Where(p.Where) == decide.RuntimeConfig
 	}
-	a, _ := decide.AxesOf(p.Category)
+	a, _ := axisrules.AxesOf(p.Category)
 	return a.Where == decide.RuntimeConfig
 }
 

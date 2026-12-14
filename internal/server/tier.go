@@ -40,7 +40,7 @@ type ActionPolicyConfig struct {
 //	    default: [revert, fix]       # no rule matched (omitted = every action)
 //	    mitigations: [gitops/rollback]  # mitigation ops that may become a PR (omitted = not checked; [] = none)
 //
-// The allow-list is applied to the conclusion's action (decide.Decide) and once more to the finished diagnosis
+// The allow-list is applied to the conclusion's action (axisrules.Decide) and once more to the finished diagnosis
 // (decide.AllowPolicy.Final): a rule's own fix and the drift reconciliation's resync go through it too.
 type AllowConfig struct {
 	MinConfidence float64            `yaml:"min_confidence,omitempty"`

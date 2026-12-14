@@ -11,7 +11,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 )
 
-// runtimeSurface: the fix surface of a runtime-configuration fault (decide.FixSurface(RuntimeConfig), spelled out so
+// runtimeSurface: the fix surface of a runtime-configuration fault (axisrules.FixSurface(RuntimeConfig), spelled out so
 // the test reads on its own).
 const runtimeSurface = "env,envFrom,args,command,volumeMounts,volumes,ports"
 

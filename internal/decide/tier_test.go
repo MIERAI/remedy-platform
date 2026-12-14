@@ -3,6 +3,7 @@ package decide_test
 import (
 	"testing"
 
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/decide"
 )
@@ -61,7 +62,7 @@ func TestPlatformFixEnvDriftByTier(t *testing.T) {
 		{"lab, env drift", decide.TierLab, map[string]string{"remedy_k8s_drift_env": "1"}, true},
 		{"lab, env drift label 0", decide.TierLab, map[string]string{"remedy_k8s_drift_env": "0"}, true},
 	} {
-		f := decide.PlatformFix(tc.tier, c, with(tc.labels))
+		f := axisrules.PlatformFix(tc.tier, c, with(tc.labels))
 		if (f != nil) != tc.resync {
 			t.Errorf("%s: %+v", tc.name, f)
 		}
@@ -74,14 +75,14 @@ func TestPlatformFixEnvDriftByTier(t *testing.T) {
 		for _, o := range decide.Origins {
 			a := decide.Axes{Where: w, Origin: o}
 			for _, pr := range []bool{true, false} {
-				if decide.Expected(decide.TierLab, a, pr) != decide.Expected(decide.TierDefault, a, pr) {
+				if axisrules.Expected(decide.TierLab, a, pr) != axisrules.Expected(decide.TierDefault, a, pr) {
 					t.Errorf("Expected %+v differs by tier", a)
 				}
 			}
-			in := decide.Input{Category: "config_drift", Axes: a, Facts: decide.Facts{Repo: decide.RepoYes, Rollout: true}}
-			def := decide.Decide(in)
+			in := axisrules.Input{Category: "config_drift", Axes: a, Facts: axisrules.Facts{Repo: axisrules.RepoYes, Rollout: true}}
+			def := axisrules.Decide(in)
 			in.Tier = decide.TierLab
-			if lab := decide.Decide(in); lab.Kind != def.Kind || (lab.Fix == nil) != (def.Fix == nil) {
+			if lab := axisrules.Decide(in); lab.Kind != def.Kind || (lab.Fix == nil) != (def.Fix == nil) {
 				t.Errorf("Decide %+v differs by tier", a)
 			}
 		}

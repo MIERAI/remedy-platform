@@ -2,7 +2,7 @@ package main
 
 // remedy taxonomy: the two-axis vocabulary (internal/decide) for evaluation. `expect` reads labeled scenarios
 // (TSV with a header naming at least id, W, O; optional W_alt, O_alt) and prints, per row, the actions the platform
-// is expected to take for the label (decide.Expected over every accepted W × O pair), with model-filled template
+// is expected to take for the label (axisrules.Expected over every accepted W × O pair), with model-filled template
 // fixes proposed (pr) and demoted to suggestions (suggest). `names` lists the new category names with the 1.1
 // category each is scored as under the old labels; `axes` the axes each category implies.
 
@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/decide"
 )
 
@@ -27,42 +28,42 @@ func init() {
 func runTaxonomy(in io.Reader, out io.Writer, args []string) error {
 	if len(args) == 1 && args[0] == "axes" {
 		var cats []string
-		for c := range decide.Legacy {
+		for c := range axisrules.Legacy {
 			cats = append(cats, c)
 		}
-		for c := range decide.NewCategories {
+		for c := range axisrules.NewCategories {
 			cats = append(cats, c)
 		}
 		sort.Strings(cats)
 		fmt.Fprintln(out, "category\tW\tO")
 		for _, c := range cats {
-			a, _ := decide.AxesOf(c)
+			a, _ := axisrules.AxesOf(c)
 			fmt.Fprintf(out, "%s\t%s\t%s\n", c, a.Where, a.Origin)
 		}
 		return nil
 	}
 	if len(args) == 1 && args[0] == "names" {
-		names := make([]string, 0, len(decide.NewCategories))
-		for n := range decide.NewCategories {
+		names := make([]string, 0, len(axisrules.NewCategories))
+		for n := range axisrules.NewCategories {
 			names = append(names, n)
 		}
 		sort.Strings(names)
 		fmt.Fprintln(out, "category\tlegacy")
 		for _, n := range names {
-			fmt.Fprintf(out, "%s\t%s\n", n, decide.NewCategories[n].Legacy)
+			fmt.Fprintf(out, "%s\t%s\n", n, axisrules.NewCategories[n].Legacy)
 		}
 		return nil
 	}
 	if len(args) == 1 && args[0] == "legacy" {
-		names := make([]string, 0, len(decide.NewCategories))
-		for n := range decide.NewCategories {
+		names := make([]string, 0, len(axisrules.NewCategories))
+		for n := range axisrules.NewCategories {
 			names = append(names, n)
 		}
 		sort.Strings(names)
 		fmt.Fprintln(out, "category\twhere\tlegacy")
 		for _, n := range names {
 			for _, w := range decide.Wheres {
-				if l := decide.LegacyNameFor(n, string(w)); l != decide.LegacyName(n) {
+				if l := axisrules.LegacyNameFor(n, string(w)); l != axisrules.LegacyName(n) {
 					fmt.Fprintf(out, "%s\t%s\t%s\n", n, w, l)
 				}
 			}
@@ -127,7 +128,7 @@ func runTaxonomy(in io.Reader, out io.Writer, args []string) error {
 			m := map[string]bool{}
 			for _, w := range ws {
 				for _, o := range ors {
-					m[decide.Expected(decide.TierDefault, decide.Axes{Where: decide.Where(w), Origin: decide.Origin(o)}, pr)] = true
+					m[axisrules.Expected(decide.TierDefault, decide.Axes{Where: decide.Where(w), Origin: decide.Origin(o)}, pr)] = true
 				}
 			}
 			var l []string

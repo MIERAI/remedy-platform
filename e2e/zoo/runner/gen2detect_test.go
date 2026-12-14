@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/MIERAI/remedy-platform/internal/decide"
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/server"
 )
 
@@ -43,7 +43,7 @@ func TestGen2KnobsDetectParts(t *testing.T) {
 		if x == nil || x.StrayCluster != (part == "stray_cluster") || x.UpstreamFacts != (part == "upstream_facts") || x.ResyncCause != (part == "resync_cause") {
 			t.Errorf("%s: %+v", part, x)
 		}
-		if c.FixesOf() != (decide.Fixes{}) || len(c.RecentChange.BaselineMarkers) != 0 {
+		if c.FixesOf() != (axisrules.Fixes{}) || len(c.RecentChange.BaselineMarkers) != 0 {
 			t.Errorf("%s turned on more: %+v %+v", part, c.FixesOf(), c.RecentChange)
 		}
 		if !strings.Contains(got, "fixes_2026_12_14: {"+part+": true}") {
