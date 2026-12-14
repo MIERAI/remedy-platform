@@ -1256,3 +1256,52 @@ func remainingFields(p *kubestate.Provider) func(context.Context, port.Incident,
 		return still, nil
 	}
 }
+
+// CascadeConfig: remedy.yaml `cascade:`.
+type CascadeConfig struct {
+	Hold        *bool    `yaml:"hold,omitempty"`      // default true
+	Correlate   *bool    `yaml:"correlate,omitempty"` // default true: same-workload SLO alerts share one diagnosis
+	Window      Duration `yaml:"window,omitempty"`
+	HoldTimeout Duration `yaml:"hold_timeout,omitempty"`
+}
+
+// DiagnosisConfig: remedy.yaml `diagnosis:`.
+type DiagnosisConfig struct {
+	// Workers: diagnoses run at the same time (default 1: one after the other).
+	Workers int `yaml:"workers,omitempty"`
+	// Rescan: while diagnoses run (and between passes of serve), re-scan the alerts this often (default 20s).
+	Rescan Duration `yaml:"rescan,omitempty"`
+	// PassMax: one pass diagnoses for at most this long (default 30m; a hard bound, also for `remedy once`): running
+	// diagnoses are cancelled then and retried on the next pass.
+	PassMax Duration `yaml:"pass_max,omitempty"`
+}
+
+const (
+	defaultCascadeWindow = 15 * time.Minute
+	defaultHoldTimeout   = 10 * time.Minute
+)
+
+// options: the loop's cascade options from the config (hold on by default).
+func (c CascadeConfig) options() Cascade {
+	o := Cascade{Hold: c.Hold == nil || *c.Hold, Correlate: c.Correlate == nil || *c.Correlate, Window: time.Duration(c.Window), HoldTimeout: time.Duration(c.HoldTimeout)}
+	if o.Window <= 0 {
+		o.Window = defaultCascadeWindow
+	}
+	if o.HoldTimeout <= 0 {
+		o.HoldTimeout = defaultHoldTimeout
+	}
+	return o
+}
+
+func (c *Config) checkCascade() error {
+	if c.Diagnosis.Workers < 0 || c.Diagnosis.Workers > 16 {
+		return fmt.Errorf("diagnosis.workers: %d (1–16)", c.Diagnosis.Workers)
+	}
+	if c.Diagnosis.Rescan < 0 || c.Diagnosis.PassMax < 0 || (c.Diagnosis.Rescan > 0 && time.Duration(c.Diagnosis.Rescan) < time.Second) {
+		return fmt.Errorf("diagnosis.rescan / pass_max: must not be negative; rescan at least 1s")
+	}
+	if c.Cascade.Window < 0 || c.Cascade.HoldTimeout < 0 {
+		return fmt.Errorf("cascade: window / hold_timeout must not be negative")
+	}
+	return nil
+}
