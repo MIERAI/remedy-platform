@@ -12,6 +12,7 @@
 //	decision   what the loop made of it: the final diagnosis after the platform's own checks, the state, the outcome
 //	propose    the proposer's input and output (PR mode; recorded, not re-run: it lands changes through a plugin and a forge)
 //	fault      a supervised plugin call that panicked or ran past its timeout (internal/supervise; never compared)
+//	escalation an action the repeat-fix limit stopped / an incident handed over at the restart intensity (never compared)
 //	step       one diagnosis stage as the kernel's pipeline ran it: concluded / abstained / fault / error, and why
 //	           (internal/pipeline; never compared: the stage and diagnoser events carry the outputs)
 //
@@ -65,6 +66,7 @@ const (
 	KindPropose   = "propose"
 	KindFault     = "fault"
 	KindStep      = "step"
+	KindEscalate  = "escalation"
 	// KindMiss: replay only — an input the replay asked for that the trace does not hold (or holds differently).
 	KindMiss = "miss"
 )
@@ -79,18 +81,19 @@ type Event struct {
 	At       time.Time `json:"at"` // wall clock when recorded (never compared)
 	Redacted bool      `json:"redacted,omitempty"`
 
-	Begin     *Begin     `json:"begin,omitempty"`
-	Context   *Context   `json:"context,omitempty"`
-	Query     *Query     `json:"query,omitempty"`
-	Model     *Model     `json:"model,omitempty"`
-	Gate      *Gate      `json:"gate,omitempty"`
-	Stage     *Stage     `json:"stage,omitempty"`
-	Diagnoser *Diagnoser `json:"diagnoser,omitempty"`
-	Decision  *Decision  `json:"decision,omitempty"`
-	Propose   *Propose   `json:"propose,omitempty"`
-	Fault     *Fault     `json:"fault,omitempty"`
-	Step      *Step      `json:"step,omitempty"`
-	Miss      string     `json:"miss,omitempty"`
+	Begin     *Begin      `json:"begin,omitempty"`
+	Context   *Context    `json:"context,omitempty"`
+	Query     *Query      `json:"query,omitempty"`
+	Model     *Model      `json:"model,omitempty"`
+	Gate      *Gate       `json:"gate,omitempty"`
+	Stage     *Stage      `json:"stage,omitempty"`
+	Diagnoser *Diagnoser  `json:"diagnoser,omitempty"`
+	Decision  *Decision   `json:"decision,omitempty"`
+	Propose   *Propose    `json:"propose,omitempty"`
+	Fault     *Fault      `json:"fault,omitempty"`
+	Step      *Step       `json:"step,omitempty"`
+	Escalate  *Escalation `json:"escalation,omitempty"`
+	Miss      string      `json:"miss,omitempty"`
 }
 
 // Begin: the incident as handed to diagnosis and the moment (the loop's clock: the evaluation time annotation is
@@ -197,6 +200,16 @@ type Propose struct {
 	Err        string   `json:"err,omitempty"`
 }
 
+// Escalation: an action the repeat-fix limit stopped, or an incident handed to a human at the restart intensity
+// (kind repeat | intensity; to mitigation | human). Never compared: its effect is in the decision.
+type Escalation struct {
+	Kind   string `json:"kind"`
+	Action string `json:"action,omitempty"`
+	Track  string `json:"track,omitempty"`
+	Count  int    `json:"count"`
+	To     string `json:"to"`
+}
+
 // Step: one diagnosis stage as the kernel's pipeline ran it (internal/pipeline).
 type Step struct {
 	Name    string   `json:"name"`
@@ -215,6 +228,9 @@ type Fault struct {
 
 // Fault records a supervised call's fault in the attempt (nil recorder: nothing).
 func (r *Recorder) Fault(f Fault) { r.add(Event{Kind: KindFault, Fault: &f}) }
+
+// Escalation: records one escalation (nil recorder: nothing).
+func (r *Recorder) Escalation(e Escalation) { r.add(Event{Kind: KindEscalate, Escalate: &e}) }
 
 // Step: records one pipeline step (nil recorder: nothing).
 func (r *Recorder) Step(s Step) { r.add(Event{Kind: KindStep, Step: &s}) }

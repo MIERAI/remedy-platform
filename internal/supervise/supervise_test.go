@@ -89,3 +89,41 @@ func TestTimeoutsOf(t *testing.T) {
 		t.Fatal("configured")
 	}
 }
+
+// Restart intensity: a call that panicked Limit times within the window is not made until Backoff after its last
+// fault (a *Fault of cause suspended, counted); off = every call made.
+func TestIntensity(t *testing.T) {
+	now := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	restore := SetIntensity(Intensity{Limit: 2, Window: 30 * time.Minute, Backoff: 10 * time.Minute, Now: func() time.Time { return now }})
+	defer restore()
+	calls := 0
+	boom := func(context.Context) (int, error) { calls++; panic("bug") }
+	call := func() error { _, err := Call(context.Background(), Stage, "boom", 0, boom); return err }
+	_, _ = call(), call()
+	if n, at := AtLimit(Stage, "boom"); n != 2 || !at {
+		t.Fatalf("at limit: %d %v", n, at)
+	}
+	before := Count(Stage, Suspended)
+	var f *Fault
+	if err := call(); !errors.As(err, &f) || f.Cause != Suspended || calls != 2 || Count(Stage, Suspended) != before+1 {
+		t.Fatalf("suspended: %v (%d calls)", err, calls)
+	}
+	if _, err := Call(context.Background(), Stage, "other", 0, func(context.Context) (int, error) { return 1, nil }); err != nil {
+		t.Fatalf("another call: %v", err)
+	}
+	now = now.Add(11 * time.Minute)
+	if _, _ = call(), 0; calls != 3 {
+		t.Fatalf("after the backoff: %d calls", calls)
+	}
+	now = now.Add(time.Hour) // out of the window: forgotten
+	if n, at := AtLimit(Stage, "boom"); n != 0 || at {
+		t.Fatalf("window: %d %v", n, at)
+	}
+	restore()
+	for range 5 {
+		_ = call()
+	}
+	if calls != 8 {
+		t.Fatalf("off: %d calls", calls)
+	}
+}

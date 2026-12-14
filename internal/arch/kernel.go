@@ -20,7 +20,7 @@ type KernelPackage struct {
 // safe: the loop's scheduling of the pipeline, the decision and safety rules, the orchestration of diagnosers with
 // the accuracy gate, the verification gate.
 var Kernel = []KernelPackage{
-	{Dir: "internal/server", Files: []string{"server.go", "admission.go", "locks.go", "concurrent.go", "supervise.go"}}, // cascade.go: the admission policy's glue
+	{Dir: "internal/server", Files: []string{"server.go", "admission.go", "locks.go", "restart.go", "concurrent.go", "supervise.go"}}, // cascade.go: the admission policy's glue
 	{Dir: "internal/supervise"}, // supervision of the plugin calls (§3 item 2)
 	{Dir: "internal/admission"}, // the intake extension point's admission (§4 进口)
 	{Dir: "internal/pipeline"},  // the chaining of the diagnosis stages (§3 item 1, §4)
