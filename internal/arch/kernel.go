@@ -20,9 +20,10 @@ type KernelPackage struct {
 // safe: the loop's scheduling of the pipeline, the decision and safety rules, the orchestration of diagnosers with
 // the accuracy gate, the verification gate.
 var Kernel = []KernelPackage{
-	{Dir: "internal/server", Files: []string{"server.go", "admission.go", "cascade.go", "concurrent.go", "correlate.go"}},
+	{Dir: "internal/server", Files: []string{"server.go", "admission.go", "cascade.go", "concurrent.go", "correlate.go", "supervise.go"}},
+	{Dir: "internal/supervise"}, // supervision of the plugin calls (§3 item 2)
 	{Dir: "internal/decide"},
-	{Dir: "internal/diagnose", Files: []string{"diagnose.go"}},                       // rules.go: the rule stage; cases.go: the offline case harness
+	{Dir: "internal/diagnose", Files: []string{"diagnose.go"}}, // rules.go: the rule stage; cases.go: the offline case harness
 	{Dir: "internal/verify", Files: []string{"verify.go", "checks.go", "sanity.go"}}, // discriminate.go: the cure / discriminating checks; hold.go: the hold-state stores
 }
 

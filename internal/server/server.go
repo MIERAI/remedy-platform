@@ -26,6 +26,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/intake"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/propose"
+	"github.com/MIERAI/remedy-platform/internal/supervise"
 	"github.com/MIERAI/remedy-platform/internal/trace"
 	"github.com/MIERAI/remedy-platform/internal/verify"
 )
@@ -130,6 +131,9 @@ type Options struct {
 	// diagnosis (decide.AllowPolicy.Final), so a rule's own fix, the drift reconciliation's resync and a mitigation go
 	// through it too.
 	Allow *decide.AllowPolicy
+	// Timeouts: the supervision bounds of the loop's plugin calls (context providers, scanners; supervise.go; nil = the
+	// defaults).
+	Timeouts supervise.Timeouts
 }
 
 // Reporter writes the report of a diagnosed incident (report-only mode).
@@ -239,7 +243,7 @@ func (s *Server) Run(ctx context.Context) error {
 	peek := time.NewTicker(s.rescanEvery()) // between passes: a new alert starts the next pass at once (admission.go)
 	defer peek.Stop()
 	for {
-		r, err := s.Once(ctx)
+		r, err := s.once(ctx)
 		if err != nil {
 			s.d.Log.Error("pass", "err", err)
 		} else {
@@ -259,6 +263,12 @@ func (s *Server) Run(ctx context.Context) error {
 			}
 		}
 	}
+}
+
+// once: Once behind the safety net (a panic the incident guards did not catch ends this pass, not the process).
+func (s *Server) once(ctx context.Context) (r Report, err error) {
+	defer supervise.Recover(ctx, supervise.Incident, "pass", func(f error) { err = f })
+	return s.Once(ctx)
 }
 
 // Once runs one pass. Errors on single incidents are collected in the report; the returned error is
@@ -300,7 +310,7 @@ func (s *Server) Once(ctx context.Context) (Report, error) {
 				continue
 			}
 			if fromCompleteScanner(inc.Symptom) && !active[inc.Symptom.Fingerprint] {
-				s.symptomGone(ctx, &r, inc, now, i18n.T("srv.symptom-gone"))
+				guard(ctx, &r, inc.ID, func() { s.symptomGone(ctx, &r, inc, now, i18n.T("srv.symptom-gone")) })
 			}
 		}
 	}
@@ -324,7 +334,7 @@ func (s *Server) act(ctx context.Context, r *Report, now time.Time) error {
 			r.Held = append(r.Held, inc.ID+" ⏸ "+other) // another fix on the same object is in flight: next pass
 			continue
 		}
-		s.propose(ctx, r, inc, now)
+		guard(ctx, r, inc.ID, func() { s.propose(ctx, r, inc, now) })
 		if got, err := s.d.Store.GetIncident(ctx, inc.ID); err == nil && got != nil {
 			locks.add(*got)
 		}
@@ -336,7 +346,7 @@ func (s *Server) act(ctx context.Context, r *Report, now time.Time) error {
 		return fmt.Errorf("store: %w", err)
 	}
 	for _, inc := range todo {
-		s.pollPR(ctx, r, inc, now)
+		guard(ctx, r, inc.ID, func() { s.pollPR(ctx, r, inc, now) })
 	}
 
 	// 5. verify
@@ -348,29 +358,39 @@ func (s *Server) act(ctx context.Context, r *Report, now time.Time) error {
 		if !verify.Due(inc, now) {
 			continue
 		}
-		d, err := s.d.Verifier.Check(ctx, inc)
+		var err error
+		guard(ctx, r, inc.ID, func() { err = s.verify(ctx, r, inc, now) })
 		if err != nil {
-			r.fail(err)
-			continue
-		}
-		if d.Changed {
-			if err := s.d.Store.PutIncident(ctx, d.Incident); err != nil {
-				return fmt.Errorf("store: %w", err)
-			}
-			r.touch(d.Incident)
-		}
-		if d.Outcome != nil {
-			d.Outcome.Cost = d.Incident.Cost
-			s.record(ctx, r, *d.Outcome)
-			if d.Outcome.State == contract.OutcomeResolved && d.Outcome.Track != contract.TrackMitigation {
-				s.horizontal(ctx, r, d.Incident, now)
-			}
-			if d.Outcome.State == contract.OutcomeRegressed {
-				s.openRevert(ctx, r, inc, d)
-			}
+			return err
 		}
 	}
 
+	return nil
+}
+
+// verify: one due incident through the verifier; the error stops the pass (the store).
+func (s *Server) verify(ctx context.Context, r *Report, inc port.Incident, now time.Time) error {
+	d, err := s.d.Verifier.Check(ctx, inc)
+	if err != nil {
+		r.fail(err)
+		return nil
+	}
+	if d.Changed {
+		if err := s.d.Store.PutIncident(ctx, d.Incident); err != nil {
+			return fmt.Errorf("store: %w", err)
+		}
+		r.touch(d.Incident)
+	}
+	if d.Outcome != nil {
+		d.Outcome.Cost = d.Incident.Cost
+		s.record(ctx, r, *d.Outcome)
+		if d.Outcome.State == contract.OutcomeResolved && d.Outcome.Track != contract.TrackMitigation {
+			s.horizontal(ctx, r, d.Incident, now)
+		}
+		if d.Outcome.State == contract.OutcomeRegressed {
+			s.openRevert(ctx, r, inc, d)
+		}
+	}
 	return nil
 }
 
@@ -398,6 +418,7 @@ func (s *Server) put(ctx context.Context, r *Report, inc port.Incident) bool {
 func (s *Server) diagnose(ctx context.Context, r *Report, inc port.Incident, now time.Time) {
 	ctx, traceEnd := s.traceBegin(ctx, inc, now) // trace.go: no-op when off
 	defer func() { traceEnd(&inc) }()
+	defer supervise.Recover(ctx, supervise.Incident, inc.ID, r.fail) // before traceEnd: the fault is in the trace
 	sy := inc.Symptom
 	// The evaluation time of this diagnosis (contract.AnnotationEvalAt): now, unless the symptom was handed in
 	// pinned and this is its first diagnosis (a replay sees the live instant). A re-diagnosis always looks again.
@@ -406,7 +427,7 @@ func (s *Server) diagnose(ctx context.Context, r *Report, inc port.Incident, now
 		sy.Annotations = withAnnotation(sy.Annotations, contract.AnnotationEvalAt, s.d.Now().UTC().Format(time.RFC3339))
 	}
 	for _, c := range s.d.Context {
-		if err := c.Enrich(ctx, &sy); err != nil {
+		if err := s.enrich(ctx, c, &sy); err != nil { // supervise.go
 			r.fail(fmt.Errorf("context %s: %w", inc.ID, err)) // diagnose with what we have
 		}
 	}
@@ -432,15 +453,17 @@ func (s *Server) diagnose(ctx context.Context, r *Report, inc port.Incident, now
 		inc.Outcome = &o
 		if s.put(ctx, r, inc) {
 			s.sink.Lock()
+			defer s.sink.Unlock()
 			s.record(ctx, r, o)
-			s.sink.Unlock()
 		}
 		return
 	}
 	if s.d.Regress != nil && sy.Source != SourceHorizontalScan {
-		s.sink.Lock()
-		err := s.d.Regress.Begin(ctx, inc.ID, sy, now)
-		s.sink.Unlock()
+		err := func() error {
+			s.sink.Lock()
+			defer s.sink.Unlock()
+			return s.d.Regress.Begin(ctx, inc.ID, sy, now)
+		}()
 		if err != nil {
 			r.fail(fmt.Errorf("regression %s: %w", inc.ID, err)) // the diagnosis goes on
 		}
@@ -772,7 +795,16 @@ func firstNonEmpty(ss ...string) string {
 
 // revise asks the reviser once for a new change after a refusal; true = d now carries it (same op only).
 func (s *Server) revise(ctx context.Context, d *contract.Diagnosis, sy contract.Symptom, ref *propose.Refusal) (bool, *contract.Cost) {
-	fix, mit, cost, err := s.d.Reviser.Revise(ctx, sy, *d, ref.Track, ref.Reason)
+	type revised struct {
+		fix  *contract.FixSpec
+		mit  *contract.Mitigation
+		cost *contract.Cost
+	}
+	rv, err := supervise.Call(ctx, supervise.AI, "revise", s.o.Timeouts.Of(supervise.AI), func(ctx context.Context) (revised, error) {
+		fix, mit, cost, err := s.d.Reviser.Revise(ctx, sy, *d, ref.Track, ref.Reason)
+		return revised{fix, mit, cost}, err
+	})
+	fix, mit, cost := rv.fix, rv.mit, rv.cost
 	note := ""
 	switch {
 	case err != nil:

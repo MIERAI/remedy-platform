@@ -21,6 +21,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
+	"github.com/MIERAI/remedy-platform/internal/supervise"
 )
 
 // Incident states this package reads and writes (design §6.4).
@@ -77,6 +78,9 @@ type Verifier struct {
 	// Drifted: the differences the resynced object (the proposal's kind / name) still has from the repository (the
 	// server answers from kube_state); none = the drift is gone.
 	Drifted func(ctx context.Context, inc port.Incident) ([]string, error)
+	// Timeouts: the supervision bounds of Health and Regression (internal/supervise, kind verify; nil = the default).
+	// A crash or overrun is an error of that check.
+	Timeouts supervise.Timeouts
 }
 
 // TriggerQuery: the triggering alert of an alert-born symptom, as "is it still firing" (> 0 = firing). Identity:
@@ -187,7 +191,9 @@ func (v *Verifier) Check(ctx context.Context, inc port.Incident) (Decision, erro
 	}
 	healthOK, healthValid := true, true
 	if v.Health != nil && healthApplies(inc) && qerr == nil && d.Holds && triggerOK {
-		hr, err := v.Health.Check(ctx, src, inc, now)
+		hr, err := supervise.Call(ctx, supervise.Verify, "health", v.Timeouts.Of(supervise.Verify), func(ctx context.Context) (HealthResult, error) {
+			return v.Health.Check(ctx, src, inc, now)
+		})
 		switch {
 		case err != nil:
 			healthOK, healthValid = false, false
@@ -202,7 +208,9 @@ func (v *Verifier) Check(ctx context.Context, inc port.Incident) (Decision, erro
 	}
 	regressOK, regressValid := true, true
 	if v.Regression != nil {
-		rr, err := v.Regression.Check(ctx, src, inc, now)
+		rr, err := supervise.Call(ctx, supervise.Verify, "regression", v.Timeouts.Of(supervise.Verify), func(ctx context.Context) (RegressionResult, error) {
+			return v.Regression.Check(ctx, src, inc, now)
+		})
 		switch {
 		case err != nil:
 			regressValid = false
