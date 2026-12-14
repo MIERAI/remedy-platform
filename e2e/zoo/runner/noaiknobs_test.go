@@ -49,7 +49,7 @@ func TestNoAIKnobs(t *testing.T) {
 		}
 	}
 	for v, want := range map[string]string{
-		"diffdx":  "want on, off or a comma list of peerdiff, deploc",
+		"nope":    "want on, off or a comma list of diffdx, peerdiff, deploc",
 		"deploc,": "want on, off",
 	} {
 		if _, err := noaiFixesOn(cfg, env(map[string]string{"ZOO_NOAI_FIXES": v})); err == nil || !strings.Contains(err.Error(), want) {

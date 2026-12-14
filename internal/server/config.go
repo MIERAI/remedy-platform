@@ -93,6 +93,8 @@ type Config struct {
 	KubeState *KubeStateConfig `yaml:"kube_state,omitempty"`
 	// Fixes20261214: fixes_2026_12_14 (fixes20261214.go); nil = all off.
 	Fixes20261214 *Fixes20261214Config `yaml:"fixes_2026_12_14,omitempty"`
+	// Differential: the model-free differential diagnosis (internal/diffdx, differential.go); nil = off.
+	Differential *DifferentialConfig `yaml:"differential,omitempty"`
 	// DepLocalization: dependency-based localization (internal/deploc, deploc.go); nil = off.
 	DepLocalization *deploc.Config `yaml:"dep_localization,omitempty"`
 	// PeerDiff: unhealthy pods vs their healthy peers (peerdiff.go); nil = off.
@@ -815,6 +817,9 @@ func (c *Config) check() error {
 		return err
 	}
 	if err := c.checkFixes20261214(); err != nil {
+		return err
+	}
+	if err := c.checkDifferential(); err != nil { // differential.go
 		return err
 	}
 	if err := c.checkPeerDiff(); err != nil { // peerdiff.go

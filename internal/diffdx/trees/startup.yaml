@@ -1,0 +1,25 @@
+# Containers that start and exit at once. Only causes the container's own output names are separated here; the rest
+# (application configuration, code) is left to the normal path.
+version: 1
+tree: startup
+domain: app
+when: 'any(Pods, .Restarts > 0 || .Status in ["CrashLoopBackOff", "Error"])'
+candidates:
+  - id: volume_permission_denied
+    category: crash_loop_bad_config
+    where: startup_config
+    culprit: 'WorkloadObj(One(map(filter(Pods, len(.Mounts) > 0 && .LastReason != "OOMKilled" && (.Restarts > 0 || .Status == "CrashLoopBackOff")), .Workload)))'
+    act: decide
+    cause:
+      zh: 容器以非 root 用户运行,没有权限读写挂载的卷,启动即退出
+      ja: コンテナが root 以外のユーザーで動き、マウントしたボリュームを読み書きできずに起動直後に終了している
+      en: the container runs as a user that may not read or write its mounted volume and exits at start
+    evoke:
+      - 'any(Pods, len(.Mounts) > 0 && .LastReason != "OOMKilled" && (.Restarts > 0 || .Status == "CrashLoopBackOff"))'
+      # the crashing workload's own output says it was refused a file
+      - 'any(Texts, .Text matches "(?i)permission denied|operation not permitted|read-only file system" && .From in map(filter(Pods, len(.Mounts) > 0), .Workload))'
+    rule_out:
+      - by: the container was killed for memory
+        if: 'any(Pods, .LastReason == "OOMKilled" || .ExitCode == 137)'
+      - by: probes are failing (the restarts may come from them)
+        if: 'any(Pods, .LivenessFailed)'

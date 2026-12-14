@@ -1,0 +1,62 @@
+# Claims that do not bind. The provisioner's event names a missing storage class; for static binding, compare the
+# claim's declared spec with every PersistentVolume: a volume that fails on exactly one attribute (class, access modes,
+# capacity, selector, already bound to another claim) names the attribute, when all such volumes agree on it.
+version: 1
+tree: storage
+domain: scheduling
+when: 'any(Claims, .Exists && .Status == "Pending")'
+candidates:
+  - id: claim_storage_class
+    category: scheduling_failure
+    where: scheduling
+    act: decide
+    culprit: 'WorkloadObj(One(map(filter(Claims, .Exists && .Status == "Pending"), .Workload)))'
+    cause:
+      zh: PVC 要求的 StorageClass 不存在,卷无法供给或绑定
+      ja: PVC が求める StorageClass が存在せず、ボリュームを用意も紐付けもできない
+      en: the StorageClass the claim asks for does not exist; no volume can be provisioned or bound
+    evoke:
+      - 'any(Claims, .Status == "Pending" && (any(.Events, # matches "storageclass[^ ]* \"[^\"]+\" not found") || (.StorageClass != "" && len(Classes) > 0 && !(.StorageClass in Classes)) || One(.SingleMisses) == "class"))'
+  - id: claim_volume_taken
+    category: scheduling_failure
+    where: scheduling
+    culprit: 'WorkloadObj(One(map(filter(Claims, .Exists && .Status == "Pending"), .Workload)))'
+    cause:
+      zh: PVC 能用的 PersistentVolume 已经绑定给了别的 PVC
+      ja: PVC が使えるはずの PersistentVolume が、すでに別の PVC に紐付いている
+      en: the PersistentVolume the claim could use is already bound to another claim
+    evoke:
+      - 'any(Claims, .Status == "Pending" && One(.SingleMisses) == "bound")'
+  - id: claim_access_mode
+    category: scheduling_failure
+    where: scheduling
+    act: decide
+    culprit: 'WorkloadObj(One(map(filter(Claims, .Exists && .Status == "Pending"), .Workload)))'
+    cause:
+      zh: PVC 要求的访问模式和可用的 PersistentVolume 不一致
+      ja: PVC が求めるアクセスモードが、使える PersistentVolume と合わない
+      en: the claim's access modes do not match the available PersistentVolume
+    evoke:
+      - 'any(Claims, .Status == "Pending" && One(.SingleMisses) == "access")'
+  - id: claim_capacity
+    category: scheduling_failure
+    where: scheduling
+    act: decide
+    culprit: 'WorkloadObj(One(map(filter(Claims, .Exists && .Status == "Pending"), .Workload)))'
+    cause:
+      zh: PVC 请求的容量大于可用的 PersistentVolume
+      ja: PVC の要求容量が、使える PersistentVolume より大きい
+      en: the claim requests more capacity than the available PersistentVolume has
+    evoke:
+      - 'any(Claims, .Status == "Pending" && One(.SingleMisses) == "capacity")'
+  - id: claim_selector
+    category: scheduling_failure
+    where: scheduling
+    act: decide
+    culprit: 'WorkloadObj(One(map(filter(Claims, .Exists && .Status == "Pending"), .Workload)))'
+    cause:
+      zh: PVC 的标签选择器和可用的 PersistentVolume 的标签不匹配
+      ja: PVC のラベルセレクタが、使える PersistentVolume のラベルと合わない
+      en: the claim's label selector does not match the available PersistentVolume's labels
+    evoke:
+      - 'any(Claims, .Status == "Pending" && One(.SingleMisses) == "selector")'

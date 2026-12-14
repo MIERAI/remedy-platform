@@ -1,0 +1,90 @@
+# Admission: an object is refused at creation, so it is missing rather than broken. The refusal text names the cause
+# (a quota and the resources it would exceed, a missing ServiceAccount); an object that the application declares but
+# that does not exist, next to a quota on that object kind, is the same refusal seen from the other side.
+version: 1
+tree: admission
+domain: admission
+when: 'len(Refusals) > 0 || any(Services, .Declared && !.Exists) || any(Claims, .Declared && !.Exists)'
+candidates:
+  - id: quota_cpu
+    category: scheduling_failure
+    where: admission
+    culprit: NamespaceObj()
+    cause:
+      zh: 命名空间的 ResourceQuota 限制了 CPU,新的 Pod 在创建时被拒绝
+      ja: 名前空間の ResourceQuota の CPU 上限で、新しい Pod の作成が拒否されている
+      en: the namespace ResourceQuota on CPU refuses the creation of new pods
+    evoke:
+      - 'any(Refusals, len(.Exceeded) > 0 && all(.Exceeded, # matches "(^|\\.)cpu$"))'
+    rule_out:
+      - by: the refusals also name other resources (the quota that binds is not one resource)
+        if: 'any(Refusals, len(.Exceeded) > 0 && any(.Exceeded, !(# matches "(^|\\.)cpu$")))'
+  - id: quota_memory
+    category: scheduling_failure
+    where: admission
+    culprit: NamespaceObj()
+    cause:
+      zh: 命名空间的 ResourceQuota 限制了内存,新的 Pod 在创建时被拒绝
+      ja: 名前空間の ResourceQuota のメモリ上限で、新しい Pod の作成が拒否されている
+      en: the namespace ResourceQuota on memory refuses the creation of new pods
+    evoke:
+      - 'any(Refusals, len(.Exceeded) > 0 && all(.Exceeded, # matches "(^|\\.)memory$"))'
+    rule_out:
+      - by: the refusals also name other resources
+        if: 'any(Refusals, len(.Exceeded) > 0 && any(.Exceeded, !(# matches "(^|\\.)memory$")))'
+  - id: quota_pods
+    category: scheduling_failure
+    where: admission
+    culprit: NamespaceObj()
+    cause:
+      zh: 命名空间的 ResourceQuota 限制了 Pod 数量,新的 Pod 在创建时被拒绝
+      ja: 名前空間の ResourceQuota の Pod 数上限で、新しい Pod の作成が拒否されている
+      en: the namespace ResourceQuota on the pod count refuses the creation of new pods
+    evoke:
+      - 'any(Refusals, len(.Exceeded) > 0 && all(.Exceeded, # in ["pods", "count/pods"]))'
+    rule_out:
+      - by: the refusals also name other resources
+        if: 'any(Refusals, len(.Exceeded) > 0 && any(.Exceeded, !(# in ["pods", "count/pods"])))'
+  - id: quota_services
+    category: network_issue
+    where: admission
+    culprit: NamespaceObj()
+    cause:
+      zh: 命名空间的 ResourceQuota 限制了 Service 数量,应用声明的 Service 没能创建
+      ja: 名前空間の ResourceQuota の Service 数上限で、アプリが宣言した Service が作られていない
+      en: the namespace ResourceQuota on the Service count kept a Service the application declares from being created
+    evoke:
+      - 'any(Services, .Declared && !.Exists)'
+      - 'any(Quotas, .Resource in ["services", "count/services"] && .Full)'
+    rule_out:
+      - by: pod creations are refused as well (a quota on pods or resources binds first)
+        if: 'any(Refusals, len(.Exceeded) > 0)'
+  - id: quota_storage
+    category: scheduling_failure
+    where: admission
+    culprit: NamespaceObj()
+    cause:
+      zh: 命名空间的 ResourceQuota 限制了存储,应用声明的 PersistentVolumeClaim 没能创建
+      ja: 名前空間の ResourceQuota のストレージ上限で、アプリが宣言した PersistentVolumeClaim が作られていない
+      en: the namespace ResourceQuota on storage kept a claim the application declares from being created
+    evoke:
+      - 'any(Claims, .Declared && !.Exists)'
+      - 'any(Quotas, .Resource in ["requests.storage", "persistentvolumeclaims", "count/persistentvolumeclaims"] || .Resource endsWith ".storageclass.storage.k8s.io/requests.storage")'
+    rule_out:
+      - by: pod creations are refused as well
+        if: 'any(Refusals, len(.Exceeded) > 0)'
+  - id: service_account_missing
+    category: crash_loop_bad_config
+    where: admission
+    culprit: 'WorkloadObj(One(map(filter(Refusals, .Account != "" && !(.Account in Accounts)), .Workload)))'
+    act: decide
+    cause:
+      zh: 工作负载引用的 ServiceAccount 不存在,Pod 在创建时被拒绝
+      ja: ワークロードが参照する ServiceAccount が存在せず、Pod の作成が拒否されている
+      en: the ServiceAccount the workload references does not exist; its pods are refused at creation
+    evoke:
+      - 'len(Accounts) > 0'
+      - 'any(Refusals, .Account != "" && !(.Account in Accounts))'
+    rule_out:
+      - by: a quota refuses the same pods (the account error can be a transient lookup)
+        if: 'any(Refusals, len(.Exceeded) > 0)'

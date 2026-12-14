@@ -1,0 +1,50 @@
+# A running workload that misbehaves without any configuration finding: only metric anomalies of the workload itself.
+# A filesystem write surge of one workload without a traffic surge is the workload's own doing. CPU saturation of one
+# workload is listed with both of its usual causes (more work than its CPU limit allows, or a code path that spins):
+# nothing in metrics alone separates them, so this tree abstains on it by construction (the AI path reads code).
+version: 1
+tree: workload
+domain: app
+when: 'any(Anomaly, .Kind == "Service" && .Head matches "(?i)^(RESOURCE_SATURATION|FILESYSTEM_)")'
+candidates:
+  - id: file_write_surge
+    category: bad_deployment
+    where: code
+    culprit: 'WorkloadObj(One(map(filter(Anomaly, .Kind == "Service" && .Head matches "(?i)fs_write|FILESYSTEM_WRITE"), .Name)))'
+    cause:
+      zh: 工作负载自身在大量写文件(没有对应的流量增长),是它自己的代码路径
+      ja: ワークロード自身が大量にファイルを書いている(対応するトラフィック増加はない)。自分のコードの経路による
+      en: the workload itself writes files heavily (with no matching traffic increase), from its own code path
+    evoke:
+      - 'any(Anomaly, .Kind == "Service" && .Head matches "(?i)fs_write|FILESYSTEM_WRITE")'
+    rule_out:
+      - by: the same workload's inbound traffic surged (the writes may follow the load)
+        if: 'any(Anomaly, .Kind == "Service" && .Head matches "(?i)SURGE" && !(.Head matches "(?i)FILESYSTEM") && .Name in map(filter(Anomaly, .Head matches "(?i)fs_write"), .Name))'
+      - by: pods are failing for a configuration reason
+        if: 'len(Pods) > 0'
+  - id: cpu_limit_load
+    category: cpu_saturation
+    where: resources
+    culprit: 'WorkloadObj(One(map(filter(Anomaly, .Kind == "Service" && .Head matches "(?i)cpu_cfs"), .Name)))'
+    cause:
+      zh: 工作负载的 CPU 被限流,负载超过了 CPU 上限
+      ja: ワークロードの CPU がスロットリングされ、負荷が CPU 上限を超えている
+      en: the workload's CPU is throttled; its load exceeds its CPU limit
+    evoke:
+      - 'any(Anomaly, .Kind == "Service" && .Head matches "(?i)cpu_cfs")'
+    rule_out:
+      - by: a filesystem surge of a workload explains the CPU use (I/O costs CPU)
+        if: 'any(Anomaly, .Head matches "(?i)FILESYSTEM_")'
+  - id: cpu_code_spin
+    category: bad_deployment
+    where: code
+    culprit: 'WorkloadObj(One(map(filter(Anomaly, .Kind == "Service" && .Head matches "(?i)cpu_cfs"), .Name)))'
+    cause:
+      zh: 工作负载的代码路径空转消耗 CPU
+      ja: ワークロードのコードの経路が空回りして CPU を使っている
+      en: a code path of the workload spins and burns CPU
+    evoke:
+      - 'any(Anomaly, .Kind == "Service" && .Head matches "(?i)cpu_cfs")'
+    rule_out:
+      - by: a filesystem surge of a workload explains the CPU use (I/O costs CPU)
+        if: 'any(Anomaly, .Head matches "(?i)FILESYSTEM_")'
