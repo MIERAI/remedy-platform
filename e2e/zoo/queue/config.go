@@ -54,7 +54,13 @@ type Config struct {
 	// clusters unhealthy through every reset). With the image pull cache it took 67-297 s on 13 clusters rebuilt at once
 	// on four machines, against a 254-343 s median for the reset.
 	Reset string `yaml:"reset"`
-	dir   string
+	// ProbeDetails: the probe of an idle cluster also reports what a watcher outside the controller needs to tell its
+	// troubles apart (2026-12-14): whether the cluster API answers on the machine (a dead port forward or docker publish
+	// makes the cluster look unhealthy while the machine answers), the cleanup leases still pending in the work dir
+	// (residue a reset will sweep) and the finished pods in the cluster (helpers that piled up). They are exported as
+	// metrics only; no decision of the controller reads them. Costs two kubectl calls per idle probe. Off by default.
+	ProbeDetails bool `yaml:"probe_details"`
+	dir          string
 }
 
 // AutoReset: UnhealthyProbes consecutive unhealthy probes of an otherwise idle cluster start a reset; the same cluster

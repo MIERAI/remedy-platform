@@ -434,6 +434,12 @@ chunk 跑的时候 hold 文件出现过（GPU / 资源争用）、没有结果�
 | `zoo_queue_cluster_state` | gauge | `machine` `cluster` `state` | 当前状态为 1，其余为 0（见下） |
 | `zoo_queue_cluster_free` | gauge | `machine` `cluster` | 上次探测判定可以接手（且上面没有本控制器的任务） |
 | `zoo_queue_cluster_unhealthy_probes` | gauge | `machine` `cluster` | 空闲时连续判定不健康的次数（`auto_reset` 数的就是它） |
+| `zoo_queue_cluster_unhealthy_run_probes` | gauge | `machine` `cluster` | 同一串空闲时不健康的探测次数，但发起自动复位时**不清零**（上面那个会清零），所以外部能看到自动复位是按几次做的决定；下一次健康或不空闲的探测（例如复位拿着 zoo 锁）归 0 |
+| `zoo_queue_cluster_unhealthy_run_last_probes` | gauge | `machine` `cluster` | 上一串（已经结束的）不健康探测有几次，留到下一串结束；探测可能几秒一次（`fast_poll_seconds`），一串连同结束都可能落在两次抓取之间 |
+| `zoo_queue_cluster_auto_reset_timestamp_seconds` | gauge | `machine` `cluster` | 控制器上次对这个集群发起自动复位的时间；从没有就不出 |
+| `zoo_queue_cluster_api_ok` | gauge | `machine` `cluster` | 只在 `probe_details: true`：上次有回答的探测里，集群接口在那台机器上能不能答（端口转发 / docker 端口发布坏了时机器能连上、集群接口不答） |
+| `zoo_queue_cluster_cleanup_leases` | gauge | `machine` `cluster` | 只在 `probe_details: true`：工作目录里还没清掉的场景清理租约（`pending-cleanup/*.json`，下次复位会清） |
+| `zoo_queue_cluster_finished_pods` | gauge | `machine` `cluster` | 只在 `probe_details: true`：集群里已经结束（不是 Running / Pending）却还留着的 pod 个数；接口不答时不出 |
 | `zoo_queue_cluster_probe_timestamp_seconds` | gauge | `machine` `cluster` | 上次探测的时间（不论连没连上；在跑任务的集群不探测） |
 | `zoo_queue_cluster_probe_success_timestamp_seconds` | gauge | `machine` `cluster` | 上次探测拿到回答的时间 |
 | `zoo_queue_cluster_probe_duration_seconds` | gauge | `machine` `cluster` | 上一轮在这个集群上花的时间（探测、修复、发起自动复位），找拖慢整轮的那台机器 |
@@ -448,6 +454,7 @@ chunk 跑的时候 hold 文件出现过（GPU / 资源争用）、没有结果�
 | `zoo_queue_stale_after_seconds` | gauge | | 判 STALE 的门槛：3 个轮询间隔，至少 3 分钟 |
 | `zoo_queue_tasks` | gauge | `status` | 各状态的任务数（`pending` `running` `done` `incomplete`） |
 | `zoo_queue_job_scenarios` | gauge | `job` `status` | 作业的场景数：`valid` 有效、`invalid` 最终无效（重跑用完）、`remaining` 还要跑 |
+| `zoo_queue_invalid_reasons` | gauge | `machine` `cluster` `class` | 状态里记下的无效尝试原因个数，按集群和类别：`integrity`（完整性检查：回不到基线）、`unclean`（复位没干净的其他原因：告警不安静、卷）、`inject`（注入失败 / 没生效）、`no_result`（没留下结果）、`other`；只出类别，不出原文；删作业时会变小，告警用 `delta`/`offset` 而不是 `increase` |
 
 集群状态（`state`）：`free` 可以接手；`quiet` 空闲但还没安静够（`quiet_probes` / `quiet_seconds`）；`running` 本控制器的任务在上面；`stale` 任务在跑但批次读不到了；
 `busy` 有 zoo runner、zoo 锁或外部驱动；`hold` 有 hold 文件；`blocked` 游离锁持有者或坏规则，批次起不来；`unhealthy` `health_cmd` 失败；`guard` 内存或负载门槛；
@@ -464,6 +471,8 @@ scrape_configs:
     static_configs:
       - targets: ["controller.example:9469"]
 ```
+
+`probe_details: true`（`queue.yaml` 顶层，默认关）：空闲集群的探测多做两次只读的 kubectl（集群接口 `/readyz`、列出已结束的 pod）并数清理租约，只用来出上面三个指标，控制器的任何决定都不读它们。
 
 告警例子：`time() - zoo_queue_state_updated_timestamp_seconds > 900`（控制器停了或卡住）、`zoo_queue_tick_running_seconds > 600`（一轮拖太久，
 再看 `zoo_queue_cluster_probe_duration_seconds` 是哪台）、`max_over_time(zoo_queue_cluster_state{state="unreachable"}[15m]) == 1`、`zoo_queue_task_stale == 1`、

@@ -201,8 +201,15 @@ func tarGz(dir string) (string, error) {
 }
 
 // ProbeScript / CollectScript / StopScript: the small scripts with their environment.
-func ProbeScript(cl *Cluster) string {
-	return exports(map[string]string{"ZQ_WORK": cl.WorkDir, "ZQ_BUSY": cl.BusyCmd, "ZQ_HEALTH": cl.HealthCmd, "ZQ_HEALTH_WHY": cl.HealthWhy}) + script("probe.sh")
+func ProbeScript(cl *Cluster) string { return probeScript(cl, false) }
+
+// probeScript: details = Config.ProbeDetails (ZQ_DETAILS=1: probe.sh also prints api_ok, leases, finished_pods).
+func probeScript(cl *Cluster, details bool) string {
+	env := map[string]string{"ZQ_WORK": cl.WorkDir, "ZQ_BUSY": cl.BusyCmd, "ZQ_HEALTH": cl.HealthCmd, "ZQ_HEALTH_WHY": cl.HealthWhy}
+	if details {
+		env["ZQ_DETAILS"] = "1"
+	}
+	return exports(env) + script("probe.sh")
 }
 
 func CollectScript(cl *Cluster, batch string) string {
@@ -227,10 +234,16 @@ type Probe struct {
 	Why       string // health_why output, one line
 	Stray     string // pids of port-forwards that hold the zoo lock with nothing running (probe.sh stray_holders)
 	BadRules  string // PrometheusRules no apply can update (probe.sh bad_rules)
+	// Details: the probe ran with ZQ_DETAILS=1 and reported api_ok (Config.ProbeDetails). Leases / FinishedPods: -1 when
+	// the probe did not report them (FinishedPods needs the API).
+	Details      bool
+	APIOK        bool
+	Leases       int
+	FinishedPods int
 }
 
 func ParseProbe(out string) (Probe, error) {
-	var p Probe
+	p := Probe{Leases: -1, FinishedPods: -1}
 	seen := 0
 	for _, l := range strings.Split(out, "\n") {
 		k, v, ok := strings.Cut(strings.TrimSpace(l), "=")
@@ -263,6 +276,16 @@ func ParseProbe(out string) (Probe, error) {
 			p.Stray = strings.TrimSpace(v)
 		case "bad_rules":
 			p.BadRules = strings.TrimSpace(v)
+		case "api_ok":
+			p.Details, p.APIOK = true, v == "1"
+		case "leases":
+			if _, err := strconv.Atoi(v); err == nil {
+				p.Leases = n
+			}
+		case "finished_pods":
+			if _, err := strconv.Atoi(v); err == nil {
+				p.FinishedPods = n
+			}
 		}
 	}
 	if seen < 2 {
