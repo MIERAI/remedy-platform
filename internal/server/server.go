@@ -27,6 +27,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/intake"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/propose"
+	"github.com/MIERAI/remedy-platform/internal/trace"
 	"github.com/MIERAI/remedy-platform/internal/verify"
 )
 
@@ -96,6 +97,8 @@ type Deps struct {
 	Horizontal *Horizontal
 	// ObsGap: optional; which side an absent SLI is wrong on (obsgap.go, design §6.11).
 	ObsGap *ObsGap
+	// Trace: optional; every diagnosis's inputs and outputs written for replay (trace.go, design §6.27; nil = off).
+	Trace *trace.Tracer
 	// MaxAttempts: see DefaultMaxAttempts (0 = default, < 0 = no limit).
 	MaxAttempts int
 	Log         *slog.Logger
@@ -394,6 +397,8 @@ func (s *Server) put(ctx context.Context, r *Report, inc port.Incident) bool {
 }
 
 func (s *Server) diagnose(ctx context.Context, r *Report, inc port.Incident, now time.Time) {
+	ctx, traceEnd := s.traceBegin(ctx, inc, now) // trace.go: no-op when off
+	defer func() { traceEnd(&inc) }()
 	sy := inc.Symptom
 	// The evaluation time of this diagnosis (contract.AnnotationEvalAt): now, unless the symptom was handed in
 	// pinned and this is its first diagnosis (a replay sees the live instant). A re-diagnosis always looks again.
