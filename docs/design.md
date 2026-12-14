@@ -919,6 +919,17 @@ dep_localization: {source: prometheus, max_depth: 4, max_nodes: 12, where: suspe
 - **验证**：重放闸门（a11a79f 和 df7e2f2 写的两份语料，各 234 次处理）0 差异；把默认顺序故意改成不用模型的环节在前，闸门报 24 处不一致（证明闸门能发现顺序变化）。新测试：显式顺序改变谁下结论；模型前的环节下结论时模型调用次数为 0；未知环节名是配置错误；默认顺序和显式写出今天的顺序在全部案例上结果相同。
 - **不在这一步**：仲裁（多个结论按把握合并，A2）；把 `stop_when` 做成配置（现在固定为"第一个结论就停"）；领域专家、质疑者等新环节（A2 搬成插件）。
 
+### 6.30 进口扩展点：准入策略（`admission`，2026-12-14，`internal/admission` + `internal/cascade`；架构第 2 版 §4"进口"、A5）
+
+**问题**：根因优先排序、级联暂缓（§6.18）、同一 workload 共用诊断、静置这几条准入规则写在内核的循环文件里（`admission.go`、`cascade.go`、`correlate.go`），一边判断一边直接写 store。换一种准入办法就要改内核。
+
+**做法**：
+- **内核接口**（`internal/admission`）：`Policy{Admit(ctx, Reader, Input) ([]Decision, error); Release(ctx, Reader, Input) ([]port.Incident, error)}`。`Reader` = store 的只读两项（`GetIncident`、`ListByState`；`port.Store` 直接满足，`port` 不变）。`Input` = 这一轮待诊断的事件（open / diagnosing，这一轮已开始的除外）+ 最近一次扫描（`Scan{Active, Complete}`）+ 时刻。`Decision` = 每个事件一个：`Diagnose`（按返回顺序排队）、`Wait`（这轮不管，不写）、`Hold`（等 `By`；`Changed` 时写回，带 `held_by` 注解）、`Close`（不做自己的诊断就结束：写回；`Outcome` 非空时循环按它记一条结果）。`Release`：以前关掉、现在要重新诊断的事件（写回）。
+- **策略只读，循环来写**：所有写 store、写这一轮报告（`Held`、`Skipped`）、记结果的动作都在内核里做；策略拿不到写接口。事件状态名、`held_by` 注解、"共用诊断"的来源前缀（`correlated:`）放在 `internal/admission`，循环和策略共用。
+- **默认策略**（`internal/cascade`，插件）：原来的规则原样搬过去——根因候选优先、已知依赖优先、按开始时间；同 namespace 同时间窗内有未结束的根因候选时，纯服务级事件暂缓（最多 `hold_timeout`）；同一 workload 的服务级告警共用最早那个的诊断，带头的结束而自己还在响时放回去重新诊断；告警还没响够 `settle` 就等，诊断前就消失的直接关。`Deps.Admission` 为空时循环用它（配置 `cascade:`、`alerts.settle` 不变）。
+- **验证**：重放闸门（a11a79f、df7e2f2 两份语料，各 234 次处理）0 差异——重放只覆盖每个事件的诊断和决定，准入由原有的级联 / 共用诊断测试（未改，全部通过）把关；新测试：只用策略、不经循环得出排序 / 暂缓 / 关闭 / 静置 / 共用 / 放回；循环听从任意给定的策略（倒序、暂缓写回、关闭带结果）。
+- **不在这一步**：告警 → 事件的合并去重（`intake`：一个指纹一个事件、告警恢复结束事件）、成批、死信（还在内核）；`bindToRoot`（提案时绑定到根因的结果）留在内核的 `locks.go`。
+
 ## 7. 架构
 
 ```
@@ -941,7 +952,7 @@ remedy-platform
 
 插件协议沿用 handover-platform §5.1 的做法：独立可执行文件、先回答 `capabilities`、凭据只写引用不进契约。
 
-**同一 workload 的同类告警共用一次诊断**（2026-12-07，`internal/server/correlate.go`）：一个故障常让同一个 workload 响好几条 SLO 告警（可用性、延迟、SLI 缺失），各开一个 incident、各做一次完整诊断（证据一样，结论有时还互相矛盾）。同 namespace、同 workload、都是纯服务级（SLO 烧、SLI 缺失、流量掉、消费滞后）、起点相差不超过 `cascade.window` 的 incident 成一组：最早的是 lead，单独诊断；其余的等它，之后以 report-only 收尾，`Diagnosis` 是 lead 的拷贝，`source: "correlated:<lead id>"`（没有模型调用、没有成本、没有自己的修法），自己的告警消除时关闭。不跨 workload、不跨 namespace（调用方和被调用方证据不同）；对象状态类症状（crash、not ready）不参与；lead 结束（resolved / rejected / not-effective）而兄弟的告警还在响 → 兄弟单独诊断。`cascade.correlate: false` 关闭。
+**同一 workload 的同类告警共用一次诊断**（2026-12-07，`internal/cascade/correlate.go`；2026-12-14 起是进口扩展点的默认准入策略的一部分，§6.30）：一个故障常让同一个 workload 响好几条 SLO 告警（可用性、延迟、SLI 缺失），各开一个 incident、各做一次完整诊断（证据一样，结论有时还互相矛盾）。同 namespace、同 workload、都是纯服务级（SLO 烧、SLI 缺失、流量掉、消费滞后）、起点相差不超过 `cascade.window` 的 incident 成一组：最早的是 lead，单独诊断；其余的等它，之后以 report-only 收尾，`Diagnosis` 是 lead 的拷贝，`source: "correlated:<lead id>"`（没有模型调用、没有成本、没有自己的修法），自己的告警消除时关闭。不跨 workload、不跨 namespace（调用方和被调用方证据不同）；对象状态类症状（crash、not ready）不参与；lead 结束（resolved / rejected / not-effective）而兄弟的告警还在响 → 兄弟单独诊断。`cascade.correlate: false` 关闭。
 
 ### 7.1 和现有平台的分工
 
@@ -978,7 +989,7 @@ remedy-platform
 
 | 部分 | 内核（计数） | 已搬出 |
 |---|---|---|
-| 循环 `internal/server` | `server.go`、`admission.go`、`cascade.go`、`concurrent.go`、`correlate.go` | 升级模型配置（并入 `ai.go`）、级联 / 诊断配置（并入 `config.go`）、诊断后的漂移调和调用（`ai.go` 的 `reconcileDrift`） |
+| 循环 `internal/server` | `server.go`、`admission.go`（准入循环、应用准入决定）、`locks.go`（并发、同一对象一次一个修改、绑定到根因的结果）、`concurrent.go`、`supervise.go`；`internal/admission`（进口扩展点的接口）；`internal/pipeline`（诊断流水线） | 升级模型配置（并入 `ai.go`）、级联 / 诊断配置（并入 `config.go`）、诊断后的漂移调和调用（`ai.go` 的 `reconcileDrift`）；根因优先排序、级联暂缓、同一 workload 共用诊断、静置 → `internal/cascade`（§6.30，胶水 `cascade.go`） |
 | 决策 `internal/decide` | 词汇（where / origin / vocab）、动作策略档位、类别策略、白名单 `AllowPolicy`（`Apply` + `Final`） | 轴规则 → `internal/axisrules`：平台事实（`Facts`、来源判断、修法范围、漂移表）、`fixes_2026_12_14` 开关组、1.1 旧类别名、`Decide` / `Expected`、`PlatformFix` |
 | 诊断 `internal/diagnose` | `diagnose.go`：规则 → 模型兜底 / 不用模型的环节 → 闸门 | 同包未计：`rules.go`（规则环节自己的后处理）、`cases.go`（离线案例工具）；拆成独立包要等 A1 的环节接口 |
 | 验证 `internal/verify` | `verify.go`、`checks.go`、`sanity.go` | 工作负载健康检查、合并后回退监视 → `internal/verifycheck`（内核接口 `HealthChecker` / `RegressionWatcher`）；同包未计：`discriminate.go`（区分性 / 根除记录）、`hold.go`（保持状态的存储） |
