@@ -1350,6 +1350,15 @@ var catalog = map[string]entry{
 	"dg.manual": {"规则 %s: 没有平台能做的修法, 需要人工修改: %s",
 		"ルール %s: 仕組みが適用できる直し方がない。人が変更する: %s",
 		"rule %s: no fix the platform can make; a human changes: %s"},
+	"dg.stray-over-drift": {"规则 %s 的重新同步没有提出: 仓库没有声明的对象 %s 在它运行的内容里点名了漂移的对象 %s, 会把这个改动再改回去; 先由人删除 %s(和它的权限), 之后重新同步才有效",
+		"ルール %s の再同期は出さない: リポジトリが宣言していないオブジェクト %s が実行内容の中でドリフトしたオブジェクト %s を名指ししており、変更を再び適用する。先に人が %s(とその権限)を削除してから再同期する",
+		"rule %s: no resync: %s, an object the repository does not declare, names the drifted object %s in what it runs and would re-apply the change; a human removes %s (and its permissions) first, a resync helps only after that"},
+	"dg.stray-over-drift-cause": {"仓库没有声明的对象 %s 反复把 %s 改得和仓库不一样(它运行的内容里点名了这个对象)",
+		"リポジトリが宣言していないオブジェクト %s が %s をリポジトリと異なる状態に繰り返し変えている(実行内容でこのオブジェクトを名指ししている)",
+		"%s, an object the repository does not declare, keeps changing %s away from the repository (it names the object in what it runs)"},
+	"ai.stray-over-drift": {"不重新同步 %s/%s: 仓库没有声明的对象 %s 在它运行的内容里点名了它, 会把改动再改回去; 先由人删除那个对象",
+		"%s/%s は再同期しない: リポジトリが宣言していないオブジェクト %s が実行内容でそれを名指ししており、変更を再び適用する。先に人がそのオブジェクトを削除する",
+		"no resync of %s/%s: %s, an object the repository does not declare, names it in what it runs and would re-apply the change; a human removes that object first"},
 
 	// ---- fault zoo run notes ----
 	"zoo.run.gate-bypassed": {"本次运行里准确率门禁被 gate.lab_bypass 绕过(remedy 日志): 生产配置(没有 lab_bypass)下这一步会被门禁挡住, 只出报告, 不会开 PR",

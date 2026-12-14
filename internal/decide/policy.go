@@ -105,5 +105,8 @@ func PlatformFix(t Tier, c *contract.Conclusion, s contract.Symptom) *contract.F
 	if EnvDrift(l) && !t.Diff().EnvValueDrift {
 		return nil
 	}
+	if strayDrivesDrift(s) { // only with fixes_2026_12_14.stray_over_drift (the label): a stray object re-applies it
+		return nil
+	}
 	return &contract.FixSpec{Plugin: "gitops", Op: "resync", Fields: map[string]any{"kind": l[labelDriftKind], "name": l[labelDriftName]}}
 }

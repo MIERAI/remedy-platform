@@ -45,6 +45,9 @@ type Engine struct {
 	// Vocab: the where vocabulary ("" = as it has been). decide.VocabV02: a config_drift rule's where comes from the one
 	// drift table (decide.WhereOfDriftIn).
 	Vocab decide.Vocab
+	// Fixes: the switches of fixes_2026_12_14 the rule conclusions' facts are read under (decide.Facts.WithFixes; zero =
+	// as before).
+	Fixes decide.Fixes
 	Now   func() time.Time
 }
 
@@ -216,7 +219,7 @@ func (e *Engine) fromRule(s contract.Symptom, rr *RuleResult) (contract.Diagnosi
 		Target:     rr.rendered.Target,
 		At:         e.now(),
 	}
-	d.Conclusion = ruleAxesIn(e.Vocab, d.Conclusion, s)
+	d.Conclusion = ruleAxesFx(e.Vocab, e.Fixes, d.Conclusion, s)
 	own := d.Fix != nil || d.Mitigation != nil // the rule brings its own action: nothing for decide to add
 	if rr.rendered.Manual != "" {
 		d.Reason = i18n.T("dg.manual", r.ID, rr.rendered.Manual)
@@ -234,8 +237,9 @@ func (e *Engine) fromRule(s contract.Symptom, rr *RuleResult) (contract.Diagnosi
 		}
 	}
 	if !own && d.Fix == nil {
-		ruleDecide(&d, s, e.PolicyTier, e.Allow)
+		ruleDecide(&d, s, e.PolicyTier, e.Allow, e.Fixes)
 	}
+	strayOverDrift(&d, s, e.Vocab)
 	if d.Fix != nil && d.Fix.Op == "resync" && e.PolicyTier.Diff().EnvValueDrift && decide.EnvDrift(s.Target.Labels) {
 		// the rule's resync exists only because the lab tier counts env values changed live as drift: logged every time
 		slog.Warn("LAB ONLY: action_policy.tier lab: resync of a drift that includes env values changed live",
@@ -252,18 +256,45 @@ func (e *Engine) fromRule(s contract.Symptom, rr *RuleResult) (contract.Diagnosi
 // objects, load imbalance) decides to report-only, which is what a rule without a fix already is: nothing is added. A
 // rule with its own fix or mitigation (template fixes, drift resync, rollback) is never touched here, and without a
 // repository fact nothing changes.
-func ruleDecide(d *contract.Diagnosis, s contract.Symptom, t decide.Tier, allow *decide.AllowPolicy) {
+func ruleDecide(d *contract.Diagnosis, s contract.Symptom, t decide.Tier, allow *decide.AllowPolicy, fx decide.Fixes) {
 	c := d.Conclusion
 	if c == nil || c.Layer == contract.L0NoFix {
 		return
 	}
-	facts := decide.FactsOfTarget(s.Target.Name, s.Target.Labels)
+	facts := decide.FactsOfTarget(s.Target.Name, s.Target.Labels).WithFixes(fx)
 	dec := decide.Decide(decide.Input{Category: c.Category, Axes: decide.Axes{Where: decide.Where(c.Where), Origin: decide.Origin(c.Origin)}, Facts: facts, Tier: t, Allow: allow})
 	if dec.Kind != decide.Revert {
 		return
 	}
 	d.Fix = dec.Fix
 	d.Reason = joinReason(d.Reason, i18n.T("ai.axis-revert", c.Where))
+}
+
+// strayOverDrift (fixes_2026_12_14.stray_over_drift): a rule's resync of an object that a stray object names in what it
+// runs (kube_state LabelStrayDrives, written only with the switch) would be undone by that object: the conclusion is
+// the stray object (a human removes it), report-only, no resync. Without the label nothing changes.
+func strayOverDrift(d *contract.Diagnosis, s contract.Symptom, v decide.Vocab) {
+	if d.Fix == nil || d.Fix.Plugin != "gitops" || d.Fix.Op != "resync" || d.Conclusion == nil {
+		return
+	}
+	kind, _ := d.Fix.Fields["kind"].(string)
+	name, _ := d.Fix.Fields["name"].(string)
+	strays := decide.StrayDrives(s.Target.Labels, kind, name)
+	if len(strays) == 0 {
+		return
+	}
+	stray := strings.Join(strays, ", ")
+	cc := *d.Conclusion
+	cc.Category = "stray_object"
+	cc.Cause = i18n.T("dg.stray-over-drift-cause", stray, kind+"/"+name)
+	res := decide.ResolveFullIn(v, cc.Category, string(decide.StrayObject), "", decide.FactsOfTarget(s.Target.Name, s.Target.Labels))
+	cc.Where, cc.Origin, cc.OriginSource = string(res.Where), string(res.Origin), res.Source
+	d.Conclusion = &cc
+	d.Fix, d.Mitigation, d.ReportOnly = nil, nil, true
+	if k, n, ok := strings.Cut(strays[0], "/"); ok {
+		d.Target = &contract.Target{Kind: k, Name: n, Namespace: s.Target.Namespace}
+	}
+	d.Reason = joinReason(d.Reason, i18n.T("dg.stray-over-drift", d.Rule, stray, kind+"/"+name, stray))
 }
 
 // ruleAxes: the two axes of a rule's conclusion, through the same decide.Resolve a model's conclusion goes through
@@ -276,11 +307,16 @@ func ruleAxes(c *contract.Conclusion, s contract.Symptom) *contract.Conclusion {
 
 // ruleAxesIn: ruleAxes with the where vocabulary v (its drift table).
 func ruleAxesIn(v decide.Vocab, c *contract.Conclusion, s contract.Symptom) *contract.Conclusion {
+	return ruleAxesFx(v, decide.Fixes{}, c, s)
+}
+
+// ruleAxesFx: ruleAxesIn with the facts read under the switches fx (fixes_2026_12_14).
+func ruleAxesFx(v decide.Vocab, fx decide.Fixes, c *contract.Conclusion, s contract.Symptom) *contract.Conclusion {
 	where := ""
 	if c.Category == "config_drift" {
 		where = string(decide.WhereOfDriftIn(v, s.Target.Labels["remedy_k8s_drift_diffs"]))
 	}
-	res := decide.ResolveFullIn(v, c.Category, where, "", decide.FactsOfTarget(s.Target.Name, s.Target.Labels))
+	res := decide.ResolveFullIn(v, c.Category, where, "", decide.FactsOfTarget(s.Target.Name, s.Target.Labels).WithFixes(fx))
 	cc := *c
 	cc.Where, cc.Origin, cc.OriginSource = string(res.Where), string(res.Origin), res.Source
 	return &cc

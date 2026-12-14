@@ -156,8 +156,12 @@ type Provider struct {
 	// EnvValueDrift: LAB ONLY (action_policy.tier lab, decide.TierDiff): a declared literal env value changed live is
 	// drift, not only evidence (drift_env_lab.go). false = the default tier: evidence only.
 	EnvValueDrift bool
-	warned        sync.Map         // namespaces warned about (AppliersSeen)
-	Now           func() time.Time // tests
+	// StrayOverDrift / DriftMemory: fixes_2026_12_14 (fixes_20261214.go): a stray object that names a drifted object
+	// (LabelStrayDrives); drifts seen shortly before and restored since (LabelDriftRestored). Off = as before.
+	StrayOverDrift, DriftMemory bool
+	memory                      driftMemory
+	warned                      sync.Map         // namespaces warned about (AppliersSeen)
+	Now                         func() time.Time // tests
 }
 
 // DefaultLookback: how far before the symptom a Service / NetworkPolicy change counts as recent.
@@ -235,6 +239,10 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 	for k, v := range f.Labels() {
 		labels[k] = v
 	}
+	fxLabels, fxLines := p.fixes20261214(ns, snap, f, s.StartsAt, now)
+	for k, v := range fxLabels {
+		labels[k] = v
+	}
 	s.Target.Labels = labels
 	ann := make(map[string]string, len(s.Annotations)+1)
 	for k, v := range s.Annotations {
@@ -243,6 +251,13 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 	delete(ann, AnnotationState)
 	if f.Notable() {
 		ann[AnnotationState] = f.Text()
+	}
+	if len(fxLines) > 0 { // only with a fixes_2026_12_14 switch on
+		head := strings.TrimRight(ann[AnnotationState], "\n")
+		if head != "" {
+			head += "\n"
+		}
+		ann[AnnotationState] = head + strings.Join(fxLines, "\n") + "\n"
 	}
 	s.Annotations = ann
 	return nil
