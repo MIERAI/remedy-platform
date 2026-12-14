@@ -33,7 +33,7 @@ func TestDepLocConfig(t *testing.T) {
 			continue
 		}
 		on := tc.name != "off"
-		if (c.depLocStage() != nil) != on {
+		if (len(c.modelFreeStages()) > 0) != on {
 			t.Errorf("%s: stage built = %v", tc.name, !on)
 		}
 		live := kubestate.Kubectl{Kubeconfig: "/k"}

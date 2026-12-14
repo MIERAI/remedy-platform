@@ -50,3 +50,12 @@ func (c *Config) depLocStage() func(contract.Symptom) (contract.Diagnosis, bool)
 	}
 	return deploc.Stage{Vocab: c.VocabOf(), Where: x.Where}.Conclude
 }
+
+// modelFreeStages: the engine's model-free stages in order (nil when none is configured).
+func (c *Config) modelFreeStages() []func(contract.Symptom) (contract.Diagnosis, bool) {
+	var out []func(contract.Symptom) (contract.Diagnosis, bool)
+	if st := c.depLocStage(); st != nil {
+		out = append(out, st)
+	}
+	return out
+}

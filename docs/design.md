@@ -818,7 +818,7 @@ recent_change: {source: prometheus, baseline_markers: ["Remedy-Baseline: {namesp
 
 **输出。** 标签 `remedy_deploc`（上面的结论之一）、`_suspect`（`<Kind>/<名字>`）、`_path`、`_signals`、`_unhealthy`、`_candidates`、`_healthy_on_path`、`_change` / `_commit` / `_paths`；文档 `dependencies`（注解 `remedy.dependencies`：边、每个节点的健康、定位、嫌疑的变更记录；只有名字和信号，不含值），有模型时也交给模型。
 
-**结论（`deploc.Stage`，只在不用模型的路径：规则都不命中、而且没有配置模型时）。** 嫌疑 → 一个规则式的诊断（`by: rule`、`rule: dep-localization`）：`diagnosis.target` = 上游 workload（级联把它当作根因候选，§6.18），原因写明「告警的 workload 经由某条路径依赖它，告警是它的症状」；位置 = 嫌疑自己的信号能说明的位置（调度不了 → `scheduling`，拉镜像 → `image`，容器配置错误 → `startup_config`），否则 `dependency`（`where: caller` 时一律 `dependency`，即从调用方看的位置）；来源 = 嫌疑的仓库结论为 1 而且提交的字段在这个位置的修法面里 → `gitops_change`（来源依据 `repo`），否则 `unknown`；词表 v0.2 以上写 `culprit_object`。**只出报告**：没有修法、没有止血，绝不作用于告警的 workload。弃权时诊断和没有这个开关时逐字节相同。
+**结论（`deploc.Stage`，只在不用模型的路径：规则都不命中、而且没有配置模型时；接在 `diagnose.Engine.ModelFreeStages` 上——按顺序问各个不用模型的阶段，第一个下结论的为准，全部弃权或列表为空时和以前逐字节相同）。** 嫌疑 → 一个规则式的诊断（`by: rule`、`rule: dep-localization`）：`diagnosis.target` = 上游 workload（级联把它当作根因候选，§6.18），原因写明「告警的 workload 经由某条路径依赖它，告警是它的症状」；位置 = 嫌疑自己的信号能说明的位置（调度不了 → `scheduling`，拉镜像 → `image`，容器配置错误 → `startup_config`），否则 `dependency`（`where: caller` 时一律 `dependency`，即从调用方看的位置）；来源 = 嫌疑的仓库结论为 1 而且提交的字段在这个位置的修法面里 → `gitops_change`（来源依据 `repo`），否则 `unknown`；词表 v0.2 以上写 `culprit_object`。**只出报告**：没有修法、没有止血，绝不作用于告警的 workload。弃权时诊断和没有这个开关时逐字节相同。
 
 **缺口（记录，不改冻结的合约）**：上游有提交时最直接的修法是撤销那个提交，但 `revert-change` 只撤销提案目标的历史，提案目标对这个操作永远是症状的 workload（`propose.ChangedTarget` 只为 `resync` 改目标），插件也不接受任何指定 workload 的字段。所以不提撤销，理由里写明「上游提交 X 要由人撤销」。要自动化需要：`revert-change` 接受 `kind` / `name` 字段（和 `resync` 一样），`ChangedTarget` 对它也改目标，允许列表按上游的位置检查——属于 propose 一侧的改动，另提。
 
