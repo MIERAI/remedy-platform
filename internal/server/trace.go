@@ -220,7 +220,7 @@ func ReplayAttempt(ctx context.Context, c *Config, a trace.Attempt) (ReplayResul
 		if aiFB, closeModel, err = c.BuildAI(); err != nil {
 			return res, err
 		}
-		defer closeModel()
+		defer func() { _ = closeModel() }()
 		aiFB.D.Model, aiFB.D.Sources = player.Model(aiFB.D.Model.ID()), player.Sources(aiFB.D.Sources)
 		if aiFB.Escalate != nil {
 			aiFB.Escalate.Model, aiFB.Escalate.Sources = player.Model(aiFB.Escalate.Model.ID()), player.Sources(aiFB.Escalate.Sources)
