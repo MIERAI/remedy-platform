@@ -12,6 +12,9 @@ Read `docs/design.md` first. It is the spec; this file is how we build it.
 | `internal/rule`, `internal/diagnose`, `internal/source/casesrc`, `rules/`, `testdata/cases/` | rule engine, orchestrator, offline case source, initial rules + cases | engine |
 | `internal/propose`, `internal/store`, `internal/forge`, `internal/fixer`, `internal/ledger`, `cmd/remedy-fixer-api-factory` | proposals, SQLite store, PR forges, plugin client, experience ledger, api-factory fixer plugin | propose |
 | `internal/source/prometheus`, `internal/intake`, `internal/context`, `internal/verify`, `internal/server`, `deploy/`, `e2e/zoo/` | live sources, intake, context, effect verification, the loop, deployment, the fault zoo | runtime |
+| `internal/arch` | the kernel's definition (`kernel.go`) and its size / import checks (architecture v2) | **main session** (kernel interfaces and safety rules are reviewed there) |
+| `internal/axisrules` | the axis rules moved out of `internal/decide`: platform facts, origin resolution, `fixes_2026_12_14`, 1.1 category names, `Decide` | engine |
+| `internal/verifycheck` | the verifier's workload health check and regression watch (plugins of `verify.HealthChecker` / `RegressionWatcher`) | runtime |
 | `internal/deploc` | dependency localization: graph + health → a document / labels, and a model-free stage (self-contained; glue only in `internal/server/deploc.go`) | runtime |
 | `internal/diffdx` | model-free differential diagnosis: YAML trees of candidate causes over normalized facts, a report-only stage (self-contained; glue only in `internal/server/differential.go`) | runtime |
 | `internal/ai`, `internal/source/bundle`, `internal/gate`, `internal/learn`, `eval/` | AI diagnosis, bundle source, accuracy gate, experience migration, evaluation | ai |
