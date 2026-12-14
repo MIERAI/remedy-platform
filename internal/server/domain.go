@@ -16,7 +16,7 @@ import (
 //
 //	domain:
 //	  triage: true                 # false = every listed expert on every incident (the comparison arm)
-//	  experts: [node, lookalike]   # node | lookalike | code
+//	  experts: [node, lookalike]   # node | lookalike | network | code
 //	  checklist: eval/discriminate/k8s-lookalike.yaml   # the look-alike experts' checklists (lookalike)
 //	  mode: gate                   # how the checklists are given: gate (default) | prompt | both
 type DomainConfig struct {
@@ -30,6 +30,7 @@ type DomainConfig struct {
 const (
 	ExpertNode      = "node"      // the node / control-plane section (needs vocab v0.3 for its naming)
 	ExpertLookalike = "lookalike" // one expert per checklist group: image-pull, scheduling, admission-quota
+	ExpertNetwork   = "network"   // connection errors between services: the caller's address before the path
 	ExpertCode      = "code"      // code reading: the live platform has no code source, so a no-op (logged)
 )
 
@@ -45,7 +46,7 @@ func (c *Config) checkDomain() error {
 		return fmt.Errorf("domain: needs an ai section")
 	}
 	if len(d.Experts) == 0 {
-		return fmt.Errorf("domain.experts: name at least one of node, lookalike, code")
+		return fmt.Errorf("domain.experts: name at least one of node, lookalike, network, code")
 	}
 	seen := map[string]bool{}
 	for _, e := range d.Experts {
@@ -58,9 +59,9 @@ func (c *Config) checkDomain() error {
 			if d.Checklist == "" {
 				return fmt.Errorf("domain.experts lookalike: needs domain.checklist")
 			}
-		case ExpertCode:
+		case ExpertNetwork, ExpertCode:
 		default:
-			return fmt.Errorf("domain.experts: %q (known: node, lookalike, code)", e)
+			return fmt.Errorf("domain.experts: %q (known: node, lookalike, network, code)", e)
 		}
 		if seen[e] {
 			return fmt.Errorf("domain.experts: %q twice", e)
@@ -100,6 +101,8 @@ func (c *Config) domainExperts() (*ai.DomainExperts, string, error) {
 			// replay only), so this expert is the section and the vocabulary; its document appears only when a provider
 			// puts it on the symptom.
 			de.Experts = append(de.Experts, ai.Expert{Name: e, Domains: []string{domain.Node}, Prompt: ai.NodeExpertPrompt(), Vocab: decide.VocabV03})
+		case ExpertNetwork:
+			de.Experts = append(de.Experts, ai.Expert{Name: e, Domains: []string{domain.Network}, Prompt: ai.NetworkExpertPrompt()})
 		case ExpertLookalike:
 			chk, err := ai.LoadDiscrimination(c.Path(d.Checklist))
 			if err != nil {

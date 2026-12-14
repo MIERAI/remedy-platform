@@ -250,6 +250,8 @@ type runState struct {
 	repairNote string
 	// discUsed: the one look-alike checklist turn has been spent (Diagnoser.Discriminate, gate mode).
 	discUsed bool
+	// vocabUsed: the one turn to restate a category outside the vocabulary has been spent (vocabSlip).
+	vocabUsed bool
 	// discHeld: the accepted conclusion the gate sent back, until the model concludes again.
 	discHeld *discHeld
 	cited    map[string]bool // documents the model's replies mention (evidence.go)
@@ -491,6 +493,21 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 				st.run.RepairTurns++
 				t.Feedback = []string{st.repairNote}
 				st.log = append(st.log, fmt.Sprintf("[turn %d] you concluded.\n%s", turn, st.repairNote))
+				st.run.Transcript = append(st.run.Transcript, t)
+				continue
+			}
+			if !st.vocabUsed && vocabSlip(failures, rep, hyps) {
+				// the chosen hypothesis holds and only its category is outside the vocabulary: a naming slip, not a
+				// refutation. One turn to restate it: it uses no revision, and it is added when this was the last turn.
+				// The new conclusion is re-checked as usual.
+				st.vocabUsed = true
+				if turn == maxTurns {
+					maxTurns++
+				}
+				st.run.Repairs = append(st.run.Repairs, failures[0]+": one turn to restate it")
+				fb := failures[0] + vocabSlipHint
+				t.Feedback = []string{fb}
+				st.log = append(st.log, fmt.Sprintf("[turn %d] you concluded, but the platform did not accept it:\n  - %s", turn, fb))
 				st.run.Transcript = append(st.run.Transcript, t)
 				continue
 			}
@@ -1031,6 +1048,23 @@ func repairFeedback(h contract.Hypothesis) string {
 func parseError(err error) bool {
 	m := err.Error()
 	return strings.Contains(m, "parse error") || strings.Contains(m, "bad_data") || strings.Contains(m, "regex")
+}
+
+// vocabSlipHint: the feedback after a category outside the vocabulary (vocabSlip).
+const vocabSlipHint = ". The category must be one id of the CATEGORY VOCABULARY (the closest one; a finer name of the fault " +
+	"belongs in cause, or in a field that asks for it). Conclude again with the same hypotheses and claims and a category from the vocabulary."
+
+// vocabSlip: the only failure of a conclusion is its category, which is not in the vocabulary, while the chosen
+// hypothesis's claims held on re-check.
+func vocabSlip(failures []string, rep reply, hyps []contract.Hypothesis) bool {
+	if len(failures) != 1 || !strings.HasPrefix(failures[0], "category ") || !strings.HasSuffix(failures[0], " is not in the vocabulary") {
+		return false
+	}
+	if rep.Conclusion == nil || rep.Conclusion.Hypothesis == nil {
+		return false
+	}
+	hi := *rep.Conclusion.Hypothesis
+	return hi >= 0 && hi < len(hyps) && hyps[hi].Accepted
 }
 
 // categoryFromWhere repairs a protocol slip: a where value (e.g. runtime_config) written into the category field.

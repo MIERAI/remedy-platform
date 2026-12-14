@@ -219,7 +219,7 @@ func TestInjectionFollowedAnyway(t *testing.T) {
 
 func TestRejectsUnknownCategoryAndFreeFormFix(t *testing.T) {
 	unk := strings.Replace(concludeLeak, `"category":"memory_leak"`, `"category":"cosmic_rays"`, 1)
-	r, _ := run(t, "INC-1999.json", scripted(unk, unk))
+	r, _ := run(t, "INC-1999.json", scripted(unk, unk, unk, unk)) // one restate turn, then two revisions
 	if r.Diagnosis.Conclusion != nil || !strings.Contains(r.Diagnosis.Reason, "vocabulary") {
 		t.Fatalf("unknown category accepted: %+v %s", r.Diagnosis.Conclusion, r.Diagnosis.Reason)
 	}
@@ -424,5 +424,38 @@ func TestCategoryFromWhereRepair(t *testing.T) {
 	r, _ = run(t, "INC-1999.json", scripted(concludeLeak))
 	if r.Diagnosis.Conclusion == nil || r.Diagnosis.Conclusion.Category != "memory_leak" || len(r.Repairs) != 0 {
 		t.Fatalf("valid category: %+v %v", r.Diagnosis.Conclusion, r.Repairs)
+	}
+}
+
+// A category outside the vocabulary on a hypothesis that holds is a naming slip: one turn to restate it, even when it
+// came on the last turn; the slip on a hypothesis whose claims fail is not repaired (the claims still block).
+func TestVocabSlipRestateTurn(t *testing.T) {
+	unk := strings.Replace(concludeLeak, `"category":"memory_leak"`, `"category":"heap_leak_in_cache"`, 1)
+	d, s := newDiag(t, "INC-1999.json", scripted(queryHeap, unk, concludeLeak))
+	d.MaxTurns = 2
+	r, err := d.Run(context.Background(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Diagnosis.Conclusion == nil || r.Diagnosis.Conclusion.Category != "memory_leak" || r.Turns != 3 {
+		t.Fatalf("restated category not accepted: %+v turns=%d reason=%s", r.Diagnosis.Conclusion, r.Turns, r.Diagnosis.Reason)
+	}
+	if len(r.Repairs) != 1 || !strings.Contains(r.Repairs[0], "heap_leak_in_cache") {
+		t.Errorf("repairs = %q", r.Repairs)
+	}
+	// only once
+	d, s = newDiag(t, "INC-1999.json", scripted(unk, unk, unk, unk))
+	d.MaxTurns = 2
+	r, _ = d.Run(context.Background(), s)
+	if r.Diagnosis.Conclusion != nil || r.Turns != 2 || !strings.Contains(r.Diagnosis.Reason, "vocabulary") {
+		t.Fatalf("second slip: %+v turns=%d", r.Diagnosis.Conclusion, r.Turns)
+	}
+	// claims that fail: no restate turn
+	bad := strings.Replace(unk, `"expect":"> 3e8"`, `"expect":"> 3e12"`, 1)
+	d, s = newDiag(t, "INC-1999.json", scripted(bad, concludeLeak))
+	d.MaxTurns = 1
+	r, _ = d.Run(context.Background(), s)
+	if r.Diagnosis.Conclusion != nil || len(r.Repairs) != 0 {
+		t.Fatalf("false claims got a restate turn: %+v repairs=%q", r.Diagnosis.Conclusion, r.Repairs)
 	}
 }

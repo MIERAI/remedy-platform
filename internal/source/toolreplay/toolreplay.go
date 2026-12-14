@@ -237,13 +237,17 @@ func (s *Source) Eval(expr string) (_ port.Result, err error) {
 	if err != nil {
 		return port.Result{}, fmt.Errorf("tools: %w", err)
 	}
-	var re *regexp.Regexp
+	var re, reWS *regexp.Regexp
 	if grep != "" {
 		if len(grep) > maxRegexLen {
 			return port.Result{}, fmt.Errorf("tools: grep pattern longer than %d", maxRegexLen)
 		}
+		grep = unquote(grep)
 		if re, err = regexp.Compile(grep); err != nil {
 			return port.Result{}, fmt.Errorf("tools: grep: %v", err)
+		}
+		if ws := collapseWS(grep); ws != grep {
+			reWS, _ = regexp.Compile(ws)
 		}
 	}
 	var out string
@@ -263,12 +267,7 @@ func (s *Source) Eval(expr string) (_ port.Result, err error) {
 	if re == nil {
 		return port.Result{Text: clip(out, max)}, nil
 	}
-	var hit []string
-	for _, l := range strings.Split(out, "\n") {
-		if re.MatchString(l) {
-			hit = append(hit, strings.TrimRight(l, " \r"))
-		}
-	}
+	hit := grepLines(out, re, reWS)
 	v := float64(len(hit))
 	text := strings.Join(hit, "\n")
 	if len(hit) == 0 {
@@ -283,6 +282,106 @@ func clip(s string, n int) string {
 		return s
 	}
 	return string(r[:n]) + fmt.Sprintf("\n…[truncated: %d of %d chars shown; narrow it with | grep <regex>]", n, len(r))
+}
+
+// grep semantics (what a reader of the output means, not the layout of the text):
+//   - a pattern wrapped in one pair of quotes ("..." or '...', a shell habit) is the pattern inside them;
+//   - the amount of blank space does not matter: a line also matches when the pattern and the line, each with runs
+//     of spaces / tabs shrunk to one space, match ("cpu: 5" finds "cpu:     5");
+//   - a "nothing found" answer (one line "No ... found ...", which kubectl writes to stderr) has no lines that name
+//     what was looked for: it matches only a pattern for the answer itself ("No resources found"), not one for the
+//     words in it ("error" in "No error logs found");
+//   - JSON output: when no line matches, each record (an object without nested objects) is matched as one line, so
+//     a pattern can join two fields of one record (an alert's name and its evidence).
+var (
+	reBlank   = regexp.MustCompile(`[ \t]+`)
+	reNothing = regexp.MustCompile(`^No [^\n]*\bfound\b[^\n]*$`)
+)
+
+func unquote(p string) string {
+	if len(p) >= 2 && (p[0] == '"' || p[0] == '\'') && p[len(p)-1] == p[0] && !strings.ContainsRune(p[1:len(p)-1], rune(p[0])) {
+		return p[1 : len(p)-1]
+	}
+	return p
+}
+
+func collapseWS(s string) string { return reBlank.ReplaceAllString(s, " ") }
+
+// aboutNothing: a match of re in the "nothing found" answer t covers its "No" or its "found", i.e. the pattern looks
+// for the answer itself ("No resources found"), not for the words that name what was looked for ("error logs").
+func aboutNothing(t string, re *regexp.Regexp) bool {
+	f := strings.Index(t, "found")
+	for _, m := range re.FindAllStringIndex(t, -1) {
+		if m[0] < 2 || f >= 0 && m[0] < f+5 && m[1] > f {
+			return true
+		}
+	}
+	return false
+}
+
+// grepLines: the matching lines of out (see the grep semantics above).
+func grepLines(out string, re, reWS *regexp.Regexp) []string {
+	if reWS == nil {
+		reWS = re
+	}
+	if t := strings.TrimSpace(out); reNothing.MatchString(t) {
+		if aboutNothing(t, re) || aboutNothing(collapseWS(t), reWS) {
+			return []string{t}
+		}
+		return nil
+	}
+	match := func(l string) bool { return re.MatchString(l) || reWS.MatchString(collapseWS(l)) }
+	var hit []string
+	for _, l := range strings.Split(out, "\n") {
+		if match(l) {
+			hit = append(hit, strings.TrimRight(l, " \r"))
+		}
+	}
+	if len(hit) > 0 {
+		return hit
+	}
+	var v any
+	if t := strings.TrimSpace(out); (strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[")) && json.Unmarshal([]byte(t), &v) == nil {
+		for _, r := range jsonRecords(v) {
+			if match(r) {
+				hit = append(hit, r)
+			}
+		}
+	}
+	return hit
+}
+
+// jsonRecords: every object of v that holds no object itself, each as one line ({"k": v, ...}; keys sorted).
+func jsonRecords(v any) []string {
+	var out []string
+	var walk func(x any) bool // reports whether x is or holds an object
+	walk = func(x any) bool {
+		switch t := x.(type) {
+		case map[string]any:
+			nested := false
+			for _, c := range t {
+				if walk(c) {
+					nested = true
+				}
+			}
+			if !nested {
+				b, _ := json.MarshalIndent(t, "", "")
+				out = append(out, strings.ReplaceAll(string(b), "\n", " "))
+			}
+			return true
+		case []any:
+			has := false
+			for _, c := range t {
+				if walk(c) {
+					has = true
+				}
+			}
+			return has
+		}
+		return false
+	}
+	walk(v)
+	return out
 }
 
 // recorded returns the recorded output for a canonical call as text; ok=false when not recorded.
@@ -828,7 +927,10 @@ every query and claim uses "source":"tools" and "expr": "<Tool> <JSON arguments>
   ListCodeFiles {"app_name":"<service>"}   then   GetSourceCode {"app_name":"<service>","file_path":"<listed path>"}
   Results longer than ~3500 characters are truncated: add "| grep <regex>" to get only the matching lines; with grep the
   value is the number of matching lines (0 = none), so claims can say "| grep CrashLoopBackOff" expect ">= 1", or a
-  pattern expect "== 0" for absence. Without grep, claim text with "contains <substring>".
+  pattern expect "== 0" for absence. Without grep, claim text with "contains <substring>". grep takes the pattern
+  without quotes, ignores how much blank space separates words, finds no "error" in a "No error logs found" answer,
+  and on JSON output (when no single line matches) matches each record as one line, so "NAME.*VALUE" can join two
+  fields of it.
   A tool output that was not recorded answers like the live tool would for a missing object (NotFound, "No resources
   found", "Connection failed").
 `
