@@ -1,4 +1,4 @@
-// Package peerdiff: "good vs bad peer diff" (design §6.25). When some pods of a workload are unhealthy and others
+// Package peerdiff: "good vs bad peer diff" (design §6.26). When some pods of a workload are unhealthy and others
 // are healthy — replicas of the same workload, the same workload in a sibling namespace, a pod unhealthy on one node
 // and healthy on another — the differences between them are the suspects. It targets what the drift check cannot see:
 // env values and ConfigMap / Secret contents changed live, volumes, image digests behind a tag, node-specific faults.

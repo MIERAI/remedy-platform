@@ -10,11 +10,12 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/contract"
 )
 
-// PeerDiffConfig: remedy.yaml peer_diff (design §6.25, context/peerdiff). Off by default (section absent or enabled
+// PeerDiffConfig: remedy.yaml peer_diff (design §6.26, context/peerdiff). Off by default (section absent or enabled
 // false): nothing is wired and everything is byte for byte as before.
 //
 //	enabled     compare the target's unhealthy pods with their healthy peers (labels + document peer_diff), and let
-//	            the rule engine conclude from a decisive single difference after no rule matched (resync of a
+//	            the rule engine conclude from a decisive single difference when no rule matched and no model is
+//	            configured (a model-free stage, before dep_localization: resync of a
 //	            live-edited object the repository declares; a node suspect, report-only). Needs kube_state (its
 //	            read-only kubeconfig); workload_spec: true for the repository side (without it: evidence only).
 //	namespaces  sibling namespaces running the same workloads, read for healthy peers only when the target's own
@@ -54,10 +55,10 @@ func (c *Config) peerDiffProvider(desired func(context.Context, contract.Symptom
 		Get: kubestate.Kubectl{Bin: ks.Kubectl, Kubeconfig: c.Path(ks.Kubeconfig), Context: ks.Context, Timeout: time.Duration(ks.Timeout)}}
 }
 
-// peerDiffStages: the rule engine's deterministic stages (none when off).
-func (c *Config) peerDiffStages() []func(contract.Symptom) (contract.Diagnosis, bool) {
+// peerDiffStage: the engine's model-free stage (nil when off); modelFreeStages orders it.
+func (c *Config) peerDiffStage() func(contract.Symptom) (contract.Diagnosis, bool) {
 	if !c.peerDiffOn() {
 		return nil
 	}
-	return []func(contract.Symptom) (contract.Diagnosis, bool){peerdiff.Stage(c.VocabOf())}
+	return peerdiff.Stage(c.VocabOf())
 }

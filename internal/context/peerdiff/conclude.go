@@ -3,6 +3,7 @@ package peerdiff
 import (
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/decide"
@@ -25,7 +26,7 @@ var (
 	alertnameRe = regexp.MustCompile(`^[A-Za-z_:][A-Za-z0-9_:]{0,127}$`)
 )
 
-// Conclude: the deterministic stage. Labels of the Provider in → a conclusion, or false (abstain: no decisive
+// Conclude: the deterministic stage (run only when no rule matched and no model is configured). Labels of the Provider in → a conclusion, or false (abstain: no decisive
 // difference, or one the platform cannot act on; the document stays evidence for whoever diagnoses next).
 //
 //   - resync: one object differs between unhealthy and healthy pods, the repository declares the healthy side, the
@@ -108,10 +109,14 @@ func alertname(s contract.Symptom) string {
 	return a
 }
 
-// Stage: Conclude as the rule engine's deterministic stage (diagnose.Engine.Stages).
+// Stage: Conclude as one of the rule engine's model-free stages (diagnose.Engine.ModelFreeStages: when no rule
+// matched and no model is configured).
 func Stage(v decide.Vocab) func(contract.Symptom) (contract.Diagnosis, bool) {
 	return func(s contract.Symptom) (contract.Diagnosis, bool) {
 		vd, ok := Conclude(s, v)
+		if ok {
+			vd.Diagnosis.At = time.Now()
+		}
 		return vd.Diagnosis, ok
 	}
 }

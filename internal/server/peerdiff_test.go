@@ -6,7 +6,7 @@ import "testing"
 func TestPeerDiffSwitch(t *testing.T) {
 	ks := &KubeStateConfig{Kubeconfig: "kc"}
 	for _, c := range []*Config{{}, {KubeState: ks}, {KubeState: ks, PeerDiff: &PeerDiffConfig{}}} {
-		if c.peerDiffProvider(nil) != nil || c.peerDiffStages() != nil || c.checkPeerDiff() != nil {
+		if c.peerDiffProvider(nil) != nil || c.peerDiffStage() != nil || c.checkPeerDiff() != nil {
 			t.Errorf("off wired something: %+v", c)
 		}
 	}
@@ -14,7 +14,7 @@ func TestPeerDiffSwitch(t *testing.T) {
 	if err := on.checkPeerDiff(); err != nil {
 		t.Fatal(err)
 	}
-	if p := on.peerDiffProvider(nil); p == nil || len(p.Namespaces) != 1 || len(on.peerDiffStages()) != 1 {
+	if p := on.peerDiffProvider(nil); p == nil || len(p.Namespaces) != 1 || on.peerDiffStage() == nil || len(on.modelFreeStages()) != 1 {
 		t.Errorf("on: %+v", p)
 	}
 	for _, bad := range []*Config{

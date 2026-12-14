@@ -805,7 +805,36 @@ recent_change: {source: prometheus, baseline_markers: ["Remedy-Baseline: {namesp
 
 **同一段里另外三个开关（检测缺口，2026-12-14）**：`stray_cluster`（namespace 以外的未声明 workload 与集群级准入对象，§6.14）、`upstream_facts`（被依赖的 workload 的变更，§6.15）、`resync_cause`（resync 自带的原因检查，§6.16）。它们补的是「证据到不了模型 / 决定」和「修好的记录说不出原因去掉了」，不改 decide 的开关（`decide.Fixes` 不含它们）；同样默认关、关着逐字节不变。zoo 用 `ZOO_GEN2_FIXES` 点名打开（`on` 不含它们）。
 
-### 6.25 健康的同伴和不健康的 pod 比较（peer diff，2026-12-14，默认关）
+### 6.25 依赖定位：从告警的 workload 往下走依赖图（`dep_localization`，2026-12-14，默认关，`internal/deploc`）
+
+**缺口。** gen2 的不用模型路径里有一类固定的失分（每个条件 8 次）：真因是告警 workload 所依赖的上游 workload（一个提交把数据库钉到不存在的节点、数据库缩到 0、镜像拉不下来），而上游自己没有事件；只有调用方的 SLO 告警响，诊断要么没有结论，要么把原因放在告警的 workload 上。§6.15 的 `upstream_facts` 只把上游的变更事实交给模型和决定，不出结论；不用模型时什么也不变。
+
+**做法（一致性诊断，单故障假设）。** 业界的拓扑定位（MicroRCA：在服务 / 主机的属性图上取「异常子图」再排序）和 Reiter 的「从第一原理诊断」（诊断 = 和观测一致的最小故障集合）合起来，在依赖图上就是：告警的 workload 不健康（它告警了）；一个不健康的节点，如果它依赖的（直接或间接）都健康，它就是告警最深的解释。不做排序打分（PageRank 一类需要调参、给不出「弃权」），只在唯一时下结论：
+
+- **图**：`upstream.BuildGraph`（#163 的发现方法扩展成整张图：pod 模板里 env 值、args、command、引用的 ConfigMap / Secret 的值里作为主机名出现的 Service → 它选中的 workload；Secret 的值只在内存里解析主机名，不输出）。保留全部边（扇入、环），记录每个节点经由哪些 Service 被访问；选不中任何声明的 workload 的 Service（ExternalName、手工 endpoints）是**外部依赖**节点。上限 `max_depth`（默认 4 跳）、`max_nodes`（默认 12，含目标）；没展开的节点记下来。
+- **健康**（只读，一次 `kubectl get deployments,statefulsets,daemonsets,pods,services,endpoints`；有 `source` 时再两条 PromQL）：仓库声明了但集群里没有（`missing`）、期望副本 0（`scaled_to_zero`）、Ready < 期望（`not_ready`）、pod 调度不了 / Pending、容器 CrashLoopBackOff / 拉镜像失败 / 配置错误、症状开始前 5 分钟以后的重启（更早的重启是复位，不算）、它的 Service 没有 Ready 地址（`no_endpoints`）；kubelet 探针失败计数在涨（`prober_probe_total{result="failed"}`）、有告警在响（`ALERTS`，按 deployment / statefulset / daemonset 标签，其次 pod 的属主，其次 workload / app / service 标签名字是图里的节点）。外部依赖：有 Endpoints 对象就按 Ready 地址数，否则「看不到」。
+- **定位**（`deploc.Localize`，纯函数）：强连通分量把环显式化；不健康的分量里，可达范围内再没有不健康分量的是候选。正好一个候选、它只有一个不健康成员、不是目标、它下面（可达的）所有节点健康可见、都展开过 → **嫌疑**（`suspect`）。否则弃权：两个以上候选（`tie`）、候选分量里两个以上不健康成员（`cycle`）、下面有看不到的外部依赖（`unobserved`）、下面没展开（`bounded`）、最深的就是目标自己（`self`）、目标不依赖任何东西（`no_deps`）、仓库里没有目标（`no_graph`）、读不到集群（`no_health`）。中间节点看起来健康（只检查进程的 readiness 探针）不阻止结论，记在 `remedy_deploc_healthy_on_path`，把握从 0.9 降为 0.7。
+- **嫌疑的变更**：有 `recent_change` 时，对嫌疑做和目标自己一样的最近变更查找（`upstream.WorkloadChange`：仓库提交 + 之后的 rollout）。
+
+**输出。** 标签 `remedy_deploc`（上面的结论之一）、`_suspect`（`<Kind>/<名字>`）、`_path`、`_signals`、`_unhealthy`、`_candidates`、`_healthy_on_path`、`_change` / `_commit` / `_paths`；文档 `dependencies`（注解 `remedy.dependencies`：边、每个节点的健康、定位、嫌疑的变更记录；只有名字和信号，不含值），有模型时也交给模型。
+
+**结论（`deploc.Stage`，只在不用模型的路径：规则都不命中、而且没有配置模型时；接在 `diagnose.Engine.ModelFreeStages` 上——按顺序问各个不用模型的阶段，第一个下结论的为准，全部弃权或列表为空时和以前逐字节相同）。** 嫌疑 → 一个规则式的诊断（`by: rule`、`rule: dep-localization`）：`diagnosis.target` = 上游 workload（级联把它当作根因候选，§6.18），原因写明「告警的 workload 经由某条路径依赖它，告警是它的症状」；位置 = 嫌疑自己的信号能说明的位置（调度不了 → `scheduling`，拉镜像 → `image`，容器配置错误 → `startup_config`），否则 `dependency`（`where: caller` 时一律 `dependency`，即从调用方看的位置）；来源 = 嫌疑的仓库结论为 1 而且提交的字段在这个位置的修法面里 → `gitops_change`（来源依据 `repo`），否则 `unknown`；词表 v0.2 以上写 `culprit_object`。**只出报告**：没有修法、没有止血，绝不作用于告警的 workload。弃权时诊断和没有这个开关时逐字节相同。
+
+**缺口（记录，不改冻结的合约）**：上游有提交时最直接的修法是撤销那个提交，但 `revert-change` 只撤销提案目标的历史，提案目标对这个操作永远是症状的 workload（`propose.ChangedTarget` 只为 `resync` 改目标），插件也不接受任何指定 workload 的字段。所以不提撤销，理由里写明「上游提交 X 要由人撤销」。要自动化需要：`revert-change` 接受 `kind` / `name` 字段（和 `resync` 一样），`ChangedTarget` 对它也改目标，允许列表按上游的位置检查——属于 propose 一侧的改动，另提。
+
+**配置**：
+
+```yaml
+dep_localization: {source: prometheus, max_depth: 4, max_nodes: 12, where: suspect}   # 写了这一段 = 开；需要 kube_state 和 workload_spec: true
+```
+
+**动物园**：`ZOO_NOAI_FIXES=deploc`（或 `on`），只加上面这一段 `dep_localization: {source: prometheus}`；不设 / `off` 时配置逐字节不变。
+
+**测试（离线）**：链、扇入、扇出平局、环（全不健康 / 只有一个不健康 / 经过目标）、自己不健康但依赖也不健康、外部依赖（看不到 / 没有地址 / 不在嫌疑下面）、没展开、没有依赖、没有图、读不到集群、Prometheus 失败；嫌疑的提交与修法面；结论只在没有模型、没有规则命中时出现，弃权逐字节不变。
+
+**局限**：图只来自仓库里写成主机名的 Service（代码里写死的地址、服务网格、DNS 以外的发现方式看不到；同名 Service 跨 namespace 不跟）；健康是诊断时刻的快照，回放不跑它（和 kube_state 一样）；单故障假设——两个独立故障同时发生时是平局或误指，靠弃权和级联等待超时兜底；外部依赖只在有 Endpoints 时可见。
+
+### 6.26 健康的同伴和不健康的 pod 比较（peer diff，2026-12-14，默认关）
 
 **问题**：漂移检查只比较仓库写了的字段的值、加上集群外加上的字段；环境变量的值在集群里被改（默认档只当证据，§6.22）、ConfigMap / Secret 的内容被改（漂移检查不比较它们）、tag 不变而镜像被换、某个节点坏了，这几类在 gen2 考试里是主要的失分。共同点：**同一个 workload 有的 pod 坏、有的好**（新 ReplicaSet 起不来、旧的还在服务；重启过的 pod 读到了新值、没重启的还是旧值），或者同一个 workload 在另一个 namespace 里是好的。人在这时做的事是把坏的和好的摆在一起找不同。
 
@@ -818,7 +847,7 @@ recent_change: {source: prometheus, baseline_markers: ["Remedy-Baseline: {namesp
 - **仓库站在哪一边**（有 `workload_spec` 时）：模板字段用同样的方法取仓库渲染出的模板的值；ConfigMap / Secret 用仓库声明的内容的哈希和活对象比（坏 pod 读的是活对象）。
 - **标签**（只在开关打开时写）：`remedy_peer_diff`（no_bad / no_peer / none / suspects / decisive）、`…_bad` `…_good` `…_from` `…_suspects`，决定性时 `…_kind` `…_object` `…_declared`（good / bad / other / 空）`…_where` `…_action`（resync / report / 空）`…_node_evidence`。**文档 `peer_diff`** 只在有嫌疑时给，最多 6 行；值只在不会是密钥的项上显示（镜像、resources、卷、节点…），环境变量、命令、ConfigMap / Secret 的值**和它们的哈希**都不输出（短的密钥的哈希能被猜出来）。
 
-**确定性的结论**（`peerdiff.Conclude`，规则引擎的 `Stages`：没有规则命中之后、模型之前；**放弃**时什么都不变）：
+**确定性的结论**（`peerdiff.Conclude`，规则引擎的无模型阶段 `ModelFreeStages`：没有规则命中、而且没有配置模型时才运行，顺序 diffdx → peerdiff → deploc，第一个下结论的生效；**放弃**时什么都不变）：
 
 | 情况 | 结论 | 动作 |
 |---|---|---|
@@ -826,7 +855,7 @@ recent_change: {source: prometheus, baseline_markers: ["Remedy-Baseline: {namesp
 | 只有节点不同且有佐证 | 类别 unknown、位置 node_component（词表 v0.3），L0 | 只出报告，目标是那个节点（人排空 / 修理） |
 | 仓库声明的是坏的一边（是仓库的改动）、不知道仓库、多个对象、digest、只有节点没佐证 | 不下结论 | 文档和标签只作证据 |
 
-默认档里环境变量值的集群内改动只是证据（§6.22），因为它和症状之间没有联系；这里的联系是同伴比较给的：坏的 pod 带着集群里的值、好的带着仓库的值。闸门照旧（按操作的精度、去重、PR 上限、永不自动合并、游离对象压过漂移也作用于这个重新同步）。
+默认档里环境变量值的集群内改动只是证据（§6.22），因为它和症状之间没有联系；这里的联系是同伴比较给的：坏的 pod 带着集群里的值、好的带着仓库的值。动作的路径和漂移规则 `drift-resync` 的重新同步相同，没有新的通道：诊断结束后服务器照样用动作白名单（`action_policy.allow`，`decide.AllowPolicy.Final`）过一遍，不允许就去掉修法、只出报告；游离对象压过漂移（`fixes_2026_12_14.stray_over_drift`）也作用于阶段给出的重新同步；之后的闸门照旧（按操作的精度、去重、PR 上限、永不自动合并）。
 
 **配置**：`peer_diff: {enabled: true, namespaces: [...]}`（要 `kube_state`，用它的只读 kubeconfig）。**动物园**：`ZOO_NOAI_FIXES=peerdiff`。关着（没有这一节或 enabled false）时不接线，输出逐字节不变。
 
@@ -954,7 +983,7 @@ remedy-platform
 | 告警增强 + runbook 自动化 | Robusta、StackStorm、Rundeck 类 | 它们多数执行操作（重启、扩容），修在 L1。本平台只开 PR，重点在 L2（规格），并要求效果确认；止血（回滚、扩容）也是 PR，确认是 `mitigated` 而不是「修好」（§6.7） |
 | AI 诊断 K8s / 告警 | k8sgpt、各家 「AI SRE」产品 | 它们的诊断多停在报告。本平台要求证据可复核，并把经验迁移成规则 |
 | 事故管理 | PagerDuty、incident.io、Rootly | **不做**：值班、通知升级、事故沟通不在范围内 |
-| 服务拓扑 / 因果图 | 大型 APM 厂商 | v0.1 没有，跨服务的原因只能靠 AI 调查；拓扑作为上下文插件以后加 |
+| 服务拓扑 / 因果图 | 大型 APM 厂商；研究里的 MicroRCA 等 | v0.1 没有，跨服务的原因只能靠 AI 调查。2026-12-14 起有从仓库得到的依赖图和一致性定位（§6.25，默认关）：只在唯一时下结论、只出报告，没有调用指标的因果图 |
 | 大规模评测 | 大公司用成千上万的历史事故 | 评测集小（个人规模），准确率的置信区间宽 |
 
 **有意识的取舍**：不做自动修复执行、不自动合并。代价是 MTTR 比「自动扩容」类工具长；换来的是修在对的层、可审查、经验可积累。

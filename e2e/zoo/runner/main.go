@@ -919,7 +919,7 @@ func (r *runner) renderConfig(state string) (string, error) {
 	if s, err = gen2FixesOn(s, os.Getenv); err != nil {
 		return "", err
 	}
-	if s, err = noaiFixesOn(s, os.Getenv); err != nil { // noaiknobs.go
+	if s, err = noaiFixesOn(s, os.Getenv); err != nil {
 		return "", err
 	}
 	if s, err = actionAllowOn(s, os.Getenv, os.ReadFile); err != nil {
