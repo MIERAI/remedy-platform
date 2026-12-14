@@ -18,10 +18,21 @@ import (
 //	                  the rule engine reports the stray object (needs kube_state and workload_spec)
 //	drift_memory      a drift seen shortly before on an object restored after the symptom started still counts as the
 //	                  drift finding an out_of_band origin needs (needs kube_state and workload_spec)
+//	stray_cluster     kube_state also looks outside the namespace (kubestate/cluster.go): foreign workloads of other
+//	                  namespaces that take the capacity the namespace's Pending pods need, cluster-level admission objects
+//	                  written shortly before that apply to the namespace; read-only get -A (needs kube_state)
+//	upstream_facts    the change facts (repository commit + rollout) of the workloads the target depends on
+//	                  (context/upstream); decide keeps a gitops_change backed by them but never reverts the target for
+//	                  it (needs workload_spec and recent_change)
+//	resync_cause      a resolved resync whose object no longer differs from the repository records a check of the cause
+//	                  (verified cause; cure cause_removed with verify.cure) (needs kube_state and workload_spec)
 type Fixes20261214Config struct {
 	Origin         bool `yaml:"origin,omitempty"`
 	StrayOverDrift bool `yaml:"stray_over_drift,omitempty"`
 	DriftMemory    bool `yaml:"drift_memory,omitempty"`
+	StrayCluster   bool `yaml:"stray_cluster,omitempty"`
+	UpstreamFacts  bool `yaml:"upstream_facts,omitempty"`
+	ResyncCause    bool `yaml:"resync_cause,omitempty"`
 }
 
 // FixesOf: the switches as decide reads them (zero = off).
@@ -40,6 +51,16 @@ func (c *Config) checkFixes20261214() error {
 			return fmt.Errorf("fixes_2026_12_14.stray_over_drift / drift_memory need kube_state and workload_spec: true (the drift check)")
 		}
 	}
+	if x := c.Fixes20261214; x != nil {
+		switch {
+		case x.StrayCluster && c.KubeState == nil:
+			return fmt.Errorf("fixes_2026_12_14.stray_cluster needs kube_state")
+		case x.UpstreamFacts && (c.RecentChange == nil || !c.WorkloadSpec):
+			return fmt.Errorf("fixes_2026_12_14.upstream_facts needs recent_change and workload_spec: true (the dependencies come from the rendered environment)")
+		case x.ResyncCause && (c.KubeState == nil || !c.WorkloadSpec):
+			return fmt.Errorf("fixes_2026_12_14.resync_cause needs kube_state and workload_spec: true (the drift check compares with the rendered repository)")
+		}
+	}
 	if rc := c.RecentChange; rc != nil && len(rc.BaselineMarkers) > 0 {
 		if !c.WorkloadSpec {
 			return fmt.Errorf("recent_change.baseline_markers needs workload_spec: true (the markers are read from the gitops repository's history)")
@@ -51,4 +72,13 @@ func (c *Config) checkFixes20261214() error {
 		}
 	}
 	return nil
+}
+
+// fixes: the section, a zero one when absent (the switches decide does not read: stray_cluster, upstream_facts,
+// resync_cause).
+func (c *Config) fixes() Fixes20261214Config {
+	if c.Fixes20261214 == nil {
+		return Fixes20261214Config{}
+	}
+	return *c.Fixes20261214
 }

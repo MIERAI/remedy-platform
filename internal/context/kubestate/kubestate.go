@@ -132,6 +132,38 @@ func (k Kubectl) Get(ctx context.Context, namespace string, kinds ...string) ([]
 	}
 	args = append(args, "--request-timeout", to.String(), "-n", namespace, "get", strings.Join(kinds, ","), "-o", "json",
 		"--show-managed-fields") // the write times of Services / NetworkPolicies ("changed shortly before")
+	return k.run(ctx, bin, args, kinds)
+}
+
+// GetCluster implements ClusterGetter (cluster.go): `get <kinds> -A`, the verb get only.
+func (k Kubectl) GetCluster(ctx context.Context, kinds ...string) ([]byte, error) {
+	if k.Kubeconfig == "" {
+		return nil, fmt.Errorf("kubestate: kubeconfig is required")
+	}
+	for _, kd := range kinds {
+		if !kindRe.MatchString(kd) {
+			return nil, fmt.Errorf("kubestate: bad kind %q", kd)
+		}
+	}
+	to := k.Timeout
+	if to <= 0 {
+		to = 20 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, to+5*time.Second)
+	defer cancel()
+	bin := k.Bin
+	if bin == "" {
+		bin = "kubectl"
+	}
+	args := []string{"--kubeconfig", k.Kubeconfig}
+	if k.Context != "" {
+		args = append(args, "--context", k.Context)
+	}
+	args = append(args, "--request-timeout", to.String(), "get", strings.Join(kinds, ","), "-A", "-o", "json", "--show-managed-fields")
+	return k.run(ctx, bin, args, kinds)
+}
+
+func (k Kubectl) run(ctx context.Context, bin string, args, kinds []string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, bin, args...)
 	var errb strings.Builder
 	cmd.Stderr = &errb
@@ -160,8 +192,12 @@ type Provider struct {
 	// (LabelStrayDrives); drifts seen shortly before and restored since (LabelDriftRestored). Off = as before.
 	StrayOverDrift, DriftMemory bool
 	memory                      driftMemory
-	warned                      sync.Map         // namespaces warned about (AppliersSeen)
-	Now                         func() time.Time // tests
+	// ClusterWide (fixes_2026_12_14.stray_cluster): also look outside the namespace (cluster.go): foreign workloads that
+	// take the capacity the namespace's Pending pods need, cluster-level admission objects changed shortly before that
+	// apply to the namespace. Needs a Getter that is a ClusterGetter. false = the namespace only, as before.
+	ClusterWide bool
+	warned      sync.Map         // namespaces warned about (AppliersSeen)
+	Now         func() time.Time // tests
 }
 
 // DefaultLookback: how far before the symptom a Service / NetworkPolicy change counts as recent.
@@ -231,6 +267,9 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 				f.Strays = snap.Strays(desired, since)
 			}
 		}
+	}
+	if cg, ok := p.Get.(ClusterGetter); ok && p.ClusterWide {
+		f.Cluster = p.clusterFacts(ctx, cg, snap, f, since)
 	}
 	labels := make(map[string]string, len(s.Target.Labels)+14)
 	for k, v := range s.Target.Labels {
@@ -790,6 +829,7 @@ type Facts struct {
 	DriftChecked      bool
 	Strays            []StrayFinding // live objects the repository does not declare (stray.go; only with a desired state)
 	EnvChanges        []EnvChange    // declared env values that differ live (drift_env.go): evidence only, not drift
+	Cluster           *ClusterFacts  // outside the namespace (cluster.go; nil = fixes_2026_12_14.stray_cluster off)
 }
 
 // RecentDrift: drifted objects changed after Since.
@@ -1431,11 +1471,16 @@ func (f Facts) Labels() map[string]string {
 			out[LabelDriftUndeclared] = strings.Join(rd[0].Undeclared, "+")
 		}
 	}
+	if f.Cluster != nil {
+		f.Cluster.labels(out)
+	}
 	return out
 }
 
 // Notable: anything abnormal to tell the diagnoser.
-func (f Facts) Notable() bool { return f.notableWithoutStrays() || len(f.RecentStrays()) > 0 }
+func (f Facts) Notable() bool {
+	return f.notableWithoutStrays() || len(f.RecentStrays()) > 0 || f.Cluster.notable()
+}
 
 func (f Facts) notableWithoutStrays() bool {
 	return f.Workload.troubled() || f.Workload.DNS != "" || f.HPA.AtMax() || len(f.Others) > 0 || len(f.Services) > 0 || len(f.NetPols) > 0 ||
@@ -1521,6 +1566,9 @@ func (f Facts) Text() string {
 		b.WriteString(e.Line() + "\n")
 	}
 	for _, l := range f.strayLines(f.notableWithoutStrays()) {
+		b.WriteString(l + "\n")
+	}
+	for _, l := range f.Cluster.lines(f.Namespace) {
 		b.WriteString(l + "\n")
 	}
 	b.WriteString("How to read it: an object listed as Stray exists in the cluster but is not declared by the repository (made by hand or left " +

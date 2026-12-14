@@ -10,7 +10,13 @@ package main
 //	baseline          recent_change.baseline_markers: [the runner's marker] + workload_spec: true, and the runner commits
 //	                  that marker (an empty commit) at the end of every reset: the reset's own commit and rollouts are
 //	                  not a recent repository change
+//	stray_cluster     fixes_2026_12_14.stray_cluster (kube_state also looks outside the namespace)
+//	upstream_facts    fixes_2026_12_14.upstream_facts + workload_spec: true (change facts of the workloads the target
+//	                  depends on)
+//	resync_cause      fixes_2026_12_14.resync_cause (a resync whose object no longer differs records the cause check)
 //
+// on = the first four (origin, stray_over_drift, drift_memory, baseline) as before; the last three only when named
+// (added later: on keeps meaning what jobs already queued with it meant).
 // Unset / off = the config as rendered and the reset as before, byte for byte. A part it does not know, or a config the
 // section cannot be put into, is an error.
 
@@ -25,7 +31,10 @@ import (
 // gitops repository holds several lanes: each one's baseline is its own).
 const gen2BaselineMarker = "Remedy-Baseline: {namespace}"
 
-var gen2FixParts = []string{"origin", "stray_over_drift", "drift_memory", "baseline"}
+var gen2FixParts = []string{"origin", "stray_over_drift", "drift_memory", "baseline", "stray_cluster", "upstream_facts", "resync_cause"}
+
+// gen2OnParts: what on turns on.
+var gen2OnParts = []string{"origin", "stray_over_drift", "drift_memory", "baseline"}
 
 func gen2FixesWanted(v string) (map[string]bool, error) {
 	want := map[string]bool{}
@@ -33,7 +42,7 @@ func gen2FixesWanted(v string) (map[string]bool, error) {
 	case "", "off":
 		return want, nil
 	case "on":
-		for _, p := range gen2FixParts {
+		for _, p := range gen2OnParts {
 			want[p] = true
 		}
 		return want, nil
@@ -60,7 +69,7 @@ func gen2FixesOn(rendered string, getenv func(string) string) (string, error) {
 	}
 	s := rendered
 	var keys []string
-	for _, k := range []string{"origin", "stray_over_drift", "drift_memory"} {
+	for _, k := range []string{"origin", "stray_over_drift", "drift_memory", "stray_cluster", "upstream_facts", "resync_cause"} {
 		if want[k] {
 			keys = append(keys, k+": true")
 		}
@@ -71,7 +80,7 @@ func gen2FixesOn(rendered string, getenv func(string) string) (string, error) {
 		}
 		s = appendTop(s, "fixes_2026_12_14: {"+strings.Join(keys, ", ")+"}")
 	}
-	if want["baseline"] {
+	if want["baseline"] || want["upstream_facts"] {
 		ws := regexp.MustCompile(`(?m)^workload_spec:.*$`)
 		switch m := ws.FindString(s); {
 		case m == "":
@@ -79,6 +88,8 @@ func gen2FixesOn(rendered string, getenv func(string) string) (string, error) {
 		case !regexp.MustCompile(`^workload_spec:\s*true\b`).MatchString(m):
 			s = ws.ReplaceAllString(s, "workload_spec: true")
 		}
+	}
+	if want["baseline"] {
 		rc := regexp.MustCompile(`(?m)^recent_change: \{(.*)\}(.*)$`)
 		m := rc.FindStringSubmatch(s)
 		if m == nil {

@@ -48,6 +48,47 @@ type Facts struct {
 	DriftRestored bool
 	// fx: the switches the facts are read under (WithFixes; zero = off).
 	fx Fixes
+	// Upstream / UpstreamPaths (fixes_2026_12_14.upstream_facts; upstream.LabelChange): a workload the target depends on had a
+	// repository commit followed by its rollout before the symptom, and that commit's field paths (nil = not known).
+	// Without the label (the switch off) false: everything as before.
+	Upstream      bool
+	UpstreamPaths []string
+}
+
+// labelUpstream / labelUpstreamPaths: upstream.LabelChange / LabelPaths (not imported; a test checks they agree).
+const (
+	labelUpstream      = "remedy_change_upstream"
+	labelUpstreamPaths = "remedy_change_upstream_paths"
+)
+
+// targetRollout: what a gitops_change origin of the target itself needs (originAllowed without the commit's fields).
+func (f Facts) targetRollout() bool { return f.Rollout && f.Repo != RepoNo && !f.PodMutated }
+
+// upstreamOnly: a gitops_change origin can rest only on an upstream workload's commit (Facts.Upstream), not on the
+// target's own: the target has no rollout backed by its repository. A revert of the target would undo the wrong
+// workload's history, so Decide does not revert then.
+func (f Facts) upstreamOnly() bool { return f.Upstream && !f.targetRollout() }
+
+// upstreamNever: places an upstream workload's commit cannot be the origin of (inside the database, an undeclared object,
+// cluster-level admission objects, Kubernetes system components).
+var upstreamNever = map[Where]bool{DBInternal: true, StrayObject: true, Admission: true, NodeComponent: true}
+
+// upstreamFits: the upstream commit can be the origin of a fault of place w (a place no workload commit causes never;
+// without the commit's paths, or for a place without a field surface, anything fits).
+func (f Facts) upstreamFits(w Where) bool {
+	if !f.Upstream || upstreamNever[w] {
+		return false
+	}
+	surface, ok := f.surface(w)
+	if !ok || len(f.UpstreamPaths) == 0 {
+		return true
+	}
+	for _, p := range f.UpstreamPaths {
+		if pathFits(p, surface) {
+			return true
+		}
+	}
+	return false
 }
 
 // ConfigRefFact: the referenced-configuration check (Facts.ConfigRefs).
@@ -118,6 +159,12 @@ func FactsOfTarget(name string, labels map[string]string) Facts {
 	case "0":
 		f.Repo = RepoNo
 	}
+	if v := labels[labelUpstream]; v != "" && v != "none" {
+		f.Upstream = true
+		if p := labels[labelUpstreamPaths]; p != "" && !strings.HasSuffix(p, "…") {
+			f.UpstreamPaths = strings.Split(p, ",")
+		}
+	}
 	if v, ok := labels[labelConfigRefsChanged]; ok {
 		switch v {
 		case "0":
@@ -176,7 +223,7 @@ var driftPartial = map[Where]bool{Credentials: true, Network: true, Dependency: 
 func originAllowed(o Origin, w Where, f Facts) (ok, unverified bool) {
 	switch o {
 	case GitopsChange:
-		return f.Rollout && f.Repo != RepoNo && !f.PodMutated && (f.Repo != RepoYes || f.commitFits(w)), false
+		return (f.targetRollout() && (f.Repo != RepoYes || f.commitFits(w))) || (f.upstreamOnly() && f.upstreamFits(w)), false
 	case OutOfBand:
 		if f.Drift || f.DriftRestored || driftBlind[w] {
 			return true, false
@@ -256,6 +303,9 @@ func ResolveFullIn(v Vocab, category, where, origin string, f Facts) Resolution 
 			r.Note = "origin " + string(o) + " kept from the model, unverified: the drift check does not compare this kind of field"
 		default:
 			r.Origin = o
+			if o == GitopsChange && f.upstreamOnly() {
+				r.Note = "origin gitops_change kept from the model: a workload the target depends on had a repository commit followed by its rollout before the symptom (not the target itself)"
+			}
 		}
 	}
 	return r

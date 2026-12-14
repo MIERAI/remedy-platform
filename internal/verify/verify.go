@@ -70,6 +70,13 @@ type Verifier struct {
 	// Cure (verify.cure; discriminate.go): a resolution records Outcome.Cure (cause_removed / rollout). Off = not
 	// recorded.
 	Cure bool
+	// ResyncCause (fixes_2026_12_14.resync_cause; discriminate.go): a resync names its cause — the object's fields that differ from
+	// the repository. When Drifted says the resynced object no longer differs, the resolution records a check of the
+	// cause (VerifiedCause; with Cure, cure cause_removed). Off, or Drifted nil = as before.
+	ResyncCause bool
+	// Drifted: the differences the resynced object (the proposal's kind / name) still has from the repository (the
+	// server answers from kube_state); none = the drift is gone.
+	Drifted func(ctx context.Context, inc port.Incident) ([]string, error)
 }
 
 // TriggerQuery: the triggering alert of an alert-born symptom, as "is it still firing" (> 0 = firing). Identity:
@@ -265,8 +272,10 @@ func (v *Verifier) Check(ctx context.Context, inc port.Incident) (Decision, erro
 			held, ok, at := heldBefore(ctx, src, inc, spec.Source, query, spec.Expect)
 			before, beforeAt = held && ok, at
 		}
+		resyncCause, resyncNote := v.resyncCause(ctx, inc)
 		d = v.decide(d, inc, contract.OutcomeResolved, StateResolved, now,
 			i18n.T("vf.resolved", query, spec.Expect, hold, since.Format(time.RFC3339), causeNote(spec, d)))
+		d.Outcome.Note = joinNote(d.Outcome.Note, resyncNote)
 		d.Outcome.Verified = []string{contract.VerifiedSymptom}
 		if before {
 			d.Outcome.Verified = nil
@@ -275,7 +284,7 @@ func (v *Verifier) Check(ctx context.Context, inc port.Incident) (Decision, erro
 		if triggerChecked {
 			d.Outcome.Verified = append(d.Outcome.Verified, contract.VerifiedTrigger)
 		}
-		if spec.Cause != nil {
+		if spec.Cause != nil || resyncCause {
 			d.Outcome.Verified = append(d.Outcome.Verified, contract.VerifiedCause)
 		}
 		if d.Health != nil && d.Health.Checked {
@@ -285,7 +294,7 @@ func (v *Verifier) Check(ctx context.Context, inc port.Incident) (Decision, erro
 			d.Outcome.Verified = append(d.Outcome.Verified, contract.VerifiedState)
 		}
 		if v.Cure {
-			d.Outcome.Cure = cure(ctx, src, spec.Source, inc, spec.Cause != nil, now)
+			d.Outcome.Cure = cure(ctx, src, spec.Source, inc, spec.Cause != nil || resyncCause, now)
 		}
 		d.Incident.Outcome = d.Outcome
 		return d, nil

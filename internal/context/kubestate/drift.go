@@ -1,12 +1,15 @@
 package kubestate
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/MIERAI/remedy-platform/internal/contract"
 )
 
 // Drift (design §6.16): the live objects of the namespace compared with the gitops repository's desired state (the
@@ -331,4 +334,44 @@ func undeclaredScheduling(live podSpec, desired map[string]any) (out, fields []s
 		}
 	}
 	return out, fields
+}
+
+// DriftOf: what one object (kind / name) of the symptom's namespace differs in from the repository now, whenever it was
+// written (fixes_2026_12_14.resync_cause: after a resync, none = the drift the resync named is gone). An error when the object
+// is of a kind the check does not compare, the repository does not declare it, or the API does not answer.
+func (p *Provider) DriftOf(ctx context.Context, s contract.Symptom, kind, name string) ([]string, error) {
+	ns := s.Target.Namespace
+	if p.Desired == nil || !dnsRe.MatchString(ns) {
+		return nil, fmt.Errorf("kubestate: no desired state to compare with")
+	}
+	if kind != "Deployment" && kind != "StatefulSet" && kind != "Service" {
+		return nil, fmt.Errorf("kubestate: the drift check does not compare %q", kind)
+	}
+	desired, err := p.Desired(ctx, s)
+	if err != nil {
+		return nil, fmt.Errorf("kubestate: desired: %w", err)
+	}
+	declared := false
+	for _, o := range desired {
+		md, _ := o["metadata"].(map[string]any)
+		declared = declared || (o["kind"] == kind && md["name"] == name)
+	}
+	if !declared {
+		return nil, fmt.Errorf("kubestate: the repository does not declare %s/%s", kind, name)
+	}
+	objs, err := p.Get.Get(ctx, ns, Kinds...)
+	if err != nil {
+		return nil, fmt.Errorf("kubestate: %w", err)
+	}
+	snap, err := Parse(objs, nil)
+	if err != nil {
+		return nil, fmt.Errorf("kubestate: %w", err)
+	}
+	snap.Appliers, snap.Ignore = p.Appliers, p.IgnoreManagers
+	for _, f := range snap.Drift(desired, time.Time{}) {
+		if f.Kind == kind && f.Name == name {
+			return f.Diffs, nil
+		}
+	}
+	return nil, nil
 }

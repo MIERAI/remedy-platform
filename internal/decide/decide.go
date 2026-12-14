@@ -135,7 +135,7 @@ func decideAxes(in Input) Decision {
 	}
 	tpl := in.Template && in.Fix != nil
 	suggest := tpl && in.Mode == TemplateSuggest
-	if in.Axes.Origin == GitopsChange && revertable(in.Axes.Where, in.Facts) && (!tpl || suggest) {
+	if in.Axes.Origin == GitopsChange && revertable(in.Axes.Where, in.Facts) && (!tpl || suggest) && !in.Facts.upstreamOnly() {
 		return Decision{Kind: Revert, Fix: &contract.FixSpec{Plugin: "gitops", Op: OpRevertChange, Fields: map[string]any{}}, Suggest: suggest}
 	}
 	if suggest {

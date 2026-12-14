@@ -25,6 +25,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/context/recentchange"
 	"github.com/MIERAI/remedy-platform/internal/context/siblings"
 	"github.com/MIERAI/remedy-platform/internal/context/signals"
+	"github.com/MIERAI/remedy-platform/internal/context/upstream"
 	"github.com/MIERAI/remedy-platform/internal/context/workloadspec"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/decide"
@@ -939,6 +940,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	}
 	var desired func(context.Context, contract.Symptom) ([]map[string]any, error) // the drift check's desired state
 	var ksProv *kubestate.Provider
+	var upstreamForge workloadspec.Checkouter // fixes_2026_12_14.upstream_facts reads the repository through it
 	if c.WorkloadSpec {
 		if w.Forge == nil {
 			return nil, fmt.Errorf("workload_spec needs a forge (checkout of the gitops repo)")
@@ -947,6 +949,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		if err != nil {
 			return nil, fmt.Errorf("workload_spec: %w", err)
 		}
+		upstreamForge = f
 		ws := workloadspec.New(f) // after workload_repos: it reads Target.Repo
 		ws.ConfigRefs = c.RecentChange != nil && c.RecentChange.ConfigRefs
 		if c.RecentChange != nil {
@@ -980,6 +983,9 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		rcp.FactsOnly, rcp.ConfigRefs = rc.FactsOnly, rc.ConfigRefs
 		rcp.TemplateRollout = c.FixesOf().Origin
 		d.Context = append(d.Context, rcp)
+		if c.fixes().UpstreamFacts && upstreamForge != nil { // after the target's own recent change: it appends to that document
+			d.Context = append(d.Context, &upstream.Provider{Forge: upstreamForge, Changes: rcp})
+		}
 	}
 	if sg := c.Signals; sg != nil {
 		d.Context = append(d.Context, &signals.Provider{Src: proms[sg.Source], Requests: sg.Requests, Window: time.Duration(sg.Window),
@@ -1007,7 +1013,8 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 			WithoutBlocked: slices.Contains(ks.Without, "blocked"), WithoutStrays: slices.Contains(ks.Without, "strays"),
 			EnvValueDrift:  c.PolicyTier().Diff().EnvValueDrift, // lab tier only (tier.go)
 			StrayOverDrift: c.FixesOf().StrayOverDrift, DriftMemory: c.FixesOf().DriftMemory,
-			Get: kubestate.Kubectl{Bin: ks.Kubectl, Kubeconfig: c.Path(ks.Kubeconfig), Context: ks.Context, Timeout: time.Duration(ks.Timeout)}}
+			ClusterWide: c.fixes().StrayCluster,
+			Get:         kubestate.Kubectl{Bin: ks.Kubectl, Kubeconfig: c.Path(ks.Kubeconfig), Context: ks.Context, Timeout: time.Duration(ks.Timeout)}}
 		d.Context = append(d.Context, ksProv)
 	}
 	if c.Logs != nil {
@@ -1098,6 +1105,9 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		d.Verifier.Regression = c.Verify.RegressionOn()
 		if ksProv != nil && ksProv.Desired != nil { // a resync that had to remove fields: are they gone? (design §6.16)
 			d.Verifier.Remaining = remainingFields(ksProv)
+			if c.fixes().ResyncCause { // a resync whose object no longer differs: its cause is gone
+				d.Verifier.ResyncCause, d.Verifier.Drifted = true, driftedFields(ksProv)
+			}
 		}
 		if c.Verify.HealthOn() {
 			d.Verifier.Health = &verify.Health{Window: time.Duration(c.Verify.HealthWindow)}
@@ -1175,6 +1185,16 @@ func ruleEngine(c *Config, srcs port.Sources) (*diagnose.Engine, error) {
 		return nil, err
 	}
 	return &diagnose.Engine{Rules: set, Sources: srcs, PolicyTier: c.PolicyTier(), Allow: c.AllowPolicy(), Vocab: c.VocabOf(), Fixes: c.FixesOf()}, nil
+}
+
+// driftedFields: verify.Verifier.Drifted over kube_state — what the resynced object (the proposal's kind / name) still
+// differs in from the repository.
+func driftedFields(p *kubestate.Provider) func(context.Context, port.Incident) ([]string, error) {
+	return func(ctx context.Context, inc port.Incident) ([]string, error) {
+		kind, _ := inc.Proposal.Change.Fields["kind"].(string)
+		name, _ := inc.Proposal.Change.Fields["name"].(string)
+		return p.DriftOf(ctx, inc.Symptom, kind, name)
+	}
 }
 
 // remainingFields: verify.Verifier.Remaining over kube_state — the fields of the resynced object still live and
