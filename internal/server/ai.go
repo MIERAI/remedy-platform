@@ -511,3 +511,11 @@ func modelConfig(model string, command []string, systemFlag string, timeout Dura
 	}
 	return cfg
 }
+
+// reconcileDrift: the drift reconciliation of a finished diagnosis (design §6.16), run by the loop before the
+// allow-list: an out-of-band change is not a bad deployment; undeclared out-of-band fields are removed explicitly,
+// not only re-applied.
+func reconcileDrift(d *contract.Diagnosis, sy contract.Symptom) {
+	ai.ReconcileDrift(d, sy)
+	ai.ResyncRemovals(d, sy)
+}

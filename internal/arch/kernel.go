@@ -48,7 +48,6 @@ var Plugins = []string{
 // only shrinks).
 var KnownDebt = map[string]string{
 	"internal/verify/health.go → internal/source/prometheus": "the workload health check reads Prometheus vectors",
-	"internal/server/server.go → internal/ai":                "the drift reconciliation after a diagnosis",
 	"internal/diagnose/cases.go → internal/source/casesrc":   "the offline case harness",
 	"internal/diagnose/diagnose.go → internal/ai":            "rule fix templates and the accuracy-gate helpers",
 }
