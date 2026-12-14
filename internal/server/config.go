@@ -89,6 +89,8 @@ type Config struct {
 	// cannot be created, init containers, Services that route nowhere, HPA at max, NetworkPolicy / DNS hints; design
 	// §6.14, context/kubestate). nil = not looked up (the rules on these facts never match).
 	KubeState *KubeStateConfig `yaml:"kube_state,omitempty"`
+	// Fixes20261214: fixes_2026_12_14 (fixes20261214.go); nil = all off.
+	Fixes20261214 *Fixes20261214Config `yaml:"fixes_2026_12_14,omitempty"`
 	// WorkloadSpec: give the diagnoser the target workload as its gitops repo renders it (probes, env, image,
 	// resources, replicas; context/workloadspec). Needs Target.Repo (workload_repos) and kustomize / kubectl /
 	// helm on PATH for the rendering (else the base manifest).
@@ -256,6 +258,10 @@ type RecentChangeConfig struct {
 	// a value); one that was, or a check that cannot confirm it, makes the origin unknown (no revert). Needs
 	// workload_spec (the references come from the rendered workload). Default off.
 	ConfigRefs bool `yaml:"config_refs,omitempty"`
+	// BaselineMarkers: lines that mark a commit of the gitops repository as a reset to a known baseline ("{namespace}" =
+	// the target's namespace): the newest such commit before the symptom cuts the repository history and the lookback
+	// (context/workloadspec/baseline.go). Needs workload_spec. Empty = off.
+	BaselineMarkers []string `yaml:"baseline_markers,omitempty"`
 }
 
 // SignalsConfig: where the signals context reads the request rate and the kubelet probe results.
@@ -802,6 +808,9 @@ func (c *Config) check() error {
 	if err := c.checkExtra(); err != nil { // lab.go
 		return err
 	}
+	if err := c.checkFixes20261214(); err != nil {
+		return err
+	}
 	if err := c.checkObsGap(); err != nil { // obsgap.go
 		return err
 	}
@@ -940,6 +949,9 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		}
 		ws := workloadspec.New(f) // after workload_repos: it reads Target.Repo
 		ws.ConfigRefs = c.RecentChange != nil && c.RecentChange.ConfigRefs
+		if c.RecentChange != nil {
+			ws.BaselineMarkers = c.RecentChange.BaselineMarkers
+		}
 		d.Context = append(d.Context, ws)
 		desired = func(ctx context.Context, s contract.Symptom) ([]map[string]any, error) {
 			if s.Target.Repo == "" {
@@ -966,6 +978,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		rcp.MinHealthy = time.Duration(rc.MinHealthy)
 		rcp.SyncWindow = time.Duration(rc.SyncWindow)
 		rcp.FactsOnly, rcp.ConfigRefs = rc.FactsOnly, rc.ConfigRefs
+		rcp.TemplateRollout = c.FixesOf().Origin
 		d.Context = append(d.Context, rcp)
 	}
 	if sg := c.Signals; sg != nil {
@@ -992,8 +1005,9 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		ksProv = &kubestate.Provider{Lookback: time.Duration(ks.Lookback), Desired: desired,
 			Appliers: ks.Appliers, IgnoreManagers: ks.IgnoreManagers,
 			WithoutBlocked: slices.Contains(ks.Without, "blocked"), WithoutStrays: slices.Contains(ks.Without, "strays"),
-			EnvValueDrift: c.PolicyTier().Diff().EnvValueDrift, // lab tier only (tier.go)
-			Get:           kubestate.Kubectl{Bin: ks.Kubectl, Kubeconfig: c.Path(ks.Kubeconfig), Context: ks.Context, Timeout: time.Duration(ks.Timeout)}}
+			EnvValueDrift:  c.PolicyTier().Diff().EnvValueDrift, // lab tier only (tier.go)
+			StrayOverDrift: c.FixesOf().StrayOverDrift, DriftMemory: c.FixesOf().DriftMemory,
+			Get: kubestate.Kubectl{Bin: ks.Kubectl, Kubeconfig: c.Path(ks.Kubeconfig), Context: ks.Context, Timeout: time.Duration(ks.Timeout)}}
 		d.Context = append(d.Context, ksProv)
 	}
 	if c.Logs != nil {
@@ -1160,7 +1174,7 @@ func ruleEngine(c *Config, srcs port.Sources) (*diagnose.Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &diagnose.Engine{Rules: set, Sources: srcs, PolicyTier: c.PolicyTier(), Allow: c.AllowPolicy(), Vocab: c.VocabOf()}, nil
+	return &diagnose.Engine{Rules: set, Sources: srcs, PolicyTier: c.PolicyTier(), Allow: c.AllowPolicy(), Vocab: c.VocabOf(), Fixes: c.FixesOf()}, nil
 }
 
 // remainingFields: verify.Verifier.Remaining over kube_state — the fields of the resynced object still live and

@@ -774,6 +774,29 @@ Kubernetes 生成名的规则归到 workload（`web` 不会读到 `web-gateway-�
 
 **测量（2026-12-10，动物园 9 个 SLO：网页的可用性、延迟、黑盒探测，接口的可用性、延迟，订单的受理、延迟、新鲜度）**：开发集 19 道故障里 12 道每次都触发 SLO 类告警，首次触发距注入 100–329 秒（中位 140 秒）；其余 7 道只触发原因级告警；4 道对照场景无任何告警。已知没有 SLO 的用户旅程：后台报表等定时任务。
 
+### 6.24 把正确结论变成错误动作的平台机制：四个开关（2026-12-14）
+
+对一批运行逐条看「模型说对了、平台却做错了」的地方，找到四类平台侧的机制。每一类都是一般机制，不针对某道题；全部在开关后面，默认关，关时输出逐字节和以前一样（`decide` 的全组合比较、各包的关闭路径测试）。
+
+**配置**（`remedy.yaml`）：
+
+```yaml
+fixes_2026_12_14: {origin: true, stray_over_drift: true, drift_memory: true}   # 三个独立开关，缺省全关
+recent_change: {source: prometheus, baseline_markers: ["Remedy-Baseline: {namespace}"]}   # 空 = 关；要 workload_spec
+```
+
+1. **来源检查（`origin`）**
+   - **上线只看运行中的容器**：最近改动从 `kube_pod_container_info` 读；一直起不来的 pod（调度门、选不到节点、配额拒绝）没有容器，于是「提交之后没有上线」，提交就不能是来源。开关打开后也从 pod 模板读：回看窗口里新建的 ReplicaSet（Deployment / Argo Rollout：新模板才有新 ReplicaSet，扩缩容和重启 pod 不算），或 StatefulSet 回看窗口里第一次出现的 update revision。没有容器启动、但模板改了 → `remedy_change=rollout`（模板在那个时刻改了、它的 pod 没跑起来）；`decide` 当作上线（`Rollout`），不当作镜像改动（没有回滚目标）。
+   - **调度位置的修法面不全**：只有前几个字段。打开后是 Kubernetes PodSpec 里调度器读的全部字段：nodeSelector、nodeName、affinity、tolerations、topologySpreadConstraints、schedulingGates、priorityClassName、priority、preemptionPolicy、schedulerName、runtimeClassName、overhead、resourceClaims、resources、volumes（加 replicas）。提交只改了其中的字段时，调度故障的来源可以是这个提交（回退、部分回退用同一个面：`decide.FixSurfaceIn`）。
+   - **引用配置的检查越过了位置**：`recent_change.config_refs` 发现引用的 ConfigMap / Secret 在提交之后被改过时，来源一律变成 unknown——包括提交根本到不了的位置（数据库内部、依赖、仓库没声明的对象）和提交的字段不在这个位置修法面里的情况。打开后只在提交能解释这个位置（`commitFits`）时才这样；否则提交不是这个位置的仓库事实，照常走第 3 步（模型的来源 + 事实检查）。提交能解释的位置照旧 unknown（反例测试）。
+2. **游离对象压过漂移（`stray_over_drift`）**：漂移规则（`drift-resync`）把对象恢复成仓库声明的状态；如果这个漂移是一个仓库没声明的对象（定时任务、手工建的 workload）写的，它下次运行又改回去：重新同步回退，然后止血。打开后 kube_state 找出这样的对子：游离对象在运行（没暂停的 CronJob、Job、有副本的 workload），在漂移被写入之前就存在，而且它运行的内容（命令、参数、字面环境变量）以 Kubernetes 对象的形式点名了漂移的对象（`deployment/api`、`scale deployment api`、API 路径 `/deployments/api/scale`；只是调用同名服务的 URL 不算）→ 标签 `remedy_k8s_stray_drives`（`<游离>><漂移>`）和 k8s_state 文档里的一行。有这个对子时：规则的重新同步改成结论 `stray_object`、只出报告、目标是游离对象（人先删它和它的权限）；`decide.PlatformFix` 不为这个对象拼重新同步；`ReconcileDrift` 也不给修法。点名别的对象的游离对象不改变任何东西（反例测试）。
+3. **漂移事实的时间差（`drift_memory`）**：一个事件的重新同步刚把对象放回去，另一个事件（同一个故障，pod 还在崩）这时取快照，看不到漂移，模型的 out_of_band 没有事实支持，变成 unknown。选了最简单的正确办法：kube_state 记住最近看到的漂移（每个 namespace，回看窗口内）；一个看到过漂移的对象现在和仓库一致，而且**在这个症状开始之后**被写过（那次恢复）→ 「刚恢复的漂移」（`remedy_k8s_drift_restored`、`…_objects`，文档一行）。`decide` 把它当作 out_of_band 需要的漂移事实，从不据此重新同步（对象已经回去了）。症状开始之前就恢复的（上一个故障、测试床的复位）不算。等待漂移事实出现的方案不用：漂移已经消失，等不来。
+4. **测试床自己的复位不是最近的改动（`baseline_markers`）**：测试床每次复位都可能提交一次、再重启所有 workload；平台把它看成「提交改了这个 workload，之后上线了」。运维写一组标记行；提交信息里有一行和某个标记相同（`{namespace}` 换成目标的 namespace：一个仓库里的几个环境各自标记）的提交表示「这个环境此刻是基线」。症状开始前最新的这种提交切断历史：它和它之前的提交不是最近的改动（提交标签为 `none`），最近改动的回看窗口也截到它（复位里的重启、上线不算），文字里写明。没有标记或找不到标记提交：不变。
+
+**动物园**：`ZOO_GEN2_FIXES=on`（或逗号列出 `origin`、`stray_over_drift`、`drift_memory`、`baseline`，一次比一个）。`baseline` 让渲染的配置带上 `baseline_markers: ["Remedy-Baseline: {namespace}"]`，runner 在每次复位结束（告警安静、事件删除之后）提交一个空提交，带 `Remedy-Baseline: <这条线的 namespace>`。
+
+**合约**：`remedy_change` 多了值 `rollout`（只在开关打开时出现；contract 包的注释由主线更新）。
+
 ## 7. 架构
 
 ```

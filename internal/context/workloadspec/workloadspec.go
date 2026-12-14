@@ -47,6 +47,8 @@ type Provider struct {
 	Forge Checkouter
 	// ConfigRefs: also write LabelConfigRefs (recent_change.config_refs; off = the labels as before).
 	ConfigRefs bool
+	// BaselineMarkers: recent_change.baseline_markers (baseline.go); empty = the labels as before.
+	BaselineMarkers []string
 }
 
 // New returns a provider reading repos through f.
@@ -77,6 +79,11 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 		if !s.StartsAt.IsZero() {
 			for k, v := range RepoFacts(dir, t.Namespace, t.Name, s.StartsAt) {
 				labels[k] = v
+			}
+			if len(p.BaselineMarkers) > 0 {
+				if at, ok := BaselineAt(ctx, dir, t.Namespace, p.BaselineMarkers, s.StartsAt); ok {
+					applyBaseline(labels, s.StartsAt, at)
+				}
 			}
 		}
 		if p.ConfigRefs {

@@ -848,6 +848,11 @@ func (r *runner) resetAt(ctx context.Context) (time.Time, error) {
 				te := time.Now()
 				r.deleteEvents(ctx)
 				log.Printf("reset: events deleted in %s", time.Since(te).Round(100*time.Millisecond))
+				if gen2BaselineOn(os.Getenv) { // ZOO_GEN2_FIXES baseline: the reset's commit and rollouts are not a recent change
+					if err := r.commitBaseline(ctx); err != nil {
+						return swept, fmt.Errorf("baseline commit: %w", err)
+					}
+				}
 				return swept, nil
 			}
 		} else {
@@ -909,6 +914,9 @@ func (r *runner) renderConfig(state string) (string, error) {
 		return "", err
 	}
 	if s, err = gen1FixesOn(s, os.Getenv); err != nil {
+		return "", err
+	}
+	if s, err = gen2FixesOn(s, os.Getenv); err != nil {
 		return "", err
 	}
 	if s, err = actionAllowOn(s, os.Getenv, os.ReadFile); err != nil {

@@ -20,7 +20,7 @@ func (d *Diagnoser) applyAxes(diag *contract.Diagnosis, s contract.Symptom) {
 	if c == nil {
 		return
 	}
-	facts := decide.FactsOfTarget(s.Target.Name, s.Target.Labels)
+	facts := decide.FactsOfTarget(s.Target.Name, s.Target.Labels).WithFixes(d.Fixes)
 	res := decide.ResolveFullIn(d.Vocab, c.Category, c.Where, c.Origin, facts)
 	a := res.Axes
 	cc := *c
