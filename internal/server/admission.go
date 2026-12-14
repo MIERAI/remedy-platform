@@ -40,7 +40,7 @@ func (s *Server) intake(ctx context.Context, r *Report, now time.Time) (alertSca
 	s.mu.Unlock()
 	sc := alertScan{active: map[string]bool{}, complete: true}
 	for _, scn := range s.d.Scanners {
-		ss, err := scn.Scan(ctx, now)
+		ss, err := s.scan(ctx, scn, now) // supervise.go
 		if err != nil {
 			r.fail(fmt.Errorf("scan %s: %w", scn.Name(), err))
 			if scn.Complete() {
@@ -283,7 +283,7 @@ func (s *Server) newWork(ctx context.Context) bool {
 		return true
 	}
 	for _, scn := range s.d.Scanners {
-		ss, err := scn.Scan(ctx, s.d.Now().UTC())
+		ss, err := s.scan(ctx, scn, s.d.Now().UTC())
 		if err != nil {
 			continue
 		}

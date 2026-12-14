@@ -11,6 +11,7 @@
 //	diagnoser  the output of a diagnoser (the engine as a whole, the AI fallback)
 //	decision   what the loop made of it: the final diagnosis after the platform's own checks, the state, the outcome
 //	propose    the proposer's input and output (PR mode; recorded, not re-run: it lands changes through a plugin and a forge)
+//	fault      a supervised plugin call that panicked or ran past its timeout (internal/supervise; never compared)
 //
 // The format is one JSON object per line (remedy-trace/v1), one append-only file per incident; each handling of the
 // incident (a re-diagnosis after a failed fix is a new one) is an attempt, written in one append when it ends. The
@@ -60,6 +61,7 @@ const (
 	KindDiagnoser = "diagnoser"
 	KindDecision  = "decision"
 	KindPropose   = "propose"
+	KindFault     = "fault"
 	// KindMiss: replay only — an input the replay asked for that the trace does not hold (or holds differently).
 	KindMiss = "miss"
 )
@@ -83,6 +85,7 @@ type Event struct {
 	Diagnoser *Diagnoser `json:"diagnoser,omitempty"`
 	Decision  *Decision  `json:"decision,omitempty"`
 	Propose   *Propose   `json:"propose,omitempty"`
+	Fault     *Fault     `json:"fault,omitempty"`
 	Miss      string     `json:"miss,omitempty"`
 }
 
@@ -189,6 +192,18 @@ type Propose struct {
 	ReportOnly string   `json:"report_only,omitempty"`
 	Err        string   `json:"err,omitempty"`
 }
+
+// Fault: a supervised plugin call that did not return (internal/supervise): kind and name of the call, cause panic |
+// timeout, and the (redacted) panic value or the bound.
+type Fault struct {
+	Kind  string `json:"kind"`
+	Name  string `json:"name,omitempty"`
+	Cause string `json:"cause"`
+	Msg   string `json:"msg,omitempty"`
+}
+
+// Fault records a supervised call's fault in the attempt (nil recorder: nothing).
+func (r *Recorder) Fault(f Fault) { r.add(Event{Kind: KindFault, Fault: &f}) }
 
 // Tracer: where traces go. Dir: one <incident>.jsonl per incident. Sink (tests, replay): events go there instead of a
 // file. A nil *Tracer is off.

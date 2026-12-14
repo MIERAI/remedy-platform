@@ -243,7 +243,7 @@ func ReplayAttempt(ctx context.Context, c *Config, a trace.Attempt) (ReplayResul
 	if !b.ReportOnly {
 		d.Verifier = &verify.Verifier{}
 	}
-	srv, err := New(d, Options{ReportOnly: b.ReportOnly, PolicyTier: c.PolicyTier(), Allow: c.AllowPolicy()})
+	srv, err := New(d, Options{ReportOnly: b.ReportOnly, PolicyTier: c.PolicyTier(), Allow: c.AllowPolicy(), Timeouts: c.timeouts()})
 	if err != nil {
 		return res, err
 	}

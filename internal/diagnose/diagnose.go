@@ -20,6 +20,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/rule"
+	"github.com/MIERAI/remedy-platform/internal/supervise"
 )
 
 // Gate decides whether a non-rule diagnosis of a category / layer may lead to a PR (design §5:
@@ -51,7 +52,11 @@ type Engine struct {
 	// dep_localization: deploc.Stage.Conclude); the first that returns ok wins; when all abstain the diagnosis is
 	// "no conclusion" as before. nil / empty = off.
 	ModelFreeStages []func(contract.Symptom) (contract.Diagnosis, bool)
-	Now             func() time.Time
+	// StageNames: the names of ModelFreeStages in order (supervision faults and logs; missing = stage<n>).
+	StageNames []string
+	// Timeouts: the supervision bounds of the plugin calls (internal/supervise; nil = the defaults).
+	Timeouts supervise.Timeouts
+	Now      func() time.Time
 }
 
 var _ port.Diagnoser = (*Engine)(nil)
@@ -144,20 +149,45 @@ func (e *Engine) Trace(ctx context.Context, s contract.Symptom) (contract.Diagno
 		d, err := e.fromRule(s, matched[0])
 		return d, results, err
 	}
+	var abstained string // the AI fallback crashed or hung: it abstains, the model-free stages go on (design §6.28)
 	if e.Fallback != nil {
-		d, err := e.Fallback.Diagnose(ctx, s)
-		if err != nil {
+		d, err := supervise.Call(ctx, supervise.AI, "fallback", e.Timeouts.Of(supervise.AI), func(ctx context.Context) (contract.Diagnosis, error) {
+			return e.Fallback.Diagnose(ctx, s)
+		})
+		var f *supervise.Fault
+		switch {
+		case errors.As(err, &f) && f.Cause != supervise.Cancelled:
+			abstained = i18n.T("dg.abstained", f.Error())
+		case err != nil:
 			return contract.Diagnosis{}, results, fmt.Errorf("diagnose: fallback: %w", err)
+		default:
+			// Everything from the fallback is gated, whatever its By says: only the engine's own rule
+			// matches skip the gate.
+			return e.gate(ctx, d), results, nil
 		}
-		// Everything from the fallback is gated, whatever its By says: only the engine's own rule
-		// matches skip the gate.
-		return e.gate(ctx, d), results, nil
 	}
-	for _, stage := range e.ModelFreeStages {
-		if d, ok := stage(s); ok {
+	for i, stage := range e.ModelFreeStages {
+		name := fmt.Sprintf("stage%d", i+1)
+		if i < len(e.StageNames) {
+			name = e.StageNames[i]
+		}
+		type verdict struct {
+			d  contract.Diagnosis
+			ok bool
+		}
+		// a stage has no context of its own: only its bound ends it, never the pass's cancellation (as before)
+		v, err := supervise.Call(context.WithoutCancel(ctx), supervise.Stage, name, e.Timeouts.Of(supervise.Stage), func(context.Context) (verdict, error) {
+			d, ok := stage(s)
+			return verdict{d, ok}, nil
+		})
+		if d, ok := v.d, v.ok && err == nil; ok { // a fault: the stage abstains
 			strayOverDrift(&d, s, e.Vocab) // a stage's resync gets the same check as a rule's (no-op without a resync)
 			return d, results, nil
 		}
+	}
+	reason := noMatchReason(results)
+	if abstained != "" {
+		reason = joinReason(reason, abstained)
 	}
 	return contract.Diagnosis{
 		Schema:     contract.SchemaDiagnosis,
@@ -165,7 +195,7 @@ func (e *Engine) Trace(ctx context.Context, s contract.Symptom) (contract.Diagno
 		Symptom:    s.ID,
 		By:         "rule",
 		ReportOnly: true,
-		Reason:     noMatchReason(results),
+		Reason:     reason,
 		At:         e.now(),
 	}, results, nil
 }
@@ -193,7 +223,10 @@ func (e *Engine) query(ctx context.Context, cache map[[2]string]port.Result, ev 
 	if !ok {
 		return port.Result{}, fmt.Errorf("unknown source %q", ev.Source)
 	}
-	r, err := src.Query(ctx, port.Query{Source: ev.Source, Expr: ev.Query, Name: ev.Name})
+	// a crash or hang is an error of this source: the diagnosis is retried, as on any query error
+	r, err := supervise.Call(ctx, supervise.Source, ev.Source, e.Timeouts.Of(supervise.Source), func(ctx context.Context) (port.Result, error) {
+		return src.Query(ctx, port.Query{Source: ev.Source, Expr: ev.Query, Name: ev.Name})
+	})
 	if err != nil {
 		return port.Result{}, err
 	}
@@ -212,7 +245,7 @@ func (e *Engine) gate(ctx context.Context, d contract.Diagnosis) contract.Diagno
 				m.ReportOnly, m.Reason = true, i18n.T("dg.no-gate-mit")
 			}
 		} else {
-			ai.GateMitigation(ctx, e.Gate, &d)
+			e.gateMitigation(ctx, &d)
 		}
 		return d
 	}
@@ -224,7 +257,16 @@ func (e *Engine) gate(ctx context.Context, d contract.Diagnosis) contract.Diagno
 		}
 		return d
 	}
-	ok, why, err := ai.AllowDiagnosis(ctx, e.Gate, &d) // keyed by the model too when the gate can (design §5)
+	type answer struct {
+		ok  bool
+		why string
+	}
+	a, err := supervise.Call(ctx, supervise.Gate, "diagnosis", e.Timeouts.Of(supervise.Gate), func(ctx context.Context) (answer, error) {
+		dc := d
+		ok, why, err := ai.AllowDiagnosis(ctx, e.Gate, &dc) // keyed by the model too when the gate can (design §5)
+		return answer{ok, why}, err
+	})
+	ok, why := a.ok, a.why // a crash or hang is a gate error: report only
 	switch {
 	case err != nil:
 		d.ReportOnly = true
@@ -233,8 +275,27 @@ func (e *Engine) gate(ctx context.Context, d contract.Diagnosis) contract.Diagno
 		d.ReportOnly = true
 		d.Reason = joinReason(d.Reason, why)
 	}
-	ai.GateMitigation(ctx, e.Gate, &d) // the mitigation has its own key (design §6.7)
+	e.gateMitigation(ctx, &d) // the mitigation has its own key (design §6.7)
 	return d
+}
+
+// gateMitigation: ai.GateMitigation supervised, on a copy of the mitigation written back in place (the AI run shares
+// the pointer); a crash or hang is a gate error: the mitigation is report only.
+func (e *Engine) gateMitigation(ctx context.Context, d *contract.Diagnosis) {
+	if d.Mitigation == nil || d.Mitigation.ReportOnly {
+		return
+	}
+	m, err := supervise.Call(ctx, supervise.Gate, "mitigation", e.Timeouts.Of(supervise.Gate), func(ctx context.Context) (contract.Mitigation, error) {
+		dc, mc := *d, *d.Mitigation
+		dc.Mitigation = &mc
+		ai.GateMitigation(ctx, e.Gate, &dc)
+		return mc, nil
+	})
+	if err != nil {
+		m = *d.Mitigation
+		m.ReportOnly, m.Reason = true, i18n.T("aimit.gate-error")+err.Error()
+	}
+	*d.Mitigation = m
 }
 
 func joinReason(a, b string) string {

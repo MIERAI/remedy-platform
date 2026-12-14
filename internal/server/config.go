@@ -44,6 +44,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/source/kubeobj"
 	"github.com/MIERAI/remedy-platform/internal/source/prometheus"
 	"github.com/MIERAI/remedy-platform/internal/source/traces"
+	"github.com/MIERAI/remedy-platform/internal/supervise"
 	"github.com/MIERAI/remedy-platform/internal/verify"
 	"github.com/MIERAI/remedy-platform/internal/verifycheck"
 )
@@ -122,6 +123,8 @@ type Config struct {
 	Regression *RegressionConfig `yaml:"regression,omitempty"`
 	// Trace: every diagnosis's inputs and outputs, for `remedy replay` (trace.go, design §6.27; nil = off).
 	Trace *TraceConfig `yaml:"trace,omitempty"`
+	// Supervise: per-kind bounds of the supervised plugin calls (supervise.go, design §6.28; nil = the defaults).
+	Supervise *SuperviseConfig `yaml:"supervise,omitempty"`
 	// HorizontalScan: after a verified fix, check the other workloads for the same defect (design §6.9; nil = off).
 	HorizontalScan *HorizontalScanConfig `yaml:"horizontal_scan,omitempty"`
 	// ObsGap: which side an absent SLI is wrong on; definition-side changes (design §6.11; nil = off).
@@ -831,6 +834,9 @@ func (c *Config) check() error {
 	if err := c.checkTrace(); err != nil { // trace.go
 		return err
 	}
+	if err := c.checkSupervise(); err != nil { // supervise.go
+		return err
+	}
 	if err := c.checkDepLoc(); err != nil { // deploc.go
 		return err
 	}
@@ -1105,7 +1111,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	b.closers = append(b.closers, d.Store.Close)
 
 	opts := Options{Interval: time.Duration(c.Interval), ReportOnly: reportOnly, PolicyTier: c.PolicyTier(), Allow: c.AllowPolicy(), Workers: c.Diagnosis.Workers, Cascade: c.Cascade.options(),
-		Rescan: time.Duration(c.Diagnosis.Rescan), PassMax: time.Duration(c.Diagnosis.PassMax)}
+		Rescan: time.Duration(c.Diagnosis.Rescan), PassMax: time.Duration(c.Diagnosis.PassMax), Timeouts: c.timeouts()}
 	if a := c.Intake.Alerts; a != nil {
 		opts.Settle = time.Duration(a.Settle)
 	}
@@ -1137,7 +1143,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 			}
 		}
 		d.Verifier = &verify.Verifier{Sources: srcs, Hold: hold, HoldOverride: time.Duration(c.Verify.Hold), WithinOverride: time.Duration(c.Verify.Within),
-			Trigger: c.Verify.Trigger, Discriminating: c.Verify.Discriminating, Cure: c.Verify.Cure}
+			Trigger: c.Verify.Trigger, Discriminating: c.Verify.Discriminating, Cure: c.Verify.Cure, Timeouts: c.timeouts()}
 		if c.Verify.RegressionOn() {
 			d.Verifier.Regression = verifycheck.Regression{}
 		}
@@ -1223,7 +1229,7 @@ func ruleEngine(c *Config, srcs port.Sources) (*diagnose.Engine, error) {
 		return nil, err
 	}
 	return &diagnose.Engine{Rules: set, Sources: srcs, PolicyTier: c.PolicyTier(), Allow: c.AllowPolicy(), Vocab: c.VocabOf(), Fixes: c.FixesOf(),
-		ModelFreeStages: c.modelFreeStages()}, nil
+		ModelFreeStages: c.modelFreeStages(), StageNames: c.modelFreeStageNames(), Timeouts: c.timeouts()}, nil
 }
 
 // driftedFields: verify.Verifier.Drifted over kube_state — what the resynced object (the proposal's kind / name) still
@@ -1307,4 +1313,40 @@ func (c *Config) checkCascade() error {
 		return fmt.Errorf("cascade: window / hold_timeout must not be negative")
 	}
 	return nil
+}
+
+// SuperviseConfig: remedy.yaml supervise — per-kind bounds of the supervised plugin calls (context, source, stage, ai,
+// gate, verify, scan). A kind not named has its default (supervise.Defaults); 0 = no bound of its own.
+//
+//	supervise: {timeouts: {stage: 30s, ai: 20m}}
+type SuperviseConfig struct {
+	Timeouts map[string]Duration `yaml:"timeouts,omitempty"`
+}
+
+func (c *Config) checkSupervise() error {
+	if c.Supervise == nil {
+		return nil
+	}
+	for k, d := range c.Supervise.Timeouts {
+		known := false
+		for _, kind := range supervise.Kinds {
+			known = known || string(kind) == k
+		}
+		if !known || d < 0 {
+			return fmt.Errorf("supervise.timeouts: %q: a kind of %v with a duration not negative", k, supervise.Kinds)
+		}
+	}
+	return nil
+}
+
+// timeouts: the configured bounds (nil = the defaults).
+func (c *Config) timeouts() supervise.Timeouts {
+	if c.Supervise == nil || len(c.Supervise.Timeouts) == 0 {
+		return nil
+	}
+	t := supervise.Timeouts{}
+	for k, d := range c.Supervise.Timeouts {
+		t[supervise.Kind(k)] = time.Duration(d)
+	}
+	return t
 }
