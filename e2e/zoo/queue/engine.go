@@ -414,7 +414,7 @@ const probeRetryIfFaster = 10 * time.Second
 
 // runProbe: one probe of the cluster, parsed.
 func (e *Engine) runProbe(ctx context.Context, m *Machine, cl *Cluster) (Probe, error) {
-	out, err := e.tr.Run(ctx, m, ProbeScript(cl))
+	out, err := e.tr.Run(ctx, m, probeScript(cl, e.cfg.ProbeDetails))
 	if err != nil {
 		return Probe{}, err
 	}
@@ -457,6 +457,7 @@ func (e *Engine) probe(ctx context.Context, m *Machine, cl *Cluster) *MachineSta
 			e.logf("%s/%s unreachable (failed twice): %s", m.Label, cl.Name, firstLine(err.Error()))
 		}
 		ms.Free, ms.Quiet, ms.Reason, ms.State = false, 0, why, StUnreachable
+		ms.Details = nil // not known while the machine does not answer
 		return ms
 	}
 	if ms.State == StUnreachable {
@@ -466,6 +467,10 @@ func (e *Engine) probe(ctx context.Context, m *Machine, cl *Cluster) *MachineSta
 	free, class, why := judge(p, m.Guard, busyLocal)
 	ms.FreeMB, ms.Load, ms.Free, ms.Reason, ms.State = p.FreeMB, p.Load, free, why, class
 	ms.ProbeOK, ms.LoadOK = e.now(), p.LoadOK
+	ms.Details = nil
+	if p.Details {
+		ms.Details = &ProbeDetails{APIOK: p.APIOK, Leases: p.Leases, FinishedPods: p.FinishedPods}
+	}
 	e.resetProgress(m, cl, ms, p)
 	e.heal(ctx, m, cl, p, busyLocal)
 	e.autoReset(ctx, m, cl, ms, p, busyLocal)
@@ -499,10 +504,14 @@ func (e *Engine) heal(ctx context.Context, m *Machine, cl *Cluster, p Probe, bus
 func (e *Engine) autoReset(ctx context.Context, m *Machine, cl *Cluster, ms *MachineState, p Probe, busyLocal bool) {
 	idle := p.Runners == 0 && p.Locks == 0 && !p.BusyCmd && !busyLocal && !p.Hold
 	if !p.Unhealthy || !idle {
-		ms.Unhealthy = 0
+		if ms.UnhealthyRun > 0 {
+			ms.UnhealthyRunLast = ms.UnhealthyRun
+		}
+		ms.Unhealthy, ms.UnhealthyRun = 0, 0
 		return
 	}
 	ms.Unhealthy++
+	ms.UnhealthyRun++
 	ar := e.cfg.AutoReset
 	if ar.UnhealthyProbes <= 0 || ms.Unhealthy < ar.UnhealthyProbes {
 		return

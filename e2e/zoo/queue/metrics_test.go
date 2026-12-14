@@ -48,7 +48,7 @@ var (
 func checkFormat(t *testing.T, out string) {
 	t.Helper()
 	allowed := map[string]bool{"machine": true, "cluster": true, "state": true, "kind": true, "trigger": true, "result": true,
-		"code": true, "job": true, "task": true, "status": true, "le": true}
+		"code": true, "job": true, "task": true, "status": true, "le": true, "class": true}
 	seen := map[string]bool{}
 	fam, typ := "", ""
 	for _, l := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {

@@ -156,6 +156,16 @@ type MachineState struct {
 	// the queue last reset it by itself (auto_reset).
 	Unhealthy   int       `json:"unhealthy,omitempty"`
 	AutoResetAt time.Time `json:"auto_reset_at,omitempty"`
+	// UnhealthyRun: the same run of unhealthy idle probes, but not zeroed when it starts an auto reset (Unhealthy is): a
+	// watcher sees the count the decision was taken on (zoo_queue_cluster_unhealthy_run_probes). It ends (0) with the next
+	// probe that finds the cluster healthy or not idle, e.g. under the reset's zoo lock.
+	UnhealthyRun int `json:"unhealthy_run,omitempty"`
+	// UnhealthyRunLast: the length of the last run that ended, kept until another one ends. Probes can come seconds
+	// apart (fast_poll_seconds), so a run and its end can both fall between two scrapes (2026-12-13: a scrape every 30 s
+	// saw one unhealthy probe, then the reset).
+	UnhealthyRunLast int `json:"unhealthy_run_last,omitempty"`
+	// Details: the last answered probe's details (Config.ProbeDetails); nil when off or not known.
+	Details *ProbeDetails `json:"details,omitempty"`
 	// State: the class of the last probe's verdict (Judge: free, busy, hold, blocked, unhealthy, guard; or unreachable).
 	// ProbeOK: when a probe last got an answer; ProbeSec: how long the last probe took; LoadOK: it reported a load.
 	State    string    `json:"state,omitempty"`
@@ -164,6 +174,13 @@ type MachineState struct {
 	LoadOK   bool      `json:"load_ok,omitempty"`
 	// Reset: a reset of this cluster was started and its end has not been seen yet (reset.go resetProgress).
 	Reset *ResetTrack `json:"reset,omitempty"`
+}
+
+// ProbeDetails: see Config.ProbeDetails. Leases / FinishedPods -1 = not reported.
+type ProbeDetails struct {
+	APIOK        bool `json:"api_ok"`
+	Leases       int  `json:"leases"`
+	FinishedPods int  `json:"finished_pods"`
 }
 
 // ResetTrack: when a reset was started and what started it (auto | cancel | manual).
