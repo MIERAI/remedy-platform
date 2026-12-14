@@ -208,6 +208,7 @@ v0.1 的初始规则（信号在 api-factory runtime 里都已存在）：
   - `v0.2`（2026-12-13，#158，词表契约 v0.2）：加位置 `admission`（准入 webhook / 准入策略 / PodSecurity 拒绝创建或更新对象）、结论字段 `culprit_object`（`<Kind>/<namespace>/<name>`，集群级对象 namespace 写 `-`）、约束类对象不算 `stray_object`、平台与评分器共用一张漂移推位置表（`decide.WhereOfDriftV2`）。
   - `v0.3`（2026-12-14）：`v0.2` 的全部，再在 `admission` 之后加位置 `node_component`：工作负载依赖的 Kubernetes 系统组件坏了或异常——节点上的 kubelet、容器运行时、kube-proxy、CNI 代理，控制面的调度器、控制器管理器等。从工作负载看：pod Pending 却完全没有调度事件、pod 分到节点却起不来、某个节点上的 pod 访问不到 Service、节点 NotReady。提示词写明与邻居的区别：调度器在工作、说得出放不下的原因（污点、选择器、亲和、容量、配额）→ `scheduling`；NetworkPolicy 或 Service 的选择器 / 端口挡住流量 → `network`；节点健康而下游服务 / 中间件本身故障 → `dependency`；容器在健康节点上起来、因自己的配置失败 → `startup_config`。它是集群级的位置：Decide 只出报告（`humanWheres`，没有自动修法），`out_of_band` 来源不需要漂移证据（`driftBlind`），和 `admission` 一样。`culprit_object` 写 `Node/-/<节点>`，组件是 pod / 静态 pod 时写组件自己的对象（`Pod/kube-system/<名字>`）。漂移推位置表不产出它（漂移比较的是工作负载的字段，不比较节点组件）。
   - `action_policy.allow` 的 `where` 按最新词表检查（同一份 allow-list 开关都能用；词表里没有的位置的规则永远不匹配）。`remedy taxonomy expect -vocab v0.2|v0.3`、zoo 的 `ZOO_VOCAB=v0.2|v0.3` 用同样的版本。
+- **领域诊断**（`domain:`，2026-12-14；2026-12-15 起配置了模型就默认开，`domain: {enabled: false}` 关）：模型开始前确定性地分诊出领域，只给这次运行加上分到的领域的专家（提示一节、词表、相近故障清单）。见 §6.32。
 
 
 ### 4.3 经验迁移：从 AI 到规则
@@ -947,6 +948,24 @@ dep_localization: {source: prometheus, max_depth: 4, max_nodes: 12, where: suspe
   不写 = 关，和以前逐字节相同。
 - **验证**：重放闸门（两份语料各 234 次）0 差异（默认关）。新测试：gen2 的场景（同一 resync 20 个事件，每次"修好"后又回来）——关：20 个 PR；上限 2/30 分钟：2 个 PR，之后 18 个事件都升级为只报告、理由写明次数、留痕有 escalation、指标加 18；每轮都崩溃的上下文插件——关：每轮调用；开：3 次后在退避期内不再调用，退避结束再试一次；每轮都崩溃的诊断步骤：3 次后交给人。
 - **限制**：开着重复上限时，重放用的是空的内存 store，没有历史，升级过的决定重放会显示差异（重放闸门只对默认关的语料使用）。阶梯的级别现在固定为 根修法 → 止血 → 人；"换一类修法"要等诊断能给出多个候选修法（A2 的仲裁）。
+
+### 6.32 领域诊断：分诊 → 领域专家（`domain:`，2026-12-14；2026-12-15 起有 `ai` 一节就默认开，`internal/domain`；模型环节的选项）
+
+**问题**：通用提示让模型自己判断「这是哪一类故障、该看什么」。Cloud-OpsBench 开发集上，节点 / 控制面组件、镜像拉取、调度、创建被拒这几类，模型常把相近的故障说成最熟悉的那一个，或根本不去看决定性的证据。把每项改进都无条件加进提示，又会让不相关的事件也背上它们。
+
+**做法**：
+
+- **分诊**（`internal/domain`，确定性、不调模型）：把平台在模型开始之前已经看到的东西变成信号（事件原因、pod / 节点 / 组件状态、配额、错误文字、异常告警），按固定优先级映射到最多 2 个领域：`node`、`image`、`scheduling`、`admission`、`app`、`database`、`network`。「下游信号」（Service 没有就绪端点、调用方的连接 / 请求错误）只在没有本地故障信号时才算领域。没有信号 = 不确定 = 不用专家（走原来的通用路径）。线上从上下文插件写在症状上的事实取信号（`domain.FromSymptom`：kube_state、探针、db_state、节点组件文档、告警名），所以分诊在上下文插件之后。
+- **专家**（`ai.Expert`）= 证据文档 + 系统提示的一节 + 需要的词表 + 可选的相近故障清单（`ai.Discrimination`，门控模式下是「答案检查」：一个会被接受的结论属于该组、而且证据里有该组的信号时，带着清单退回一次；同样的答案原样保留、不再复核，改了的答案照常复核、不成立就保留原来的）+ 可选的单事件能力。`ai.DomainExperts`（`Diagnoser.Domain`）只把分到的领域的专家加到这一次运行（用诊断器的副本，共享的诊断器不变）；`triage: false` = 全部专家都开（对照组）。运行记录 `domain`：分诊结果和用了哪些专家；`disc_gates`：退回过的清单和结果（kept / changed / fallback / kept-at-end）。
+- **线上的专家**：`node`（提示一节 + 词表 v0.3，要求 `vocab: v0.3`；线上还没有读节点组件状态的上下文插件，所以只有某个插件把 `node_components` 文档放到症状上时才有这份证据）；`lookalike`（清单的每一组是一个专家：image-pull / scheduling / admission-quota；清单默认用内置的一份，即 `eval/discriminate/k8s-lookalike.yaml` 的副本 `internal/server/domain_lookalike.yaml`，测试保证两者相同）；`network`（2026-12-15，提示一节，见下）；`code`（线上没有代码来源，是空操作，启动时记一条警告）。数据库没有专家：分诊仍会分出这个领域，只是不路由。
+- **网络专家**（`ai.NetworkExpertPrompt`，2026-12-15）：调用方连不上依赖（connection refused / reset、Unavailable、域名解析失败、超时）时，网络链路只是嫌疑之一，请求也可能发错了地方。先从两头核对地址，再怪链路或节点：① 调用方配置的目标（环境变量、启动参数、配置里的主机名、端口、协议）是否指向一个存在的 Service、端口是否等于该 Service 的端口；要沿调用链找到「自己的出站调用失败」的那个服务，而不只是向用户报错的入口服务；② Service 的 port → targetPort 与目标容器真正监听的端口、选择器与目标 pod 的标签、端口名 / 协议与服务端实际说的协议；③ 都对上了才看链路（NetworkPolicy、DNS、调用方所在节点的 kube-proxy / CNI、节点网络告警、依赖自身健康）。依赖的 pod 运行且就绪、没有节点 / 网络告警却拒绝连接，多半是端口、选择器或协议不匹配。不匹配是配置故障，元凶是设置错了的那个对象（调用方的工作负载，或 Service）。分诊不变：连接错误仍分到 `network`，靠这位专家去查调用方的配置。
+- **复核的两处修正**（2026-12-15，对所有模型诊断生效）：① 结论选中的假设复核通过、只有 category 不在词表里时，这是命名失误而不是被驳倒：给一轮重说 category（不占修订次数；发生在最后一轮时多给一轮），新结论照常复核；② `toolreplay` 的 `| grep` 按意思读：模式外面包了一对引号就用引号里面的；空白多少不计（模式和行都把连续空白压成一个再比）；「No … found」这类「什么都没有」的回答只匹配找这句话本身的模式（`No resources found`），不匹配其中被查对象的词（`No error logs found` 里的 `error`）；JSON 输出没有任何一行匹配时，把每条记录（不含嵌套对象的对象）当一行再匹配一次，能把同一条告警的名字和证据连起来。真正不成立的声明仍然不成立（测试覆盖）。
+- **形状：模型环节的选项，不是单独的环节**。分诊本身从不下结论，它只决定模型这一次的提示、词表和答案检查；做成 §6.29 的单独环节，要么是一个永远弃权、靠 `Prior` 传话的空环节，要么得把模型环节（监督、准确率闸门、升级模型、每日额度、运行记录）整个复制一份。所以它是 `ai` 一节旁边的 `domain:` 一节，`BuildAI` 把它装到主模型和升级模型的诊断器上；`pipeline.diagnose` 里仍然是 `model`。内核（`internal/pipeline`、`internal/supervise`、`internal/contract`、`internal/port`）不变。
+- **配置**：`domain: {enabled: true, triage: true, experts: [network, lookalike, node, code], checklist: <文件>, mode: gate}`（`mode`：gate 默认 / prompt / both）。**有 `ai` 一节就默认开**（2026-12-15）：没有 `domain:` 一节 = 分诊开、专家 `network` + `lookalike`（内置清单），`vocab: v0.3` 时再加 `node`，门控模式；`experts` 不写 = 这组默认；`triage` 不写 = 开。**关**：`domain: {enabled: false}`，提示、轮次、运行记录与领域诊断之前逐字节相同（关的时候不检查这一节的其它键，也不需要 `ai` 一节）。动物园：`ZOO_DOMAIN` 不设 = 平台默认（开），`off` = 关，`on|all` = 显式写出全部专家（要 `ZOO_VOCAB=v0.3`；见 `e2e/zoo/README.md`）。离线：`remedy cobench-triage --bench ROOT --cases LIST`（只算分诊，不调模型）。
+- **默认开的验证**（2026-12-15）：重放闸门（a11a79f、df7e2f2 两份语料，各 234 次处理）0 差异，不重写语料：两份语料里走模型的只有一个事件（KubeJobFailed，没有 kube_state 事实），分诊不出领域，提示不变；对照：把分诊临时换成「全部专家」，同一闸门在两个模型路径的处理上报「提示变了」（22682 → 24695 字节），规则路径的 232 次仍一致——闸门能看见专家提示的变化。研究分支上在开发集错题里抽 10 题（3 道分诊误导、5 道答对却被复核挡下、2 道对照）重放两轮各 1 次：修前（夜里 3 次）8 道目标题合计 13/24，修后两轮 14/16，对照 4/4；样本小，只说明方向。
+- **验证**：关时重放闸门 0 差异；研究分支上的分诊和新代码在开发集 200 题上逐题输出相同；用只记录提示的假模型渲染开发集 200 题（分诊 / 全部专家 × 门控 / both 四组），系统提示和第一轮提示与研究分支逐字节相同。
+- **没有搬过来的**：`remedy cobench --domain` / `--all-experts`（依赖还没进主线的 `cobench` 命令和它的附加结论字段、节点组件文档、读代码）；质疑者（规格 v1 的第 4 步，已放弃）。
+
 
 ## 7. 架构
 

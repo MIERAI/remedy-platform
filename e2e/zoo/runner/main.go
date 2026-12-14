@@ -913,6 +913,9 @@ func (r *runner) renderConfig(state string) (string, error) {
 	if s, err = vocabOn(s, os.Getenv); err != nil {
 		return "", err
 	}
+	if s, err = domainOn(s, os.Getenv, r.repo); err != nil {
+		return "", err
+	}
 	if s, err = gen1FixesOn(s, os.Getenv); err != nil {
 		return "", err
 	}
