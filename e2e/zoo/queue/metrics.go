@@ -134,6 +134,7 @@ type Snapshot struct {
 	Unfetched  int // batch archives not copied back yet (archive.go)
 	Resets     []ResetCount
 	Batches    []BatchCount
+	Reasons    []ReasonCount
 	Ticks      map[string]*histogram
 	LastTick   map[string]float64
 	ResetDur   map[[2]string]*histogram
@@ -146,7 +147,33 @@ type ClusterSnap struct {
 	Probed, ProbeOK  time.Time
 	ProbeSec         float64
 	Unhealthy        int
+	UnhealthyRun     int
+	AutoResetAt      time.Time
+	Details          *ProbeDetails
 	Polled           time.Time // of the running task
+}
+
+// ReasonCount: invalid-attempt reasons kept in the state for one cluster, by class (reasonClass).
+type ReasonCount struct {
+	Machine, Cluster, Class string
+	N                       int
+}
+
+// reasonClass: a reason is the runner's or the controller's free text; only its class is exported. integrity = the reset could not bring the cluster back to its recorded baseline (cluster integrity);
+// unclean = the reset did not end clean for another reason (alerts not quiet, a volume); inject = the fault did not go
+// in or had no effect; no_result = the attempt left no result (interrupted, cancelled, lock, vanished batch).
+func reasonClass(r string) string {
+	switch {
+	case strings.Contains(r, "cluster integrity"):
+		return "integrity"
+	case strings.Contains(r, "unclean"):
+		return "unclean"
+	case strings.Contains(r, "inject"):
+		return "inject"
+	case strings.HasPrefix(r, "no result"):
+		return "no_result"
+	}
+	return "other"
 }
 
 type MachineSnap struct {
@@ -181,6 +208,11 @@ func (e *Engine) snapshot() *Snapshot {
 			own := e.ownTask(m.Label, cl.Name)
 			if ms != nil {
 				cs.Free, cs.Probed, cs.ProbeOK, cs.ProbeSec, cs.Unhealthy = ms.Free && own == nil, ms.At, ms.ProbeOK, ms.ProbeSec, ms.Unhealthy
+				cs.UnhealthyRun, cs.AutoResetAt = ms.UnhealthyRun, ms.AutoResetAt
+				if ms.Details != nil {
+					d := *ms.Details
+					cs.Details = &d
+				}
 				switch {
 				case own != nil:
 				case ms.Reset != nil:
@@ -201,10 +233,19 @@ func (e *Engine) snapshot() *Snapshot {
 		}
 		s.Machines = append(s.Machines, ms0)
 	}
+	reasons := map[[3]string]int{}
 	for _, id := range sortedJobIDs(st) {
 		js := st.Jobs[id]
 		j := JobSnap{Job: id}
 		for _, t := range js.Tasks {
+			for _, sc := range t.Scenarios {
+				for _, r := range sc.Reasons {
+					if t.Machine == "" {
+						break
+					}
+					reasons[[3]string{t.Machine, t.Cluster, reasonClass(r)}]++
+				}
+			}
 			s.TaskStatus[t.Status]++
 			j.Valid += countStatus(t, ScOK)
 			j.Invalid += countStatus(t, ScFinalInvalid)
@@ -217,6 +258,13 @@ func (e *Engine) snapshot() *Snapshot {
 		}
 		s.Jobs = append(s.Jobs, j)
 	}
+	for k, n := range reasons {
+		s.Reasons = append(s.Reasons, ReasonCount{Machine: k[0], Cluster: k[1], Class: k[2], N: n})
+	}
+	sort.Slice(s.Reasons, func(i, j int) bool {
+		a, b := s.Reasons[i], s.Reasons[j]
+		return a.Machine+"\x00"+a.Cluster+"\x00"+a.Class < b.Machine+"\x00"+b.Cluster+"\x00"+b.Class
+	})
 	if c := st.Counts; c != nil {
 		s.Resets = append([]ResetCount(nil), c.Resets...)
 		s.Batches = append([]BatchCount(nil), c.Batches...)
@@ -343,6 +391,34 @@ func RenderMetrics(w io.Writer, s *Snapshot, now, tickSince time.Time) error {
 	for _, c := range s.Clusters {
 		p.sample("zoo_queue_cluster_unhealthy_probes", float64(c.Unhealthy), "machine", c.Machine, "cluster", c.Cluster)
 	}
+	p.family("zoo_queue_cluster_unhealthy_run_probes", "gauge", "The run of unhealthy idle probes; unlike zoo_queue_cluster_unhealthy_probes not zeroed when it starts an auto reset (the count the decision was taken on).")
+	for _, c := range s.Clusters {
+		p.sample("zoo_queue_cluster_unhealthy_run_probes", float64(c.UnhealthyRun), "machine", c.Machine, "cluster", c.Cluster)
+	}
+	p.family("zoo_queue_cluster_auto_reset_timestamp_seconds", "gauge", "When the controller last started an auto reset of the cluster (auto_reset); absent = never.")
+	for _, c := range s.Clusters {
+		if !c.AutoResetAt.IsZero() {
+			p.sample("zoo_queue_cluster_auto_reset_timestamp_seconds", unix(c.AutoResetAt), "machine", c.Machine, "cluster", c.Cluster)
+		}
+	}
+	p.family("zoo_queue_cluster_api_ok", "gauge", "probe_details: 1 when the cluster API answered on its machine at the last answered probe, 0 when not.")
+	for _, c := range s.Clusters {
+		if c.Details != nil {
+			p.sample("zoo_queue_cluster_api_ok", b01(c.Details.APIOK), "machine", c.Machine, "cluster", c.Cluster)
+		}
+	}
+	p.family("zoo_queue_cluster_cleanup_leases", "gauge", "probe_details: scenario cleanup leases still pending in the cluster's work dir (residue the next reset sweeps).")
+	for _, c := range s.Clusters {
+		if c.Details != nil && c.Details.Leases >= 0 {
+			p.sample("zoo_queue_cluster_cleanup_leases", float64(c.Details.Leases), "machine", c.Machine, "cluster", c.Cluster)
+		}
+	}
+	p.family("zoo_queue_cluster_finished_pods", "gauge", "probe_details: pods in the cluster that finished (not Running or Pending) and are still there.")
+	for _, c := range s.Clusters {
+		if c.Details != nil && c.Details.FinishedPods >= 0 {
+			p.sample("zoo_queue_cluster_finished_pods", float64(c.Details.FinishedPods), "machine", c.Machine, "cluster", c.Cluster)
+		}
+	}
 	p.family("zoo_queue_cluster_probe_timestamp_seconds", "gauge", "When the cluster was last probed (answered or not). Clusters with a running task are not probed.")
 	for _, c := range s.Clusters {
 		if !c.Probed.IsZero() {
@@ -410,6 +486,10 @@ func RenderMetrics(w io.Writer, s *Snapshot, now, tickSince time.Time) error {
 	})
 	for _, b := range bs {
 		p.sample("zoo_queue_batches_total", float64(b.N), "machine", b.Machine, "cluster", b.Cluster, "code", b.Code)
+	}
+	p.family("zoo_queue_invalid_reasons", "gauge", "Reasons of invalid attempts kept in the state, by cluster and class (integrity, unclean, inject, no_result, other). Falls when jobs are removed.")
+	for _, r := range s.Reasons {
+		p.sample("zoo_queue_invalid_reasons", float64(r.N), "machine", r.Machine, "cluster", r.Cluster, "class", r.Class)
 	}
 	p.family("zoo_queue_task_polled_timestamp_seconds", "gauge", "When the controller last read the batch of a running task.")
 	for _, t := range s.Tasks {

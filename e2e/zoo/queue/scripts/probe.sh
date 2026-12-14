@@ -31,3 +31,17 @@ if [ -n "${ZQ_HEALTH:-}" ]; then
     fi
   fi
 fi
+# details (queue.yaml probe_details, metrics only): does the cluster API answer on this machine (a dead port forward or
+# docker publish makes the cluster unhealthy while the machine answers), cleanup leases still pending in the work dir,
+# pods that finished (Succeeded / Failed / Unknown) and were not removed. Read only.
+if [ "${ZQ_DETAILS:-}" = 1 ]; then
+  n=0; for f in "$W"/pending-cleanup/*.json; do [ -f "$f" ] && n=$((n+1)); done; echo "leases=$n"
+  if [ -f "$W/kubeconfig" ] && KUBECONFIG=$W/kubeconfig kubectl --request-timeout=5s get --raw /readyz >/dev/null 2>&1; then
+    echo "api_ok=1"
+    if pods=$(KUBECONFIG=$W/kubeconfig kubectl --request-timeout=10s get pods -A --no-headers --field-selector=status.phase!=Running,status.phase!=Pending 2>/dev/null); then
+      echo "finished_pods=$(printf '%s' "$pods" | grep -c .)"
+    fi
+  else
+    echo "api_ok=0"
+  fi
+fi
