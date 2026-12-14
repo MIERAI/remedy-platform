@@ -12,6 +12,8 @@
 //	decision   what the loop made of it: the final diagnosis after the platform's own checks, the state, the outcome
 //	propose    the proposer's input and output (PR mode; recorded, not re-run: it lands changes through a plugin and a forge)
 //	fault      a supervised plugin call that panicked or ran past its timeout (internal/supervise; never compared)
+//	step       one diagnosis stage as the kernel's pipeline ran it: concluded / abstained / fault / error, and why
+//	           (internal/pipeline; never compared: the stage and diagnoser events carry the outputs)
 //
 // The format is one JSON object per line (remedy-trace/v1), one append-only file per incident; each handling of the
 // incident (a re-diagnosis after a failed fix is a new one) is an attempt, written in one append when it ends. The
@@ -62,6 +64,7 @@ const (
 	KindDecision  = "decision"
 	KindPropose   = "propose"
 	KindFault     = "fault"
+	KindStep      = "step"
 	// KindMiss: replay only — an input the replay asked for that the trace does not hold (or holds differently).
 	KindMiss = "miss"
 )
@@ -86,6 +89,7 @@ type Event struct {
 	Decision  *Decision  `json:"decision,omitempty"`
 	Propose   *Propose   `json:"propose,omitempty"`
 	Fault     *Fault     `json:"fault,omitempty"`
+	Step      *Step      `json:"step,omitempty"`
 	Miss      string     `json:"miss,omitempty"`
 }
 
@@ -193,6 +197,13 @@ type Propose struct {
 	Err        string   `json:"err,omitempty"`
 }
 
+// Step: one diagnosis stage as the kernel's pipeline ran it (internal/pipeline).
+type Step struct {
+	Name    string   `json:"name"`
+	Outcome string   `json:"outcome"` // concluded | abstained | fault | error
+	Reasons []string `json:"reasons,omitempty"`
+}
+
 // Fault: a supervised plugin call that did not return (internal/supervise): kind and name of the call, cause panic |
 // timeout, and the (redacted) panic value or the bound.
 type Fault struct {
@@ -204,6 +215,9 @@ type Fault struct {
 
 // Fault records a supervised call's fault in the attempt (nil recorder: nothing).
 func (r *Recorder) Fault(f Fault) { r.add(Event{Kind: KindFault, Fault: &f}) }
+
+// Step: records one pipeline step (nil recorder: nothing).
+func (r *Recorder) Step(s Step) { r.add(Event{Kind: KindStep, Step: &s}) }
 
 // Tracer: where traces go. Dir: one <incident>.jsonl per incident. Sink (tests, replay): events go there instead of a
 // file. A nil *Tracer is off.

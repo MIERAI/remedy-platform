@@ -110,7 +110,7 @@ func alertname(s contract.Symptom) string {
 	return a
 }
 
-// Stage: Conclude as one of the rule engine's model-free stages (diagnose.Engine.ModelFreeStages: when no rule
+// Stage: Conclude as one of the rule engine's model-free stages (a diagnose.FuncStage of the diagnosis pipeline: when no rule
 // matched and no model is configured).
 func Stage(v decide.Vocab) func(contract.Symptom) (contract.Diagnosis, bool) {
 	return func(s contract.Symptom) (contract.Diagnosis, bool) {

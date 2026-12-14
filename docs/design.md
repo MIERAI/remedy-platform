@@ -818,7 +818,7 @@ recent_change: {source: prometheus, baseline_markers: ["Remedy-Baseline: {namesp
 
 **输出。** 标签 `remedy_deploc`（上面的结论之一）、`_suspect`（`<Kind>/<名字>`）、`_path`、`_signals`、`_unhealthy`、`_candidates`、`_healthy_on_path`、`_change` / `_commit` / `_paths`；文档 `dependencies`（注解 `remedy.dependencies`：边、每个节点的健康、定位、嫌疑的变更记录；只有名字和信号，不含值），有模型时也交给模型。
 
-**结论（`deploc.Stage`，只在不用模型的路径：规则都不命中、而且没有配置模型时；接在 `diagnose.Engine.ModelFreeStages` 上——按顺序问各个不用模型的阶段，第一个下结论的为准，全部弃权或列表为空时和以前逐字节相同）。** 嫌疑 → 一个规则式的诊断（`by: rule`、`rule: dep-localization`）：`diagnosis.target` = 上游 workload（级联把它当作根因候选，§6.18），原因写明「告警的 workload 经由某条路径依赖它，告警是它的症状」；位置 = 嫌疑自己的信号能说明的位置（调度不了 → `scheduling`，拉镜像 → `image`，容器配置错误 → `startup_config`），否则 `dependency`（`where: caller` 时一律 `dependency`，即从调用方看的位置）；来源 = 嫌疑的仓库结论为 1 而且提交的字段在这个位置的修法面里 → `gitops_change`（来源依据 `repo`），否则 `unknown`；词表 v0.2 以上写 `culprit_object`。**只出报告**：没有修法、没有止血，绝不作用于告警的 workload。弃权时诊断和没有这个开关时逐字节相同。
+**结论（`deploc.Stage`，只在不用模型的路径：规则都不命中、而且没有配置模型时；接在诊断流水线上（§6.29，`diagnose.FuncStage`）——按顺序问各个不用模型的阶段，第一个下结论的为准，全部弃权或列表为空时和以前逐字节相同）。** 嫌疑 → 一个规则式的诊断（`by: rule`、`rule: dep-localization`）：`diagnosis.target` = 上游 workload（级联把它当作根因候选，§6.18），原因写明「告警的 workload 经由某条路径依赖它，告警是它的症状」；位置 = 嫌疑自己的信号能说明的位置（调度不了 → `scheduling`，拉镜像 → `image`，容器配置错误 → `startup_config`），否则 `dependency`（`where: caller` 时一律 `dependency`，即从调用方看的位置）；来源 = 嫌疑的仓库结论为 1 而且提交的字段在这个位置的修法面里 → `gitops_change`（来源依据 `repo`），否则 `unknown`；词表 v0.2 以上写 `culprit_object`。**只出报告**：没有修法、没有止血，绝不作用于告警的 workload。弃权时诊断和没有这个开关时逐字节相同。
 
 **缺口（记录，不改冻结的合约）**：上游有提交时最直接的修法是撤销那个提交，但 `revert-change` 只撤销提案目标的历史，提案目标对这个操作永远是症状的 workload（`propose.ChangedTarget` 只为 `resync` 改目标），插件也不接受任何指定 workload 的字段。所以不提撤销，理由里写明「上游提交 X 要由人撤销」。要自动化需要：`revert-change` 接受 `kind` / `name` 字段（和 `resync` 一样），`ChangedTarget` 对它也改目标，允许列表按上游的位置检查——属于 propose 一侧的改动，另提。
 
@@ -847,7 +847,7 @@ dep_localization: {source: prometheus, max_depth: 4, max_nodes: 12, where: suspe
 - **仓库站在哪一边**（有 `workload_spec` 时）：模板字段用同样的方法取仓库渲染出的模板的值；ConfigMap / Secret 用仓库声明的内容的哈希和活对象比（坏 pod 读的是活对象）。
 - **标签**（只在开关打开时写）：`remedy_peer_diff`（no_bad / no_peer / none / suspects / decisive）、`…_bad` `…_good` `…_from` `…_suspects`，决定性时 `…_kind` `…_object` `…_declared`（good / bad / other / 空）`…_where` `…_action`（resync / report / 空）`…_node_evidence`。**文档 `peer_diff`** 只在有嫌疑时给，最多 6 行；值只在不会是密钥的项上显示（镜像、resources、卷、节点…），环境变量、命令、ConfigMap / Secret 的值**和它们的哈希**都不输出（短的密钥的哈希能被猜出来）。
 
-**确定性的结论**（`peerdiff.Conclude`，规则引擎的无模型阶段 `ModelFreeStages`：没有规则命中、而且没有配置模型时才运行，顺序 diffdx → peerdiff → deploc，第一个下结论的生效；**放弃**时什么都不变）：
+**确定性的结论**（`peerdiff.Conclude`，诊断流水线的无模型环节（§6.29）：没有规则命中、而且没有配置模型时才运行，顺序 diffdx → peerdiff → deploc，第一个下结论的生效；**放弃**时什么都不变）：
 
 | 情况 | 结论 | 动作 |
 |---|---|---|
@@ -904,6 +904,20 @@ dep_localization: {source: prometheus, max_depth: 4, max_nodes: 12, where: suspe
 - **配置**：`supervise: {timeouts: {stage: 30s, ai: 20m}}`；没写的种类用默认，`0` = 不另设上限（仍随这一轮的 context 结束）。
 - **验证**：重放闸门（`scripts/replay-gate.sh`，a11a79f 写的 234 次处理）0 差异；新测试：会 panic 的上下文插件、卡住的上下文插件、会 panic 的环节、卡住的模型、会 panic 的提案——每次这一轮都完成，后面的环节照样得出结论，留痕里有 fault。
 - **不在这一步**：插件放独立进程（被放弃的 goroutine 只能等它自己结束，CPU 死循环的环节会一直占着一个核）；重启上限和升级阶梯；AI 内部单次模型调用的监督（由兜底整体的监督兜住）。
+
+### 6.29 诊断流水线（`pipeline`，2026-12-14，`internal/pipeline`；架构第 2 版 §4、A1）
+
+**问题**：诊断的几种方法（规则、模型兜底、三个不用模型的环节）各有一段写死在 `diagnose.Engine` 里的调用代码，顺序和"什么时候轮到谁"藏在代码分支里（"不用模型的环节只在没有规则命中、而且没有配置模型时运行"）。想让快的环节先跑、模型只处理剩下的，就要改内核。
+
+**做法**：
+
+- **一个接口**（内核包 `internal/pipeline`）：`Stage{Name() string; Run(ctx, Input) (Result, error)}`。`Input` = 症状（证据在它的标签/annotations 里）+ 前面各环节的结果；`Result{Diagnosis *contract.Diagnosis; Confidence float64; Reasons []string}`：`Diagnosis` 为空 = 弃权，否则下结论（模型说"找不到可验证的结论"也是下结论：它回答了，后面不再跑，和以前一样）；`Confidence` 给 A2 的仲裁用，链本身不看；`Reasons` 是弃权理由，全部弃权时写进"没有结论"的诊断。错误 ≠ 弃权：错误让整次诊断中止、下一轮重试（数据源出错时规则不能"不成立"）。
+- **监督方式由环节声明**（可选接口 `Supervised` → `Policy`）：监督种类（超时和计数）、监督调用的名字、是否不受这一轮取消的影响、崩溃/超时是弃权还是中止、弃权理由、中止时的错误文字、结论是否过准确率闸门。没有声明 = 种类 `stage`、崩溃时静默弃权。
+- **链的规则在内核**（`pipeline.Run`）：按顺序逐个用 `supervise.Call` 调用；第一个下结论的为准；弃权 → 下一个；自己的崩溃/超时 → 弃权（声明了 `FaultEnds` 的除外）；这一轮被取消、或环节返回错误 → 中止。每一步写进留痕（新事件 `step`：环节名、concluded / abstained / fault / error、理由；重放比较时不看——各环节的输出已经由 `stage` / `diagnoser` 事件比较）。
+- **三种环节**（`internal/diagnose/stages.go`，不属于内核）：`rules`（全部规则，最高优先级的命中下结论；崩溃/超时 = 中止，和数据源出错一样；新监督种类 `rules`，默认不另设上限）、`model`（模型兜底；只在崩溃/超时时弃权；结论过准确率闸门）、`diagnose.FuncStage`（不用模型的环节的函数 → 环节：`differential`、`peer_diff`、`dep_localization`；种类 `stage`，不受取消影响，崩溃静默弃权，结论的 resync 和规则的一样做 stray-over-drift 检查）。
+- **配置**：`pipeline: {diagnose: [rules, differential, peer_diff, dep_localization, model]}`。没有这一节 = 今天的顺序（`diagnose.DefaultPipeline`）：`rules` →（配置了模型时）`model` → 已配置的不用模型的环节（differential → peer_diff → dep_localization）。模型只在崩溃/超时时弃权，所以默认顺序下不用模型的环节只在没有模型、或模型出故障时运行——就是以前的条件，现在由顺序表达，不再写在引擎里。写了这一节，可以把不用模型的环节放到模型前面（"快系统先、慢系统处理剩下的"），环节下结论时省掉一次模型调用；默认不这样。名字不认识、没配置（`model` 要 `ai`，其他要各自的一节）、重复、或列表为空 → 配置错误。
+- **验证**：重放闸门（a11a79f 和 df7e2f2 写的两份语料，各 234 次处理）0 差异；把默认顺序故意改成不用模型的环节在前，闸门报 24 处不一致（证明闸门能发现顺序变化）。新测试：显式顺序改变谁下结论；模型前的环节下结论时模型调用次数为 0；未知环节名是配置错误；默认顺序和显式写出今天的顺序在全部案例上结果相同。
+- **不在这一步**：仲裁（多个结论按把握合并，A2）；把 `stop_when` 做成配置（现在固定为"第一个结论就停"）；领域专家、质疑者等新环节（A2 搬成插件）。
 
 ## 7. 架构
 

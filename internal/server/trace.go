@@ -87,7 +87,12 @@ func (c *Config) traceDiagnoser(tr *trace.Tracer, eng *diagnose.Engine, aiFB *AI
 		return eng
 	}
 	eng.Sources = tr.Sources(eng.Sources)
-	eng.ModelFreeStages = tr.Stages(c.modelFreeStageNames(), eng.ModelFreeStages)
+	for i, st := range eng.Stages {
+		if f, ok := st.(diagnose.FuncStage); ok {
+			f.F = tr.Stages([]string{f.N}, []trace.StageFunc{f.F})[0]
+			eng.Stages[i] = f
+		}
+	}
 	if aiFB != nil {
 		aiFB.D.Model, aiFB.D.Sources = tr.Model(aiFB.D.Model), tr.Sources(aiFB.D.Sources)
 		if aiFB.Escalate != nil {

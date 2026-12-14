@@ -11,7 +11,9 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/context/peerdiff"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/deploc"
+	"github.com/MIERAI/remedy-platform/internal/diagnose"
 	"github.com/MIERAI/remedy-platform/internal/diffdx"
+	"github.com/MIERAI/remedy-platform/internal/pipeline"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/supervise"
 	"github.com/MIERAI/remedy-platform/internal/trace"
@@ -68,8 +70,7 @@ func supervisedServer(t *testing.T, extra []port.ContextProvider, stage func(con
 		t.Fatal(err)
 	}
 	if stage != nil {
-		eng.ModelFreeStages = append([]func(contract.Symptom) (contract.Diagnosis, bool){stage}, eng.ModelFreeStages...)
-		eng.StageNames = append([]string{"boom"}, eng.StageNames...)
+		eng.Stages = append([]pipeline.Stage{diagnose.FuncStage{N: "boom", F: stage}}, eng.Stages...)
 	}
 	eng.Fallback, eng.Timeouts = fallback, opts.Timeouts
 	store := newStore()

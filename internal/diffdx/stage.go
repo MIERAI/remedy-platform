@@ -82,7 +82,7 @@ func (st *Stage) diagnosis(s contract.Symptom, res Result) contract.Diagnosis {
 }
 
 // targetOf: "<Kind>/<namespace>/<name>" → kind, name.
-// Func: the stage as a model-free stage of the rule engine (diagnose.Engine.ModelFreeStages): an error of the facts
+// Func: the stage as a model-free stage of the rule engine (diagnose.FuncStage of the diagnosis pipeline): an error of the facts
 // is logged and is an abstention.
 func (st *Stage) Func() func(contract.Symptom) (contract.Diagnosis, bool) {
 	return func(s contract.Symptom) (contract.Diagnosis, bool) {

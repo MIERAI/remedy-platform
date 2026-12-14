@@ -8,6 +8,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/diagnose"
+	"github.com/MIERAI/remedy-platform/internal/pipeline"
 	"github.com/MIERAI/remedy-platform/internal/rule"
 )
 
@@ -28,7 +29,7 @@ func TestStageInEngine(t *testing.T) {
 	s.Kind = "custom"
 	s.Target.Labels = map[string]string{LabelResult: "decisive", LabelKind: "env", LabelObject: "Deployment/api", LabelDeclared: "good",
 		LabelAction: "resync", LabelWhere: "startup_config", LabelBad: "1", LabelGood: "1"}
-	e := &diagnose.Engine{Rules: set, ModelFreeStages: []func(contract.Symptom) (contract.Diagnosis, bool){Stage(decide.VocabV1)}}
+	e := &diagnose.Engine{Rules: set, Stages: []pipeline.Stage{diagnose.FuncStage{N: "peer_diff", F: Stage(decide.VocabV1)}}}
 	d, _, err := e.Trace(context.Background(), s)
 	if err != nil || d.Rule != RuleID || d.Fix == nil || d.Fix.Op != "resync" || d.At.IsZero() {
 		t.Fatalf("%+v %v", d, err)

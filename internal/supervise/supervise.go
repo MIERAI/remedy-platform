@@ -26,6 +26,7 @@ type Kind string
 // Kinds.
 const (
 	Context  Kind = "context"  // a context provider's Enrich
+	Rules    Kind = "rules"    // the rule stage as a whole (its source queries are supervised one by one as source)
 	Source   Kind = "source"   // a source query of the rule engine
 	Stage    Kind = "stage"    // a model-free stage
 	AI       Kind = "ai"       // the AI fallback diagnoser (its model calls) and its revision of a refused change
@@ -36,7 +37,7 @@ const (
 )
 
 // Kinds: every kind (configuration check).
-var Kinds = []Kind{Context, Source, Stage, AI, Gate, Verify, Scan}
+var Kinds = []Kind{Context, Rules, Source, Stage, AI, Gate, Verify, Scan}
 
 // Defaults: the bound of a kind the configuration does not name (0 = no bound of its own; the call still ends when its
 // context does). Why each value: design §6.28.

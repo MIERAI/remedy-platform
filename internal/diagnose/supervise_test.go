@@ -49,7 +49,7 @@ func TestSupervisedEngine(t *testing.T) {
 	}
 
 	staged := contract.Diagnosis{ID: "staged", Conclusion: &contract.Conclusion{Cause: "x", Category: "dependency_failure", Layer: contract.L1Config}}
-	e.ModelFreeStages = stages(func(contract.Symptom) (contract.Diagnosis, bool) { return staged, true })
+	e.Stages = stages(func(contract.Symptom) (contract.Diagnosis, bool) { return staged, true })
 	if d, err := e.Diagnose(context.Background(), miss.Symptom); err != nil || d.ID != "staged" {
 		t.Fatalf("crashed fallback, then the stage: %+v %v", d, err)
 	}

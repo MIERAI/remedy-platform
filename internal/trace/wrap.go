@@ -318,7 +318,7 @@ func (t *Tracer) Diagnoser(name string, d port.Diagnoser) port.Diagnoser {
 	return diagnoser{name, d}
 }
 
-// StageFunc: a model-free stage (diagnose.Engine.ModelFreeStages).
+// StageFunc: a model-free stage (diagnose.FuncStage of the diagnosis pipeline).
 type StageFunc = func(contract.Symptom) (contract.Diagnosis, bool)
 
 // Stages: the stages, each recording its verdict under its name. A stage has no context: the recorder is set per
