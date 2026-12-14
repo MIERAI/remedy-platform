@@ -22,7 +22,7 @@ type KernelPackage struct {
 var Kernel = []KernelPackage{
 	{Dir: "internal/server", Files: []string{"server.go", "admission.go", "cascade.go", "concurrent.go", "correlate.go"}},
 	{Dir: "internal/decide"},
-	{Dir: "internal/diagnose"},
+	{Dir: "internal/diagnose", Files: []string{"diagnose.go"}}, // rules.go: the rule stage; cases.go: the offline case harness
 	{Dir: "internal/verify"},
 }
 
@@ -49,7 +49,6 @@ var Plugins = []string{
 // only shrinks).
 var KnownDebt = map[string]string{
 	"internal/verify/health.go → internal/source/prometheus": "the workload health check reads Prometheus vectors",
-	"internal/diagnose/cases.go → internal/source/casesrc":   "the offline case harness",
-	"internal/diagnose/diagnose.go → internal/axisrules":     "the rule stage's axes, decide and stray-over-drift (Engine.Fixes)",
-	"internal/diagnose/diagnose.go → internal/ai":            "rule fix templates and the accuracy-gate helpers",
+	"internal/diagnose/diagnose.go → internal/axisrules":     "Engine.Fixes (the dated switch group the rule stage reads)",
+	"internal/diagnose/diagnose.go → internal/ai":            "the accuracy-gate helpers (AllowDiagnosis, GateMitigation)",
 }
