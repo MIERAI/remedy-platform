@@ -123,6 +123,8 @@ type Config struct {
 	Regression *RegressionConfig `yaml:"regression,omitempty"`
 	// Trace: every diagnosis's inputs and outputs, for `remedy replay` (trace.go, design §6.27; nil = off).
 	Trace *TraceConfig `yaml:"trace,omitempty"`
+	// Pipeline: the order of the diagnosis stages (pipeline.go, architecture v2 §4; nil = today's order).
+	Pipeline *PipelineConfig `yaml:"pipeline,omitempty"`
 	// Supervise: per-kind bounds of the supervised plugin calls (supervise.go, design §6.28; nil = the defaults).
 	Supervise *SuperviseConfig `yaml:"supervise,omitempty"`
 	// HorizontalScan: after a verified fix, check the other workloads for the same defect (design §6.9; nil = off).
@@ -837,6 +839,9 @@ func (c *Config) check() error {
 	if err := c.checkSupervise(); err != nil { // supervise.go
 		return err
 	}
+	if err := c.checkPipeline(); err != nil { // pipeline.go
+		return err
+	}
 	if err := c.checkDepLoc(); err != nil { // deploc.go
 		return err
 	}
@@ -1229,7 +1234,7 @@ func ruleEngine(c *Config, srcs port.Sources) (*diagnose.Engine, error) {
 		return nil, err
 	}
 	return &diagnose.Engine{Rules: set, Sources: srcs, PolicyTier: c.PolicyTier(), Allow: c.AllowPolicy(), Vocab: c.VocabOf(), Fixes: c.FixesOf(),
-		ModelFreeStages: c.modelFreeStages(), StageNames: c.modelFreeStageNames(), Timeouts: c.timeouts()}, nil
+		Stages: c.diagnoseStages(), Pipeline: c.diagnosePipeline(), Timeouts: c.timeouts()}, nil
 }
 
 // driftedFields: verify.Verifier.Drifted over kube_state — what the resynced object (the proposal's kind / name) still

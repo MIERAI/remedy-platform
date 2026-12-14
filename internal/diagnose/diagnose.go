@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +17,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
+	"github.com/MIERAI/remedy-platform/internal/pipeline"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/rule"
 	"github.com/MIERAI/remedy-platform/internal/supervise"
@@ -48,12 +48,12 @@ type Engine struct {
 	// Fixes: the switches of fixes_2026_12_14 the rule conclusions' facts are read under (axisrules.Facts.WithFixes; zero =
 	// as before).
 	Fixes axisrules.Fixes
-	// ModelFreeStages: model-free stages consulted in order when no rule matched and there is no fallback (e.g.
-	// dep_localization: deploc.Stage.Conclude); the first that returns ok wins; when all abstain the diagnosis is
-	// "no conclusion" as before. nil / empty = off.
-	ModelFreeStages []func(contract.Symptom) (contract.Diagnosis, bool)
-	// StageNames: the names of ModelFreeStages in order (supervision faults and logs; missing = stage<n>).
-	StageNames []string
+	// Stages: the plugin stages of the pipeline (the model-free ones: differential, peer_diff, dep_localization; e.g.
+	// FuncStage), in their default order behind the rules and the model. nil / empty = none.
+	Stages []pipeline.Stage
+	// Pipeline: the order of the diagnosis stages by name (pipeline.diagnose: rules, model, the names of Stages); nil
+	// = DefaultPipeline. A name of no stage is an error.
+	Pipeline []string
 	// Timeouts: the supervision bounds of the plugin calls (internal/supervise; nil = the defaults).
 	Timeouts supervise.Timeouts
 	Now      func() time.Time
@@ -86,108 +86,41 @@ func (e *Engine) Diagnose(ctx context.Context, s contract.Symptom) (contract.Dia
 	return d, err
 }
 
-// Trace is Diagnose plus the per-rule results. A source error aborts (the caller retries): a rule
-// never silently "does not match" because a query failed. A template error (e.g. a label the context
-// providers did not set) only disqualifies that rule, with the reason recorded.
+// Trace is Diagnose plus the per-rule results. The diagnosis stages run in the configured order (Pipeline; nil =
+// DefaultPipeline) through the kernel's pipeline: the first that concludes wins, an abstention hands the symptom to
+// the next. A model conclusion passes the accuracy gate. When every stage abstains the diagnosis is "no conclusion",
+// report only, with the stages' reasons. A stage error aborts (the caller retries).
 func (e *Engine) Trace(ctx context.Context, s contract.Symptom) (contract.Diagnosis, []RuleResult, error) {
 	if e.Rules == nil {
 		return contract.Diagnosis{}, nil, errors.New("diagnose: no rule set")
 	}
-	labels := rule.NewVars(s).Labels()
-	cache := map[[2]string]port.Result{}
-	var results []RuleResult
-	for _, r := range e.Rules.Rules {
-		rr := RuleResult{Rule: r.ID, Priority: r.Priority}
-		if !r.Applies(s) {
-			rr.Reason = i18n.T("dg.not-applicable")
-			results = append(results, rr)
-			continue
-		}
-		rr.Applicable = true
-		rendered, err := r.Render(s)
-		if err != nil {
-			rr.Reason = i18n.T("dg.template-error") + err.Error()
-			results = append(results, rr)
-			continue
-		}
-		rr.rendered = rendered
-		values := map[string]*float64{}
-		for _, ev := range rendered.Evidence {
-			res, err := e.query(ctx, cache, ev)
-			if err != nil {
-				return contract.Diagnosis{}, results, fmt.Errorf("rule %s: evidence %s: %w", r.ID, ev.Name, err)
-			}
-			values[ev.Name] = res.Value
-			rr.Evidence = append(rr.Evidence, contract.Evidence{
-				Name: ev.Name, Source: ev.Source, Query: ev.Query, Window: ev.Window,
-				Value: res.Value, Text: res.Text, At: e.now(),
-			})
-		}
-		m := r.Eval(values, labels)
-		rr.Matched, rr.Reason, rr.Claims = m.Matched, m.Reason, m.Claims
-		results = append(results, rr)
+	rs := &ruleStage{e: e}
+	stages, err := e.stages(rs)
+	if err != nil {
+		return contract.Diagnosis{}, nil, err
 	}
-
-	var matched []*RuleResult
-	for i := range results {
-		if results[i].Matched {
-			matched = append(matched, &results[i])
+	out, err := pipeline.Run(ctx, stages, pipeline.Input{Symptom: s}, e.Timeouts)
+	results := rs.taken()
+	switch {
+	case err != nil:
+		var d contract.Diagnosis
+		if out.Result.Diagnosis != nil {
+			d = *out.Result.Diagnosis
 		}
-	}
-	sort.SliceStable(matched, func(i, j int) bool { return matched[i].Priority > matched[j].Priority })
-	if len(matched) > 1 && matched[0].Priority == matched[1].Priority {
-		var ids []string
-		for _, m := range matched {
-			if m.Priority == matched[0].Priority {
-				ids = append(ids, m.Rule)
-			}
-		}
-		return contract.Diagnosis{}, results, fmt.Errorf("diagnose: rules %s matched with the same priority %d (rule-set error; see `remedy rule lint`)",
-			strings.Join(ids, ", "), matched[0].Priority)
-	}
-	if len(matched) > 0 {
-		d, err := e.fromRule(s, matched[0])
 		return d, results, err
+	case out.Winner != nil:
+		d := *out.Result.Diagnosis
+		if pipeline.PolicyOf(out.Winner).Gated {
+			d = e.gate(ctx, d)
+		}
+		return d, results, nil
 	}
-	var abstained string // the AI fallback crashed or hung: it abstains, the model-free stages go on (design §6.28)
-	if e.Fallback != nil {
-		d, err := supervise.Call(ctx, supervise.AI, "fallback", e.Timeouts.Of(supervise.AI), func(ctx context.Context) (contract.Diagnosis, error) {
-			return e.Fallback.Diagnose(ctx, s)
-		})
-		var f *supervise.Fault
-		switch {
-		case errors.As(err, &f) && f.Cause != supervise.Cancelled:
-			abstained = i18n.T("dg.abstained", f.Error())
-		case err != nil:
-			return contract.Diagnosis{}, results, fmt.Errorf("diagnose: fallback: %w", err)
-		default:
-			// Everything from the fallback is gated, whatever its By says: only the engine's own rule
-			// matches skip the gate.
-			return e.gate(ctx, d), results, nil
-		}
+	reason := ""
+	for _, r := range out.Reasons() {
+		reason = joinReason(reason, r)
 	}
-	for i, stage := range e.ModelFreeStages {
-		name := fmt.Sprintf("stage%d", i+1)
-		if i < len(e.StageNames) {
-			name = e.StageNames[i]
-		}
-		type verdict struct {
-			d  contract.Diagnosis
-			ok bool
-		}
-		// a stage has no context of its own: only its bound ends it, never the pass's cancellation (as before)
-		v, err := supervise.Call(context.WithoutCancel(ctx), supervise.Stage, name, e.Timeouts.Of(supervise.Stage), func(context.Context) (verdict, error) {
-			d, ok := stage(s)
-			return verdict{d, ok}, nil
-		})
-		if d, ok := v.d, v.ok && err == nil; ok { // a fault: the stage abstains
-			strayOverDrift(&d, s, e.Vocab) // a stage's resync gets the same check as a rule's (no-op without a resync)
-			return d, results, nil
-		}
-	}
-	reason := noMatchReason(results)
-	if abstained != "" {
-		reason = joinReason(reason, abstained)
+	if reason == "" {
+		reason = noMatchReason(results)
 	}
 	return contract.Diagnosis{
 		Schema:     contract.SchemaDiagnosis,
@@ -198,6 +131,37 @@ func (e *Engine) Trace(ctx context.Context, s contract.Symptom) (contract.Diagno
 		Reason:     reason,
 		At:         e.now(),
 	}, results, nil
+}
+
+// Built-in stage names (pipeline.diagnose).
+const (
+	StageRules = "rules"
+	StageModel = "model"
+)
+
+// DefaultPipeline: today's order — the rules; then the model when there is one; then the model-free stages in their
+// own order. The model never abstains but when it crashes or hangs, so behind it the model-free stages run only when
+// there is no model or it failed.
+func DefaultPipeline(hasModel bool, stages []pipeline.Stage) []string {
+	out := []string{StageRules}
+	if hasModel {
+		out = append(out, StageModel)
+	}
+	return append(out, pipeline.Names(stages)...)
+}
+
+// stages: the configured order over the rule stage rs, the model (Fallback) and Stages.
+func (e *Engine) stages(rs *ruleStage) ([]pipeline.Stage, error) {
+	avail := []pipeline.Stage{rs}
+	if e.Fallback != nil {
+		avail = append(avail, modelStage{e.Fallback})
+	}
+	avail = append(avail, e.Stages...)
+	order := e.Pipeline
+	if order == nil {
+		order = DefaultPipeline(e.Fallback != nil, e.Stages)
+	}
+	return pipeline.Select(order, avail)
 }
 
 func (e *Engine) query(ctx context.Context, cache map[[2]string]port.Result, ev contract.RuleEvidence) (port.Result, error) {
