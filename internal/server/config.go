@@ -119,6 +119,8 @@ type Config struct {
 	Gate GateConfig `yaml:"gate,omitempty"`
 	// Regression: closed incidents → replay fixtures (design §6.10; nil = off).
 	Regression *RegressionConfig `yaml:"regression,omitempty"`
+	// Trace: every diagnosis's inputs and outputs, for `remedy replay` (trace.go, design §6.27; nil = off).
+	Trace *TraceConfig `yaml:"trace,omitempty"`
 	// HorizontalScan: after a verified fix, check the other workloads for the same defect (design §6.9; nil = off).
 	HorizontalScan *HorizontalScanConfig `yaml:"horizontal_scan,omitempty"`
 	// ObsGap: which side an absent SLI is wrong on; definition-side changes (design §6.11; nil = off).
@@ -825,6 +827,9 @@ func (c *Config) check() error {
 	if err := c.checkPeerDiff(); err != nil { // peerdiff.go
 		return err
 	}
+	if err := c.checkTrace(); err != nil { // trace.go
+		return err
+	}
 	if err := c.checkDepLoc(); err != nil { // deploc.go
 		return err
 	}
@@ -941,6 +946,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	fail := func(err error) (*Built, error) { _ = b.Close(); return nil, err }
 	var d Deps
 	d.Log = log
+	tr := c.tracer()     // trace.go: nil = off
 	c.logPolicyTier(log) // tier.go: LAB ONLY, loudly
 	var mapper *intake.Mapper
 	if a := c.Intake.Alerts; a != nil {
@@ -1053,6 +1059,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		}
 		d.Scanners = append(d.Scanners, &intake.Review{APIs: fm, Every: time.Duration(r.Every)})
 	}
+	d.Context = tr.Contexts(d.Context) // trace.go
 	reportOnly := c.ReportOnly()
 	if w.Store == nil || (!reportOnly && (w.Forge == nil || w.Proposer == nil)) {
 		return nil, fmt.Errorf("store / forge / proposer are not wired in this build (cmd/remedy wiring)")
@@ -1075,12 +1082,15 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 				eng.Fallback = aiFB
 				d.Reviser = aiFB
 				if d.Ledger != nil {
-					eng.Gate = c.gate(&gate.Accuracy{Ledger: d.Ledger, ExcludeRolloutCures: c.Gate.ExcludeRolloutCures}, log) // lab.go: lab_bypass
+					eng.Gate = c.gate(traceGate(tr, &gate.Accuracy{Ledger: d.Ledger, ExcludeRolloutCures: c.Gate.ExcludeRolloutCures}), log) // lab.go: lab_bypass; trace.go
 				} // no ledger: the engine makes every AI conclusion report-only
 			}
 		}
-		d.Diagnoser = eng
+		if err == nil {
+			d.Diagnoser = c.traceDiagnoser(tr, eng, aiFB) // trace.go: eng itself when off
+		}
 	}
+	d.Trace = tr
 	if err != nil {
 		return fail(fmt.Errorf("diagnoser: %w", err))
 	}
@@ -1114,6 +1124,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		if d.Proposer, err = w.Proposer(c, d.Store, d.Forge, srcs); err != nil {
 			return fail(fmt.Errorf("proposer: %w", err))
 		}
+		d.Proposer = traceProposer(tr, d.Proposer) // trace.go
 		var hold verify.HoldState = verify.NewMemHold()
 		hp := c.Verify.HoldState
 		if hp == "" && c.State != "" {
