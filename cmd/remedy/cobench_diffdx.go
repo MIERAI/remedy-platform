@@ -253,7 +253,7 @@ func runCobenchDiffdx(args []string) error {
 	}
 	fmt.Println("\nwrong conclusions:")
 	for _, r := range rows {
-		if r.Named && !(r.CauseOK && r.ObjectOK) {
+		if r.Named && (!r.CauseOK || !r.ObjectOK) {
 			fmt.Printf("  %s truth %s %s → %s %s %s\n", r.ID, r.Truth["root_cause"], r.Truth["fault_object"], r.Candidate, r.Cause, r.Object)
 		}
 	}

@@ -30,7 +30,7 @@ func Table(text string) []Row {
 			break
 		}
 		j := i
-		for j < len(head) && !(head[j] == ' ' && (j+1 >= len(head) || head[j+1] == ' ')) {
+		for j < len(head) && (head[j] != ' ' || j+1 < len(head) && head[j+1] != ' ') {
 			j++
 		}
 		starts = append(starts, i)
