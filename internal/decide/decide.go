@@ -80,7 +80,8 @@ var humanWheres = map[Where]bool{Dependency: true, Network: true, DBInternal: tr
 // cannot make a monitoring fault worse; the plugin refuses what it cannot undo cleanly) and image when the repository
 // commit is known (RepoYes) and the target's recent change is not an image change (nothing to roll back to).
 func revertable(w Where, f Facts) bool {
-	if _, ok := fixSurface[w]; !ok {
+	surface, ok := f.surface(w)
+	if !ok {
 		return false
 	}
 	if len(f.CommitPaths) == 0 {
@@ -97,7 +98,7 @@ func revertable(w Where, f Facts) bool {
 		}
 	}
 	for _, p := range f.CommitPaths {
-		if pathFits(p, fixSurface[w]) {
+		if pathFits(p, surface) {
 			return true
 		}
 	}

@@ -64,6 +64,10 @@ type Provider struct {
 	// the workload references (workloadspec.LabelConfigRefs) for writes after the commit (configrefs.go) and write
 	// LabelConfigRefsChanged. Off = no query, no label, the text as before.
 	ConfigRefs bool
+	// TemplateRollout (fixes_2026_12_14.origin, rollout.go): a rollout is also seen from the workload's pod template
+	// (a ReplicaSet / StatefulSet revision created in the lookback) when no container of the new template started —
+	// pods that stay Pending, gated or are never created. Off = as before.
+	TemplateRollout bool
 }
 
 // DefaultSyncWindow: how long after a commit the first ReplicaSet of its change may be created.
@@ -139,7 +143,11 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 	if ns == "" || name == "" || !dnsRe.MatchString(ns) || !dnsRe.MatchString(name) || s.StartsAt.IsZero() {
 		return nil
 	}
-	c, err := p.Find(ctx, ns, name, s.StartsAt)
+	lb := p.lookback()
+	if b, ok := baselineLead(s.Target.Labels); ok && b < lb {
+		lb = b // recent_change.baseline_markers: nothing before the newest baseline commit is a recent change (rollout.go)
+	}
+	c, err := p.find(ctx, ns, name, s.StartsAt, lb)
 	if err != nil {
 		return fmt.Errorf("recent change: %w", err)
 	}
@@ -159,8 +167,11 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 	if c.Kind == "image" {
 		labels[contract.LabelChangeImage] = "1"
 	}
-	text := c.Text(ns, name, s.StartsAt, p.lookback())
-	if g, line := gitopsFact(labels, c, p.lookback(), p.syncWindow(), p.FactsOnly); g != "" {
+	text := c.Text(ns, name, s.StartsAt, lb)
+	if lb != p.lookback() {
+		text += BaselineLine(lb)
+	}
+	if g, line := gitopsFact(labels, c, lb, p.syncWindow(), p.FactsOnly); g != "" {
 		labels[contract.LabelChangeGitops] = g
 		text += line
 		if p.ConfigRefs && g == "1" {
@@ -310,7 +321,11 @@ type running struct {
 
 // Find runs the queries for one target at the symptom start.
 func (p *Provider) Find(ctx context.Context, ns, name string, at time.Time) (Change, error) {
-	lb := p.lookback()
+	return p.find(ctx, ns, name, at, p.lookback())
+}
+
+// find: Find over the lookback lb.
+func (p *Provider) find(ctx context.Context, ns, name string, at time.Time, lb time.Duration) (Change, error) {
 	qc, qw := Queries(ns, name, lb)
 	cur, err := p.Src.Vector(ctx, qc, at)
 	if err != nil {
@@ -340,7 +355,11 @@ func (p *Provider) Find(ctx context.Context, ns, name string, at time.Time) (Cha
 		seen[c][img] = true
 	}
 	if len(now) == 0 {
-		return Change{Kind: "none", Note: "没有查到这个 workload 的 pod(kube_pod_container_info 没有数据)"}, nil
+		none := Change{Kind: "none", Note: "没有查到这个 workload 的 pod(kube_pod_container_info 没有数据)"}
+		if !p.TemplateRollout {
+			return none, nil
+		}
+		return p.templateRollout(ctx, ns, name, at, lb, none)
 	}
 	since := float64(at.Add(-lb).Unix())
 	var best *Change
@@ -415,6 +434,9 @@ func (p *Provider) Find(ctx context.Context, ns, name string, at time.Time) (Cha
 	if best == nil {
 		best = &Change{Kind: "none"}
 	}
+	if p.TemplateRollout {
+		return p.templateRollout(ctx, ns, name, at, lb, *best)
+	}
 	rs, err := p.Src.Vector(ctx, RolloutQuery(ns, name), at)
 	if err != nil {
 		return Change{}, err
@@ -469,6 +491,9 @@ func (c Change) Text(ns, name string, startsAt time.Time, lookback time.Duration
 		if c.Lead < 0 {
 			b.WriteString("  The change happened AFTER the symptom started: it cannot have caused it.\n")
 		}
+	case "rollout": // fixes_2026_12_14.origin only (rollout.go)
+		fmt.Fprintf(&b, "  the pod template changed at %s (%s before the symptom: a new ReplicaSet / StatefulSet revision), but no container of the workload started since: "+
+			"the new pods are Pending, gated, not created or not starting.\n", c.At.Format(time.RFC3339), c.Lead.Round(time.Second))
 	case "restart":
 		fmt.Fprintf(&b, "  container %s: pods (re)started at %s (%s before the symptom) with the same image %s — a restart or a non-image change (config, env, resources), not a new version.\n",
 			c.Container, c.At.Format(time.RFC3339), c.Lead.Round(time.Second), c.To)

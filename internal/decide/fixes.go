@@ -1,0 +1,86 @@
+package decide
+
+import (
+	"strings"
+
+	"github.com/MIERAI/remedy-platform/internal/contract"
+)
+
+// Fixes: the switches of 2026-12-14 (remedy.yaml fixes_2026_12_14), each off by default. Off, every decision is byte
+// for byte as before. They are carried on Facts (Facts.WithFixes) so every caller of ResolveFullIn / Decide reads the
+// same switches as the facts they decide on.
+type Fixes struct {
+	// Origin: the origin check against a repository commit
+	//   - the scheduling place's fix surface has every pod spec field the scheduler reads (schedulingSurfaceAll), not
+	//     only the first few;
+	//   - the referenced-configuration check (Facts.ConfigRefs) turns the origin to unknown only when a workload commit
+	//     can explain the place at all (commitFits): a place no workload commit reaches (inside the database, a
+	//     dependency, an undeclared object) or a commit whose fields are outside the place's surface is not a
+	//     repository finding, so the model's origin goes through the ordinary check (originAllowed).
+	// (Its context side, a rollout seen from the ReplicaSet / StatefulSet revision when no new pod started, is the
+	// recent-change provider's; decide reads its label value "rollout" whatever the switch.)
+	Origin bool
+	// StrayOverDrift: a stray object that names the drifted object (kubestate LabelStrayDrives) wins over the drift:
+	// no resync of that object (PlatformFix), the rule engine reports the stray instead of resyncing.
+	StrayOverDrift bool
+	// DriftMemory: a drift the kube_state context saw shortly before, on an object that matches the repository again
+	// (kubestate LabelDriftRestored), still counts as the drift finding an out_of_band origin needs.
+	DriftMemory bool
+}
+
+// Any: whether one of the switches is on.
+func (x Fixes) Any() bool { return x.Origin || x.StrayOverDrift || x.DriftMemory }
+
+// WithFixes: the facts read under the switches x.
+func (f Facts) WithFixes(x Fixes) Facts {
+	f.fx = x
+	return f
+}
+
+// Labels of the kube_state context read with the switches (kubestate.LabelDriftRestored / LabelStrayDrives; not
+// imported: decide does not depend on context providers; a test checks they agree). Written only with the switch on.
+const (
+	labelDriftRestored = "remedy_k8s_drift_restored"
+	labelStrayDrives   = "remedy_k8s_stray_drives"
+)
+
+// schedulingSurfaceAll: every pod spec field the scheduler reads when it places a pod (Kubernetes PodSpec: node
+// selection, affinity, taints, priority and preemption, topology spread, scheduling gates, runtime class and its
+// overhead, resource claims, resources and volumes) — the scheduling place's fix surface with Fixes.Origin.
+var schedulingSurfaceAll = []string{"nodeSelector", "nodeName", "affinity", "tolerations", "topologySpreadConstraints",
+	"schedulingGates", "priorityClassName", "priority", "preemptionPolicy", "schedulerName", "runtimeClassName", "overhead",
+	"resourceClaims", "resources", "volumes", "replicas"}
+
+// surface: the fix surface of w under the facts' switches.
+func (f Facts) surface(w Where) ([]string, bool) {
+	if f.fx.Origin && w == Scheduling {
+		return schedulingSurfaceAll, true
+	}
+	s, ok := fixSurface[w]
+	return s, ok
+}
+
+// FixSurfaceIn: FixSurface under the switches x (a copy; nil = the place has no field surface).
+func FixSurfaceIn(x Fixes, w Where) []string {
+	s, _ := Facts{fx: x}.surface(w)
+	return append([]string(nil), s...)
+}
+
+// StrayDrives: the stray objects the kube_state context found naming the drifted object kind/name ("Kind/name"), from
+// the label LabelStrayDrives ("<stray>><drifted>" pairs, "+"-joined). Empty without the label.
+func StrayDrives(labels map[string]string, kind, name string) []string {
+	var out []string
+	for _, p := range strings.Split(labels[labelStrayDrives], "+") {
+		stray, drifted, ok := strings.Cut(p, ">")
+		if ok && drifted == kind+"/"+name && stray != "" {
+			out = append(out, stray)
+		}
+	}
+	return out
+}
+
+// strayDrivesDrift: the one drifted object of a resync (labels) is named by a stray object (StrayOverDrift).
+func strayDrivesDrift(s contract.Symptom) bool {
+	l := s.Target.Labels
+	return len(StrayDrives(l, l[labelDriftKind], l[labelDriftName])) > 0
+}

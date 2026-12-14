@@ -85,7 +85,7 @@ func cure(ctx context.Context, src port.Source, sourceName string, inc port.Inci
 	return ""
 }
 
-// resyncCause: for a resync (verify.resync_cause), whether the resynced object no longer differs from the repository —
+// resyncCause: for a resync (fixes_2026_12_14.resync_cause), whether the resynced object no longer differs from the repository —
 // the cause the resync names is gone — and the note to add ("" = nothing to say). Not a resync, the switch off, or no
 // Drifted: false, "". The question failing or the object still differing: false, said in the note (the resolution
 // stands on its other checks, as without the switch).

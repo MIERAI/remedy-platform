@@ -616,9 +616,9 @@ HPA 的条件），离线案例是合成的 `k8s-*`（命中 / 反例各有）�
 
 **kube_state.without（2026-12-07）**：`kube_state.without: [blocked, strays]` 去掉「Pod 起不来的原因」（blocked）和「未声明对象」（strays）两块取证，其余照旧。只给同一个构建上做「证据开 / 关」对比用（zoo 的 `ZOO_EVIDENCE=off`）；默认全开，生产配置不需要写。
 
-**namespace 以外（`kube_state.cluster_wide`，2026-12-14，默认关，`kubestate/cluster.go`）**：上面的事实（包括未声明对象）都只看目标的 namespace。两类 namespace 外的对象也能是原因：① 别的 namespace 里没人声明、症状前不久建的 workload / Job，它的 pod 占满节点，本 namespace 新建的 pod 调度不上（Too many pods / Insufficient …）；② 集群级的准入对象（ValidatingAdmissionPolicy 及其 binding、validating / mutating webhook 配置），症状前不久写过、namespace 选择器包含本 namespace，它拒绝本 namespace 控制器的写入（EndpointSlice、pod），而 pod 全都健康。打开后最多多三次只读的 `kubectl get … -A`（所有 namespace 的 workload；namespace 与 webhook 配置；准入策略与 binding），每次可以单独失败（RBAC、API server 没有 ValidatingAdmissionPolicy），失败的那部分就不给并记一次日志。外部 workload 用未声明对象的规则（没有 owner、没有 gitops applier 写过、不在 `kube-*`、创建在 lookback 内），因为别的 namespace 没有 desired state；**只在本 namespace 有因容量调度不上的 pod（`insufficient_resources`）时才读和列出**——这是它影响到别的 namespace 的唯一途径，也让别的团队每天建的对象不进无关的事件。准入对象谁写的都列（平台团队常用 kubectl apply），条件是近期写过、并且适用于本 namespace（binding 的 `matchResources.namespaceSelector` / webhook 的 `namespaceSelector` 按 namespace 的标签判断，空选择器 = 所有 namespace）。各最多 5 个，摘要截断并脱敏。标签只在打开时写：`remedy_k8s_foreign` / `…_foreign_objects`（`Kind/namespace/name`）、`remedy_k8s_admission` / `…_admission_objects`；文本行 `Foreign:` / `Admission:` 加一句读法。不改任何决定：stray_object 与 admission 本来就是 drift 看不到的位置（`driftBlind`），模型给 out_of_band 不需要漂移事实。关着时输出逐字节不变（测试）。
+**namespace 以外（`fixes_2026_12_14.stray_cluster`，2026-12-14，默认关，需要 `kube_state`，`kubestate/cluster.go`）**：上面的事实（包括未声明对象）都只看目标的 namespace。两类 namespace 外的对象也能是原因：① 别的 namespace 里没人声明、症状前不久建的 workload / Job，它的 pod 占满节点，本 namespace 新建的 pod 调度不上（Too many pods / Insufficient …）；② 集群级的准入对象（ValidatingAdmissionPolicy 及其 binding、validating / mutating webhook 配置），症状前不久写过、namespace 选择器包含本 namespace，它拒绝本 namespace 控制器的写入（EndpointSlice、pod），而 pod 全都健康。打开后最多多三次只读的 `kubectl get … -A`（所有 namespace 的 workload；namespace 与 webhook 配置；准入策略与 binding），每次可以单独失败（RBAC、API server 没有 ValidatingAdmissionPolicy），失败的那部分就不给并记一次日志。外部 workload 用未声明对象的规则（没有 owner、没有 gitops applier 写过、不在 `kube-*`、创建在 lookback 内），因为别的 namespace 没有 desired state；**只在本 namespace 有因容量调度不上的 pod（`insufficient_resources`）时才读和列出**——这是它影响到别的 namespace 的唯一途径，也让别的团队每天建的对象不进无关的事件。准入对象谁写的都列（平台团队常用 kubectl apply），条件是近期写过、并且适用于本 namespace（binding 的 `matchResources.namespaceSelector` / webhook 的 `namespaceSelector` 按 namespace 的标签判断，空选择器 = 所有 namespace）。各最多 5 个，摘要截断并脱敏。标签只在打开时写：`remedy_k8s_foreign` / `…_foreign_objects`（`Kind/namespace/name`）、`remedy_k8s_admission` / `…_admission_objects`；文本行 `Foreign:` / `Admission:` 加一句读法。不改任何决定：stray_object 与 admission 本来就是 drift 看不到的位置（`driftBlind`），模型给 out_of_band 不需要漂移事实。关着时输出逐字节不变（测试）。
 
-**被依赖的 workload 的变更（`recent_change.upstream`，2026-12-14，默认关，`internal/context/upstream`）**：最近变更只看目标自己。故障来自目标调用的 workload（一个提交把数据库钉到不存在的节点、改了数据目录），而那个 workload 在窗口内自己没有告警时，只有调用方的 SLO 告警响：目标的事实是「仓库里没有改这个 workload 的提交」，模型看不到上游的提交，决定把 gitops_change 来源砍成 unknown。打开后（需要 `workload_spec`）：从仓库渲染出的环境里找目标依赖的 workload——pod 模板里作为主机名出现的 Service（env 值、args、command，以及它引用的 ConfigMap / Secret 的值；Secret 的值只在内存里解析主机名，任何值都不输出，只输出 Service、变量名和对象名），再取这个 Service 选中的 workload；最多 2 跳、最多 3 个。对每个给出和目标同样的最近变更记录（仓库提交 + 之后的 rollout，沿用目标的 recent_change 设置），追加在 recent_change 文档后面；标签 `remedy_change_upstream_checked`（看过的）、`remedy_change_upstream`（仓库结论为 1 的，`none`）、`remedy_change_upstream_paths`（恰好一个时它的字段路径）。决定一侧（`decide.Facts.Upstream`）：目标自己没有被仓库支持的 rollout、但上游有提交 + rollout 时，模型的 gitops_change 不再被砍（字段路径要符合该位置，数据库内部 / 未声明对象除外），说明里写明来自上游；**但不撤销目标**——revert-change 撤销的是目标的历史，撤销上游的提交要由人做（或以后给 revert-change 一个 workload 字段），所以动作和来源为 unknown 时一样。
+**被依赖的 workload 的变更（`fixes_2026_12_14.upstream_facts`，2026-12-14，默认关，`internal/context/upstream`）**：最近变更只看目标自己。故障来自目标调用的 workload（一个提交把数据库钉到不存在的节点、改了数据目录），而那个 workload 在窗口内自己没有告警时，只有调用方的 SLO 告警响：目标的事实是「仓库里没有改这个 workload 的提交」，模型看不到上游的提交，决定把 gitops_change 来源砍成 unknown。打开后（需要 `recent_change` 和 `workload_spec`）：从仓库渲染出的环境里找目标依赖的 workload——pod 模板里作为主机名出现的 Service（env 值、args、command，以及它引用的 ConfigMap / Secret 的值；Secret 的值只在内存里解析主机名，任何值都不输出，只输出 Service、变量名和对象名），再取这个 Service 选中的 workload；最多 2 跳、最多 3 个。对每个给出和目标同样的最近变更记录（仓库提交 + 之后的 rollout，沿用目标的 recent_change 设置），追加在 recent_change 文档后面；标签 `remedy_change_upstream_checked`（看过的）、`remedy_change_upstream`（仓库结论为 1 的，`none`）、`remedy_change_upstream_paths`（恰好一个时它的字段路径）。决定一侧（`decide.Facts.Upstream`）：目标自己没有被仓库支持的 rollout、但上游有提交 + rollout 时，模型的 gitops_change 不再被砍（字段路径要符合该位置，数据库内部 / 未声明对象除外），说明里写明来自上游；**但不撤销目标**——revert-change 撤销的是目标的历史，撤销上游的提交要由人做（或以后给 revert-change 一个 workload 字段），所以动作和来源为 unknown 时一样。
 
 ### 6.15 同一 namespace 里其他 workload 的错误 / 处理量（2026-12-03）
 
@@ -694,7 +694,7 @@ set-replicas：「gitops already declares 2 replicas」。需要的修法是**�
 
 **闸门照旧**：L 层（L1）、按操作的精度（`gitops/resync` 单独计数）、按提案 id 去重、拒绝记忆、每仓库 PR 上限、永不自动合并、插件的渲染检查。
 
-**resync 的原因检查（`verify.resync_cause`，2026-12-14，默认关）**：resync 自带原因的定义——对象和仓库声明不一样的字段。修好（resolved）时再按 kube_state 的漂移检查看一次被同步的对象（`kubestate.Provider.DriftOf`，不论何时写的）：已经没有差别 → `verified` 加 `cause`，`verify.cure` 打开时 `cure` 记 `cause_removed`（而不是换了 pod 的 `rollout`）；还有差别或查不了 → 不加，说明里写出，其余照旧。只认漂移检查比较的种类（Deployment / StatefulSet / Service）和仓库声明了的对象，否则当作查不了（永远不把「没比较」当成「没差别」）。需要 `kube_state` 和 `workload_spec`。
+**resync 的原因检查（`fixes_2026_12_14.resync_cause`，2026-12-14，默认关）**：resync 自带原因的定义——对象和仓库声明不一样的字段。修好（resolved）时再按 kube_state 的漂移检查看一次被同步的对象（`kubestate.Provider.DriftOf`，不论何时写的）：已经没有差别 → `verified` 加 `cause`，`verify.cure` 打开时 `cure` 记 `cause_removed`（而不是换了 pod 的 `rollout`）；还有差别或查不了 → 不加，说明里写出，其余照旧。只认漂移检查比较的种类（Deployment / StatefulSet / Service）和仓库声明了的对象，否则当作查不了（永远不把「没比较」当成「没差别」）。需要 `kube_state` 和 `workload_spec`。
 
 ### 6.17 日志作为证据（2026-12-03）
 
@@ -779,6 +779,31 @@ Kubernetes 生成名的规则归到 workload（`web` 不会读到 `web-gateway-�
 **检测时延与实验闸门。** 真实环境里，故障被 SLO 发现可能要很久；实验不能等那么久。实验约定：**注入之后 5 分钟内 SLO 类告警必须触发，否则这个场景不算故障场景**（不进故障分母，按隐患或「SLO 不适用」处理）。判定用不带模型的有效性检查里实测的告警，而不是出题人的预期。每个场景记录注入时刻与第一条 SLO 告警的时刻，报告检测时延的分布，并在对照场景上报告 SLO 误报。
 
 **测量（2026-12-10，动物园 9 个 SLO：网页的可用性、延迟、黑盒探测，接口的可用性、延迟，订单的受理、延迟、新鲜度）**：开发集 19 道故障里 12 道每次都触发 SLO 类告警，首次触发距注入 100–329 秒（中位 140 秒）；其余 7 道只触发原因级告警；4 道对照场景无任何告警。已知没有 SLO 的用户旅程：后台报表等定时任务。
+
+### 6.24 把正确结论变成错误动作的平台机制：四个开关（2026-12-14）
+
+对一批运行逐条看「模型说对了、平台却做错了」的地方，找到四类平台侧的机制。每一类都是一般机制，不针对某道题；全部在开关后面，默认关，关时输出逐字节和以前一样（`decide` 的全组合比较、各包的关闭路径测试）。
+
+**配置**（`remedy.yaml`）：
+
+```yaml
+fixes_2026_12_14: {origin: true, stray_over_drift: true, drift_memory: true}   # 三个独立开关，缺省全关
+recent_change: {source: prometheus, baseline_markers: ["Remedy-Baseline: {namespace}"]}   # 空 = 关；要 workload_spec
+```
+
+1. **来源检查（`origin`）**
+   - **上线只看运行中的容器**：最近改动从 `kube_pod_container_info` 读；一直起不来的 pod（调度门、选不到节点、配额拒绝）没有容器，于是「提交之后没有上线」，提交就不能是来源。开关打开后也从 pod 模板读：回看窗口里新建的 ReplicaSet（Deployment / Argo Rollout：新模板才有新 ReplicaSet，扩缩容和重启 pod 不算），或 StatefulSet 回看窗口里第一次出现的 update revision。没有容器启动、但模板改了 → `remedy_change=rollout`（模板在那个时刻改了、它的 pod 没跑起来）；`decide` 当作上线（`Rollout`），不当作镜像改动（没有回滚目标）。
+   - **调度位置的修法面不全**：只有前几个字段。打开后是 Kubernetes PodSpec 里调度器读的全部字段：nodeSelector、nodeName、affinity、tolerations、topologySpreadConstraints、schedulingGates、priorityClassName、priority、preemptionPolicy、schedulerName、runtimeClassName、overhead、resourceClaims、resources、volumes（加 replicas）。提交只改了其中的字段时，调度故障的来源可以是这个提交（回退、部分回退用同一个面：`decide.FixSurfaceIn`）。
+   - **引用配置的检查越过了位置**：`recent_change.config_refs` 发现引用的 ConfigMap / Secret 在提交之后被改过时，来源一律变成 unknown——包括提交根本到不了的位置（数据库内部、依赖、仓库没声明的对象）和提交的字段不在这个位置修法面里的情况。打开后只在提交能解释这个位置（`commitFits`）时才这样；否则提交不是这个位置的仓库事实，照常走第 3 步（模型的来源 + 事实检查）。提交能解释的位置照旧 unknown（反例测试）。
+2. **游离对象压过漂移（`stray_over_drift`）**：漂移规则（`drift-resync`）把对象恢复成仓库声明的状态；如果这个漂移是一个仓库没声明的对象（定时任务、手工建的 workload）写的，它下次运行又改回去：重新同步回退，然后止血。打开后 kube_state 找出这样的对子：游离对象在运行（没暂停的 CronJob、Job、有副本的 workload），在漂移被写入之前就存在，而且它运行的内容（命令、参数、字面环境变量）以 Kubernetes 对象的形式点名了漂移的对象（`deployment/api`、`scale deployment api`、API 路径 `/deployments/api/scale`；只是调用同名服务的 URL 不算）→ 标签 `remedy_k8s_stray_drives`（`<游离>><漂移>`）和 k8s_state 文档里的一行。有这个对子时：规则的重新同步改成结论 `stray_object`、只出报告、目标是游离对象（人先删它和它的权限）；`decide.PlatformFix` 不为这个对象拼重新同步；`ReconcileDrift` 也不给修法。点名别的对象的游离对象不改变任何东西（反例测试）。
+3. **漂移事实的时间差（`drift_memory`）**：一个事件的重新同步刚把对象放回去，另一个事件（同一个故障，pod 还在崩）这时取快照，看不到漂移，模型的 out_of_band 没有事实支持，变成 unknown。选了最简单的正确办法：kube_state 记住最近看到的漂移（每个 namespace，回看窗口内）；一个看到过漂移的对象现在和仓库一致，而且**在这个症状开始之后**被写过（那次恢复）→ 「刚恢复的漂移」（`remedy_k8s_drift_restored`、`…_objects`，文档一行）。`decide` 把它当作 out_of_band 需要的漂移事实，从不据此重新同步（对象已经回去了）。症状开始之前就恢复的（上一个故障、测试床的复位）不算。等待漂移事实出现的方案不用：漂移已经消失，等不来。
+4. **测试床自己的复位不是最近的改动（`baseline_markers`）**：测试床每次复位都可能提交一次、再重启所有 workload；平台把它看成「提交改了这个 workload，之后上线了」。运维写一组标记行；提交信息里有一行和某个标记相同（`{namespace}` 换成目标的 namespace：一个仓库里的几个环境各自标记）的提交表示「这个环境此刻是基线」。症状开始前最新的这种提交切断历史：它和它之前的提交不是最近的改动（提交标签为 `none`），最近改动的回看窗口也截到它（复位里的重启、上线不算），文字里写明。没有标记或找不到标记提交：不变。
+
+**动物园**：`ZOO_GEN2_FIXES=on`（或逗号列出 `origin`、`stray_over_drift`、`drift_memory`、`baseline`，一次比一个）。`baseline` 让渲染的配置带上 `baseline_markers: ["Remedy-Baseline: {namespace}"]`，runner 在每次复位结束（告警安静、事件删除之后）提交一个空提交，带 `Remedy-Baseline: <这条线的 namespace>`。
+
+**合约**：`remedy_change` 多了值 `rollout`（只在开关打开时出现；contract 包的注释由主线更新）。
+
+**同一段里另外三个开关（检测缺口，2026-12-14）**：`stray_cluster`（namespace 以外的未声明 workload 与集群级准入对象，§6.14）、`upstream_facts`（被依赖的 workload 的变更，§6.15）、`resync_cause`（resync 自带的原因检查，§6.16）。它们补的是「证据到不了模型 / 决定」和「修好的记录说不出原因去掉了」，不改 decide 的开关（`decide.Fixes` 不含它们）；同样默认关、关着逐字节不变。zoo 用 `ZOO_GEN2_FIXES` 点名打开（`on` 不含它们）。
 
 ## 7. 架构
 

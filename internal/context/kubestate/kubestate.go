@@ -188,9 +188,13 @@ type Provider struct {
 	// EnvValueDrift: LAB ONLY (action_policy.tier lab, decide.TierDiff): a declared literal env value changed live is
 	// drift, not only evidence (drift_env_lab.go). false = the default tier: evidence only.
 	EnvValueDrift bool
-	// ClusterWide (kube_state.cluster_wide): also look outside the namespace (cluster.go): foreign workloads that take
-	// the capacity the namespace's Pending pods need, cluster-level admission objects changed shortly before that apply
-	// to the namespace. Needs a Getter that is a ClusterGetter. false = the namespace only, as before.
+	// StrayOverDrift / DriftMemory: fixes_2026_12_14 (fixes_20261214.go): a stray object that names a drifted object
+	// (LabelStrayDrives); drifts seen shortly before and restored since (LabelDriftRestored). Off = as before.
+	StrayOverDrift, DriftMemory bool
+	memory                      driftMemory
+	// ClusterWide (fixes_2026_12_14.stray_cluster): also look outside the namespace (cluster.go): foreign workloads that
+	// take the capacity the namespace's Pending pods need, cluster-level admission objects changed shortly before that
+	// apply to the namespace. Needs a Getter that is a ClusterGetter. false = the namespace only, as before.
 	ClusterWide bool
 	warned      sync.Map         // namespaces warned about (AppliersSeen)
 	Now         func() time.Time // tests
@@ -274,6 +278,10 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 	for k, v := range f.Labels() {
 		labels[k] = v
 	}
+	fxLabels, fxLines := p.fixes20261214(ns, snap, f, s.StartsAt, now)
+	for k, v := range fxLabels {
+		labels[k] = v
+	}
 	s.Target.Labels = labels
 	ann := make(map[string]string, len(s.Annotations)+1)
 	for k, v := range s.Annotations {
@@ -282,6 +290,13 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 	delete(ann, AnnotationState)
 	if f.Notable() {
 		ann[AnnotationState] = f.Text()
+	}
+	if len(fxLines) > 0 { // only with a fixes_2026_12_14 switch on
+		head := strings.TrimRight(ann[AnnotationState], "\n")
+		if head != "" {
+			head += "\n"
+		}
+		ann[AnnotationState] = head + strings.Join(fxLines, "\n") + "\n"
 	}
 	s.Annotations = ann
 	return nil
@@ -814,7 +829,7 @@ type Facts struct {
 	DriftChecked      bool
 	Strays            []StrayFinding // live objects the repository does not declare (stray.go; only with a desired state)
 	EnvChanges        []EnvChange    // declared env values that differ live (drift_env.go): evidence only, not drift
-	Cluster           *ClusterFacts  // outside the namespace (cluster.go; nil = kube_state.cluster_wide off)
+	Cluster           *ClusterFacts  // outside the namespace (cluster.go; nil = fixes_2026_12_14.stray_cluster off)
 }
 
 // RecentDrift: drifted objects changed after Since.

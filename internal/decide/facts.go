@@ -41,7 +41,14 @@ type Facts struct {
 	// repository commit (recentchange.LabelConfigRefsChanged, written only with recent_change.config_refs and a RepoYes
 	// finding). ConfigRefsUnchecked (no label) = the check is off: everything as before.
 	ConfigRefs ConfigRefFact
-	// Upstream / UpstreamPaths (recent_change.upstream; upstream.LabelChange): a workload the target depends on had a
+	// DriftRestored: the kube_state context saw a drift in the namespace shortly before (a recent drift finding) on an
+	// object that matches the repository again now (kubestate LabelDriftRestored ≥ 1; written only with
+	// fixes_2026_12_14.drift_memory): a drift fact that existed for this fault even though this snapshot no longer
+	// shows it (re-applied by a resync for another incident while the pods still crash).
+	DriftRestored bool
+	// fx: the switches the facts are read under (WithFixes; zero = off).
+	fx Fixes
+	// Upstream / UpstreamPaths (fixes_2026_12_14.upstream_facts; upstream.LabelChange): a workload the target depends on had a
 	// repository commit followed by its rollout before the symptom, and that commit's field paths (nil = not known).
 	// Without the label (the switch off) false: everything as before.
 	Upstream      bool
@@ -72,7 +79,7 @@ func (f Facts) upstreamFits(w Where) bool {
 	if !f.Upstream || upstreamNever[w] {
 		return false
 	}
-	surface, ok := fixSurface[w]
+	surface, ok := f.surface(w)
 	if !ok || len(f.UpstreamPaths) == 0 {
 		return true
 	}
@@ -121,7 +128,7 @@ func FactsOf(labels map[string]string) Facts { return FactsOfTarget("", labels) 
 func FactsOfTarget(name string, labels map[string]string) Facts {
 	var f Facts
 	switch labels[contract.LabelChange] {
-	case "image", "restart":
+	case "image", "restart", "rollout": // rollout: only with fixes_2026_12_14.origin (a new template, no new pod yet)
 		f.Rollout = true
 	}
 	f.ImageChanged = labels[contract.LabelChange] == "image"
@@ -133,6 +140,9 @@ func FactsOfTarget(name string, labels map[string]string) Facts {
 				f.DriftOnTarget = true
 			}
 		}
+	}
+	if n, err := strconv.Atoi(labels[labelDriftRestored]); err == nil && n >= 1 {
+		f.DriftRestored = true
 	}
 	if n, err := strconv.Atoi(labels[labelPodMutated]); err == nil && n >= 1 {
 		f.PodMutated = true
@@ -215,7 +225,7 @@ func originAllowed(o Origin, w Where, f Facts) (ok, unverified bool) {
 	case GitopsChange:
 		return (f.targetRollout() && (f.Repo != RepoYes || f.commitFits(w))) || (f.upstreamOnly() && f.upstreamFits(w)), false
 	case OutOfBand:
-		if f.Drift || driftBlind[w] {
+		if f.Drift || f.DriftRestored || driftBlind[w] {
 			return true, false
 		}
 		return driftPartial[w], driftPartial[w]
@@ -243,6 +253,8 @@ func Resolve(category, where, origin string, f Facts) (a Axes, note string) {
 // ConfigMap / Secret of the target written after the commit, or could not confirm none was, is not taken as the
 // origin (step 2 does not apply) and the origin is unknown, whatever the model said: the commit came before the symptom,
 // but what the pods read may have been changed around the repository. Without the check (no label) nothing changes.
+// With fixes_2026_12_14.origin (Facts.WithFixes) that happens only when the commit can explain the place (commitFits):
+// otherwise the commit is not a repository finding for this place and step 3 decides.
 func ResolveFull(category, where, origin string, f Facts) Resolution {
 	return ResolveFullIn(VocabV1, category, where, origin, f)
 }
@@ -265,7 +277,7 @@ func ResolveFullIn(v Vocab, category, where, origin string, f Facts) Resolution 
 		if o != OutOfBand && o != "" {
 			r.Note = "origin " + string(o) + " replaced by out_of_band: a live object of the target differs from the repository, which takes priority over the repository commit"
 		}
-	case f.Repo == RepoYes && r.Where != NotAFault && f.configNotFromRepo():
+	case f.Repo == RepoYes && r.Where != NotAFault && f.configNotFromRepo() && (!f.fx.Origin || f.commitFits(r.Where)):
 		r.Origin, r.Source, r.ConfigRefs = UnknownO, SourceFacts, true
 		r.Note = "origin taken as unknown: a repository commit changed the target and a rollout followed it, but a ConfigMap / Secret the target references was written after the commit, or that could not be ruled out"
 		if o != "" {
@@ -306,7 +318,7 @@ func (f Facts) commitFits(w Where) bool {
 	if neverFromWorkloadCommit[w] {
 		return false
 	}
-	surface, ok := fixSurface[w]
+	surface, ok := f.surface(w)
 	if !ok || len(f.CommitPaths) == 0 {
 		return true
 	}

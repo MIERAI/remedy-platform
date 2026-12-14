@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
 )
@@ -61,6 +62,8 @@ type Proposer struct {
 	NoIssues bool
 	// PartialRevert: a revert-change undoes only the commit's changes inside the conclusion's fix surface (propose.partial_revert).
 	PartialRevert bool
+	// Fixes: fixes_2026_12_14, for the fix surface the Opener sends (zero = as before).
+	Fixes decide.Fixes
 	// MitigationDefaults: verify templates for mitigations by op ("*" = any op), user config
 	// verify.mitigation. Rule mitigations bring their own.
 	MitigationDefaults map[string]contract.VerifySpec
@@ -180,7 +183,7 @@ func (p *Proposer) Handle(ctx context.Context, in Input) (Result, error) {
 	if rej.Found {
 		bi.Rejection = &rej
 	}
-	pr, err := (&Opener{Forge: p.Forge, Fixer: p.Fixer, PartialRevert: p.PartialRevert}).Open(ctx, prop, bi)
+	pr, err := (&Opener{Forge: p.Forge, Fixer: p.Fixer, PartialRevert: p.PartialRevert, Fixes: p.Fixes}).Open(ctx, prop, bi)
 	if err != nil {
 		return Result{}, err
 	}

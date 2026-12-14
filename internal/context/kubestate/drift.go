@@ -337,7 +337,7 @@ func undeclaredScheduling(live podSpec, desired map[string]any) (out, fields []s
 }
 
 // DriftOf: what one object (kind / name) of the symptom's namespace differs in from the repository now, whenever it was
-// written (verify.resync_cause: after a resync, none = the drift the resync named is gone). An error when the object
+// written (fixes_2026_12_14.resync_cause: after a resync, none = the drift the resync named is gone). An error when the object
 // is of a kind the check does not compare, the repository does not declare it, or the API does not answer.
 func (p *Provider) DriftOf(ctx context.Context, s contract.Symptom, kind, name string) ([]string, error) {
 	ns := s.Target.Namespace
