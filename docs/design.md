@@ -1013,7 +1013,7 @@ remedy-platform
 | 验证 `internal/verify` | `verify.go`、`checks.go`、`sanity.go` | 工作负载健康检查、合并后回退监视 → `internal/verifycheck`（内核接口 `HealthChecker` / `RegressionWatcher`）；同包未计：`discriminate.go`（区分性 / 根除记录）、`hold.go`（保持状态的存储） |
 
 **自动检查**（`go test ./internal/arch`）：
-- 内核行数（非测试行）超过 3000 行时**只警告**，暂不失败（`-v` 打印各部分行数）；
+- 内核行数（非测试行）超过 4000 行（2026-12-14 由 3000 调高：监督、环节调度、重启上限都属内核职责）时**只警告**，暂不失败（`-v` 打印各部分行数）；
 - 内核文件不准导入插件包（`internal/ai`、`internal/axisrules`、`internal/context`、`internal/verifycheck`、`internal/source` 等）；现有的例外列在 `KnownDebt`，只能减少（例外消失而没删会失败）；
 - `internal/decide` 不准导入 `internal/ai`（没有例外）。
 
