@@ -487,3 +487,23 @@ func TestMetricsOffAndConfig(t *testing.T) {
 	must(t, err)
 	stop()
 }
+
+// Pending tasks of cancelled and disabled jobs are not pending work: they get their own status values.
+func TestMetricsTasksOfCancelledAndDisabledJobs(t *testing.T) {
+	cfg := testCfg(t)
+	cfg.JobsFile = filepath.Join(t.TempDir(), "jobs.yaml")
+	must(t, os.WriteFile(cfg.JobsFile, []byte("jobs:\n - {id: live, set: main, arm: none, ids: [a1], machines: [m1]}\n - {id: gone, set: main, arm: none, ids: [a2], machines: [m1]}\n - {id: off, set: main, arm: none, ids: [b1], machines: [m1], disabled: true}\n - {id: both, set: main, arm: none, ids: [b2], machines: [m1], disabled: true}\n"), 0o644))
+	now := tm("2026-12-08 23:00")
+	e := newEngine(t, cfg, &metricsTr{}, "2026-12-08 23:00")
+	e.now = func() time.Time { return now }
+	_, _ = e.Tick(context.Background()) // loads the jobs; "live" starts and runs
+	e.st.Jobs["gone"].Cancel = true
+	e.st.Jobs["both"].Cancel = true
+	out := render(t, e, now)
+	checkFormat(t, out)
+	for st, want := range map[string]string{"pending": "0", "cancelled": "2", "disabled": "1", "running": "1"} {
+		if v := value(t, out, `zoo_queue_tasks{status="`+st+`"}`); v != want {
+			t.Errorf("status %s = %q, want %s", st, v, want)
+		}
+	}
+}
