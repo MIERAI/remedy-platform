@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MIERAI/remedy-platform/internal/admission"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
@@ -31,21 +32,21 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/verify"
 )
 
-// Incident states (design §6.4).
+// Incident states (design §6.4; admission.State*).
 const (
-	StateOpen         = "open"
-	StateDiagnosing   = "diagnosing"
-	StateDiagnosed    = "diagnosed"
-	StateProposed     = "proposed"
-	StatePROpen       = "pr-open"
-	StateMerged       = "merged"
-	StateVerifying    = "verifying"
-	StateResolved     = "resolved"
-	StateNotEffective = "not-effective"
-	StateRejected     = "rejected"
-	StateReportOnly   = "report-only"
-	StateNoFix        = "no-fix"
-	StateMitigated    = "mitigated" // never stored: a mitigated incident continues with its root track
+	StateOpen         = admission.StateOpen
+	StateDiagnosing   = admission.StateDiagnosing
+	StateDiagnosed    = admission.StateDiagnosed
+	StateProposed     = admission.StateProposed
+	StatePROpen       = admission.StatePROpen
+	StateMerged       = admission.StateMerged
+	StateVerifying    = admission.StateVerifying
+	StateResolved     = admission.StateResolved
+	StateNotEffective = admission.StateNotEffective
+	StateRejected     = admission.StateRejected
+	StateReportOnly   = admission.StateReportOnly
+	StateNoFix        = admission.StateNoFix
+	StateMitigated    = admission.StateMitigated
 )
 
 // AnnotationPreviousFixes: how a re-diagnosis learns which fixes did not work (port.Diagnoser only takes
@@ -97,6 +98,9 @@ type Deps struct {
 	Horizontal *Horizontal
 	// ObsGap: optional; which side an absent SLI is wrong on (obsgap.go, design §6.11).
 	ObsGap *ObsGap
+	// Admission: optional; which open incidents are diagnosed now, in which order, which wait or end without a
+	// diagnosis (the intake extension point, internal/admission; nil = internal/cascade over Options.Cascade / Settle).
+	Admission admission.Policy
 	// Trace: optional; every diagnosis's inputs and outputs written for replay (trace.go, design §6.27; nil = off).
 	Trace *trace.Tracer
 	// MaxAttempts: see DefaultMaxAttempts (0 = default, < 0 = no limit).
@@ -116,9 +120,10 @@ type Options struct {
 	ReportOnly bool
 	// Settle: alerts (complete scanners) are diagnosed only after firing this long; see AlertsConfig.Settle.
 	Settle time.Duration
-	// Workers: diagnoses run at the same time (0 / 1 = one after the other). cascade.go.
+	// Workers: diagnoses run at the same time (0 / 1 = one after the other). locks.go.
 	Workers int
-	// Cascade: hold pure service-level incidents behind an open root candidate (cascade.go; zero = no hold).
+	// Cascade: the default admission policy's options (internal/cascade; zero = root-first order, no hold). Ignored
+	// when Deps.Admission is set.
 	Cascade Cascade
 	// Rescan: while diagnoses run, re-scan the alerts this often and re-order the queue (admission.go; default 20s).
 	Rescan time.Duration
@@ -306,10 +311,10 @@ func (s *Server) Once(ctx context.Context) (Report, error) {
 			return r, fmt.Errorf("store: %w", err)
 		}
 		for _, inc := range todo {
-			if inc.State == StateReportOnly && !s.o.ReportOnly && !correlatedSibling(inc) {
+			if inc.State == StateReportOnly && !s.o.ReportOnly && !admission.Correlated(inc) {
 				continue
 			}
-			if fromCompleteScanner(inc.Symptom) && !active[inc.Symptom.Fingerprint] {
+			if admission.FromCompleteScanner(inc.Symptom) && !active[inc.Symptom.Fingerprint] {
 				guard(ctx, &r, inc.ID, func() { s.symptomGone(ctx, &r, inc, now, i18n.T("srv.symptom-gone")) })
 			}
 		}
@@ -393,8 +398,6 @@ func (s *Server) verify(ctx context.Context, r *Report, inc port.Incident, now t
 	}
 	return nil
 }
-
-func fromCompleteScanner(s contract.Symptom) bool { return s.Source == "prometheus-alerts" }
 
 func (s *Server) maxAttempts() int {
 	switch {
@@ -705,10 +708,10 @@ func (s *Server) symptomGone(ctx context.Context, r *Report, inc port.Incident, 
 	switch {
 	case inc.State == StateNoFix:
 		s.finishNoFix(ctx, r, inc, now, note)
-	case inc.State == StateReportOnly && (s.o.ReportOnly || correlatedSibling(inc)):
+	case inc.State == StateReportOnly && (s.o.ReportOnly || admission.Correlated(inc)):
 		inc.State, inc.UpdatedAt = StateResolved, now
 		if s.put(ctx, r, inc) {
-			if correlatedSibling(inc) { // never reported on its own: the lead's report covers it
+			if admission.Correlated(inc) { // never reported on its own: the lead's report covers it
 				return
 			}
 			if err := s.d.Reporter.Closed(ctx, inc, now, note); err != nil {

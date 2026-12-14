@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MIERAI/remedy-platform/internal/admission"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
@@ -31,6 +32,10 @@ type alertScan struct {
 }
 
 func (sc alertScan) scanned(s *Server) bool { return sc.complete && len(s.d.Scanners) > 0 }
+
+func (sc alertScan) admission(s *Server) admission.Scan {
+	return admission.Scan{Active: sc.active, Complete: sc.scanned(s)}
+}
 
 // intake: the webhook inbox and the scanners → new incidents (one per open fingerprint); resolved alerts end theirs.
 func (s *Server) intake(ctx context.Context, r *Report, now time.Time) (alertScan, error) {
@@ -84,54 +89,57 @@ func (s *Server) intake(ctx context.Context, r *Report, now time.Time) (alertSca
 	return sc, nil
 }
 
-// admit: the incidents to diagnose now, root-first; skip = already started this pass. Cleared ones are closed,
-// unsettled ones wait, pure service-level ones behind an open root candidate are held (cascade.go).
+// admit: the incidents to diagnose now, in the admission policy's order; skip = already started this pass. The policy
+// decides (admission.Policy, internal/cascade by default); the loop writes what it decided.
 func (s *Server) admit(ctx context.Context, r *Report, now time.Time, sc alertScan, skip map[string]bool) ([]port.Incident, error) {
-	todo, err := s.d.Store.ListByState(ctx, StateOpen, StateDiagnosing)
+	all, err := s.d.Store.ListByState(ctx, StateOpen, StateDiagnosing)
 	if err != nil {
 		return nil, fmt.Errorf("store: %w", err)
 	}
-	view, err := s.cascadeView(ctx)
+	todo := all[:0:0]
+	for _, inc := range all {
+		if !skip[inc.ID] {
+			todo = append(todo, inc)
+		}
+	}
+	ds, err := s.admissionPolicy().Admit(ctx, s.d.Store, admission.Input{Todo: todo, Scan: sc.admission(s), Now: now})
 	if err != nil {
 		return nil, fmt.Errorf("store: %w", err)
 	}
-	view.order(todo) // likely roots first
 	var queue []port.Incident
-	for _, inc := range todo {
-		if skip[inc.ID] {
-			continue
-		}
-		if fromCompleteScanner(inc.Symptom) && len(inc.PreviousFixes) == 0 && len(inc.Tried) == 0 {
-			if sc.scanned(s) && !sc.active[inc.Symptom.Fingerprint] {
-				// cleared before anyone looked: nothing to diagnose (a diagnosis of a past state can not be
-				// re-checked against the present anyway) — a held incident: its root's fix cleared it
-				inc.State, inc.UpdatedAt = StateResolved, now
-				s.put(ctx, r, inc)
-				r.Skipped = append(r.Skipped, inc.ID+": "+resolvedNote(inc))
-				continue
-			}
-			if s.o.Settle > 0 && now.Sub(inc.Symptom.StartsAt) < s.o.Settle {
-				continue // not settled yet: diagnosed later if it still fires
-			}
-		}
-		if lead, wait := s.correlate(ctx, r, view, inc, now); lead != "" {
-			if wait {
-				r.Held = append(r.Held, inc.ID+" → "+lead)
-			}
-			continue
-		}
-		if root := s.holder(view, inc, now); root != "" {
-			if inc.Symptom.Annotations[AnnotationHeldBy] != root {
-				inc.Symptom.Annotations = withAnnotation(inc.Symptom.Annotations, AnnotationHeldBy, root)
-				inc.UpdatedAt = now
+	for _, d := range ds {
+		inc := d.Incident
+		switch d.Action {
+		case admission.Diagnose:
+			queue = append(queue, inc)
+		case admission.Hold:
+			if d.Changed {
 				s.put(ctx, r, inc)
 			}
-			r.Held = append(r.Held, inc.ID+" → "+root)
-			continue
+			r.Held = append(r.Held, inc.ID+" → "+d.By)
+		case admission.Close:
+			if d.Outcome != "" {
+				o := outcome(inc, d.Outcome, now, d.Note)
+				inc.Outcome = &o
+			}
+			if s.put(ctx, r, inc) || d.Outcome == "" { // as before: a closed-unseen incident is listed even if its write failed
+				r.Skipped = append(r.Skipped, inc.ID+": "+d.Note)
+			}
 		}
-		queue = append(queue, inc)
 	}
 	return queue, nil
+}
+
+// release: incidents the admission policy reopens (written back as it returned them).
+func (s *Server) release(ctx context.Context, r *Report, now time.Time, sc alertScan) {
+	incs, err := s.admissionPolicy().Release(ctx, s.d.Store, admission.Input{Scan: sc.admission(s), Now: now})
+	if err != nil {
+		r.fail(err)
+		return
+	}
+	for _, inc := range incs {
+		s.put(ctx, r, inc)
+	}
 }
 
 func (s *Server) rescanEvery() time.Duration {
@@ -157,7 +165,7 @@ func (s *Server) diagnosePhase(ctx context.Context, r *Report, now time.Time, sc
 		inflight int
 		stopped  bool // no more admission (PassMax or ctx)
 	)
-	s.releaseCorrelated(ctx, r, now, sc)
+	s.release(ctx, r, now, sc)
 	queue, err := s.admit(ctx, r, now, sc, started)
 	if err != nil {
 		return sc, err

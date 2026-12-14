@@ -11,7 +11,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/domain"
 )
 
-// DomainConfig: domain diagnosis (remedy.yaml `domain:`; design §6.30; off by default — no section, the
+// DomainConfig: domain diagnosis (remedy.yaml `domain:`; design §6.31; off by default — no section, the
 // AI diagnosis is byte for byte as before).
 //
 //	domain:
