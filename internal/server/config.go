@@ -123,6 +123,8 @@ type Config struct {
 	Regression *RegressionConfig `yaml:"regression,omitempty"`
 	// Trace: every diagnosis's inputs and outputs, for `remedy replay` (trace.go, design §6.27; nil = off).
 	Trace *TraceConfig `yaml:"trace,omitempty"`
+	// RestartLimit: the repeat-fix limit and the restart intensity (restartcfg.go, design §6.31; nil = off).
+	RestartLimit *RestartLimitConfig `yaml:"restart_limit,omitempty"`
 	// Pipeline: the order of the diagnosis stages (pipeline.go, architecture v2 §4; nil = today's order).
 	Pipeline *PipelineConfig `yaml:"pipeline,omitempty"`
 	// Supervise: per-kind bounds of the supervised plugin calls (supervise.go, design §6.28; nil = the defaults).
@@ -848,6 +850,9 @@ func (c *Config) check() error {
 	if err := c.checkPipeline(); err != nil { // pipeline.go
 		return err
 	}
+	if err := c.checkRestartLimit(); err != nil { // restartcfg.go
+		return err
+	}
 	if err := c.checkDepLoc(); err != nil { // deploc.go
 		return err
 	}
@@ -1121,10 +1126,13 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	}
 	b.closers = append(b.closers, d.Store.Close)
 
-	opts := Options{Interval: time.Duration(c.Interval), ReportOnly: reportOnly, PolicyTier: c.PolicyTier(), Allow: c.AllowPolicy(), Workers: c.Diagnosis.Workers, Cascade: c.Cascade.options(),
+	opts := Options{Interval: time.Duration(c.Interval), ReportOnly: reportOnly, PolicyTier: c.PolicyTier(), Allow: c.AllowPolicy(), Repeat: c.repeatLimit(), Workers: c.Diagnosis.Workers, Cascade: c.Cascade.options(),
 		Rescan: time.Duration(c.Diagnosis.Rescan), PassMax: time.Duration(c.Diagnosis.PassMax), Timeouts: c.timeouts()}
 	if a := c.Intake.Alerts; a != nil {
 		opts.Settle = time.Duration(a.Settle)
+	}
+	if in, ok := c.intensity(); ok { // restartcfg.go: the process's restart intensity (supervise)
+		supervise.SetIntensity(in)
 	}
 	if reportOnly {
 		rep := &MarkdownReporter{Dir: c.Path(c.Reports)}

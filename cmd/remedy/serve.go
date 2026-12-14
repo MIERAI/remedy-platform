@@ -70,7 +70,10 @@ func runServe(args []string) error {
 	if addr != "" {
 		mux := http.NewServeMux()
 		mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
-		mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) { _ = supervise.WriteMetrics(w) }) // supervision faults
+		mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
+			_ = supervise.WriteMetrics(w)     // supervision faults
+			_ = server.WriteRestartMetrics(w) // escalations (restart limits)
+		})
 		if b.Webhook != nil {
 			mux.Handle("/alertmanager", b.Webhook)
 		}

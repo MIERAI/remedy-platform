@@ -1,6 +1,6 @@
 package main
 
-// ZOO_DOMAIN (2026-12-14): domain diagnosis in the rendered remedy.yaml (server `domain:` section, design §6.31).
+// ZOO_DOMAIN (2026-12-14): domain diagnosis in the rendered remedy.yaml (server `domain:` section, design §6.32).
 //
 //	ZOO_DOMAIN=on    triage + the experts of the triaged domains: node and the look-alike checklists
 //	ZOO_DOMAIN=all   every expert on every incident, no triage (the comparison arm)

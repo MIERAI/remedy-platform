@@ -59,6 +59,7 @@ const (
 	Panic     = "panic"
 	Timeout   = "timeout"
 	Cancelled = "cancelled" // ctx ended first: the pass's own cancellation, not the plugin's fault (not recorded)
+	Suspended = "suspended" // not called: it faulted Intensity.Limit times within the window (restart intensity)
 )
 
 // Fault: a supervised call that did not return normally. Its results are absent. Unwrap gives ctx's error when the
@@ -84,6 +85,10 @@ func IsFault(err error) bool {
 // overruns the bound returns a *Fault (logged, traced, counted); ctx ending first returns a *Fault of cause cancelled
 // (not counted). Otherwise fn's own results. fn must work on copies only: an abandoned fn keeps running.
 func Call[T any](ctx context.Context, kind Kind, name string, timeout time.Duration, fn func(context.Context) (T, error)) (T, error) {
+	if Suspend(kind, name) {
+		var zero T
+		return zero, suspended(ctx, kind, name)
+	}
 	cctx, cancel := ctx, context.CancelFunc(func() {})
 	if timeout > 0 {
 		cctx, cancel = context.WithTimeout(ctx, timeout)
@@ -150,13 +155,91 @@ func report(ctx context.Context, f *Fault) *Fault {
 	trace.FromContext(ctx).Fault(trace.Fault{Kind: string(f.Kind), Name: f.Name, Cause: f.Cause, Msg: f.Msg})
 	mu.Lock()
 	counts[[2]string{string(f.Kind), f.Cause}]++
+	if f.Cause == Panic || f.Cause == Timeout {
+		k := [2]string{string(f.Kind), f.Name}
+		history[k] = append(history[k], intensity.now())
+	}
+	mu.Unlock()
+	return f
+}
+
+// Intensity: the restart intensity of the supervised calls (Erlang/OTP; architecture v2 §5; restart_limit.intensity):
+// a call (kind + name) that panicked or timed out Limit times within Window is not made again until Backoff after its
+// last fault — it returns a *Fault of cause suspended at once (what the caller does with any fault: that stage
+// abstains, that provider's change is dropped, ...). Limit 0 = off (as before).
+type Intensity struct {
+	Limit   int
+	Window  time.Duration
+	Backoff time.Duration
+	Now     func() time.Time // nil = time.Now
+}
+
+func (i Intensity) now() time.Time {
+	if i.Now != nil {
+		return i.Now()
+	}
+	return time.Now()
+}
+
+// SetIntensity sets the process's restart intensity and forgets the fault history; the returned func restores the
+// previous one.
+func SetIntensity(i Intensity) (restore func()) {
+	mu.Lock()
+	prev := intensity
+	intensity, history = i, map[[2]string][]time.Time{}
+	mu.Unlock()
+	return func() {
+		mu.Lock()
+		intensity, history = prev, map[[2]string][]time.Time{}
+		mu.Unlock()
+	}
+}
+
+// AtLimit: kind + name panicked or timed out Intensity.Limit times within the window (false when off); n = how many.
+func AtLimit(kind Kind, name string) (n int, at bool) {
+	mu.Lock()
+	defer mu.Unlock()
+	n = len(recent(kind, name))
+	return n, intensity.Limit > 0 && n >= intensity.Limit
+}
+
+// Suspend: kind + name is at its restart intensity and within its backoff: do not call it.
+func Suspend(kind Kind, name string) bool {
+	mu.Lock()
+	defer mu.Unlock()
+	r := recent(kind, name)
+	return intensity.Limit > 0 && len(r) >= intensity.Limit && intensity.now().Before(r[len(r)-1].Add(intensity.Backoff))
+}
+
+// recent: under mu.
+func recent(kind Kind, name string) []time.Time {
+	if intensity.Limit <= 0 {
+		return nil
+	}
+	k := [2]string{string(kind), name}
+	from := intensity.now().Add(-intensity.Window)
+	ts := history[k]
+	for len(ts) > 0 && ts[0].Before(from) {
+		ts = ts[1:]
+	}
+	history[k] = ts
+	return ts
+}
+
+func suspended(ctx context.Context, kind Kind, name string) *Fault {
+	f := &Fault{Kind: kind, Name: name, Cause: Suspended, Msg: "restart intensity reached: backing off"}
+	trace.FromContext(ctx).Fault(trace.Fault{Kind: string(f.Kind), Name: f.Name, Cause: f.Cause, Msg: f.Msg})
+	mu.Lock()
+	counts[[2]string{string(kind), Suspended}]++
 	mu.Unlock()
 	return f
 }
 
 var (
-	mu     sync.Mutex
-	counts = map[[2]string]int64{}
+	mu        sync.Mutex
+	counts    = map[[2]string]int64{}
+	intensity Intensity                     // off
+	history   = map[[2]string][]time.Time{} // kind + name → its panics / timeouts within the window
 )
 
 // Count: the faults of kind and cause so far (this process).
@@ -174,7 +257,7 @@ func WriteMetrics(w io.Writer) error {
 		keys = append(keys, k)
 	}
 	sort.Slice(keys, func(i, j int) bool { return keys[i][0]+keys[i][1] < keys[j][0]+keys[j][1] })
-	out := "# HELP remedy_supervised_faults_total Supervised plugin calls that panicked or ran past their timeout.\n" +
+	out := "# HELP remedy_supervised_faults_total Supervised plugin calls that panicked, ran past their timeout, or were not made (suspended: restart intensity).\n" +
 		"# TYPE remedy_supervised_faults_total counter\n"
 	for _, k := range keys {
 		out += fmt.Sprintf("remedy_supervised_faults_total{kind=%q,cause=%q} %d\n", k[0], k[1], counts[k])

@@ -136,6 +136,8 @@ type Options struct {
 	// diagnosis (decide.AllowPolicy.Final), so a rule's own fix, the drift reconciliation's resync and a mitigation go
 	// through it too.
 	Allow *decide.AllowPolicy
+	// Repeat: the repeat-fix limit and its escalation ladder (restart_limit.repeat, restart.go; nil = off).
+	Repeat *decide.RepeatLimit
 	// Timeouts: the supervision bounds of the loop's plugin calls (context providers, scanners; supervise.go; nil = the
 	// defaults).
 	Timeouts supervise.Timeouts
@@ -315,7 +317,7 @@ func (s *Server) Once(ctx context.Context) (Report, error) {
 				continue
 			}
 			if admission.FromCompleteScanner(inc.Symptom) && !active[inc.Symptom.Fingerprint] {
-				guard(ctx, &r, inc.ID, func() { s.symptomGone(ctx, &r, inc, now, i18n.T("srv.symptom-gone")) })
+				s.guard(ctx, &r, inc, now, func() { s.symptomGone(ctx, &r, inc, now, i18n.T("srv.symptom-gone")) })
 			}
 		}
 	}
@@ -339,7 +341,7 @@ func (s *Server) act(ctx context.Context, r *Report, now time.Time) error {
 			r.Held = append(r.Held, inc.ID+" ⏸ "+other) // another fix on the same object is in flight: next pass
 			continue
 		}
-		guard(ctx, r, inc.ID, func() { s.propose(ctx, r, inc, now) })
+		s.guard(ctx, r, inc, now, func() { s.propose(ctx, r, inc, now) })
 		if got, err := s.d.Store.GetIncident(ctx, inc.ID); err == nil && got != nil {
 			locks.add(*got)
 		}
@@ -351,7 +353,7 @@ func (s *Server) act(ctx context.Context, r *Report, now time.Time) error {
 		return fmt.Errorf("store: %w", err)
 	}
 	for _, inc := range todo {
-		guard(ctx, r, inc.ID, func() { s.pollPR(ctx, r, inc, now) })
+		s.guard(ctx, r, inc, now, func() { s.pollPR(ctx, r, inc, now) })
 	}
 
 	// 5. verify
@@ -364,7 +366,7 @@ func (s *Server) act(ctx context.Context, r *Report, now time.Time) error {
 			continue
 		}
 		var err error
-		guard(ctx, r, inc.ID, func() { err = s.verify(ctx, r, inc, now) })
+		s.guard(ctx, r, inc, now, func() { err = s.verify(ctx, r, inc, now) })
 		if err != nil {
 			return err
 		}
@@ -422,6 +424,9 @@ func (s *Server) diagnose(ctx context.Context, r *Report, inc port.Incident, now
 	ctx, traceEnd := s.traceBegin(ctx, inc, now) // trace.go: no-op when off
 	defer func() { traceEnd(&inc) }()
 	defer supervise.Recover(ctx, supervise.Incident, inc.ID, r.fail) // before traceEnd: the fault is in the trace
+	if s.crashLooping(ctx, r, inc, now) {                            // restart.go: at its restart intensity: a human's
+		return
+	}
 	sy := inc.Symptom
 	// The evaluation time of this diagnosis (contract.AnnotationEvalAt): now, unless the symptom was handed in
 	// pinned and this is its first diagnosis (a replay sees the live instant). A re-diagnosis always looks again.
@@ -484,6 +489,7 @@ func (s *Server) diagnose(ctx context.Context, r *Report, inc port.Incident, now
 	}
 	reconcileDrift(&d, sy) // ai.go: the drift reconciliation (design §6.16)
 	allowFinal(s.o.Allow, &d)
+	s.repeatLimit(ctx, r, inc, &d, now) // restart.go: off unless restart_limit.repeat
 	inc.Diagnosis, inc.UpdatedAt = &d, now
 	inc.Cost = inc.Cost.Add(d.Cost)
 	s.sink.Lock() // the rest writes the ledger, reports and gap incidents: one diagnosis at a time
