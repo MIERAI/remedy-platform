@@ -1,0 +1,11 @@
+{
+  "collection_timestamp": "2026-01-01T00:00:00",
+  "GetResources:{\"resource_type\":\"pods\",\"name\":\"\",\"namespace\":\"shop\"}": "NAME READY STATUS\nweb-5d9c7-abcde 0/1 Pending\ndb-0 1/1 Running",
+  "GetResources:{\"resource_type\":\"pods\",\"name\":\"\",\"namespace\":\"shop\",\"show_labels\":true}": "NAME READY STATUS LABELS\nweb-5d9c7-abcde 0/1 Pending app=web\ndb-0 1/1 Running app=db",
+  "GetResources:{\"resource_type\":\"nodes\",\"name\":\"\",\"namespace\":\"shop\"}": "NAME STATUS\nnode-a Ready",
+  "DescribeResource:{\"resource_type\":\"pods\",\"name\":\"web-5d9c7-abcde\",\"namespace\":\"shop\"}": "Events:\n  Warning FailedScheduling 0/3 nodes are available: node(s) didn't match Pod's node affinity",
+  "CheckServiceConnectivity:{\"namespace\":\"shop\",\"service_name\":\"db\",\"port\":5432}": "Connection to db:5432 succeeded",
+  "GetAlerts:{}": {},
+  "GetErrorLogs:{\"namespace\":\"shop\",\"service_name\":\"web\"}": {"total_errors": 0, "patterns": []},
+  "ListCodeFiles:{\"app_name\":\"web\"}": {"service": "web", "files": [{"path": "main.go", "description": "entry"}]}
+}

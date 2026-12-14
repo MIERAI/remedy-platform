@@ -1,0 +1,64 @@
+# Services that do not route. Before blaming the network, compare the Service with the pods it should reach: a selector
+# that matches no pod, a target port no selected pod serves, the right port with another protocol; and the callers'
+# declared addresses: a host that is not a Service but nearly one, or a Service with a port it does not have. A
+# workload short of pods (not created, not scheduled, not ready) also leaves a Service without endpoints: abstain then.
+version: 1
+tree: service
+domain: network
+when: 'any(Services, .Exists && (.NoEndpoints || !.SelectsPods)) || any(Services, PortProblem(#) != "") || any(Addresses, (.Service && !.PortOK) || .Near != "")'
+candidates:
+  - id: service_selector_mismatch
+    category: network_issue
+    where: network
+    act: decide
+    culprit: 'Obj("Service", One(map(filter(Services, .Exists && .NoEndpoints && !.SelectsPods && len(.Selector) > 0), .Name)))'
+    cause:
+      zh: Service 的选择器不匹配任何 Pod,Service 没有后端
+      ja: Service のセレクタがどの Pod にも一致せず、Service にバックエンドがない
+      en: the Service's selector matches no pod; the Service has no backends
+    evoke:
+      - 'any(Services, .Exists && .NoEndpoints && !.SelectsPods && len(.Selector) > 0)'
+    rule_out:
+      - by: a workload is short of pods (the Service may select none because they do not exist)
+        if: 'any(Workloads, .Ready < .Desired) || len(Refusals) > 0 || len(Sched) > 0'
+  - id: service_target_port
+    category: network_issue
+    where: network
+    act: decide
+    culprit: 'Obj("Service", One(map(filter(Services, PortProblem(#) == "target"), .Name)))'
+    cause:
+      zh: Service 的目标端口(targetPort)不是它选中的 Pod 提供服务的端口
+      ja: Service の targetPort が、選んだ Pod の待ち受けポートではない
+      en: the Service's targetPort is not a port the selected pods serve
+    evoke:
+      - 'any(Services, PortProblem(#) == "target")'
+    rule_out:
+      - by: a workload is short of pods
+        if: 'any(Workloads, .Ready < .Desired) || len(Refusals) > 0 || len(Sched) > 0'
+  - id: service_protocol
+    category: network_issue
+    where: network
+    act: decide
+    culprit: 'Obj("Service", One(map(filter(Services, PortProblem(#) == "protocol"), .Name)))'
+    cause:
+      zh: Service 端口的协议和 Pod 提供服务的协议不同(如 UDP 对 TCP)
+      ja: Service ポートのプロトコルが Pod の待ち受けプロトコルと違う(UDP と TCP など)
+      en: the Service port's protocol differs from the one the pods serve (e.g. UDP vs TCP)
+    evoke:
+      - 'any(Services, PortProblem(#) == "protocol")'
+  - id: env_address_wrong
+    category: crash_loop_bad_config
+    where: runtime_config
+    act: decide
+    culprit: 'WorkloadObj(One(map(filter(Addresses, (.Service && !.PortOK) || .Near != ""), .Workload)))'
+    cause:
+      zh: 工作负载环境变量里的服务地址写错(主机名不是现有的 Service,或端口不是该 Service 的端口)
+      ja: ワークロードの環境変数にあるサービスのアドレスが間違っている(既存の Service 名でない、またはその Service のポートでない)
+      en: a service address in the workload's environment is wrong (the host is not an existing Service, or the port is not one of its ports)
+    evoke:
+      - 'any(Addresses, (.Service && !.PortOK) || .Near != "")'
+      # the callers fail to connect (the address is used, not a leftover)
+      - '"connection_errors" in Signals || any(Addresses, Mentions(#))'
+    rule_out:
+      - by: a Service itself does not route (its own selector or ports), which the address would not fix
+        if: 'any(Services, .Exists && .NoEndpoints) || any(Services, PortProblem(#) != "")'

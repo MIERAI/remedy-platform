@@ -54,6 +54,9 @@ func (c *Config) depLocStage() func(contract.Symptom) (contract.Diagnosis, bool)
 // modelFreeStages: the engine's model-free stages in order (nil when none is configured).
 func (c *Config) modelFreeStages() []func(contract.Symptom) (contract.Diagnosis, bool) {
 	var out []func(contract.Symptom) (contract.Diagnosis, bool)
+	if st := c.differentialStage(); st != nil { // differential.go: first
+		out = append(out, st)
+	}
 	if st := c.peerDiffStage(); st != nil { // peerdiff.go: before deploc (diffdx, peerdiff, deploc)
 		out = append(out, st)
 	}

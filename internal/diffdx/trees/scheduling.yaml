@@ -1,0 +1,126 @@
+# Pods the scheduler refused. Read the FailedScheduling fragments ("N node(s) <reason>"); fragments explained by
+# control-plane nodes are background. Then look at the nodes the pod is meant for (its nodeSelector against the node
+# labels) and ask why THOSE nodes refused it: a selector no node satisfies is a selector mismatch; selected nodes that
+# are cordoned are a cordon; selected nodes that carry a taint the pod does not tolerate are a taint; the scheduler's
+# "node affinity/selector" with a selector that is satisfied (or no selector) leaves node affinity. A node fault
+# (NotReady, a component down) explains placement failures by itself: abstain then.
+version: 1
+tree: scheduling
+domain: scheduling
+when: 'len(SchedClasses()) > 0 && !NodeFault() && len(Refusals) == 0'
+candidates:
+  - id: node_cordoned
+    category: scheduling_failure
+    where: scheduling
+    culprit: 'WorkloadObj(One(SchedWorkloads()))'
+    cause:
+      zh: Pod 可以去的节点都被封锁(cordon,SchedulingDisabled),调度器无处可放
+      ja: Pod が行ける ノードがすべて cordon(SchedulingDisabled)されていて、スケジューラが置き場所を見つけられない
+      en: every node the pod may run on is cordoned (SchedulingDisabled); the scheduler has nowhere to place it
+    evoke:
+      - '"node_unschedulable" in SchedClasses()'
+      - 'NodeLabelsKnown() && len(SelectedNodes(One(SchedWorkloads()))) > 0'
+      - 'all(filter(SelectedNodes(One(SchedWorkloads())), !.ControlPlane), .Unschedulable)'
+    rule_out:
+      - by: another placement reason refuses nodes too (taint, capacity, pod affinity, volumes)
+        if: 'any(SchedClasses(), # in ["taint", "insufficient_cpu", "insufficient_memory", "insufficient_other", "pod_affinity", "pvc_unbound", "pvc_missing", "volume"])'
+  - id: node_selector_mismatch
+    category: scheduling_failure
+    where: scheduling
+    act: decide
+    culprit: 'WorkloadObj(One(SchedWorkloads()))'
+    cause:
+      zh: Pod 的 nodeSelector 要求的标签没有任何节点具备
+      ja: Pod の nodeSelector が求めるラベルを持つノードがひとつもない
+      en: no node carries the labels the pod's nodeSelector requires
+    evoke:
+      - '"node_selector" in SchedClasses()'
+      - 'NodeLabelsKnown() && len(PodSelector(One(SchedWorkloads()))) > 0'
+      - 'len(SelectedNodes(One(SchedWorkloads()))) == 0'
+    rule_out:
+      - by: a node was refused for a taint; the scheduler reports only the first filter a node fails (taints before the selector), so that node may be the one the selector means
+        if: '"taint" in SchedClasses()'
+      - by: another placement reason refuses nodes too
+        if: 'any(SchedClasses(), # in ["insufficient_cpu", "insufficient_memory", "insufficient_other", "pod_affinity", "pvc_unbound", "pvc_missing", "volume"])'
+  - id: node_affinity_mismatch
+    category: scheduling_failure
+    where: scheduling
+    act: decide
+    culprit: 'WorkloadObj(One(SchedWorkloads()))'
+    cause:
+      zh: Pod 的节点亲和性(nodeAffinity)规则没有节点满足
+      ja: Pod のノードアフィニティ(nodeAffinity)を満たすノードがない
+      en: no node satisfies the pod's node affinity rules
+    evoke:
+      - '"node_selector" in SchedClasses()'
+      - 'NodeLabelsKnown() && One(SchedWorkloads()) != ""'
+      # the nodeSelector is absent or satisfied by a node that is neither cordoned nor tainted: what is left is affinity
+      - 'any(filter(SelectedNodes(One(SchedWorkloads())), !.ControlPlane), !.Unschedulable && !Tainted(#))'
+    rule_out:
+      - by: another placement reason refuses nodes too
+        if: 'any(SchedClasses(), # in ["taint", "node_unschedulable", "insufficient_cpu", "insufficient_memory", "insufficient_other", "pod_affinity", "pvc_unbound", "pvc_missing", "volume"])'
+  - id: taint_not_tolerated
+    category: scheduling_failure
+    where: scheduling
+    act: decide
+    culprit: 'WorkloadObj(One(SchedWorkloads()))'
+    cause:
+      zh: Pod 可以去的节点带有 Pod 不容忍的污点(taint)
+      ja: Pod が行けるノードに、Pod が許容しない taint が付いている
+      en: the nodes the pod may run on carry a taint the pod does not tolerate
+    evoke:
+      - '"taint" in SchedClasses()'
+      - 'NodeLabelsKnown() && len(filter(SelectedNodes(One(SchedWorkloads())), !.ControlPlane)) > 0'
+      - 'all(filter(SelectedNodes(One(SchedWorkloads())), !.ControlPlane), Tainted(#) || .Unschedulable)'
+      - 'any(filter(SelectedNodes(One(SchedWorkloads())), !.ControlPlane), Tainted(#))'
+    rule_out:
+      - by: another placement reason refuses nodes too
+        if: 'any(SchedClasses(), # in ["node_unschedulable", "insufficient_cpu", "insufficient_memory", "insufficient_other", "pod_affinity", "pvc_unbound", "pvc_missing", "volume"])'
+  - id: pod_anti_affinity
+    category: scheduling_failure
+    where: scheduling
+    act: decide
+    culprit: 'WorkloadObj(One(SchedWorkloads()))'
+    cause:
+      zh: Pod 的反亲和性(podAntiAffinity)规则排除了所有节点
+      ja: Pod の podAntiAffinity が全ノードを除外している
+      en: the pod's anti-affinity rules exclude every node
+    evoke:
+      - 'any(Sched, !.Background && .Class == "pod_affinity" && .Text matches "anti-affinity")'
+    rule_out:
+      - by: another placement reason refuses nodes too
+        if: 'any(SchedClasses(), # in ["taint", "node_unschedulable", "node_selector", "insufficient_cpu", "insufficient_memory", "insufficient_other", "pvc_unbound", "pvc_missing", "volume"])'
+      - by: a pod affinity (not anti-affinity) rule is involved too
+        if: 'any(Sched, .Class == "pod_affinity" && !(.Text matches "anti-affinity"))'
+  - id: insufficient_cpu
+    category: scheduling_failure
+    where: resources
+    act: decide
+    culprit: 'WorkloadObj(One(SchedWorkloads()))'
+    cause:
+      zh: Pod 请求的 CPU 超过了任何节点剩余可分配的 CPU
+      ja: Pod の CPU 要求が、どのノードの割り当て可能な残り CPU も超えている
+      en: the pod's CPU request exceeds what any node has left to allocate
+    evoke:
+      - '"insufficient_cpu" in SchedClasses()'
+    rule_out:
+      - by: memory is short as well
+        if: '"insufficient_memory" in SchedClasses() || "insufficient_other" in SchedClasses()'
+      - by: another placement reason refuses nodes too
+        if: 'any(SchedClasses(), # in ["taint", "node_unschedulable", "pod_affinity", "pvc_unbound", "pvc_missing", "volume"])'
+  - id: insufficient_memory
+    category: scheduling_failure
+    where: resources
+    act: decide
+    culprit: 'WorkloadObj(One(SchedWorkloads()))'
+    cause:
+      zh: Pod 请求的内存超过了任何节点剩余可分配的内存
+      ja: Pod のメモリ要求が、どのノードの割り当て可能な残りメモリも超えている
+      en: the pod's memory request exceeds what any node has left to allocate
+    evoke:
+      - '"insufficient_memory" in SchedClasses()'
+    rule_out:
+      - by: cpu is short as well
+        if: '"insufficient_cpu" in SchedClasses() || "insufficient_other" in SchedClasses()'
+      - by: another placement reason refuses nodes too
+        if: 'any(SchedClasses(), # in ["taint", "node_unschedulable", "pod_affinity", "pvc_unbound", "pvc_missing", "volume"])'

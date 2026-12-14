@@ -1,0 +1,60 @@
+# Node and control-plane components. A component that is not running is the cause of what follows from it (pods not
+# placed, not started, Services not reachable, a node NotReady); the differential names it only when exactly one kind
+# of component is down, on one node.
+version: 1
+tree: node
+domain: node
+when: 'any(Components, !.Running)'
+candidates:
+  - id: kubelet_down
+    category: dependency_failure
+    where: node_component
+    culprit: 'NodeObj(One(map(filter(Components, !.Running && .Name == "kubelet"), .Node)))'
+    cause:
+      zh: 节点上的 kubelet 没有运行,节点上的 Pod 无法启动或被标记为不可用
+      ja: ノードの kubelet が動いていない。そのノードの Pod が起動できない、または使えない状態になる
+      en: the kubelet on the node is not running; pods on that node cannot start or are marked unavailable
+    evoke:
+      - 'any(Components, !.Running && .Name == "kubelet")'
+    rule_out:
+      - by: another kind of component is down too (the differential cannot tell which came first)
+        if: 'len(Uniq(map(filter(Components, !.Running), .Name))) > 1'
+  - id: container_runtime_down
+    category: dependency_failure
+    where: node_component
+    culprit: 'NodeObj(One(map(filter(Components, !.Running && .Name in ["containerd", "cri-o", "docker"]), .Node)))'
+    cause:
+      zh: 节点上的容器运行时没有运行,Pod 沙箱和容器无法创建
+      ja: ノードのコンテナランタイムが動いていない。Pod サンドボックスとコンテナを作れない
+      en: the container runtime on the node is not running; pod sandboxes and containers cannot be created
+    evoke:
+      - 'any(Components, !.Running && .Name in ["containerd", "cri-o", "docker"])'
+    rule_out:
+      - by: another kind of component is down too
+        if: 'len(Uniq(map(filter(Components, !.Running), .Name))) > 1'
+  - id: kube_proxy_down
+    category: network_issue
+    where: node_component
+    culprit: 'NodeObj(One(map(filter(Components, !.Running && .Name == "kube-proxy"), .Node)))'
+    cause:
+      zh: 节点上的 kube-proxy 没有运行,经由 Service 的流量在这个节点上无法转发
+      ja: ノードの kube-proxy が動いていない。そのノードでは Service 経由の通信が転送されない
+      en: kube-proxy on the node is not running; traffic through Services is not forwarded on that node
+    evoke:
+      - 'any(Components, !.Running && .Name == "kube-proxy")'
+    rule_out:
+      - by: another kind of component is down too
+        if: 'len(Uniq(map(filter(Components, !.Running), .Name))) > 1'
+  - id: scheduler_down
+    category: scheduling_failure
+    where: node_component
+    culprit: 'NodeObj(One(map(filter(Components, !.Running && .Name == "kube-scheduler"), .Node)))'
+    cause:
+      zh: 控制面的 kube-scheduler 没有运行,新的 Pod 一直 Pending 且没有调度事件
+      ja: コントロールプレーンの kube-scheduler が動いていない。新しい Pod が Pending のままでスケジューリングのイベントもない
+      en: the kube-scheduler on the control plane is not running; new pods stay Pending with no scheduling event
+    evoke:
+      - 'any(Components, !.Running && .Name == "kube-scheduler")'
+    rule_out:
+      - by: another kind of component is down too
+        if: 'len(Uniq(map(filter(Components, !.Running), .Name))) > 1'

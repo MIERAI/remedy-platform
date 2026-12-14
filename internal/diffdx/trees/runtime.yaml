@@ -1,0 +1,103 @@
+# Containers that run but are killed or kept out of traffic. A probe that fails is wrong in its target (port not served
+# by the container), its protocol (a different kind of check than the other probe on the same port, which passes), or
+# its timing (same target as the other probe, stricter timing). Compare the two probes of the same container: they
+# check the same server, so what differs between them is what is wrong. Probes rewritten by a service-mesh sidecar
+# hide the real target: abstain. A container whose init is OOM-killed before it starts has a memory limit too low to
+# start at all; an OOM kill after running (a leak, a load, a code path) is not separated here.
+version: 1
+tree: runtime
+domain: app
+when: 'any(Pods, .LivenessFailed || .ReadinessFailed) || any(Events, .Reason == "FailedCreatePodSandBox" && .Message matches "(?i)OOM-killed")'
+candidates:
+  - id: memory_limit_too_low
+    category: resource_limit_misconfiguration
+    where: resources
+    act: decide
+    culprit: 'WorkloadObj(One(map(filter(Events, .Reason == "FailedCreatePodSandBox" && .Message matches "(?i)init was OOM-killed"), .Workload)))'
+    cause:
+      zh: 容器的内存上限太低,容器进程在启动时就被 OOM 杀掉
+      ja: コンテナのメモリ上限が低すぎ、プロセスが起動時点で OOM kill されている
+      en: the container's memory limit is too low; its process is OOM-killed while starting
+    evoke:
+      - 'any(Events, .Reason == "FailedCreatePodSandBox" && .Message matches "(?i)init was OOM-killed")'
+    rule_out:
+      - by: a node component is down (sandbox creation fails for the runtime itself)
+        if: 'NodeFault()'
+  - id: liveness_port
+    category: probe_misconfiguration
+    where: probe
+    act: decide
+    culprit: 'WorkloadObj(One(map(filter(Pods, .LivenessFailed && .Liveness != nil && .Liveness.Port > 0 && len(.Ports) > 0 && !HasPort(#, .Liveness.Port)), .Workload)))'
+    cause:
+      zh: 存活探针检查的端口不是容器提供服务的端口,健康的容器被反复重启
+      ja: liveness プローブが、コンテナが待ち受けていないポートを見ており、正常なコンテナが再起動され続ける
+      en: the liveness probe checks a port the container does not serve; a healthy container is restarted again and again
+    evoke:
+      - 'any(Pods, .LivenessFailed && .Liveness != nil && .Liveness.Port > 0 && len(.Ports) > 0 && !HasPort(#, .Liveness.Port))'
+    rule_out:
+      - by: the probe was rewritten by a sidecar (the real target is hidden)
+        if: 'any(Pods, .Liveness != nil && .Liveness.Path startsWith "/app-health/")'
+      - by: the container is OOM-killed
+        if: 'any(Pods, .LastReason == "OOMKilled")'
+  - id: liveness_protocol
+    category: probe_misconfiguration
+    where: probe
+    act: decide
+    culprit: 'WorkloadObj(One(map(filter(Pods, .LivenessFailed && .Liveness != nil && .Readiness != nil && .Liveness.Port == .Readiness.Port && .Liveness.Type != .Readiness.Type), .Workload)))'
+    cause:
+      zh: 存活探针用的检查方式(协议)和容器提供的服务不符,同一端口上的就绪探针是通过的
+      ja: liveness プローブの方式(プロトコル)がコンテナのサービスと合っていない。同じポートの readiness プローブは通っている
+      en: the liveness probe uses a protocol the container does not speak; the readiness probe on the same port passes
+    evoke:
+      - 'any(Pods, .LivenessFailed && !.ReadinessFailed && .Liveness != nil && .Readiness != nil && .Liveness.Port == .Readiness.Port && .Liveness.Type != .Readiness.Type && HasPort(#, .Liveness.Port))'
+    rule_out:
+      - by: the probe was rewritten by a sidecar
+        if: 'any(Pods, .Liveness != nil && .Liveness.Path startsWith "/app-health/")'
+      - by: the container is OOM-killed
+        if: 'any(Pods, .LastReason == "OOMKilled")'
+  - id: liveness_timing
+    category: probe_misconfiguration
+    where: probe
+    act: decide
+    culprit: 'WorkloadObj(One(map(filter(Pods, .LivenessFailed && .Liveness.SameTarget(.Readiness) && !.Liveness.SameTiming(.Readiness)), .Workload)))'
+    cause:
+      zh: 存活探针的时间设置(延迟、周期、超时、失败次数)太严,检查同一目标的就绪探针设置不同
+      ja: liveness プローブの時間設定(遅延・周期・タイムアウト・失敗回数)が厳しすぎる。同じ対象を見る readiness プローブとは設定が違う
+      en: the liveness probe's timing (delay, period, timeout, failure threshold) is too strict; the readiness probe on the same target is set differently
+    evoke:
+      - 'any(Pods, .LivenessFailed && .Liveness != nil && .Readiness != nil && .Liveness.SameTarget(.Readiness) && HasPort(#, .Liveness.Port) && !.Liveness.SameTiming(.Readiness))'
+      # stricter, not just different: a shorter period, timeout or delay, or fewer allowed failures
+      - 'any(Pods, .LivenessFailed && .Liveness != nil && .Readiness != nil && (.Liveness.Period < .Readiness.Period || .Liveness.Failure < .Readiness.Failure || .Liveness.Timeout < .Readiness.Timeout))'
+    rule_out:
+      - by: the probe was rewritten by a sidecar
+        if: 'any(Pods, .Liveness != nil && .Liveness.Path startsWith "/app-health/")'
+      - by: the container is OOM-killed
+        if: 'any(Pods, .LastReason == "OOMKilled")'
+  - id: readiness_port
+    category: probe_misconfiguration
+    where: probe
+    act: decide
+    culprit: 'WorkloadObj(One(map(filter(Pods, .ReadinessFailed && .Readiness != nil && .Readiness.Port > 0 && len(.Ports) > 0 && !HasPort(#, .Readiness.Port)), .Workload)))'
+    cause:
+      zh: 就绪探针检查的端口不是容器提供服务的端口,Pod 一直不就绪、收不到流量
+      ja: readiness プローブがコンテナの待ち受けていないポートを見ており、Pod がずっと Ready にならずトラフィックを受けない
+      en: the readiness probe checks a port the container does not serve; the pod never becomes ready and gets no traffic
+    evoke:
+      - 'any(Pods, .ReadinessFailed && !.LivenessFailed && .Readiness != nil && .Readiness.Port > 0 && len(.Ports) > 0 && !HasPort(#, .Readiness.Port))'
+    rule_out:
+      - by: the probe was rewritten by a sidecar
+        if: 'any(Pods, .Readiness != nil && .Readiness.Path startsWith "/app-health/")'
+  - id: readiness_protocol
+    category: probe_misconfiguration
+    where: probe
+    act: decide
+    culprit: 'WorkloadObj(One(map(filter(Pods, .ReadinessFailed && .Liveness != nil && .Readiness != nil && .Liveness.Port == .Readiness.Port && .Liveness.Type != .Readiness.Type), .Workload)))'
+    cause:
+      zh: 就绪探针用的检查方式(协议)和容器提供的服务不符,同一端口上的存活探针是通过的
+      ja: readiness プローブの方式(プロトコル)がコンテナのサービスと合っていない。同じポートの liveness プローブは通っている
+      en: the readiness probe uses a protocol the container does not speak; the liveness probe on the same port passes
+    evoke:
+      - 'any(Pods, .ReadinessFailed && !.LivenessFailed && .Restarts == 0 && .Liveness != nil && .Readiness != nil && .Liveness.Port == .Readiness.Port && .Liveness.Type != .Readiness.Type && HasPort(#, .Readiness.Port))'
+    rule_out:
+      - by: the probe was rewritten by a sidecar
+        if: 'any(Pods, .Readiness != nil && .Readiness.Path startsWith "/app-health/")'

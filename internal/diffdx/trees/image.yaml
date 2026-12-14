@@ -1,0 +1,53 @@
+# Image pull. Classify by the error text of the kubelet's "Failed to pull image" event, not by how the image address
+# looks: a registry that answered says "not found" or refuses authorization; a registry that was never reached says
+# nothing about the image. A bare 403 / "pull access denied" can be either a wrong name or missing credentials: abstain.
+version: 1
+tree: image
+domain: image
+when: 'any(Events, .Message startsWith "Failed to pull image")'
+candidates:
+  - id: registry_dns_failure
+    category: image_config_error
+    where: image
+    culprit: 'WorkloadObj(One(map(filter(Events, .Message startsWith "Failed to pull image"), .Workload)))'
+    cause:
+      zh: 镜像仓库的主机名无法解析,镜像拉取在连到仓库之前就失败了
+      ja: イメージレジストリのホスト名が名前解決できず、レジストリに届く前にプルが失敗している
+      en: the image registry host name does not resolve; the pull fails before reaching any registry
+    evoke:
+      - 'any(Events, .Message startsWith "Failed to pull image" && .Message matches "(?i)no such host|temporary failure in name resolution|server misbehaving|dial tcp: lookup ")'
+    rule_out:
+      - by: another workload's pull fails differently (the registry answered for it)
+        if: 'any(Events, .Message startsWith "Failed to pull image" && .Message matches "(?i)code = NotFound|manifest unknown|failed to authorize|401 Unauthorized")'
+  - id: pull_credentials_missing
+    category: image_config_error
+    where: image
+    culprit: 'WorkloadObj(One(map(filter(Events, .Message startsWith "Failed to pull image"), .Workload)))'
+    act: decide
+    cause:
+      zh: 镜像仓库拒绝匿名拉取,工作负载没有可用的 imagePullSecret
+      ja: レジストリが匿名でのプルを拒否しており、ワークロードに使える imagePullSecret がない
+      en: the registry refuses anonymous pulls and the workload has no usable imagePullSecret
+    evoke:
+      - 'any(Events, .Message startsWith "Failed to pull image" && .Message matches "(?i)failed to authorize|fetch anonymous token|401 Unauthorized|authentication required|no basic auth credentials")'
+    rule_out:
+      - by: the registry host does not resolve
+        if: 'any(Events, .Message startsWith "Failed to pull image" && .Message matches "(?i)no such host|name resolution")'
+      - by: the registry said the image does not exist
+        if: 'any(Events, .Message startsWith "Failed to pull image" && .Message matches "(?i)code = NotFound|manifest unknown")'
+  - id: wrong_image_reference
+    category: image_config_error
+    where: image
+    culprit: 'WorkloadObj(One(map(filter(Events, .Message startsWith "Failed to pull image"), .Workload)))'
+    act: decide
+    cause:
+      zh: 镜像引用(仓库名或标签)不存在,仓库回答找不到
+      ja: イメージ参照(リポジトリ名かタグ)が存在せず、レジストリが見つからないと答えている
+      en: the image reference (repository or tag) does not exist; the registry answered not found
+    evoke:
+      - 'any(Events, (.Message startsWith "Failed to pull image" && .Message matches "(?i)code = NotFound|manifest unknown|: not found") || .Message matches "(?i)InvalidImageName|invalid reference format")'
+    rule_out:
+      - by: the registry host does not resolve
+        if: 'any(Events, .Message startsWith "Failed to pull image" && .Message matches "(?i)no such host|name resolution")'
+      - by: the registry refused authorization
+        if: 'any(Events, .Message startsWith "Failed to pull image" && .Message matches "(?i)failed to authorize|401 Unauthorized|authentication required")'
