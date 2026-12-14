@@ -265,7 +265,7 @@ func admission(objs []clusterObj, nsLabels map[string]string, since time.Time) (
 	var out []AdmissionFinding
 	for _, o := range objs {
 		m := o.Metadata
-		changed := m.meta.changedAt()
+		changed := m.changedAt()
 		by, _ := lastWriter(m.meta)
 		switch o.Kind {
 		case "ValidatingAdmissionPolicyBinding":
@@ -278,7 +278,7 @@ func admission(objs []clusterObj, nsLabels map[string]string, since time.Time) (
 			}
 			_ = json.Unmarshal(o.Spec, &sp)
 			pol, havePol := policies[sp.PolicyName]
-			if pc := pol.Metadata.meta.changedAt(); havePol && pc.After(changed) {
+			if pc := pol.Metadata.changedAt(); havePol && pc.After(changed) {
 				changed = pc
 			}
 			if !changed.After(since) {
