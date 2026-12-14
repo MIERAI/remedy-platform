@@ -1,6 +1,7 @@
-package decide
+package axisrules
 
 import (
+	"github.com/MIERAI/remedy-platform/internal/decide"
 	"strconv"
 	"strings"
 
@@ -71,11 +72,11 @@ func (f Facts) upstreamOnly() bool { return f.Upstream && !f.targetRollout() }
 
 // upstreamNever: places an upstream workload's commit cannot be the origin of (inside the database, an undeclared object,
 // cluster-level admission objects, Kubernetes system components).
-var upstreamNever = map[Where]bool{DBInternal: true, StrayObject: true, Admission: true, NodeComponent: true}
+var upstreamNever = map[decide.Where]bool{decide.DBInternal: true, decide.StrayObject: true, decide.Admission: true, decide.NodeComponent: true}
 
 // upstreamFits: the upstream commit can be the origin of a fault of place w (a place no workload commit causes never;
 // without the commit's paths, or for a place without a field surface, anything fits).
-func (f Facts) upstreamFits(w Where) bool {
+func (f Facts) upstreamFits(w decide.Where) bool {
 	if !f.Upstream || upstreamNever[w] {
 		return false
 	}
@@ -180,7 +181,7 @@ func FactsOfTarget(name string, labels map[string]string) Facts {
 
 // Resolution: the conclusion's axes with where they came from.
 type Resolution struct {
-	Axes
+	decide.Axes
 	// Note: why the model's origin was replaced or is not backed (English, for the reason / transcript); "" = nothing
 	// to say.
 	Note string
@@ -208,23 +209,23 @@ const (
 // driftBlind: where the drift check compares nothing at all (inside the database, objects the repository does not
 // declare; admission policies and webhooks, cluster-level objects the drift check does not compare — vocabulary v0.2
 // only; node / control-plane components — vocabulary v0.3 only): an out_of_band origin there needs no drift finding.
-var driftBlind = map[Where]bool{DBInternal: true, StrayObject: true, Admission: true, NodeComponent: true}
+var driftBlind = map[decide.Where]bool{decide.DBInternal: true, decide.StrayObject: true, decide.Admission: true, decide.NodeComponent: true}
 
 // driftPartial: where a live edit can be a field the drift check does not compare (a credential in a Secret or the
 // database, a network object, a downstream service, env values, volumes, args, taints): the model's out_of_band
 // stands without a drift finding, marked unverified. A field the check covers (image, resources, probes, replicas,
 // selectors) is never in this list's reach: a live edit of it shows as drift.
-var driftPartial = map[Where]bool{Credentials: true, Network: true, Dependency: true, StartupConfig: true, RuntimeConfig: true, Scheduling: true}
+var driftPartial = map[decide.Where]bool{decide.Credentials: true, decide.Network: true, decide.Dependency: true, decide.StartupConfig: true, decide.RuntimeConfig: true, decide.Scheduling: true}
 
 // originAllowed: an origin the facts do not rule out. gitops_change needs a recent rollout and, when the repository
 // was looked at, its finding (and a commit whose fields the where could come from, and pods that are what their
 // ReplicaSet says); out_of_band needs the drift check's finding — except where the drift check cannot see
 // (inside the database, an object the repository does not declare); unverified: where it sees only some fields.
-func originAllowed(o Origin, w Where, f Facts) (ok, unverified bool) {
+func originAllowed(o decide.Origin, w decide.Where, f Facts) (ok, unverified bool) {
 	switch o {
-	case GitopsChange:
+	case decide.GitopsChange:
 		return (f.targetRollout() && (f.Repo != RepoYes || f.commitFits(w))) || (f.upstreamOnly() && f.upstreamFits(w)), false
-	case OutOfBand:
+	case decide.OutOfBand:
 		if f.Drift || f.DriftRestored || driftBlind[w] {
 			return true, false
 		}
@@ -234,7 +235,7 @@ func originAllowed(o Origin, w Where, f Facts) (ok, unverified bool) {
 }
 
 // Resolve: see ResolveFull; the axes and the note.
-func Resolve(category, where, origin string, f Facts) (a Axes, note string) {
+func Resolve(category, where, origin string, f Facts) (a decide.Axes, note string) {
 	r := ResolveFull(category, where, origin, f)
 	return r.Axes, r.Note
 }
@@ -256,54 +257,54 @@ func Resolve(category, where, origin string, f Facts) (a Axes, note string) {
 // With fixes_2026_12_14.origin (Facts.WithFixes) that happens only when the commit can explain the place (commitFits):
 // otherwise the commit is not a repository finding for this place and step 3 decides.
 func ResolveFull(category, where, origin string, f Facts) Resolution {
-	return ResolveFullIn(VocabV1, category, where, origin, f)
+	return ResolveFullIn(decide.VocabV1, category, where, origin, f)
 }
 
 // ResolveFullIn: ResolveFull with the model's where checked against vocabulary v (VocabV1 = ResolveFull).
-func ResolveFullIn(v Vocab, category, where, origin string, f Facts) Resolution {
+func ResolveFullIn(v decide.Vocab, category, where, origin string, f Facts) Resolution {
 	implied, _ := AxesOf(category)
 	r := Resolution{Source: SourceCategory}
 	r.Where = implied.Where
 	if v.ValidWhere(where) {
-		r.Where = Where(where)
+		r.Where = decide.Where(where)
 	}
 	o := implied.Origin
-	if ValidOrigin(origin) {
-		o, r.Source = Origin(origin), SourceModel
+	if decide.ValidOrigin(origin) {
+		o, r.Source = decide.Origin(origin), SourceModel
 	}
 	switch {
-	case f.Repo == RepoYes && f.DriftOnTarget && r.Where != NotAFault:
-		r.Origin, r.Source = OutOfBand, SourceDrift
-		if o != OutOfBand && o != "" {
+	case f.Repo == RepoYes && f.DriftOnTarget && r.Where != decide.NotAFault:
+		r.Origin, r.Source = decide.OutOfBand, SourceDrift
+		if o != decide.OutOfBand && o != "" {
 			r.Note = "origin " + string(o) + " replaced by out_of_band: a live object of the target differs from the repository, which takes priority over the repository commit"
 		}
-	case f.Repo == RepoYes && r.Where != NotAFault && f.configNotFromRepo() && (!f.fx.Origin || f.commitFits(r.Where)):
-		r.Origin, r.Source, r.ConfigRefs = UnknownO, SourceFacts, true
+	case f.Repo == RepoYes && r.Where != decide.NotAFault && f.configNotFromRepo() && (!f.fx.Origin || f.commitFits(r.Where)):
+		r.Origin, r.Source, r.ConfigRefs = decide.UnknownO, SourceFacts, true
 		r.Note = "origin taken as unknown: a repository commit changed the target and a rollout followed it, but a ConfigMap / Secret the target references was written after the commit, or that could not be ruled out"
 		if o != "" {
 			r.Note = "origin " + string(o) + " not taken: " + r.Note[len("origin taken as unknown: "):] + "; taken as unknown"
 		}
-	case f.Repo == RepoYes && r.Where != NotAFault && !f.PodMutated && f.commitFits(r.Where):
-		r.Origin, r.Source = GitopsChange, SourceRepo
-		if o != GitopsChange && o != "" {
+	case f.Repo == RepoYes && r.Where != decide.NotAFault && !f.PodMutated && f.commitFits(r.Where):
+		r.Origin, r.Source = decide.GitopsChange, SourceRepo
+		if o != decide.GitopsChange && o != "" {
 			r.Note = "origin " + string(o) + " replaced by gitops_change: a repository commit changed the target and a rollout followed it before the symptom"
 		}
 	case o == "":
-		r.Origin = UnknownO
+		r.Origin = decide.UnknownO
 	default:
 		ok, unverified := originAllowed(o, r.Where, f)
 		switch {
 		case !ok:
-			r.Origin, r.Source = UnknownO, SourceFacts
-			r.Note = "origin " + string(o) + " is not supported by the platform's facts (needs " + map[Origin]string{
-				GitopsChange: "a recent rollout and a repository commit behind it, changing fields this kind of fault can come from, on pods that run their template's image",
-				OutOfBand:    "a drift finding"}[o] + "); taken as unknown"
+			r.Origin, r.Source = decide.UnknownO, SourceFacts
+			r.Note = "origin " + string(o) + " is not supported by the platform's facts (needs " + map[decide.Origin]string{
+				decide.GitopsChange: "a recent rollout and a repository commit behind it, changing fields this kind of fault can come from, on pods that run their template's image",
+				decide.OutOfBand:    "a drift finding"}[o] + "); taken as unknown"
 		case unverified:
 			r.Origin, r.Unverified = o, true
 			r.Note = "origin " + string(o) + " kept from the model, unverified: the drift check does not compare this kind of field"
 		default:
 			r.Origin = o
-			if o == GitopsChange && f.upstreamOnly() {
+			if o == decide.GitopsChange && f.upstreamOnly() {
 				r.Note = "origin gitops_change kept from the model: a workload the target depends on had a repository commit followed by its rollout before the symptom (not the target itself)"
 			}
 		}
@@ -314,7 +315,7 @@ func ResolveFullIn(v Vocab, category, where, origin string, f Facts) Resolution 
 // commitFits: the repository commit (RepoYes) changed something the fault's place can come from. A place a workload
 // commit cannot cause (inside the database, a downstream service, an undeclared object) never fits; without the
 // commit's field paths, or for a place without a field surface, anything fits.
-func (f Facts) commitFits(w Where) bool {
+func (f Facts) commitFits(w decide.Where) bool {
 	if neverFromWorkloadCommit[w] {
 		return false
 	}
@@ -331,27 +332,27 @@ func (f Facts) commitFits(w Where) bool {
 }
 
 // neverFromWorkloadCommit: where the cause is outside what a commit to the workload's manifest changes.
-var neverFromWorkloadCommit = map[Where]bool{DBInternal: true, Dependency: true, StrayObject: true}
+var neverFromWorkloadCommit = map[decide.Where]bool{decide.DBInternal: true, decide.Dependency: true, decide.StrayObject: true}
 
 // fixSurface: the workload fields (heads of the paths gitops.FieldPaths writes, without the container) each place can
 // come from — what a fix of that place edits.
-var fixSurface = map[Where][]string{
-	StartupConfig: {"env", "envFrom", "args", "command", "volumeMounts", "volumes", "securityContext", "workingDir", "serviceAccountName"},
-	RuntimeConfig: {"env", "envFrom", "args", "command", "volumeMounts", "volumes", "ports"},
-	Credentials:   {"env", "envFrom", "volumes", "volumeMounts"},
-	Resources:     {"resources"},
-	Probe:         {"livenessProbe", "readinessProbe", "startupProbe"},
-	Scheduling:    {"nodeSelector", "affinity", "tolerations", "topologySpreadConstraints", "priorityClassName", "schedulerName", "resources", "volumes", "replicas"},
-	Image:         {"image", "imagePullPolicy", "imagePullSecrets", "command", "args"},
-	Code:          {"image"},
-	Capacity:      {"replicas", "resources"},
-	Observability: {"ports", "template.metadata", "env", "args"},
-	Network:       {"ports", "template.metadata", "hostNetwork", "dnsPolicy", "dnsConfig"},
+var fixSurface = map[decide.Where][]string{
+	decide.StartupConfig: {"env", "envFrom", "args", "command", "volumeMounts", "volumes", "securityContext", "workingDir", "serviceAccountName"},
+	decide.RuntimeConfig: {"env", "envFrom", "args", "command", "volumeMounts", "volumes", "ports"},
+	decide.Credentials:   {"env", "envFrom", "volumes", "volumeMounts"},
+	decide.Resources:     {"resources"},
+	decide.Probe:         {"livenessProbe", "readinessProbe", "startupProbe"},
+	decide.Scheduling:    {"nodeSelector", "affinity", "tolerations", "topologySpreadConstraints", "priorityClassName", "schedulerName", "resources", "volumes", "replicas"},
+	decide.Image:         {"image", "imagePullPolicy", "imagePullSecrets", "command", "args"},
+	decide.Code:          {"image"},
+	decide.Capacity:      {"replicas", "resources"},
+	decide.Observability: {"ports", "template.metadata", "env", "args"},
+	decide.Network:       {"ports", "template.metadata", "hostNetwork", "dnsPolicy", "dnsConfig"},
 }
 
 // FixSurface: the workload fields a fix of place w edits (a copy; nil = the place has no field surface). The gitops
 // plugin's partial revert (design §6.16) keeps the commit's changes outside it.
-func FixSurface(w Where) []string { return append([]string(nil), fixSurface[w]...) }
+func FixSurface(w decide.Where) []string { return append([]string(nil), fixSurface[w]...) }
 
 // PathFits: whether a changed field path (gitops.FieldPaths) is in a surface (a FixSurface list).
 func PathFits(path string, surface []string) bool { return pathFits(path, surface) }
@@ -396,16 +397,16 @@ func pathFits(path string, surface []string) bool {
 // remedy_k8s_drift_diffs: "replicas 0 (desired 2)", "container web image A (desired B)", "container api limits.cpu …",
 // "container api readinessProbe path …", "nodeSelector …", "selector …"). The first recognised diff decides; "" when
 // none is.
-func WhereOfDrift(diffs string) Where {
+func WhereOfDrift(diffs string) decide.Where {
 	for _, d := range strings.Split(diffs, ";") {
 		d = strings.TrimSpace(d)
 		switch {
 		case strings.HasPrefix(d, "replicas"):
-			return Capacity
+			return decide.Capacity
 		case strings.HasPrefix(d, "nodeSelector"), strings.HasPrefix(d, "affinity"), strings.HasPrefix(d, "tolerations"):
-			return Scheduling
+			return decide.Scheduling
 		case strings.HasPrefix(d, "selector"), strings.HasPrefix(d, "port "):
-			return Network
+			return decide.Network
 		case strings.HasPrefix(d, "container "):
 			f := strings.Fields(d)
 			if len(f) < 3 {
@@ -413,13 +414,13 @@ func WhereOfDrift(diffs string) Where {
 			}
 			switch {
 			case f[2] == "image":
-				return Image
+				return decide.Image
 			case strings.HasPrefix(f[2], "limits.") || strings.HasPrefix(f[2], "requests."):
-				return Resources
+				return decide.Resources
 			case strings.Contains(f[2], "Probe"):
-				return Probe
+				return decide.Probe
 			case f[2] == "env":
-				return RuntimeConfig
+				return decide.RuntimeConfig
 			}
 		}
 	}
@@ -431,7 +432,7 @@ func WhereOfDrift(diffs string) Where {
 // structured reading of each diff (first recognised diff decides) with the fields WhereOfDrift did not know (args /
 // command, envFrom, volumes, ConfigMap / Secret references), then, for a diff in no known shape, the scorer's keyword
 // reading over the whole text.
-func WhereOfDriftIn(v Vocab, diffs string) Where {
+func WhereOfDriftIn(v decide.Vocab, diffs string) decide.Where {
 	if !v.On() {
 		return WhereOfDrift(diffs)
 	}
@@ -439,7 +440,7 @@ func WhereOfDriftIn(v Vocab, diffs string) Where {
 }
 
 // WhereOfDriftV2: the shared drift table (WhereOfDriftIn with VocabV02); the scorer's taxonomy-v2 reading calls it.
-func WhereOfDriftV2(diffs string) Where {
+func WhereOfDriftV2(diffs string) decide.Where {
 	for _, d := range strings.Split(diffs, ";") {
 		if w := driftItemWhere(strings.TrimSpace(d)); w != "" {
 			return w
@@ -458,14 +459,14 @@ func WhereOfDriftV2(diffs string) Where {
 
 // driftItemWhere: one diff item of a known shape (kube_state's drift texts: "replicas …", "nodeSelector …",
 // "selector …", "port … targetPort …", "container <name> <field> …").
-func driftItemWhere(d string) Where {
+func driftItemWhere(d string) decide.Where {
 	switch {
 	case strings.HasPrefix(d, "replicas"):
-		return Capacity
+		return decide.Capacity
 	case strings.HasPrefix(d, "nodeSelector"), strings.HasPrefix(d, "affinity"), strings.HasPrefix(d, "tolerations"):
-		return Scheduling
+		return decide.Scheduling
 	case strings.HasPrefix(d, "selector"), strings.HasPrefix(d, "port "):
-		return Network
+		return decide.Network
 	case strings.HasPrefix(d, "container "):
 		f := strings.Fields(d)
 		if len(f) < 3 {
@@ -473,15 +474,15 @@ func driftItemWhere(d string) Where {
 		}
 		switch {
 		case f[2] == "image":
-			return Image
+			return decide.Image
 		case strings.HasPrefix(f[2], "limits.") || strings.HasPrefix(f[2], "requests."):
-			return Resources
+			return decide.Resources
 		case strings.Contains(f[2], "Probe"):
-			return Probe
+			return decide.Probe
 		case f[2] == "env", f[2] == "args", f[2] == "command":
-			return RuntimeConfig
+			return decide.RuntimeConfig
 		case f[2] == "envFrom", strings.HasPrefix(f[2], "volume"):
-			return StartupConfig
+			return decide.StartupConfig
 		}
 	}
 	return ""
@@ -490,15 +491,15 @@ func driftItemWhere(d string) Where {
 // driftKeywords: the scorer's former keyword table (yardstick v1's driftWhere, in its order) for diffs of no known
 // shape, with the routing words the scorer did not have (network) checked before env (a "targetPort" holds no env).
 var driftKeywords = []struct {
-	where Where
+	where decide.Where
 	keys  []string
 }{
-	{Image, []string{"image"}},
-	{Probe, []string{"probe"}},
-	{Resources, []string{"limit", "request", "cpu", "memory"}},
-	{Scheduling, []string{"affinity", "toleration", "nodeselector", "taint"}},
-	{Capacity, []string{"replicas"}},
-	{StartupConfig, []string{"secret", "volume", "configmap"}},
-	{Network, []string{"selector", "targetport"}},
-	{RuntimeConfig, []string{"env", "args", "command"}},
+	{decide.Image, []string{"image"}},
+	{decide.Probe, []string{"probe"}},
+	{decide.Resources, []string{"limit", "request", "cpu", "memory"}},
+	{decide.Scheduling, []string{"affinity", "toleration", "nodeselector", "taint"}},
+	{decide.Capacity, []string{"replicas"}},
+	{decide.StartupConfig, []string{"secret", "volume", "configmap"}},
+	{decide.Network, []string{"selector", "targetport"}},
+	{decide.RuntimeConfig, []string{"env", "args", "command"}},
 }

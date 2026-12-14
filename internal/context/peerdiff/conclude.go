@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
@@ -41,7 +42,7 @@ func Conclude(s contract.Symptom, v decide.Vocab) (Verdict, bool) {
 		return Verdict{}, false
 	}
 	kind, name, _ := strings.Cut(l[LabelObject], "/")
-	facts := decide.FactsOfTarget(s.Target.Name, l)
+	facts := axisrules.FactsOfTarget(s.Target.Name, l)
 	claim := contract.Claim{
 		Evidence: contract.Evidence{Name: "peer_diff", Source: "literal", Query: LabelResult + "," + LabelKind + "," + LabelObject + "," + LabelDeclared,
 			Text: l[LabelKind] + " " + l[LabelObject] + " (unhealthy " + l[LabelBad] + ", healthy " + l[LabelGood] + ", declared " + nonEmpty(l[LabelDeclared], "unknown") + ")"},
@@ -59,7 +60,7 @@ func Conclude(s contract.Symptom, v decide.Vocab) (Verdict, bool) {
 	switch l[LabelAction] {
 	case "resync":
 		cause := i18n.T("pd.cause-resync", l[LabelObject], l[LabelKind], l[LabelBad], l[LabelGood])
-		res := decide.ResolveFullIn(v, "config_drift", l[LabelWhere], "", facts)
+		res := axisrules.ResolveFullIn(v, "config_drift", l[LabelWhere], "", facts)
 		d.Conclusion = &contract.Conclusion{Cause: cause, Category: "config_drift", Layer: contract.L1Config,
 			Where: string(res.Where), Origin: string(res.Origin), OriginSource: res.Source}
 		d.Fix = &contract.FixSpec{Plugin: "gitops", Op: "resync", Fields: map[string]any{"kind": kind, "name": name}}
@@ -70,7 +71,7 @@ func Conclude(s contract.Symptom, v decide.Vocab) (Verdict, bool) {
 		vd.Confidence = 1
 	case "report":
 		cause := i18n.T("pd.cause-node", name, l[LabelBad], strings.ReplaceAll(l[LabelNodeWhy], "+", ", "))
-		res := decide.ResolveFullIn(v, "unknown", l[LabelWhere], "", facts)
+		res := axisrules.ResolveFullIn(v, "unknown", l[LabelWhere], "", facts)
 		d.Conclusion = &contract.Conclusion{Cause: cause, Category: "unknown", Layer: contract.L0NoFix,
 			Where: string(res.Where), Origin: string(res.Origin), OriginSource: res.Source}
 		d.ReportOnly = true

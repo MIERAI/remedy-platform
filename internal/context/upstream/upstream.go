@@ -18,7 +18,7 @@
 //   - text appended to the recent-change document (contract.AnnotationRecentChange) for the model;
 //   - LabelChecked (the workloads looked at, "none") and LabelChange (those whose repository finding is "1": a commit
 //     changed it and its rollout followed before the symptom, "none"), LabelPaths (the commit's field paths when
-//     exactly one): decide reads LabelChange (decide.Facts.Upstream).
+//     exactly one): decide reads LabelChange (axisrules.Facts.Upstream).
 //
 // Nothing is written without the switch: the provider is not built.
 package upstream

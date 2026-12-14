@@ -3,8 +3,8 @@ package ai
 import (
 	"testing"
 
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/contract"
-	"github.com/MIERAI/remedy-platform/internal/decide"
 )
 
 // fixes_2026_12_14.origin reaches the model's conclusion through Diagnoser.Fixes: a database-internals out_of_band is
@@ -22,7 +22,7 @@ func TestApplyAxesFixesOrigin(t *testing.T) {
 		t.Fatalf("off: %+v", off.Conclusion)
 	}
 	on := diag()
-	(&Diagnoser{Fixes: decide.Fixes{Origin: true}}).applyAxes(on, sym)
+	(&Diagnoser{Fixes: axisrules.Fixes{Origin: true}}).applyAxes(on, sym)
 	if on.Conclusion.Origin != "out_of_band" || !on.ReportOnly {
 		t.Fatalf("on: %+v %v", on.Conclusion, on.ReportOnly)
 	}

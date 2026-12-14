@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/MIERAI/remedy-platform/internal/decide"
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 )
 
 var fxT0 = time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
@@ -83,7 +83,7 @@ func TestStrayDrives(t *testing.T) {
 	}
 	// the pairs are what decide reads
 	l := map[string]string{LabelStrayDrives: strings.Join(s.StrayDrives(strays, drift), "+")}
-	if got := decide.StrayDrives(l, "Deployment", "api"); !reflect.DeepEqual(got, []string{"CronJob/scaler"}) {
+	if got := axisrules.StrayDrives(l, "Deployment", "api"); !reflect.DeepEqual(got, []string{"CronJob/scaler"}) {
 		t.Fatalf("decide reads %v", got)
 	}
 }
@@ -139,7 +139,7 @@ func TestFixesOffNothing(t *testing.T) {
 
 // decide reads the labels this package writes (the names are not imported there).
 func TestFixesLabelNames(t *testing.T) {
-	f := decide.FactsOf(map[string]string{LabelDriftRestored: "1"})
+	f := axisrules.FactsOf(map[string]string{LabelDriftRestored: "1"})
 	if !f.DriftRestored {
 		t.Fatalf("decide does not read %s", LabelDriftRestored)
 	}

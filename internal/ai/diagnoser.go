@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
@@ -85,9 +86,9 @@ type Diagnoser struct {
 	QueryTimeout time.Duration
 	// MaxExprLen: longest query expression the model may send (default 400; PromQL needs more).
 	MaxExprLen int
-	// TemplateFixes: what becomes of a fix whose values the model filled in — decide.TemplatePR ("" = it, the
-	// default) proposes it, decide.TemplateSuggest only writes it into the report.
-	TemplateFixes decide.TemplateMode
+	// TemplateFixes: what becomes of a fix whose values the model filled in — axisrules.TemplatePR ("" = it, the
+	// default) proposes it, axisrules.TemplateSuggest only writes it into the report.
+	TemplateFixes axisrules.TemplateMode
 	// PolicyTier: the action policy tier ("" = default; decide.Tier). The lab tier is set only by a server whose
 	// configuration passed its checks (lab, synthetic data, PR mode).
 	PolicyTier decide.Tier
@@ -98,7 +99,7 @@ type Diagnoser struct {
 	// field culprit_object to the prompt and the parsing; decide.VocabV03 also the place node_component). Off, the prompt and every conclusion are as before.
 	Vocab decide.Vocab
 	// Fixes: the switches of fixes_2026_12_14 the conclusion's facts are read under (zero = as before).
-	Fixes decide.Fixes
+	Fixes axisrules.Fixes
 	Now   func() time.Time
 	// NoEvidenceTrace: do not record Run.ContextDocs / PromptLabels / CitedDocs (ai.evidence_trace: false). The
 	// record is observation only, so the prompt, the calls and the conclusion are the same either way.
@@ -385,7 +386,7 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 					labDecision(st.d.PolicyTier, fix, s)
 					if l := s.Target.Labels; fix == nil && decide.For(conc.Category).Resync {
 						// fixes_2026_12_14.stray_over_drift: the resync was left out because a stray object re-applies the drift
-						if strays := decide.StrayDrives(l, l[labelDriftKind], l[labelDriftName]); len(strays) > 0 {
+						if strays := axisrules.StrayDrives(l, l[labelDriftKind], l[labelDriftName]); len(strays) > 0 {
 							diag.Reason = joinReason(diag.Reason, i18n.T("ai.stray-over-drift", l[labelDriftKind], l[labelDriftName], strings.Join(strays, ", ")))
 						}
 					}
@@ -957,7 +958,7 @@ func parseError(err error) bool {
 
 // categoryFromWhere repairs a protocol slip: a where value (e.g. runtime_config) written into the category field.
 // Only a category that is not in the vocabulary but is exactly a where value is repaired, and only when that where
-// stands for one 1.1 category (decide.CategoryForWhere). A valid where field the model gave as well wins over the
+// stands for one 1.1 category (axisrules.CategoryForWhere). A valid where field the model gave as well wins over the
 // value in category. Anything else stays invalid.
 func categoryFromWhere(category, where string) (string, string, bool) {
 	if _, ok := Categories[category]; ok || !decide.ValidWhere(category) {
@@ -967,7 +968,7 @@ func categoryFromWhere(category, where string) (string, string, bool) {
 	if decide.ValidWhere(where) {
 		w = where
 	}
-	cat, ok := decide.CategoryForWhere(w)
+	cat, ok := axisrules.CategoryForWhere(w)
 	if !ok {
 		return "", "", false
 	}

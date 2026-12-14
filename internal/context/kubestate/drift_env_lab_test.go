@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/decide"
 )
@@ -107,7 +108,7 @@ func TestEnvValueDriftByTier(t *testing.T) {
 			if l[LabelDrift] != c.wantDrift || l[LabelDriftEnv] != c.wantDriftEnv || l[LabelEnvChanged] != "3" {
 				t.Fatalf("labels drift=%q drift_env=%q env_changed=%q: %v", l[LabelDrift], l[LabelDriftEnv], l[LabelEnvChanged], l)
 			}
-			fix := decide.PlatformFix(c.tier, drifted, s)
+			fix := axisrules.PlatformFix(c.tier, drifted, s)
 			if (fix != nil) != c.wantResync {
 				t.Fatalf("platform fix %+v, want resync %v", fix, c.wantResync)
 			}
@@ -176,7 +177,7 @@ func TestEnvValueDriftLabTierNoEnvChangeIsDefault(t *testing.T) {
 		if lab.Target.Labels[LabelDrift] != "0" || lab.Target.Labels[LabelDriftEnv] != "" || defLogs != "" || labLogs != "" {
 			t.Errorf("%s: drift %q drift_env %q logs %q / %q", target, lab.Target.Labels[LabelDrift], lab.Target.Labels[LabelDriftEnv], defLogs, labLogs)
 		}
-		if f := decide.PlatformFix(decide.TierLab, &contract.Conclusion{Category: "config_drift", Layer: contract.L1Config}, lab); f != nil {
+		if f := axisrules.PlatformFix(decide.TierLab, &contract.Conclusion{Category: "config_drift", Layer: contract.L1Config}, lab); f != nil {
 			t.Errorf("%s: resync without drift: %+v", target, f)
 		}
 	}

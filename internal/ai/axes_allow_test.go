@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/decide"
 )
@@ -53,7 +54,7 @@ func TestApplyAxesAllowAndConfigRefs(t *testing.T) {
 	// config refs written after the commit: origin unknown, no revert, the reason says why
 	d = diag(0.9)
 	(&Diagnoser{}).applyAxes(d, repoYes(map[string]string{"remedy_change_config_refs": "1"}))
-	if d.Fix != nil || d.Conclusion.Origin != "unknown" || d.Conclusion.OriginSource != decide.SourceFacts || !strings.Contains(d.Reason, "ConfigMap / Secret") {
+	if d.Fix != nil || d.Conclusion.Origin != "unknown" || d.Conclusion.OriginSource != axisrules.SourceFacts || !strings.Contains(d.Reason, "ConfigMap / Secret") {
 		t.Errorf("config refs: %+v %+v %q", d.Fix, d.Conclusion, d.Reason)
 	}
 	// checked and clean: gitops_change from the repository as before

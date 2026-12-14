@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/context/workloadspec"
-	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/server"
 )
 
@@ -52,7 +52,7 @@ func TestGen2KnobsOn(t *testing.T) {
 		return c
 	}
 	c := load("on")
-	if c.FixesOf() != (decide.Fixes{Origin: true, StrayOverDrift: true, DriftMemory: true}) {
+	if c.FixesOf() != (axisrules.Fixes{Origin: true, StrayOverDrift: true, DriftMemory: true}) {
 		t.Errorf("fixes %+v", c.FixesOf())
 	}
 	if c.RecentChange == nil || len(c.RecentChange.BaselineMarkers) != 1 || c.RecentChange.BaselineMarkers[0] != gen2BaselineMarker || !c.WorkloadSpec {
@@ -62,7 +62,7 @@ func TestGen2KnobsOn(t *testing.T) {
 		t.Error("baseline commit off")
 	}
 	c = load("drift_memory")
-	if c.FixesOf() != (decide.Fixes{DriftMemory: true}) || len(c.RecentChange.BaselineMarkers) != 0 {
+	if c.FixesOf() != (axisrules.Fixes{DriftMemory: true}) || len(c.RecentChange.BaselineMarkers) != 0 {
 		t.Errorf("one part: %+v %+v", c.FixesOf(), c.RecentChange)
 	}
 	c = load("baseline")

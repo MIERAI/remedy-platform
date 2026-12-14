@@ -133,7 +133,7 @@ func TestRootIncidentIsNotTheFirst(t *testing.T) {
 	}
 }
 
-// Bug 2: W/O of the rule path come from the axes the category implies (decide.Legacy) and, for config_drift, from the diff.
+// Bug 2: W/O of the rule path come from the axes the category implies (axisrules.Legacy) and, for config_drift, from the diff.
 func TestRulePathAxes(t *testing.T) {
 	drift := inc("inc-dddddd", "web", "sli-absent", m{"Diagnosis": concl("rule", "config_drift", "", "")})
 	drift["Symptom"].(m)["target"].(m)["labels"] = m{"remedy_k8s_drift_diffs": "container web image x:1 (desired y:1)"}

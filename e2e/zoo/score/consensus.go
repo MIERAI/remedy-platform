@@ -14,7 +14,7 @@ import (
 //     regression-watch excluded).
 //  2. De-duplication: an incident whose diagnosis id contains "/correlated/" shares the lead's diagnosis; excluded.
 //  3. An incident without a conclusion (conclusion.category empty) casts no vote.
-//  4. An incident's W: the conclusion's where; else the one its category implies (decide.AxesOf); config_drift else
+//  4. An incident's W: the conclusion's where; else the one its category implies (axisrules.AxesOf); config_drift else
 //     from the drift diffs (driftWhere). No W: no vote.
 //  5. The consensus W is the most voted W; a tie goes to the W of the earliest created incident (CreatedAt, then id).
 //  6. No incident votes: the run counts as wrong AND is counted apart as "no diagnosis".

@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/fixer"
@@ -41,8 +42,8 @@ type Opener struct {
 	// PartialRevert: for a revert-change, tell the gitops plugin the fix surface of the conclusion (propose.partial_revert)
 	// so it undoes only the commit's changes inside it. false (default): the whole commit, as always.
 	PartialRevert bool
-	// Fixes: fixes_2026_12_14 (the fix surface of a place under its switches: decide.FixSurfaceIn); zero = as before.
-	Fixes decide.Fixes
+	// Fixes: fixes_2026_12_14 (the fix surface of a place under its switches: axisrules.FixSurfaceIn); zero = as before.
+	Fixes axisrules.Fixes
 }
 
 // Open lands the proposal's change and opens its PR. The body is rendered after the fixer ran, so it
@@ -67,7 +68,7 @@ func (o *Opener) Open(ctx context.Context, p contract.Proposal, in BodyInput) (p
 		change.Fields[TrackField] = p.Track
 	}
 	if o.PartialRevert && change.Op == "revert-change" {
-		if surf := decide.FixSurfaceIn(o.Fixes, decide.Where(p.Where)); len(surf) > 0 {
+		if surf := axisrules.FixSurfaceIn(o.Fixes, decide.Where(p.Where)); len(surf) > 0 {
 			change.Fields[SurfaceField] = strings.Join(surf, ",")
 		}
 	}

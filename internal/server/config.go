@@ -16,6 +16,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/context/activity"
 	"github.com/MIERAI/remedy-platform/internal/context/alertrule"
 	"github.com/MIERAI/remedy-platform/internal/context/dbstate"
@@ -28,7 +29,6 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/context/upstream"
 	"github.com/MIERAI/remedy-platform/internal/context/workloadspec"
 	"github.com/MIERAI/remedy-platform/internal/contract"
-	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/deploc"
 	"github.com/MIERAI/remedy-platform/internal/diagnose"
 	"github.com/MIERAI/remedy-platform/internal/fixer/gitops"
@@ -805,7 +805,7 @@ func (c *Config) check() error {
 		if a.Samples < 0 || a.MaxTurns < 0 || a.MaxQueries < 0 || a.MaxPerDay < 0 {
 			return fmt.Errorf("ai: negative limits")
 		}
-		if !decide.ValidTemplateMode(a.TemplateFixes) {
+		if !axisrules.ValidTemplateMode(a.TemplateFixes) {
 			return fmt.Errorf("ai.template_fixes: %q (pr | suggest)", a.TemplateFixes)
 		}
 		if err := a.checkEscalate(); err != nil {

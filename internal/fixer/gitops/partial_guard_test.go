@@ -19,6 +19,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 )
@@ -651,7 +652,7 @@ func TestPartialRevertGuardTable(t *testing.T) {
 			t.Run(key, func(t *testing.T) {
 				t.Parallel()
 				w := guardApply(t, c, style, nil)
-				p := guardApply(t, c, style, decide.FixSurface(c.diagW))
+				p := guardApply(t, c, style, axisrules.FixSurface(c.diagW))
 				mu.Lock()
 				if p.worst() {
 					worstPartial++

@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"sort"
 
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
@@ -20,8 +21,8 @@ func (d *Diagnoser) applyAxes(diag *contract.Diagnosis, s contract.Symptom) {
 	if c == nil {
 		return
 	}
-	facts := decide.FactsOfTarget(s.Target.Name, s.Target.Labels).WithFixes(d.Fixes)
-	res := decide.ResolveFullIn(d.Vocab, c.Category, c.Where, c.Origin, facts)
+	facts := axisrules.FactsOfTarget(s.Target.Name, s.Target.Labels).WithFixes(d.Fixes)
+	res := axisrules.ResolveFullIn(d.Vocab, c.Category, c.Where, c.Origin, facts)
 	a := res.Axes
 	cc := *c
 	cc.Where, cc.Origin = string(a.Where), string(a.Origin)
@@ -29,9 +30,9 @@ func (d *Diagnoser) applyAxes(diag *contract.Diagnosis, s contract.Symptom) {
 	diag.Conclusion = &cc
 	switch {
 	case res.Note == "":
-	case res.Source == decide.SourceRepo:
+	case res.Source == axisrules.SourceRepo:
 		diag.Reason = joinReason(diag.Reason, i18n.T("ai.origin-from-repo", c.Origin))
-	case res.Source == decide.SourceDrift:
+	case res.Source == axisrules.SourceDrift:
 		diag.Reason = joinReason(diag.Reason, i18n.T("ai.origin-from-drift", c.Origin))
 	case res.ConfigRefs:
 		diag.Reason = joinReason(diag.Reason, i18n.T("ai.origin-config-refs", originOrNone(c.Origin)))
@@ -41,12 +42,12 @@ func (d *Diagnoser) applyAxes(diag *contract.Diagnosis, s contract.Symptom) {
 		diag.Reason = joinReason(diag.Reason, i18n.T("ai.origin-unsupported", c.Origin))
 	}
 	tpl := diag.Fix != nil && diag.Fix.Plugin == "gitops" && templateOp(diag.Fix.Op) && diag.Fix.Op != "restore-probe"
-	in := decide.Input{Category: cc.Category, Axes: a, Fix: diag.Fix, Template: tpl, Mode: d.TemplateFixes, Facts: facts, Tier: d.PolicyTier}
+	in := axisrules.Input{Category: cc.Category, Axes: a, Fix: diag.Fix, Template: tpl, Mode: d.TemplateFixes, Facts: facts, Tier: d.PolicyTier}
 	if d.Allow != nil {
 		conf := c.Confidence
 		in.Allow, in.Confidence = d.Allow, &conf
 	}
-	dec := decide.Decide(in)
+	dec := axisrules.Decide(in)
 	if dec.Suggest && diag.Fix != nil {
 		diag.Reason = joinReason(diag.Reason, i18n.T("ai.template-suggest", fixText(*diag.Fix)))
 	}
@@ -98,7 +99,7 @@ func fixText(f contract.FixSpec) string {
 // labDecision: a platform fix that only the lab tier's difference table allows (a resync of a drift that includes env
 // values changed live) is logged at WARN, every time. Names only: the object, never a value.
 func labDecision(t decide.Tier, f *contract.FixSpec, s contract.Symptom) {
-	if f == nil || f.Op != "resync" || !t.Diff().EnvValueDrift || !decide.EnvDrift(s.Target.Labels) {
+	if f == nil || f.Op != "resync" || !t.Diff().EnvValueDrift || !axisrules.EnvDrift(s.Target.Labels) {
 		return
 	}
 	slog.Warn("LAB ONLY: action_policy.tier lab: resync of a drift that includes env values changed live",

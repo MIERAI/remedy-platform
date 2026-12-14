@@ -2,7 +2,6 @@ package decide
 
 import (
 	"fmt"
-	"strconv"
 )
 
 // Tier: the action policy tier (design §6.22). The default tier is the policy as it is: Policies, humanWheres,
@@ -51,14 +50,3 @@ var tierDiffs = map[Tier]TierDiff{
 
 // Diff: the tier's differences from the default tables.
 func (t Tier) Diff() TierDiff { return tierDiffs[t] }
-
-// labelDriftEnv: kube_state's count of declared env values changed live among the recent drift diffs
-// (kubestate.LabelDriftEnv). Written only by a provider that counts them as drift (TierDiff.EnvValueDrift), and only
-// when there are some.
-const labelDriftEnv = "remedy_k8s_drift_env"
-
-// EnvDrift: the drift facts include env values changed live (only a provider with TierDiff.EnvValueDrift writes it).
-func EnvDrift(labels map[string]string) bool {
-	n, err := strconv.Atoi(labels[labelDriftEnv])
-	return err == nil && n >= 1
-}

@@ -1,13 +1,11 @@
-// Package decide: the two axes of a cause and the platform's action for a conclusion.
+// Package decide: the kernel's decision and safety rules (architecture v2 §3) — the vocabulary of a conclusion's two
+// axes (Where: where the fault is; Origin: how it got there), the action policy tiers, the category policies (fix
+// templates, mitigations, manual categories), and the operator's allow-list (AllowPolicy), which every action passes
+// through: AllowPolicy.Apply after the axis rules, AllowPolicy.Final on every finished diagnosis. What a model writes
+// never bypasses it.
 //
-// A conclusion says where the fault is (Where) and how it got there (Origin). What the platform then does —
-// a fix template, a fix it builds from its own facts, a mitigation, a human's action, nothing — is decided
-// here from the conclusion and the platform's facts, never written by a model.
-//
-// Policies keyed by category (the former tables of package ai) still give fix templates, platform mitigations,
-// manual categories and the drift resync. Decide then applies the axis rules on top: a cause a human must act on
-// is reported, a configuration change that came through the repository is reverted from its history, and the
-// model-filled template fix can be demoted to a suggestion (TemplateMode).
+// The axis rules themselves (facts from the context, origin resolution, revert or keep) are domain rules and live in
+// package axisrules.
 package decide
 
 // Where: where the fault is — the place a fix has to change.
@@ -89,4 +87,29 @@ var OriginDesc = map[Origin]string{
 	External:     "from outside the cluster: user traffic, a provider, an external service, an injected external condition",
 	NoChange:     "no recent change: a latent configuration or defect met new conditions",
 	UnknownO:     "the evidence does not tell how it got there",
+}
+
+// Axes: a pair of axis values; an empty value = not implied by the category (left to the evidence / facts).
+type Axes struct {
+	Where  Where
+	Origin Origin
+}
+
+// ValidWhere / ValidOrigin: the value is one of the axis values.
+func ValidWhere(w string) bool {
+	for _, x := range Wheres {
+		if string(x) == w {
+			return true
+		}
+	}
+	return false
+}
+
+func ValidOrigin(o string) bool {
+	for _, x := range Origins {
+		if string(x) == o {
+			return true
+		}
+	}
+	return false
 }

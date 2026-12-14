@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/ai"
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/context/activity"
 	"github.com/MIERAI/remedy-platform/internal/context/alertrule"
 	"github.com/MIERAI/remedy-platform/internal/context/dbstate"
@@ -24,7 +25,6 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/context/signals"
 	"github.com/MIERAI/remedy-platform/internal/context/workloadspec"
 	"github.com/MIERAI/remedy-platform/internal/contract"
-	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/deploc"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
@@ -253,7 +253,7 @@ func (c *Config) BuildAI() (*AIFallback, func() error, error) {
 	d := &ai.Diagnoser{
 		Model: m, Sources: allowed, Allowed: append([]string(nil), sources...), Docs: AlertDocs,
 		MaxTurns: a.MaxTurns, MaxQueries: a.MaxQueries, MaxExprLen: a.maxQueryLen(), Challenge: a.Challenge,
-		TemplateFixes: decide.TemplateMode(a.TemplateFixes), PolicyTier: c.PolicyTier(), NoEvidenceTrace: a.EvidenceTrace != nil && !*a.EvidenceTrace,
+		TemplateFixes: axisrules.TemplateMode(a.TemplateFixes), PolicyTier: c.PolicyTier(), NoEvidenceTrace: a.EvidenceTrace != nil && !*a.EvidenceTrace,
 		Allow: c.AllowPolicy(), Vocab: c.VocabOf(), Fixes: c.FixesOf(),
 	}
 	fb := &AIFallback{D: d, Samples: a.Samples, MaxPerDay: a.MaxPerDay, BudgetPerDay: a.BudgetPerDay, RunsDir: c.Path(a.RunsDir)}
@@ -273,7 +273,7 @@ func (c *Config) BuildAI() (*AIFallback, func() error, error) {
 		fb.Escalate = &ai.Diagnoser{
 			Model: em, Sources: allowed, Allowed: append([]string(nil), sources...), Docs: AlertDocs,
 			MaxTurns: turns, MaxQueries: e.maxQueries(), MaxExprLen: a.maxQueryLen(),
-			TemplateFixes: decide.TemplateMode(a.TemplateFixes), PolicyTier: c.PolicyTier(), NoEvidenceTrace: d.NoEvidenceTrace,
+			TemplateFixes: axisrules.TemplateMode(a.TemplateFixes), PolicyTier: c.PolicyTier(), NoEvidenceTrace: d.NoEvidenceTrace,
 			Allow: c.AllowPolicy(), Vocab: c.VocabOf(), Fixes: c.FixesOf(),
 		}
 		fb.EscalatePolicy, fb.EscalateMaxPerDay = e.policy(), e.MaxPerDay

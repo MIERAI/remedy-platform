@@ -157,7 +157,7 @@ func TestConsensusAcceptsWAlt(t *testing.T) {
 	}
 }
 
-// Rule 4: the W of an incident is the conclusion's where; else the category's (decide.AxesOf); config_drift else the diff.
+// Rule 4: the W of an incident is the conclusion's where; else the category's (axisrules.AxesOf); config_drift else the diff.
 func TestConsensusWhereSources(t *testing.T) {
 	// where wins over the category's own where.
 	got := consOf(t, []m{at("inc-000001", "web", "2026-01-01T00:00:01Z", concl("ai", "scheduling_failure", "image", "gitops_change"))}, kImage)

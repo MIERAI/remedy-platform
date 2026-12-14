@@ -51,7 +51,7 @@ type jsonOut struct {
 	Key       string `json:"key"`
 	Yardstick string `json:"yardstick"` // version of the consensus rule
 	// DriftTable: "taxonomy-v2" when -drift-table v2 read a config_drift conclusion's W from the platform's one drift
-	// table (decide.WhereOfDriftV2); absent = the frozen yardstick-v1 table (driftWhere).
+	// table (axisrules.WhereOfDriftV2); absent = the frozen yardstick-v1 table (driftWhere).
 	DriftTable  string       `json:"drift_table,omitempty"`
 	Arms        []*arm       `json:"arms"`
 	Comparisons []comparison `json:"comparisons,omitempty"`

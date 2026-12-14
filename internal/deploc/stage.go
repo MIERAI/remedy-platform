@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
@@ -60,16 +61,16 @@ func (st Stage) Conclude(s contract.Symptom) (contract.Diagnosis, bool) {
 		}
 	}
 	category := "dependency_failure"
-	if c, ok := decide.CategoryForWhere(string(where)); ok {
+	if c, ok := axisrules.CategoryForWhere(string(where)); ok {
 		category = c
 	}
-	origin, source := decide.UnknownO, decide.SourceFacts
+	origin, source := decide.UnknownO, axisrules.SourceFacts
 	var paths []string
 	if p := l[LabelPaths]; p != "" && !strings.HasSuffix(p, "…") {
 		paths = strings.Split(p, ",")
 	}
 	if l[LabelChange] == "1" && commitFits(where, paths) {
-		origin, source = decide.GitopsChange, decide.SourceRepo
+		origin, source = decide.GitopsChange, axisrules.SourceRepo
 	}
 	confidence := ConfidenceHigh
 	if h := l[LabelHealthyOn]; h != "" && h != "none" {
@@ -122,12 +123,12 @@ func (st Stage) Conclude(s contract.Symptom) (contract.Diagnosis, bool) {
 // commitFits: the suspect's commit changed something its place can come from (decide's fix surface; without paths, or
 // for a place without a surface, anything fits).
 func commitFits(w decide.Where, paths []string) bool {
-	surface := decide.FixSurface(w)
+	surface := axisrules.FixSurface(w)
 	if len(surface) == 0 || len(paths) == 0 {
 		return true
 	}
 	for _, p := range paths {
-		if decide.PathFits(p, surface) {
+		if axisrules.PathFits(p, surface) {
 			return true
 		}
 	}

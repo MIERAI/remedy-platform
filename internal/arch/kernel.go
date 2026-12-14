@@ -31,6 +31,7 @@ var Kernel = []KernelPackage{
 // kernel's own small interfaces.
 var Plugins = []string{
 	"internal/ai",
+	"internal/axisrules",
 	"internal/context",
 	"internal/deploc",
 	"internal/diffdx",
@@ -49,5 +50,6 @@ var Plugins = []string{
 var KnownDebt = map[string]string{
 	"internal/verify/health.go → internal/source/prometheus": "the workload health check reads Prometheus vectors",
 	"internal/diagnose/cases.go → internal/source/casesrc":   "the offline case harness",
+	"internal/diagnose/diagnose.go → internal/axisrules":     "the rule stage's axes, decide and stray-over-drift (Engine.Fixes)",
 	"internal/diagnose/diagnose.go → internal/ai":            "rule fix templates and the accuracy-gate helpers",
 }

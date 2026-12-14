@@ -10,7 +10,7 @@ import (
 // The default tier keeps them evidence only (drift_env.go). With Provider.EnvValueDrift, every declared literal env
 // value that differs live, or is not set live, becomes a diff of its workload's drift finding (a new finding when the
 // workload had none), with the same "recent" rule as every other drift field (the object's last write). One drifted
-// object then reaches the existing resync (rule drift-resync, decide.PlatformFix); two still give none.
+// object then reaches the existing resync (rule drift-resync, axisrules.PlatformFix); two still give none.
 //
 // Diffs and labels name the variable only. The values keep their display rule: shown in the Drift line only when both
 // look harmless (DriftFinding.Notes); otherwise nowhere. A reference (valueFrom) is never compared as a value and stays

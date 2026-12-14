@@ -10,12 +10,12 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/MIERAI/remedy-platform/internal/decide"
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 )
 
 // SurfaceField: the Fields key through which the platform tells revert-change the fix surface of the conclusion
-// (field names only, comma-separated; decide.FixSurface). Present only when the partial revert is switched on
+// (field names only, comma-separated; axisrules.FixSurface). Present only when the partial revert is switched on
 // (propose.partial_revert). Absent or empty: the whole commit is reverted, exactly as before.
 const SurfaceField = "remedy_fix_surface"
 
@@ -36,7 +36,7 @@ const SurfaceField = "remedy_fix_surface"
 // The guard (three rules, whole revert whenever in doubt): the surface comes from the diagnosis, and a diagnosis that
 // names the wrong place makes "inside the surface" the wrong half of the commit — undoing it leaves the real fault in.
 // So a change is kept only when no fault could come from it at all:
-//  1. every kept field is outside the fix surface of every place (decide.FaultRelated false: deployment metadata,
+//  1. every kept field is outside the fix surface of every place (axisrules.FaultRelated false: deployment metadata,
 //     rollout strategy, minReadySeconds, ...) → the partial revert may go on;
 //  2. a kept field in any place's surface (resources, probes, env, volumes, scheduling, image, ports, pod template
 //     metadata, a whole container, ...) → whole revert (gx.partial.why.guard);
@@ -164,7 +164,7 @@ func (h history) partialRevert(culprit string, before, after []map[string]any, s
 		if p == "…" {
 			return partialResult{kept: append(paths[:len(paths):len(paths)], cms...), why: "gx.partial.why.paths"}
 		}
-		if decide.PathFits(p, surface) {
+		if axisrules.PathFits(p, surface) {
 			in = append(in, p)
 		} else {
 			out = append(out, p)
@@ -181,7 +181,7 @@ func (h history) partialRevert(culprit string, before, after []map[string]any, s
 		return fail("gx.partial.why.nofix")
 	}
 	for _, p := range out { // rules 1 and 2: keep only changes no fault can come from
-		if decide.FaultRelated(p) {
+		if axisrules.FaultRelated(p) {
 			return fail("gx.partial.why.guard")
 		}
 	}
@@ -227,7 +227,7 @@ func (h history) partialRevert(culprit string, before, after []map[string]any, s
 			if p == "…" {
 				return fail("gx.partial.why.paths")
 			}
-			if decide.PathFits(p, surface) {
+			if axisrules.PathFits(p, surface) {
 				hasIn = true
 			} else {
 				hasOut = true

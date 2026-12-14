@@ -7,6 +7,7 @@ import (
 
 	"github.com/MIERAI/remedy-platform/contracts"
 	"github.com/MIERAI/remedy-platform/internal/ai"
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/decide"
 )
@@ -83,10 +84,10 @@ func TestPoliciesUnchangedForEveryCategory(t *testing.T) {
 
 func TestLegacyAxes(t *testing.T) {
 	for _, c := range ai.CategoryNames() {
-		if _, isNew := decide.NewCategories[c]; isNew {
+		if _, isNew := axisrules.NewCategories[c]; isNew {
 			continue
 		}
-		a, ok := decide.Legacy[c]
+		a, ok := axisrules.Legacy[c]
 		if !ok {
 			t.Errorf("category %s has no axes", c)
 			continue
@@ -94,17 +95,17 @@ func TestLegacyAxes(t *testing.T) {
 		if a.Where != "" && !decide.ValidWhere(string(a.Where)) || a.Origin != "" && !decide.ValidOrigin(string(a.Origin)) {
 			t.Errorf("%s: bad axes %+v", c, a)
 		}
-		if decide.LegacyName(c) != c {
-			t.Errorf("%s: legacy name %s", c, decide.LegacyName(c))
+		if axisrules.LegacyName(c) != c {
+			t.Errorf("%s: legacy name %s", c, axisrules.LegacyName(c))
 		}
 	}
-	for c := range decide.Legacy {
-		if _, ok := ai.Categories[c]; !ok || decide.NewCategories[c].Legacy != "" {
+	for c := range axisrules.Legacy {
+		if _, ok := ai.Categories[c]; !ok || axisrules.NewCategories[c].Legacy != "" {
 			t.Errorf("axes for %q, not a category", c)
 		}
 	}
-	for n, nc := range decide.NewCategories {
-		if _, ok := decide.Legacy[n]; ok {
+	for n, nc := range axisrules.NewCategories {
+		if _, ok := axisrules.Legacy[n]; ok {
 			t.Errorf("new name %s is also a 1.1 category", n)
 		}
 		if _, ok := ai.Categories[n]; !ok {
@@ -113,10 +114,10 @@ func TestLegacyAxes(t *testing.T) {
 		if _, ok := ai.Categories[nc.Legacy]; !ok {
 			t.Errorf("new name %s: legacy %s is not a category", n, nc.Legacy)
 		}
-		if decide.LegacyName(n) != nc.Legacy || nc.Desc == "" {
+		if axisrules.LegacyName(n) != nc.Legacy || nc.Desc == "" {
 			t.Errorf("new name %s: %+v", n, nc)
 		}
-		if a, ok := decide.AxesOf(n); !ok || a != nc.Axes || a.Where == "" && a.Origin == "" {
+		if a, ok := axisrules.AxesOf(n); !ok || a != nc.Axes || a.Where == "" && a.Origin == "" {
 			t.Errorf("new name %s: axes %+v", n, a)
 		}
 		// a new name has no category policy: its action follows from its axes
@@ -124,7 +125,7 @@ func TestLegacyAxes(t *testing.T) {
 			t.Errorf("new name %s: own policy %+v", n, decide.For(n))
 		}
 	}
-	if _, ok := decide.AxesOf("no-such-category"); ok {
+	if _, ok := axisrules.AxesOf("no-such-category"); ok {
 		t.Error("AxesOf accepted an unknown name")
 	}
 }
@@ -177,18 +178,18 @@ func TestLegacyNameForWhere(t *testing.T) {
 		if !ok {
 			exp = "bad_deployment"
 		}
-		if got := decide.LegacyNameFor("config_regression", string(w)); got != exp {
+		if got := axisrules.LegacyNameFor("config_regression", string(w)); got != exp {
 			t.Errorf("config_regression / %s: %s, want %s", w, got, exp)
 		}
 		// a name with a where of its own, and a 1.1 name, ignore the conclusion's where
-		if got := decide.LegacyNameFor("runtime_config_value", string(w)); got != "crash_loop_bad_config" {
+		if got := axisrules.LegacyNameFor("runtime_config_value", string(w)); got != "crash_loop_bad_config" {
 			t.Errorf("runtime_config_value / %s: %s", w, got)
 		}
-		if got := decide.LegacyNameFor("bad_deployment", string(w)); got != "bad_deployment" {
+		if got := axisrules.LegacyNameFor("bad_deployment", string(w)); got != "bad_deployment" {
 			t.Errorf("bad_deployment / %s: %s", w, got)
 		}
 	}
-	if got := decide.LegacyNameFor("config_regression", ""); got != "bad_deployment" || decide.LegacyName("config_regression") != got {
+	if got := axisrules.LegacyNameFor("config_regression", ""); got != "bad_deployment" || axisrules.LegacyName("config_regression") != got {
 		t.Errorf("config_regression without a where: %s", got)
 	}
 	for w, c := range want {
@@ -213,7 +214,7 @@ func TestVerifyCategoriesByWhere(t *testing.T) {
 		{"runtime_config_value", "resources", []string{"runtime_config_value", "crash_loop_bad_config", "resource_limit_misconfiguration"}},
 		{"probe_misconfiguration", "probe", []string{"probe_misconfiguration"}},
 	} {
-		if got := decide.VerifyCategories(c.cat, c.where); !reflect.DeepEqual(got, c.want) {
+		if got := axisrules.VerifyCategories(c.cat, c.where); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s/%s: %v, want %v", c.cat, c.where, got, c.want)
 		}
 	}

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/ai"
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
@@ -43,11 +44,11 @@ type Engine struct {
 	// (decide.AllowPolicy.Final), with every other change, not here.
 	Allow *decide.AllowPolicy
 	// Vocab: the where vocabulary ("" = as it has been). decide.VocabV02: a config_drift rule's where comes from the one
-	// drift table (decide.WhereOfDriftIn).
+	// drift table (axisrules.WhereOfDriftIn).
 	Vocab decide.Vocab
-	// Fixes: the switches of fixes_2026_12_14 the rule conclusions' facts are read under (decide.Facts.WithFixes; zero =
+	// Fixes: the switches of fixes_2026_12_14 the rule conclusions' facts are read under (axisrules.Facts.WithFixes; zero =
 	// as before).
-	Fixes decide.Fixes
+	Fixes axisrules.Fixes
 	// ModelFreeStages: model-free stages consulted in order when no rule matched and there is no fallback (e.g.
 	// dep_localization: deploc.Stage.Conclude); the first that returns ok wins; when all abstain the diagnosis is
 	// "no conclusion" as before. nil / empty = off.
@@ -249,7 +250,7 @@ func (e *Engine) fromRule(s contract.Symptom, rr *RuleResult) (contract.Diagnosi
 		ruleDecide(&d, s, e.PolicyTier, e.Allow, e.Fixes)
 	}
 	strayOverDrift(&d, s, e.Vocab)
-	if d.Fix != nil && d.Fix.Op == "resync" && e.PolicyTier.Diff().EnvValueDrift && decide.EnvDrift(s.Target.Labels) {
+	if d.Fix != nil && d.Fix.Op == "resync" && e.PolicyTier.Diff().EnvValueDrift && axisrules.EnvDrift(s.Target.Labels) {
 		// the rule's resync exists only because the lab tier counts env values changed live as drift: logged every time
 		slog.Warn("LAB ONLY: action_policy.tier lab: resync of a drift that includes env values changed live",
 			"tier", e.PolicyTier.Name(), "rule", r.ID, "symptom", s.ID, "kind", d.Fix.Fields["kind"], "name", d.Fix.Fields["name"])
@@ -258,20 +259,20 @@ func (e *Engine) fromRule(s contract.Symptom, rr *RuleResult) (contract.Diagnosi
 }
 
 // ruleDecide: a rule conclusion that brings no action of its own (a manual rule: the scheduler or the Service says what
-// is wrong, no plugin changes it) goes through decide.Decide like a model's conclusion. Only a revert changes anything:
+// is wrong, no plugin changes it) goes through axisrules.Decide like a model's conclusion. Only a revert changes anything:
 // when the conclusion's origin is the repository (the commit changed the target, a rollout followed it, it is a
 // single-workload change whose fields this kind of fault can come from), the platform's candidate is to revert that
 // commit. A cause the action policy leaves to a human (network, credentials, database internals, dependency, stray
 // objects, load imbalance) decides to report-only, which is what a rule without a fix already is: nothing is added. A
 // rule with its own fix or mitigation (template fixes, drift resync, rollback) is never touched here, and without a
 // repository fact nothing changes.
-func ruleDecide(d *contract.Diagnosis, s contract.Symptom, t decide.Tier, allow *decide.AllowPolicy, fx decide.Fixes) {
+func ruleDecide(d *contract.Diagnosis, s contract.Symptom, t decide.Tier, allow *decide.AllowPolicy, fx axisrules.Fixes) {
 	c := d.Conclusion
 	if c == nil || c.Layer == contract.L0NoFix {
 		return
 	}
-	facts := decide.FactsOfTarget(s.Target.Name, s.Target.Labels).WithFixes(fx)
-	dec := decide.Decide(decide.Input{Category: c.Category, Axes: decide.Axes{Where: decide.Where(c.Where), Origin: decide.Origin(c.Origin)}, Facts: facts, Tier: t, Allow: allow})
+	facts := axisrules.FactsOfTarget(s.Target.Name, s.Target.Labels).WithFixes(fx)
+	dec := axisrules.Decide(axisrules.Input{Category: c.Category, Axes: decide.Axes{Where: decide.Where(c.Where), Origin: decide.Origin(c.Origin)}, Facts: facts, Tier: t, Allow: allow})
 	if dec.Kind != decide.Revert {
 		return
 	}
@@ -288,7 +289,7 @@ func strayOverDrift(d *contract.Diagnosis, s contract.Symptom, v decide.Vocab) {
 	}
 	kind, _ := d.Fix.Fields["kind"].(string)
 	name, _ := d.Fix.Fields["name"].(string)
-	strays := decide.StrayDrives(s.Target.Labels, kind, name)
+	strays := axisrules.StrayDrives(s.Target.Labels, kind, name)
 	if len(strays) == 0 {
 		return
 	}
@@ -296,7 +297,7 @@ func strayOverDrift(d *contract.Diagnosis, s contract.Symptom, v decide.Vocab) {
 	cc := *d.Conclusion
 	cc.Category = "stray_object"
 	cc.Cause = i18n.T("dg.stray-over-drift-cause", stray, kind+"/"+name)
-	res := decide.ResolveFullIn(v, cc.Category, string(decide.StrayObject), "", decide.FactsOfTarget(s.Target.Name, s.Target.Labels))
+	res := axisrules.ResolveFullIn(v, cc.Category, string(decide.StrayObject), "", axisrules.FactsOfTarget(s.Target.Name, s.Target.Labels))
 	cc.Where, cc.Origin, cc.OriginSource = string(res.Where), string(res.Origin), res.Source
 	d.Conclusion = &cc
 	d.Fix, d.Mitigation, d.ReportOnly = nil, nil, true
@@ -306,7 +307,7 @@ func strayOverDrift(d *contract.Diagnosis, s contract.Symptom, v decide.Vocab) {
 	d.Reason = joinReason(d.Reason, i18n.T("dg.stray-over-drift", d.Rule, stray, kind+"/"+name, stray))
 }
 
-// ruleAxes: the two axes of a rule's conclusion, through the same decide.Resolve a model's conclusion goes through
+// ruleAxes: the two axes of a rule's conclusion, through the same axisrules.Resolve a model's conclusion goes through
 // (the category implies the where and origin where it can; a config_drift rule has no where of its own: it comes from
 // the drift items). The platform's facts then settle the origin (repository commit, drift). The rule's action is
 // unchanged; the axes are the record the diagnosis is scored and reported by.
@@ -316,16 +317,16 @@ func ruleAxes(c *contract.Conclusion, s contract.Symptom) *contract.Conclusion {
 
 // ruleAxesIn: ruleAxes with the where vocabulary v (its drift table).
 func ruleAxesIn(v decide.Vocab, c *contract.Conclusion, s contract.Symptom) *contract.Conclusion {
-	return ruleAxesFx(v, decide.Fixes{}, c, s)
+	return ruleAxesFx(v, axisrules.Fixes{}, c, s)
 }
 
 // ruleAxesFx: ruleAxesIn with the facts read under the switches fx (fixes_2026_12_14).
-func ruleAxesFx(v decide.Vocab, fx decide.Fixes, c *contract.Conclusion, s contract.Symptom) *contract.Conclusion {
+func ruleAxesFx(v decide.Vocab, fx axisrules.Fixes, c *contract.Conclusion, s contract.Symptom) *contract.Conclusion {
 	where := ""
 	if c.Category == "config_drift" {
-		where = string(decide.WhereOfDriftIn(v, s.Target.Labels["remedy_k8s_drift_diffs"]))
+		where = string(axisrules.WhereOfDriftIn(v, s.Target.Labels["remedy_k8s_drift_diffs"]))
 	}
-	res := decide.ResolveFullIn(v, c.Category, where, "", decide.FactsOfTarget(s.Target.Name, s.Target.Labels).WithFixes(fx))
+	res := axisrules.ResolveFullIn(v, c.Category, where, "", axisrules.FactsOfTarget(s.Target.Name, s.Target.Labels).WithFixes(fx))
 	cc := *c
 	cc.Where, cc.Origin, cc.OriginSource = string(res.Where), string(res.Origin), res.Source
 	return &cc

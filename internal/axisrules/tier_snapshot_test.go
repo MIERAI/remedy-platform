@@ -1,4 +1,4 @@
-package decide_test
+package axisrules_test
 
 import (
 	"bufio"
@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/decide"
 )
@@ -25,13 +26,15 @@ import (
 
 var updateSnapshot = flag.Bool("update-default-tier-snapshot", false, "rewrite testdata/default-tier.snapshot.gz")
 
-func snapDecide(in decide.Input) decide.Decision {
+func snapDecide(in axisrules.Input) decide.Decision {
 	in.Tier = decide.TierDefault
-	return decide.Decide(in)
+	return axisrules.Decide(in)
 }
-func snapExpected(a decide.Axes, pr bool) string { return decide.Expected(decide.TierDefault, a, pr) }
+func snapExpected(a decide.Axes, pr bool) string {
+	return axisrules.Expected(decide.TierDefault, a, pr)
+}
 func snapPlatformFix(c *contract.Conclusion, s contract.Symptom) *contract.FixSpec {
-	return decide.PlatformFix(decide.TierDefault, c, s)
+	return axisrules.PlatformFix(decide.TierDefault, c, s)
 }
 
 const snapshotFile = "testdata/default-tier.snapshot.gz"
@@ -50,20 +53,20 @@ func snapshotCategories() []string {
 // field surface, a commit that changed other objects, a commit whose fields are not known).
 func snapshotFacts() []struct {
 	name string
-	f    decide.Facts
+	f    axisrules.Facts
 } {
-	yes := func(paths ...string) decide.Facts {
-		return decide.Facts{Rollout: true, Repo: decide.RepoYes, CommitPaths: paths}
+	yes := func(paths ...string) axisrules.Facts {
+		return axisrules.Facts{Rollout: true, Repo: axisrules.RepoYes, CommitPaths: paths}
 	}
 	return []struct {
 		name string
-		f    decide.Facts
+		f    axisrules.Facts
 	}{
-		{"none", decide.Facts{}},
-		{"repo-yes", decide.Facts{Rollout: true, Repo: decide.RepoYes}},
-		{"repo-yes-image", decide.Facts{Rollout: true, Repo: decide.RepoYes, ImageChanged: true}},
-		{"repo-no", decide.Facts{Repo: decide.RepoNo}},
-		{"drift", decide.Facts{Drift: true, DriftOnTarget: true}},
+		{"none", axisrules.Facts{}},
+		{"repo-yes", axisrules.Facts{Rollout: true, Repo: axisrules.RepoYes}},
+		{"repo-yes-image", axisrules.Facts{Rollout: true, Repo: axisrules.RepoYes, ImageChanged: true}},
+		{"repo-no", axisrules.Facts{Repo: axisrules.RepoNo}},
+		{"drift", axisrules.Facts{Drift: true, DriftOnTarget: true}},
 		{"env", yes("containers[app].env")},
 		{"image", yes("containers[app].image")},
 		{"resources", yes("containers[app].resources.limits.cpu")},
@@ -73,7 +76,7 @@ func snapshotFacts() []struct {
 		{"ports", yes("containers[app].ports")},
 		{"template.metadata", yes("template.metadata")},
 		{"object", yes("(object)")},
-		{"env+others", decide.Facts{Rollout: true, Repo: decide.RepoYes, CommitPaths: []string{"containers[app].env"}, CommitOthers: []string{"Secret/x"}}},
+		{"env+others", axisrules.Facts{Rollout: true, Repo: axisrules.RepoYes, CommitPaths: []string{"containers[app].env"}, CommitOthers: []string{"Secret/x"}}},
 	}
 }
 
@@ -99,14 +102,14 @@ func defaultTierSnapshot() []string {
 		{"template", &contract.FixSpec{Plugin: "gitops", Op: "set-resources", Path: "containers[app].resources.limits.memory", Value: "512Mi"}, true},
 		{"platform", &contract.FixSpec{Plugin: "gitops", Op: "resync", Fields: map[string]any{"kind": "Deployment", "name": "web"}}, false},
 	}
-	modes := []decide.TemplateMode{"", decide.TemplatePR, decide.TemplateSuggest}
+	modes := []axisrules.TemplateMode{"", axisrules.TemplatePR, axisrules.TemplateSuggest}
 	for _, c := range snapshotCategories() {
 		for _, w := range wheres {
 			for _, o := range origins {
 				for _, fx := range fixes {
 					for _, m := range modes {
 						for _, f := range snapshotFacts() {
-							d := snapDecide(decide.Input{Category: c, Axes: decide.Axes{Where: w, Origin: o}, Fix: fx.fix, Template: fx.tpl, Mode: m, Facts: f.f})
+							d := snapDecide(axisrules.Input{Category: c, Axes: decide.Axes{Where: w, Origin: o}, Fix: fx.fix, Template: fx.tpl, Mode: m, Facts: f.f})
 							out = append(out, fmt.Sprintf("decide\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%v", c, w, o, fx.name, m, f.name, d.Kind, fixString(d.Fix), d.Suggest))
 						}
 					}
