@@ -27,10 +27,14 @@ type Fixes struct {
 	// DriftMemory: a drift the kube_state context saw shortly before, on an object that matches the repository again
 	// (kubestate LabelDriftRestored), still counts as the drift finding an out_of_band origin needs.
 	DriftMemory bool
+	// RevertOnlyCause: a revert of the repository commit (revert-change) is the action only when undoing the commit
+	// removes just the cause (revertBeyondCause); a commit that is only part of the cause or only set up the condition
+	// is reported (report-only, no other fix on that path). The origin is not changed by it.
+	RevertOnlyCause bool
 }
 
 // Any: whether one of the switches is on.
-func (x Fixes) Any() bool { return x.Origin || x.StrayOverDrift || x.DriftMemory }
+func (x Fixes) Any() bool { return x.Origin || x.StrayOverDrift || x.DriftMemory || x.RevertOnlyCause }
 
 // WithFixes: the facts read under the switches x.
 func (f Facts) WithFixes(x Fixes) Facts {
@@ -84,4 +88,47 @@ func StrayDrives(labels map[string]string, kind, name string) []string {
 func strayDrivesDrift(s contract.Symptom) bool {
 	l := s.Target.Labels
 	return len(StrayDrives(l, l[labelDriftKind], l[labelDriftName])) > 0
+}
+
+// perContainerWheres: places whose fix surface is fields of one container (RevertOnlyCause: a whole container added or
+// removed is outside their surface).
+var perContainerWheres = map[decide.Where]bool{decide.StartupConfig: true, decide.RuntimeConfig: true, decide.Credentials: true,
+	decide.Probe: true, decide.Image: true, decide.Code: true}
+
+// wholeContainer: the path adds or removes a whole container ("containers[X]", "initContainers[X]", nothing after).
+func wholeContainer(path string) bool {
+	for _, pre := range []string{"containers[", "initContainers["} {
+		if rest, ok := strings.CutPrefix(path, pre); ok && strings.HasSuffix(rest, "]") && !strings.Contains(rest[:len(rest)-1], "]") {
+			return true
+		}
+	}
+	return false
+}
+
+// revertBeyondCause (RevertOnlyCause; false with it off): reverting the commit for a fault of place w would not remove
+// just the cause —
+//   - extra changes: a change the partial revert would undo (FaultRelated) is outside w's fix surface (for a
+//     per-container place a whole container added or removed counts as outside): the revert undoes more than the cause;
+//   - only a condition: the configuration the target reads was not confirmed to be the commit's (a referenced
+//     ConfigMap / Secret written outside the repository after it, or not known: configNotFromRepo): the commit set up
+//     the condition, the value came from outside.
+//
+// Without the commit's paths the first check has nothing to look at (as revertable's fallback).
+func (f Facts) revertBeyondCause(w decide.Where) bool {
+	if !f.fx.RevertOnlyCause {
+		return false
+	}
+	if f.configNotFromRepo() {
+		return true
+	}
+	surface, _ := f.surface(w)
+	for _, p := range f.CommitPaths {
+		if !FaultRelated(p) {
+			continue // kept by the partial revert
+		}
+		if (perContainerWheres[w] && wholeContainer(p)) || !pathFits(p, surface) {
+			return true
+		}
+	}
+	return false
 }

@@ -24,6 +24,10 @@ import (
 //	upstream_facts    the change facts (repository commit + rollout) of the workloads the target depends on
 //	                  (context/upstream); decide keeps a gitops_change backed by them but never reverts the target for
 //	                  it (needs workload_spec and recent_change)
+//	revert_only_cause a revert of the repository commit is the action only when it removes just the cause: a commit
+//	                  with fault-related changes outside the place's fix surface (a whole container for a per-container
+//	                  place) or one that only set up the condition (referenced configuration written outside the
+//	                  repository) is reported (axisrules.Fixes.RevertOnlyCause; the origin is unchanged)
 //	resync_cause      a resolved resync whose object no longer differs from the repository records a check of the cause
 //	                  (verified cause; cure cause_removed with verify.cure) (needs kube_state and workload_spec)
 type Fixes20261214Config struct {
@@ -33,6 +37,8 @@ type Fixes20261214Config struct {
 	StrayCluster   bool `yaml:"stray_cluster,omitempty"`
 	UpstreamFacts  bool `yaml:"upstream_facts,omitempty"`
 	ResyncCause    bool `yaml:"resync_cause,omitempty"`
+	// RevertOnlyCause: decide reads it (axisrules.Fixes.RevertOnlyCause).
+	RevertOnlyCause bool `yaml:"revert_only_cause,omitempty"`
 }
 
 // FixesOf: the switches as decide reads them (zero = off).
@@ -41,7 +47,7 @@ func (c *Config) FixesOf() axisrules.Fixes {
 	if x == nil {
 		return axisrules.Fixes{}
 	}
-	return axisrules.Fixes{Origin: x.Origin, StrayOverDrift: x.StrayOverDrift, DriftMemory: x.DriftMemory}
+	return axisrules.Fixes{Origin: x.Origin, StrayOverDrift: x.StrayOverDrift, DriftMemory: x.DriftMemory, RevertOnlyCause: x.RevertOnlyCause}
 }
 
 // checkFixes20261214: the switches that need the drift check have it; baseline markers need the workload spec.

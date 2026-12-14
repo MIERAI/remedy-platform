@@ -14,8 +14,10 @@ package main
 //	upstream_facts    fixes_2026_12_14.upstream_facts + workload_spec: true (change facts of the workloads the target
 //	                  depends on)
 //	resync_cause      fixes_2026_12_14.resync_cause (a resync whose object no longer differs records the cause check)
+//	revert_only_cause fixes_2026_12_14.revert_only_cause (a commit that is only part of the cause or only set up the
+//	                  condition is reported, not reverted)
 //
-// on = the first four (origin, stray_over_drift, drift_memory, baseline) as before; the last three only when named
+// on = the first four (origin, stray_over_drift, drift_memory, baseline) as before; the last four only when named
 // (added later: on keeps meaning what jobs already queued with it meant).
 // Unset / off = the config as rendered and the reset as before, byte for byte. A part it does not know, or a config the
 // section cannot be put into, is an error.
@@ -31,7 +33,7 @@ import (
 // gitops repository holds several lanes: each one's baseline is its own).
 const gen2BaselineMarker = "Remedy-Baseline: {namespace}"
 
-var gen2FixParts = []string{"origin", "stray_over_drift", "drift_memory", "baseline", "stray_cluster", "upstream_facts", "resync_cause"}
+var gen2FixParts = []string{"origin", "stray_over_drift", "drift_memory", "baseline", "stray_cluster", "upstream_facts", "resync_cause", "revert_only_cause"}
 
 // gen2OnParts: what on turns on.
 var gen2OnParts = []string{"origin", "stray_over_drift", "drift_memory", "baseline"}
@@ -69,7 +71,7 @@ func gen2FixesOn(rendered string, getenv func(string) string) (string, error) {
 	}
 	s := rendered
 	var keys []string
-	for _, k := range []string{"origin", "stray_over_drift", "drift_memory", "stray_cluster", "upstream_facts", "resync_cause"} {
+	for _, k := range []string{"origin", "stray_over_drift", "drift_memory", "stray_cluster", "upstream_facts", "resync_cause", "revert_only_cause"} {
 		if want[k] {
 			keys = append(keys, k+": true")
 		}

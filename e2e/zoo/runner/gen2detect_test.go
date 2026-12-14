@@ -55,3 +55,28 @@ func TestGen2KnobsDetectParts(t *testing.T) {
 		t.Errorf("all: %+v", x)
 	}
 }
+
+// revert_only_cause: only when named; sets only its key, which decide reads (axisrules.Fixes.RevertOnlyCause).
+func TestGen2KnobsRevertOnlyCause(t *testing.T) {
+	dir := t.TempDir()
+	cfg := zooTemplate(t, dir)
+	on, err := gen2FixesOn(cfg, env(map[string]string{"ZOO_GEN2_FIXES": "on"}))
+	if err != nil || strings.Contains(on, "revert_only_cause") {
+		t.Fatalf("on: %v", err)
+	}
+	got, err := gen2FixesOn(cfg, env(map[string]string{"ZOO_GEN2_FIXES": "revert_only_cause"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "remedy.yaml")
+	if err := os.WriteFile(p, []byte(got), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := server.LoadConfig(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.FixesOf() != (axisrules.Fixes{RevertOnlyCause: true}) || !strings.Contains(got, "fixes_2026_12_14: {revert_only_cause: true}") {
+		t.Errorf("%+v %s", c.FixesOf(), got[len(cfg)-10:])
+	}
+}
