@@ -2,9 +2,9 @@
 // may grow, and which way its imports may point. The kernel is defined here and nowhere else.
 package arch
 
-// KernelLimit: the kernel's size budget in non-test lines (architecture v2 §11: 4000, raised from 3000 on 2026-12-14). Over it the size check warns;
+// KernelLimit: the kernel's size budget in non-test lines (architecture v2 §11: 5000; 3000 → 4000 on 2026-12-14, → 5000 on 2026-12-15). Over it the size check warns;
 // it does not fail yet.
-const KernelLimit = 4000
+const KernelLimit = 5000
 
 // Module: the module path.
 const Module = "github.com/MIERAI/remedy-platform"
