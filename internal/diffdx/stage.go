@@ -30,11 +30,11 @@ type Stage struct {
 // "by" of its own for it, so it is a rule-class diagnosis (deterministic, no model) named by this prefix.
 const RulePrefix = "diffdx:"
 
-// Diagnose evaluates the trees over the symptom's facts. ok=false = abstain (the caller goes on to its next stage); an
-// error of Collect is an abstention too (returned for the log).
+// Diagnose evaluates the trees over the symptom's facts. ok=false = abstain (the caller goes on to its next stage; the
+// diagnosis carries only the reason); an error of Collect is an abstention too (returned for the log).
 func (st *Stage) Diagnose(ctx context.Context, s contract.Symptom) (contract.Diagnosis, bool, error) {
 	if st == nil || st.Trees == nil {
-		return contract.Diagnosis{}, false, nil
+		return abstain(i18n.T("dx.abstain-no-trees")), false, nil
 	}
 	collect := st.Collect
 	if collect == nil {
@@ -42,13 +42,31 @@ func (st *Stage) Diagnose(ctx context.Context, s contract.Symptom) (contract.Dia
 	}
 	f, err := collect(ctx, s)
 	if err != nil {
-		return contract.Diagnosis{}, false, err
+		return abstain(i18n.T("dx.abstain-error", err.Error())), false, err
 	}
 	res := st.Trees.Evaluate(f)
 	if res.Conclusion == nil {
-		return contract.Diagnosis{}, false, nil
+		return abstain(abstainReason(res)), false, nil
 	}
 	return st.diagnosis(s, res), true, nil
+}
+
+// abstain: an abstention carrying only its reason (diagnose.StageFunc reads only Reason when ok=false).
+func abstain(reason string) contract.Diagnosis { return contract.Diagnosis{Reason: reason} }
+
+// abstainReason: why the trees did not conclude: no tree entered (no fact evokes a candidate), or what was left in.
+func abstainReason(res Result) string {
+	entered, left := 0, 0
+	for _, o := range res.Trees {
+		if o.Entered {
+			entered++
+			left += len(o.In)
+		}
+	}
+	if entered == 0 {
+		return i18n.T("dx.abstain-no-facts", len(res.Trees))
+	}
+	return i18n.T("dx.abstain", res.Abstain, entered, left, strings.Join(res.Reasons, " | "))
 }
 
 func (st *Stage) diagnosis(s contract.Symptom, res Result) contract.Diagnosis {
@@ -83,13 +101,12 @@ func (st *Stage) diagnosis(s contract.Symptom, res Result) contract.Diagnosis {
 
 // targetOf: "<Kind>/<namespace>/<name>" → kind, name.
 // Func: the stage as a model-free stage of the rule engine (diagnose.FuncStage of the diagnosis pipeline): an error of the facts
-// is logged and is an abstention.
+// is logged and is an abstention; an abstention's Reason says why.
 func (st *Stage) Func() func(contract.Symptom) (contract.Diagnosis, bool) {
 	return func(s contract.Symptom) (contract.Diagnosis, bool) {
 		d, ok, err := st.Diagnose(context.Background(), s)
 		if err != nil {
 			slog.Warn("differential diagnosis abstains on an error", "symptom", s.ID, "err", err)
-			return contract.Diagnosis{}, false
 		}
 		return d, ok
 	}

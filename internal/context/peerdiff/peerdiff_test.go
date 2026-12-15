@@ -412,3 +412,31 @@ func TestNotAWorkload(t *testing.T) {
 		t.Fatalf("%v %+v", err, s)
 	}
 }
+
+// The stage's abstention carries why, from the Provider's labels alone.
+func TestStageAbstainReasons(t *testing.T) {
+	for _, c := range []struct {
+		labels map[string]string
+		reason string
+	}{
+		{nil, "症状上没有同伴比较的结果"},
+		{map[string]string{LabelResult: "no_bad"}, "没有不健康的 pod"},
+		{map[string]string{LabelResult: "no_peer"}, "没有健康的同伴"},
+		{map[string]string{LabelResult: "none"}, "不健康的 pod 和健康的同伴之间没有能区分两边的不同"},
+		{map[string]string{LabelResult: "suspects", LabelSuspects: "3"}, "3 处可疑的不同, 没有一处是决定性的"},
+		{map[string]string{LabelResult: "decisive", LabelKind: "env", LabelObject: ""}, "决定性的不同(env)不在能操作的对象上"},
+		{map[string]string{LabelResult: "decisive", LabelKind: "env", LabelObject: "Deployment/api"},
+			"决定性的不同(env, 在 Deployment/api), 但仓库没有声明健康的一边(声明: unknown)"},
+		{map[string]string{LabelResult: "decisive", LabelKind: "env", LabelObject: "Deployment/api", LabelDeclared: "bad"},
+			"决定性的不同(env, 在 Deployment/api), 但仓库没有声明健康的一边(声明: bad)"},
+		{map[string]string{LabelResult: "decisive", LabelKind: "serviceaccount", LabelObject: "ServiceAccount/api", LabelDeclared: "good"},
+			"决定性的不同(serviceaccount, 在 ServiceAccount/api), 但这种对象不能重新同步"},
+		{map[string]string{LabelResult: "odd"}, "未知的同伴比较结果 odd"},
+	} {
+		s := contract.Symptom{ID: "s", Target: contract.Target{Namespace: "ns", Name: "api", Labels: c.labels}}
+		d, ok := Stage(decide.VocabV1)(s)
+		if ok || d.Reason != c.reason || d.Conclusion != nil || d.ID != "" {
+			t.Errorf("%v: %v %+v", c.labels, ok, d)
+		}
+	}
+}

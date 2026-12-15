@@ -363,18 +363,21 @@ func TestEnrichSuspectChangeAndStage(t *testing.T) {
 }
 
 func TestStageAbstains(t *testing.T) {
-	for _, labels := range []map[string]string{
-		nil,
-		{LabelVerdict: VerdictSelf, LabelSuspect: "Deployment/web"},
-		{LabelVerdict: VerdictCycle, LabelSuspect: "none"},
-		{LabelVerdict: VerdictUnobserved, LabelSuspect: "Deployment/db"},
-		{LabelVerdict: VerdictSuspect, LabelSuspect: "Deployment/web"}, // the target itself
-		{LabelVerdict: VerdictSuspect, LabelSuspect: "none"},
+	for _, c := range []struct {
+		labels map[string]string
+		reason string
+	}{
+		{nil, "症状上没有依赖定位的结果"},
+		{map[string]string{LabelVerdict: VerdictSelf, LabelSuspect: "Deployment/web"}, "定位结论是 self, 不是唯一的上游嫌疑"},
+		{map[string]string{LabelVerdict: VerdictCycle, LabelSuspect: "none"}, "定位结论是 cycle, 不是唯一的上游嫌疑"},
+		{map[string]string{LabelVerdict: VerdictUnobserved, LabelSuspect: "Deployment/db"}, "定位结论是 unobserved, 不是唯一的上游嫌疑"},
+		{map[string]string{LabelVerdict: VerdictSuspect, LabelSuspect: "Deployment/web"}, `嫌疑对象 "Deployment/web" 无效或就是告警的 workload 本身`}, // the target itself
+		{map[string]string{LabelVerdict: VerdictSuspect, LabelSuspect: "none"}, `嫌疑对象 "none" 无效或就是告警的 workload 本身`},
 	} {
 		s := sym()
-		s.Target.Labels = labels
-		if d, ok := (Stage{}).Conclude(s); ok {
-			t.Errorf("%v: %+v", labels, d)
+		s.Target.Labels = c.labels
+		if d, ok := (Stage{}).Conclude(s); ok || d.Reason != c.reason || !reflect.DeepEqual(d, contract.Diagnosis{Reason: c.reason}) {
+			t.Errorf("%v: %v %+v", c.labels, ok, d)
 		}
 	}
 	// a healthy-looking node on the path: medium confidence in the reason
