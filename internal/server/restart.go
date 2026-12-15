@@ -41,9 +41,6 @@ var allStates = []string{StateOpen, StateDiagnosing, StateDiagnosed, StatePropos
 // deferred proposal is proposed again. The repeat limit's history is every incident's opened PR; what it stops is
 // said in the reasons, traced and counted.
 func (s *Server) check(ctx context.Context, r *Report, inc port.Incident, d *contract.Diagnosis, now time.Time) {
-	if d.Conclusion == nil {
-		return
-	}
 	g := policy.Gate{Allow: s.o.Allow, Repeat: s.o.Repeat, Ops: s.o.Ops}
 	var hist []port.Incident
 	loaded := false

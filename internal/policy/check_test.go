@@ -62,6 +62,12 @@ func TestCheckRefuses(t *testing.T) {
 			d: diag(&contract.FixSpec{Plugin: "gitops", Op: "set-probe", NeedsHuman: []string{"port"}}, nil), fixGone: true, reason: "human must fill (port)"},
 		{name: "allow-list mitigation", g: Gate{Allow: &decide.AllowPolicy{Mitigations: []string{}}},
 			d: diag(&contract.FixSpec{Plugin: "gitops", Op: "set-probe"}, &contract.FixSpec{Plugin: "gitops", Op: "rollback"}), mitRO: true, reason: "mitigations"},
+		{name: "no conclusion, mitigation-only op as a root fix", d: &contract.Diagnosis{Fix: &contract.FixSpec{Plugin: "gitops", Op: "rollback"}},
+			fixGone: true, reason: "never a root fix"},
+		{name: "no conclusion, human field filled", d: &contract.Diagnosis{Fix: &contract.FixSpec{Plugin: "api-factory", Op: "append-example", Fields: map[string]any{"结果": "x"}}},
+			fixGone: true, reason: "(结果)"},
+		{name: "no conclusion, human field filled (mitigation)", d: &contract.Diagnosis{Mitigation: &contract.Mitigation{Fix: contract.FixSpec{Plugin: "api-factory", Op: "append-example"}}},
+			mitRO: true, reason: "(结果)"},
 		{name: "repeat limit", g: Gate{Repeat: &decide.RepeatLimit{Limit: 1, Window: time.Hour}}, tried: 1,
 			d: diag(&contract.FixSpec{Plugin: "gitops", Op: "set-probe"}, nil), fixGone: true},
 	} {
