@@ -35,7 +35,7 @@ func TestNoMatchStage(t *testing.T) {
 		return func(contract.Symptom) (contract.Diagnosis, bool) {
 			calls++
 			if !ok {
-				return contract.Diagnosis{ID: "ignored"}, false
+				return contract.Diagnosis{ID: "ignored", Reason: "why not"}, false
 			}
 			return staged, true
 		}
@@ -51,7 +51,10 @@ func TestNoMatchStage(t *testing.T) {
 	if d := diag(&Engine{Rules: shipped(t), Sources: casesrc.NewSources(miss), Stages: stages(stage(true)), Now: fixedNow}, miss); d.ID != "staged" {
 		t.Fatalf("stage not used: %+v", d)
 	}
-	if d := diag(&Engine{Rules: shipped(t), Sources: casesrc.NewSources(miss), Stages: stages(stage(false)), Now: fixedNow}, miss); !reflect.DeepEqual(d, base) {
+	// an abstention changes only the reason: the stage's own, named, after the rules'
+	if d := diag(&Engine{Rules: shipped(t), Sources: casesrc.NewSources(miss), Stages: stages(stage(false)), Now: fixedNow}, miss); d.Reason != base.Reason+"; stage1: why not" {
+		t.Fatalf("abstention reason: %q", d.Reason)
+	} else if d.Reason = base.Reason; !reflect.DeepEqual(d, base) {
 		t.Fatalf("abstention changed the diagnosis:\n%+v\n%+v", d, base)
 	}
 	// two stages: the first abstains, the second concludes; both are asked, in order
@@ -86,5 +89,37 @@ func TestNoMatchStage(t *testing.T) {
 	hit := loadCase(t, "hotspot-row-lock-flash-sale")
 	if d := diag(&Engine{Rules: shipped(t), Sources: casesrc.NewSources(hit), Stages: stages(stage(true))}, hit); d.Rule == "dep-localization" || calls != 0 {
 		t.Fatalf("stage over a rule: %+v (%d)", d, calls)
+	}
+}
+
+// Every abstaining stage leaves its reason in the "no conclusion" diagnosis, named by the stage, in the pipeline's
+// order; a stage giving none says so; a crashing one names its fault.
+func TestNoConclusionReasonsEveryStage(t *testing.T) {
+	miss := loadCase(t, "hotspot-high-cpu")
+	why := func(r string) func(contract.Symptom) (contract.Diagnosis, bool) {
+		return func(contract.Symptom) (contract.Diagnosis, bool) { return contract.Diagnosis{Reason: r}, false }
+	}
+	boom := func(contract.Symptom) (contract.Diagnosis, bool) { panic("stage bug") }
+	e := &Engine{Rules: shipped(t), Sources: casesrc.NewSources(miss), Now: fixedNow, Stages: []pipeline.Stage{
+		FuncStage{N: "differential", F: why("no facts")},
+		FuncStage{N: "peer_diff", F: why("no healthy peer")},
+		FuncStage{N: "silent", F: why("")},
+		FuncStage{N: "crash", F: boom},
+		FuncStage{N: "dep_localization", F: why("verdict tie")},
+	}}
+	for i := 0; i < 2; i++ { // stable
+		d, err := e.Diagnose(context.Background(), miss.Symptom)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.Conclusion != nil || !d.ReportOnly {
+			t.Fatalf("not a no-conclusion diagnosis: %+v", d)
+		}
+		parts := strings.Split(d.Reason, "; ")
+		tail := parts[len(parts)-5:]
+		if !strings.HasPrefix(d.Reason, "没有规则命中") || tail[0] != "differential: no facts" || tail[1] != "peer_diff: no healthy peer" ||
+			tail[2] != "silent: 弃权(没有给出理由)" || !strings.HasPrefix(tail[3], "crash: 崩溃或超时, 弃权: ") || tail[4] != "dep_localization: verdict tie" {
+			t.Fatalf("reason: %q", d.Reason)
+		}
 	}
 }

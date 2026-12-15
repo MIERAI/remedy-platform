@@ -111,13 +111,42 @@ func alertname(s contract.Symptom) string {
 }
 
 // Stage: Conclude as one of the rule engine's model-free stages (a diagnose.FuncStage of the diagnosis pipeline: when no rule
-// matched and no model is configured).
+// matched and no model is configured); an abstention carries only its reason (AbstainReason).
 func Stage(v decide.Vocab) func(contract.Symptom) (contract.Diagnosis, bool) {
 	return func(s contract.Symptom) (contract.Diagnosis, bool) {
 		vd, ok := Conclude(s, v)
-		if ok {
-			vd.Diagnosis.At = time.Now()
+		if !ok {
+			return contract.Diagnosis{Reason: AbstainReason(s)}, false
 		}
-		return vd.Diagnosis, ok
+		vd.Diagnosis.At = time.Now()
+		return vd.Diagnosis, true
+	}
+}
+
+// AbstainReason: why Conclude abstains on s, from the Provider's labels (no comparison, no unhealthy pod, no healthy
+// peer, no decisive difference, or a decisive one the platform cannot act on).
+func AbstainReason(s contract.Symptom) string {
+	l := s.Target.Labels
+	switch r := l[LabelResult]; r {
+	case "":
+		return i18n.T("pd.abstain-no-labels")
+	case "no_bad":
+		return i18n.T("pd.abstain-no-bad")
+	case "no_peer":
+		return i18n.T("pd.abstain-no-peer")
+	case "none":
+		return i18n.T("pd.abstain-none")
+	case "suspects":
+		return i18n.T("pd.abstain-suspects", nonEmpty(l[LabelSuspects], "?"))
+	case "decisive":
+		if !kindNameRe.MatchString(l[LabelObject]) {
+			return i18n.T("pd.abstain-no-object", l[LabelKind])
+		}
+		if l[LabelDeclared] != "good" {
+			return i18n.T("pd.abstain-not-declared", l[LabelKind], l[LabelObject], nonEmpty(l[LabelDeclared], "unknown"))
+		}
+		return i18n.T("pd.abstain-not-resyncable", l[LabelKind], l[LabelObject])
+	default:
+		return i18n.T("pd.abstain-other", r)
 	}
 }

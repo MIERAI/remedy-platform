@@ -89,7 +89,8 @@ func (e *Engine) Diagnose(ctx context.Context, s contract.Symptom) (contract.Dia
 // Trace is Diagnose plus the per-rule results. The diagnosis stages run in the configured order (Pipeline; nil =
 // DefaultPipeline) through the kernel's pipeline: the first that concludes wins, an abstention hands the symptom to
 // the next. A model conclusion passes the accuracy gate. When every stage abstains the diagnosis is "no conclusion",
-// report only, with the stages' reasons. A stage error aborts (the caller retries).
+// report only, with every stage's reasons in the pipeline's order (each but the rules' prefixed by the stage's name).
+// A stage error aborts (the caller retries).
 func (e *Engine) Trace(ctx context.Context, s contract.Symptom) (contract.Diagnosis, []RuleResult, error) {
 	if e.Rules == nil {
 		return contract.Diagnosis{}, nil, errors.New("diagnose: no rule set")
@@ -116,8 +117,13 @@ func (e *Engine) Trace(ctx context.Context, s contract.Symptom) (contract.Diagno
 		return d, results, nil
 	}
 	reason := ""
-	for _, r := range out.Reasons() {
-		reason = joinReason(reason, r)
+	for _, st := range out.Steps { // in the pipeline's order; a stage's reasons are named by it (the rules' name themselves)
+		for _, r := range st.Reasons {
+			if st.Stage != StageRules {
+				r = st.Stage + ": " + r
+			}
+			reason = joinReason(reason, r)
+		}
 	}
 	if reason == "" {
 		reason = noMatchReason(results)
