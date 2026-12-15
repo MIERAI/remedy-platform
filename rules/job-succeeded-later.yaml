@@ -3,6 +3,17 @@
 # 或者给 CronJob 配 failedJobsHistoryLimit / ttlSecondsAfterFinished。
 # 失败一直持续 (之后没有成功过) 时不命中, 交给 AI 诊断。
 # 例 (一个 report-only 实例, 2026-12-01): offsite-backup 11-28〜11-30 失败 3 次, 之后每小时成功, KubeJobFailed 一直响。
+knowledge:
+  schema: knowledge/v1
+  id: job-succeeded-later
+  kind: rule
+  version: 1
+  status: active
+  provenance: {by: human}
+  owner: maintainers
+  family: recovered
+  screening: {}
+  history: []
 schema: rule/v1
 id: job-succeeded-later
 category: recovered

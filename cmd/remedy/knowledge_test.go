@@ -15,7 +15,7 @@ func TestKnowledgeListRules(t *testing.T) {
 	}
 	s := out.String()
 	for _, want := range []string{"rule       drift-resync", "tree       diffdx:admission", "checklist  lookalike:image-pull",
-		"builtin:domain_lookalike.yaml", "kind  active  shadow  demoted  total"} {
+		"builtin:k8s-lookalike.yaml", "kind  active  shadow  demoted  total"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("no %q in\n%s", want, s)
 		}

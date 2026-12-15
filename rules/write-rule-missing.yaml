@@ -1,5 +1,16 @@
 # 写入被数据库的规则拒绝了, 而请求的校验没拦住 (api-factory runtime/anomaly: write_rejected_total{table,constraint})
 # = 数据库有约束, 设计书没写这条规则。PR 加规则, 「情况」(什么时候不允许) 和「结果」(返回什么) 由人填。
+knowledge:
+  schema: knowledge/v1
+  id: write-rule-missing
+  kind: rule
+  version: 1
+  status: active
+  provenance: {by: human}
+  owner: maintainers
+  family: rule-gap
+  screening: {}
+  history: []
 schema: rule/v1
 id: write-rule-missing
 category: rule-gap

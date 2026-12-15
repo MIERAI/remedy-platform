@@ -4,6 +4,17 @@
 #   FactoryHotKeySkew:     前 3 个键 >= 80% 且窗口写满 (1000 次)
 #   FactoryHotKeyLockWait: 写入 p99 > 0.5s 且最热的 1 个键 >= 50%
 # 再加上 CPU 不高: CPU 高的时候慢的原因可能是资源, 不能断定是行锁 (那种情况交给别的规则 / AI)。
+knowledge:
+  schema: knowledge/v1
+  id: hotspot-row-lock
+  kind: rule
+  version: 1
+  status: active
+  provenance: {by: human}
+  owner: maintainers
+  family: hotspot
+  screening: {}
+  history: []
 schema: rule/v1
 id: hotspot-row-lock
 category: hotspot

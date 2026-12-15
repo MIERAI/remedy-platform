@@ -16,10 +16,11 @@ import "time"
 //	1.2  conclusion.where, conclusion.origin, proposal.where
 //	1.3  diagnosis.entry, proposal.diagnosis.entry, outcome.entry (the knowledge entry "<id>@<version>" behind a
 //	     conclusion; architecture v2 A4). outcome.cure and conclusion.culprit_object came in under 1.2 without a bump.
+//	1.4  rule.knowledge (the knowledge/v1 envelope of a rule file; architecture v2 A4)
 //
 // A consumer built against an older minor version ignores unknown fields and treats an unknown outcome state as
 // unresolved: the incident is not closed, the fix is not counted as effective (design §0「版本化契约」).
-const ContractVersion = "1.3"
+const ContractVersion = "1.4"
 
 // Schema identifiers. Every top-level document carries one in its "schema" field.
 const (
@@ -511,6 +512,9 @@ type Rule struct {
 	Target *RuleTarget `json:"target,omitempty" yaml:"target,omitempty"`
 	// Priority: when several rules match, the highest priority wins; ties are a rule-set error.
 	Priority int `json:"priority,omitempty" yaml:"priority,omitempty"`
+	// Knowledge: the knowledge/v1 envelope of the rule as a knowledge entry (id = the rule id, kind rule); nil = an
+	// active, version 1 entry written by a human. Not evaluated.
+	Knowledge *KnowledgeEnvelope `json:"knowledge,omitempty" yaml:"knowledge,omitempty"`
 }
 
 // RuleTarget: a rule's diagnosed entity (templated; namespace defaults to the symptom's).

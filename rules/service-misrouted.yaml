@@ -8,6 +8,17 @@
 # 「不久前改过」(Service 的 managedFields 时间在症状前 2h 内) 是为了不把一个早就坏了、和这次症状无关的 Service 算进来。
 # 区别于依赖挂了: 同名 workload 缩到 0 / 没有 Ready pod 时 kube_state 记为 backend_*, 不算在这里 (交给 AI: dependency_failure)。
 # 修法 = 把 Service 改回来 (gitops 仓库里的改动就回退那次提交; 集群外的改动就重新同步) —— 修法插件没有这个操作: 只出报告。
+knowledge:
+  schema: knowledge/v1
+  id: service-misrouted
+  kind: rule
+  version: 1
+  status: active
+  provenance: {by: human}
+  owner: maintainers
+  family: network_issue
+  screening: {}
+  history: []
 schema: rule/v1
 id: service-misrouted
 category: network_issue
