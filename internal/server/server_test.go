@@ -331,6 +331,7 @@ repos:
 limits: {prs_per_repo_per_day: 3}
 live_after: 10m
 lab: true
+data_class: synthetic
 verify: {hold: 5m, within: 2h}
 state: state
 fixers: {api-factory: {command: remedy-fixer-api-factory}}

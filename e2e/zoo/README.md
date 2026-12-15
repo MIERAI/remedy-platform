@@ -49,6 +49,7 @@
 
 ```yaml
 lab: true
+data_class: synthetic   # gate.lab_bypass 和 verify.hold / within 都要求
 gate: {lab_bypass: true}
 ```
 
