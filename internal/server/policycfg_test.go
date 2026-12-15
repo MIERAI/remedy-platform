@@ -119,3 +119,28 @@ func TestSafetyPolicyOpsAddOnly(t *testing.T) {
 		t.Fatal("no additions: the defaults (nil)")
 	}
 }
+
+// kube_state's reads outside the namespace (kubectl get -A) follow the data class: on with synthetic data, off with
+// personal / production data unless the policy opts in; the effective policy says which.
+func TestClusterWideReadsByDataClass(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{"data_class: synthetic\n", true},
+		{"", false}, // production by default
+		{"data_class: production\n", false},
+		{"data_class: personal\n", false},
+		{"data_class: production\nsafety_policy: {version: remedy.policy/v1, cluster_wide_reads: true}\n", true},
+		{"data_class: synthetic\nsafety_policy: {version: remedy.policy/v1, cluster_wide_reads: false}\n", false},
+	} {
+		c, err := loadYAML(t, labBase+tc.body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, _, _ := c.EffectivePolicy()
+		if c.clusterWideReads() != tc.want || !strings.Contains(text, "cluster_wide_reads: "+map[bool]string{true: "true", false: "false"}[tc.want]) {
+			t.Errorf("%q: %v, want %v", tc.body, c.clusterWideReads(), tc.want)
+		}
+	}
+}

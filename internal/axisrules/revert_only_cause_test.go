@@ -47,6 +47,9 @@ func TestRevertOnlyCauseMotivating(t *testing.T) {
 				if res.Kind == decide.Revert || res.Fix != nil {
 					t.Errorf("%s %q %s resolved: %+v", paths, refs, w, res)
 				}
+				if !forced.BeyondCause || !tpl.BeyondCause {
+					t.Errorf("%s %q %s: not marked as beyond the cause", paths, refs, w)
+				}
 				if forced.Kind != decide.ReportOnly || tpl.Kind != decide.ReportOnly || forced.Fix != nil || tpl.Fix != nil {
 					t.Errorf("%s %q %s: forced %+v template %+v", paths, refs, w, forced, tpl)
 				}

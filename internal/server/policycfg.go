@@ -14,6 +14,7 @@ package server
 //	  prs_per_repo_per_day: 3            # was limits.prs_per_repo_per_day
 //	  accuracy_gate: {window: 30, min_samples: 20, threshold: 0.9}
 //	  op_precision: {...}                # was gate.op_precision
+//	  cluster_wide_reads: true           # kube_state reads outside the namespace (default: only data_class synthetic)
 //
 // Every item left out keeps today's default. The old keys are still read; an item set both here and under its old key
 // is refused (one place). `remedy policy show` prints the effective policy: every item with its value, the old keys
@@ -59,6 +60,10 @@ type SafetyPolicyConfig struct {
 	// can add, never take away.
 	NeedsHumanFields  map[string][]string `yaml:"needs_human_fields,omitempty"`
 	MitigationOnlyOps []string            `yaml:"mitigation_only_ops,omitempty"`
+	// ClusterWideReads: kube_state also reads outside the incident's namespace (`kubectl get -A`: foreign workloads,
+	// admission objects; the stray check's cluster-wide list). Not set = by data class: on for synthetic, off for
+	// personal / production (opt in with true).
+	ClusterWideReads *bool `yaml:"cluster_wide_reads,omitempty"`
 }
 
 // AccuracyGateConfig: safety_policy.accuracy_gate (gate.Accuracy; 0 = the default).
@@ -187,6 +192,15 @@ func (c *Config) policyOps() *policy.Ops {
 	return out
 }
 
+// clusterWideReads: whether kube_state reads outside the namespace (safety_policy.cluster_wide_reads; not set = only
+// with data_class synthetic).
+func (c *Config) clusterWideReads() bool {
+	if p := c.SafetyPolicy; p != nil && p.ClusterWideReads != nil {
+		return *p.ClusterWideReads
+	}
+	return c.dataClass() == DataSynthetic
+}
+
 // accuracyGate: the accuracy gate's window, sample minimum and threshold (0 = the gate's default).
 func (c *Config) accuracyGate() AccuracyGateConfig {
 	if p := c.SafetyPolicy; p != nil && p.AccuracyGate != nil {
@@ -238,6 +252,7 @@ func (c *Config) EffectivePolicy() (string, string, error) {
 		OpPrecision      *opPrecision        `yaml:"op_precision"`
 		NeedsHuman       map[string][]string `yaml:"needs_human_fields"`
 		MitigationOnly   []string            `yaml:"mitigation_only_ops"`
+		ClusterWideReads bool                `yaml:"cluster_wide_reads"`
 		Fixed            []string            `yaml:"fixed"`
 	}
 	dur := func(d Duration) string { return time.Duration(d).String() }
@@ -282,6 +297,7 @@ func (c *Config) EffectivePolicy() (string, string, error) {
 		ops = &policy.DefaultOps
 	}
 	d.NeedsHuman, d.MitigationOnly = ops.NeedsHuman, ops.MitigationOnly
+	d.ClusterWideReads = c.clusterWideReads()
 	b, err := yaml.Marshal(map[string]doc{"safety_policy": d})
 	if err != nil {
 		return "", "", err

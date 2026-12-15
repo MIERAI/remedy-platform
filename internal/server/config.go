@@ -1095,7 +1095,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 			WithoutBlocked: slices.Contains(ks.Without, "blocked"), WithoutStrays: slices.Contains(ks.Without, "strays"),
 			EnvValueDrift:  c.PolicyTier().Diff().EnvValueDrift, // lab tier only (tier.go)
 			StrayOverDrift: c.driftParts(), DriftMemory: c.driftParts(),
-			ClusterWide: true,
+			ClusterWide: c.clusterWideReads(), // policycfg.go: by data class
 			Get:         kubestate.Kubectl{Bin: ks.Kubectl, Kubeconfig: c.Path(ks.Kubeconfig), Context: ks.Context, Timeout: time.Duration(ks.Timeout)}}
 		d.Context = append(d.Context, ksProv)
 		if p := c.depLocProvider(upstreamForge, ksProv.Get, proms, rcProv); p != nil { // deploc.go

@@ -123,7 +123,7 @@ func decideAxes(in Input) decide.Decision {
 	tpl := in.Template && in.Fix != nil
 	suggest := tpl && in.Mode == TemplateSuggest
 	if in.Axes.Origin == decide.GitopsChange && revertable(in.Axes.Where, in.Facts) && !in.Facts.upstreamOnly() && in.Facts.revertBeyondCause(in.Axes.Where) {
-		return decide.Decision{Kind: decide.ReportOnly} // action_policy.revert_only_cause: the commit is not just the cause
+		return decide.Decision{Kind: decide.ReportOnly, BeyondCause: true} // action_policy.revert_only_cause: the commit is not just the cause
 	}
 	if in.Axes.Origin == decide.GitopsChange && revertable(in.Axes.Where, in.Facts) && (!tpl || suggest) && !in.Facts.upstreamOnly() {
 		return decide.Decision{Kind: decide.Revert, Fix: &contract.FixSpec{Plugin: "gitops", Op: decide.OpRevertChange, Fields: map[string]any{}}, Suggest: suggest}
