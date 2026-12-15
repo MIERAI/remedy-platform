@@ -40,15 +40,19 @@ const (
 
 // Conclude: a decisive localization (LabelVerdict suspect) → a report-only diagnosis naming the upstream workload
 // (diagnosis.target) as the cause and the alerting workload's incident as its symptom; false = abstain (any other
-// verdict, the labels absent, the suspect the target itself).
+// verdict, the labels absent, the suspect the target itself; the diagnosis then carries only the reason).
 func (st Stage) Conclude(s contract.Symptom) (contract.Diagnosis, bool) {
 	l := s.Target.Labels
-	if l[LabelVerdict] != VerdictSuspect {
-		return contract.Diagnosis{}, false
+	switch v := l[LabelVerdict]; v {
+	case VerdictSuspect:
+	case "":
+		return abstain(i18n.T("dl.abstain-no-labels")), false
+	default:
+		return abstain(i18n.T("dl.abstain-verdict", v)), false
 	}
 	kind, name, ok := strings.Cut(l[LabelSuspect], "/")
 	if !ok || name == "" || name == s.Target.Name {
-		return contract.Diagnosis{}, false
+		return abstain(i18n.T("dl.abstain-suspect", l[LabelSuspect])), false
 	}
 	signals := l[LabelSignals]
 	where := decide.Dependency
@@ -147,3 +151,6 @@ func hasSignal(signals, sig string) bool {
 func signalText(signals string) string {
 	return strings.ReplaceAll(signals, "+", ", ")
 }
+
+// abstain: an abstention carrying only its reason (diagnose.StageFunc reads only Reason when ok=false).
+func abstain(reason string) contract.Diagnosis { return contract.Diagnosis{Reason: reason} }

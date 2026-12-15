@@ -132,11 +132,13 @@ func (m modelStage) Run(ctx context.Context, in pipeline.Input) (pipeline.Result
 	return pipeline.Conclude(d), nil
 }
 
-// StageFunc: a model-free stage as a function: ok = a conclusion, otherwise it abstains (diffdx, peerdiff, deploc).
+// StageFunc: a model-free stage as a function: ok = a conclusion, otherwise it abstains (diffdx, peerdiff, deploc). On
+// an abstention only the returned diagnosis's Reason is read: why the stage abstained (it ends up in the "no
+// conclusion" diagnosis, prefixed by the stage's name).
 type StageFunc = func(contract.Symptom) (contract.Diagnosis, bool)
 
 // FuncStage: a StageFunc as a pipeline stage under name N. In memory: supervised as kind stage, only its bound ends it
-// (never the pass's cancellation); a crash abstains silently. A conclusion's resync gets the same stray-over-drift
+// (never the pass's cancellation); a crash or timeout abstains with the fault as its reason. A conclusion's resync gets the same stray-over-drift
 // check as a rule's (Vocab: the engine's).
 type FuncStage struct {
 	N     string
@@ -147,13 +149,17 @@ type FuncStage struct {
 func (f FuncStage) Name() string { return f.N }
 
 func (FuncStage) Supervision() pipeline.Policy {
-	return pipeline.Policy{Kind: supervise.Stage, Detached: true}
+	return pipeline.Policy{Kind: supervise.Stage, Detached: true,
+		FaultReasons: func(f *supervise.Fault) []string { return []string{i18n.T("dg.stage-fault", f.Error())} }}
 }
 
 func (f FuncStage) Run(_ context.Context, in pipeline.Input) (pipeline.Result, error) {
 	d, ok := f.F(in.Symptom)
 	if !ok {
-		return pipeline.Abstain(), nil
+		if d.Reason == "" {
+			return pipeline.Abstain(i18n.T("dg.stage-no-reason")), nil
+		}
+		return pipeline.Abstain(d.Reason), nil
 	}
 	strayOverDrift(&d, in.Symptom, f.Vocab) // no-op without a resync
 	return pipeline.Conclude(d), nil

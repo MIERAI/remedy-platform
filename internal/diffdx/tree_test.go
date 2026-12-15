@@ -2,6 +2,8 @@ package diffdx
 
 import (
 	"context"
+	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -273,7 +275,27 @@ func TestStageFromSymptom(t *testing.T) {
 
 func TestStageFuncAbstainsOnError(t *testing.T) {
 	st := &Stage{Trees: builtinSet(t), Collect: func(context.Context, contract.Symptom) (Facts, error) { return Facts{}, context.Canceled }}
-	if _, ok := st.Func()(contract.Symptom{ID: "s"}); ok {
-		t.Fatal("concluded on an error")
+	if d, ok := st.Func()(contract.Symptom{ID: "s"}); ok || d.Reason != "收集事实出错: context canceled" {
+		t.Fatalf("concluded on an error, or no reason: %v %q", ok, d.Reason)
+	}
+}
+
+// An abstention says why: no trees, no facts (no tree entered), or how many trees entered and what was left in.
+func TestStageAbstainReasons(t *testing.T) {
+	var nilStage *Stage
+	if d, ok, _ := nilStage.Diagnose(context.Background(), contract.Symptom{}); ok || d.Reason != "没有鉴别树" {
+		t.Fatalf("nil stage: %v %q", ok, d.Reason)
+	}
+	set := builtinSet(t)
+	st := &Stage{Trees: set}
+	d, ok, _ := st.Diagnose(context.Background(), contract.Symptom{ID: "s", Target: contract.Target{Namespace: "ns"}})
+	if want := fmt.Sprintf("没有事实: %d 棵鉴别树一棵也没有进入", len(set.Trees)); ok || d.Reason != want || !reflect.DeepEqual(d, contract.Diagnosis{Reason: want}) {
+		t.Fatalf("no facts: %v %+v", ok, d)
+	}
+	// two trees conclude on different culprits: entered, the disagreement and the trees' own reasons
+	res := Result{Abstain: "trees disagree: a/x vs b/y", Reasons: []string{"a → x", "b → y"},
+		Trees: []Outcome{{Tree: "a", Entered: true, In: []string{"x"}}, {Tree: "b", Entered: true, In: []string{"y"}}, {Tree: "c"}}}
+	if got := abstainReason(res); got != "trees disagree: a/x vs b/y: 进入 2 棵树, 剩 2 个候选; a → x | b → y" {
+		t.Fatalf("%q", got)
 	}
 }
