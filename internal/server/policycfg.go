@@ -8,6 +8,7 @@ package server
 //	  tier: default                      # was action_policy.tier
 //	  allow: {...}                       # was action_policy.allow (the same shape)
 //	  revert_only_cause: false           # was action_policy.revert_only_cause
+//	  revert_network_fields: false       # also action_policy.revert_network_fields
 //	  repeat: {limit: 2, window: 30m}    # was restart_limit.repeat
 //	  intensity: {limit: 3, window: 30m, backoff: 10m}   # was restart_limit.intensity
 //	  max_attempts: 2                    # fixes tried for one incident before it goes to a human (≥ 1)
@@ -46,16 +47,18 @@ const (
 
 // SafetyPolicyConfig: safety_policy. nil items = the old key, else the default.
 type SafetyPolicyConfig struct {
-	Version          string              `yaml:"version"`
-	Tier             string              `yaml:"tier,omitempty"`
-	Allow            *AllowConfig        `yaml:"allow,omitempty"`
-	RevertOnlyCause  *bool               `yaml:"revert_only_cause,omitempty"`
-	Repeat           *RepeatConfig       `yaml:"repeat,omitempty"`
-	Intensity        *IntensityConfig    `yaml:"intensity,omitempty"`
-	MaxAttempts      *int                `yaml:"max_attempts,omitempty"`
-	PRsPerRepoPerDay *int                `yaml:"prs_per_repo_per_day,omitempty"`
-	AccuracyGate     *AccuracyGateConfig `yaml:"accuracy_gate,omitempty"`
-	OpPrecision      *OpPrecisionConfig  `yaml:"op_precision,omitempty"`
+	Version         string       `yaml:"version"`
+	Tier            string       `yaml:"tier,omitempty"`
+	Allow           *AllowConfig `yaml:"allow,omitempty"`
+	RevertOnlyCause *bool        `yaml:"revert_only_cause,omitempty"`
+	// RevertNetworkFields: action_policy.revert_network_fields (ActionPolicyConfig.RevertNetworkFields).
+	RevertNetworkFields *bool               `yaml:"revert_network_fields,omitempty"`
+	Repeat              *RepeatConfig       `yaml:"repeat,omitempty"`
+	Intensity           *IntensityConfig    `yaml:"intensity,omitempty"`
+	MaxAttempts         *int                `yaml:"max_attempts,omitempty"`
+	PRsPerRepoPerDay    *int                `yaml:"prs_per_repo_per_day,omitempty"`
+	AccuracyGate        *AccuracyGateConfig `yaml:"accuracy_gate,omitempty"`
+	OpPrecision         *OpPrecisionConfig  `yaml:"op_precision,omitempty"`
 	// NeedsHumanFields / MitigationOnlyOps: added to the safety gate's op table (policy.DefaultOps); a configuration
 	// can add, never take away.
 	NeedsHumanFields  map[string][]string `yaml:"needs_human_fields,omitempty"`
@@ -103,6 +106,12 @@ func (c *Config) applySafetyPolicy() error {
 			return both("revert_only_cause", "action_policy.revert_only_cause")
 		}
 		c.ActionPolicy.RevertOnlyCause = *p.RevertOnlyCause
+	}
+	if p.RevertNetworkFields != nil {
+		if c.ActionPolicy.RevertNetworkFields {
+			return both("revert_network_fields", "action_policy.revert_network_fields")
+		}
+		c.ActionPolicy.RevertNetworkFields = *p.RevertNetworkFields
 	}
 	if p.Repeat != nil || p.Intensity != nil {
 		if c.RestartLimit == nil {
@@ -239,21 +248,23 @@ func (c *Config) EffectivePolicy() (string, string, error) {
 		Threshold  float64 `yaml:"threshold"`
 	}
 	type doc struct {
-		Version          string              `yaml:"version"`
-		Tier             string              `yaml:"tier"`
-		Allow            *allow              `yaml:"allow"`
-		RevertOnlyCause  bool                `yaml:"revert_only_cause"`
-		Repeat           *repeat             `yaml:"repeat"`
-		Intensity        *intensity          `yaml:"intensity"`
-		MaxAttempts      int                 `yaml:"max_attempts"`
-		MaxMitigations   int                 `yaml:"max_mitigations"`
-		PRsPerRepoPerDay int                 `yaml:"prs_per_repo_per_day"`
-		AccuracyGate     AccuracyGateConfig  `yaml:"accuracy_gate"`
-		OpPrecision      *opPrecision        `yaml:"op_precision"`
-		NeedsHuman       map[string][]string `yaml:"needs_human_fields"`
-		MitigationOnly   []string            `yaml:"mitigation_only_ops"`
-		ClusterWideReads bool                `yaml:"cluster_wide_reads"`
-		Fixed            []string            `yaml:"fixed"`
+		Version         string `yaml:"version"`
+		Tier            string `yaml:"tier"`
+		Allow           *allow `yaml:"allow"`
+		RevertOnlyCause bool   `yaml:"revert_only_cause"`
+		// only when on: the effective policy and its digest are unchanged with it off
+		RevertNetworkFields bool                `yaml:"revert_network_fields,omitempty"`
+		Repeat              *repeat             `yaml:"repeat"`
+		Intensity           *intensity          `yaml:"intensity"`
+		MaxAttempts         int                 `yaml:"max_attempts"`
+		MaxMitigations      int                 `yaml:"max_mitigations"`
+		PRsPerRepoPerDay    int                 `yaml:"prs_per_repo_per_day"`
+		AccuracyGate        AccuracyGateConfig  `yaml:"accuracy_gate"`
+		OpPrecision         *opPrecision        `yaml:"op_precision"`
+		NeedsHuman          map[string][]string `yaml:"needs_human_fields"`
+		MitigationOnly      []string            `yaml:"mitigation_only_ops"`
+		ClusterWideReads    bool                `yaml:"cluster_wide_reads"`
+		Fixed               []string            `yaml:"fixed"`
 	}
 	dur := func(d Duration) string { return time.Duration(d).String() }
 	or := func(v, def int) int {
@@ -263,7 +274,8 @@ func (c *Config) EffectivePolicy() (string, string, error) {
 		return v
 	}
 	d := doc{Version: PolicyVersion, Tier: string(c.PolicyTier()), RevertOnlyCause: c.ActionPolicy.RevertOnlyCause,
-		MaxAttempts: or(c.maxAttempts(), DefaultMaxAttempts), MaxMitigations: propose.MaxMitigations,
+		RevertNetworkFields: c.ActionPolicy.RevertNetworkFields,
+		MaxAttempts:         or(c.maxAttempts(), DefaultMaxAttempts), MaxMitigations: propose.MaxMitigations,
 		PRsPerRepoPerDay: or(c.Limits.PRsPerRepoPerDay, propose.DefaultMaxPRsPerDay), Fixed: FixedSafetyRules}
 	if a := c.ActionPolicy.Allow; a != nil {
 		d.Allow = &allow{MinConfidence: a.MinConfidence, NeedsHuman: a.NeedsHuman, Rules: a.Rules, Default: a.Default, Mitigations: a.Mitigations}

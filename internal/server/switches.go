@@ -91,6 +91,7 @@ var Switches = []Switch{
 	unverified("gate.exclude_rollout_cures", "rollout-only cures not counted accurate in the gate", whyClosedLoop, func(c *Config) bool { return c.Gate.ExcludeRolloutCures }),
 	unverified("verify.trigger", "resolve only after the triggering alert stops firing", whyClosedLoop, func(c *Config) bool { return c.Verify.Trigger }),
 	unverified("action_policy.revert_only_cause", "revert a commit only when it removes just the cause", whyClosedLoop, func(c *Config) bool { return c.ActionPolicy.RevertOnlyCause }, "safety_policy.revert_only_cause"),
+	unverified("action_policy.revert_network_fields", "revert a commit that changed only the workload's own pod template network fields (hostAliases, dnsPolicy, dnsConfig, hostNetwork, ports)", whyFirst, func(c *Config) bool { return c.ActionPolicy.RevertNetworkFields }, "safety_policy.revert_network_fields"),
 
 	// default: on unless turned off
 	onByDefault("domain.enabled", "triage, then domain experts before the AI diagnosis (with an ai section)"),
