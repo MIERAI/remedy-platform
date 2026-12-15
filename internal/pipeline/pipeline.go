@@ -42,6 +42,7 @@ type Result struct {
 	Diagnosis  *contract.Diagnosis
 	Confidence float64
 	Reasons    []string
+	Shadow     []contract.Shadow // what shadow entries of the stage would have concluded (concluding or not)
 }
 
 // Concludes: the stage concluded.
@@ -133,7 +134,8 @@ type Options struct {
 	// never called only to arbitrate.
 	ArbitrateModel bool
 	// Status: the knowledge entry behind a model-free conclusion ("<id>@<version>") and its status (EntryShadow,
-	// EntryDemoted; anything else concludes). nil = off (knowledge.shadow): every conclusion stands as before.
+	// EntryDemoted; anything else concludes). nil = off (knowledge_runtime.shadow): every conclusion stands as before.
+	// The stages choose among active entries themselves; this is the backstop for a conclusion that still is not.
 	Status func(contract.Diagnosis) (ref, status string)
 }
 
@@ -160,6 +162,7 @@ type Outcome struct {
 	Others     []Later
 	Conflict   bool
 	Confidence float64
+	Shadow     []contract.Shadow // every stage's Result.Shadow, in order (also traced)
 }
 
 // Later: a later stage's conclusion and how it compares with the first (Compare).
@@ -234,7 +237,11 @@ func RunWith(ctx context.Context, stages []Stage, in Input, timeouts supervise.T
 			return st.Run(ctx, stepIn)
 		})
 		if err == nil && res.Concludes() && opt.Status != nil && p.Kind != supervise.AI {
-			res = byStatus(rec, st.Name(), res, opt.Status)
+			res = byStatus(res, opt.Status)
+		}
+		out.Shadow = append(out.Shadow, res.Shadow...)
+		for _, sh := range res.Shadow {
+			rec.Shadow(trace.Shadow{Stage: st.Name(), Shadow: sh})
 		}
 		var f *supervise.Fault
 		switch {
@@ -279,17 +286,19 @@ func RunWith(ctx context.Context, stages []Stage, in Input, timeouts supervise.T
 	return out, nil
 }
 
-// byStatus: a model-free conclusion under its entry's status. Shadow: an abstention, the conclusion it would have
-// given recorded as a shadow event. Demoted: an abstention, nothing recorded. Else (active, no entry): as it is.
-func byStatus(rec *trace.Recorder, stage string, res Result, status func(contract.Diagnosis) (string, string)) Result {
+// byStatus: a model-free conclusion under its entry's status. Shadow: an abstention that records the conclusion it
+// would have given. Demoted: an abstention, nothing recorded. Else (active, no entry): as it is.
+func byStatus(res Result, status func(contract.Diagnosis) (string, string)) Result {
+	r := Result{Shadow: res.Shadow}
 	switch ref, st := status(*res.Diagnosis); st {
 	case EntryShadow:
-		rec.Shadow(trace.Shadow{Stage: stage, Entry: ref, Verdict: trace.VerdictOf(*res.Diagnosis)})
-		return Abstain(i18n.T("dg.entry-shadow", ref))
+		r.Reasons, r.Shadow = []string{i18n.T("dg.entry-shadow", ref)}, append(r.Shadow, contract.ShadowOf(ref, *res.Diagnosis))
 	case EntryDemoted:
-		return Abstain(i18n.T("dg.entry-demoted", ref))
+		r.Reasons = []string{i18n.T("dg.entry-demoted", ref)}
+	default:
+		return res
 	}
-	return res
+	return r
 }
 
 // arbitration: the trace step of the conservative arbitration: its outcome and each later conclusion's comparison.

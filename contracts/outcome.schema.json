@@ -1,5 +1,5 @@
 {
-  "$comment": "contract version 1.3 (CHANGELOG.md); unknown fields are ignored, an unknown outcome state means unresolved",
+  "$comment": "contract version 1.4 (CHANGELOG.md); unknown fields are ignored, an unknown outcome state means unresolved",
   "$defs": {
     "AICall": {
       "additionalProperties": false,
@@ -69,6 +69,35 @@
         "L4"
       ],
       "type": "string"
+    },
+    "Shadow": {
+      "additionalProperties": false,
+      "description": "the conclusion a shadow knowledge entry would have given, in summary (contract 1.4); informational",
+      "properties": {
+        "category": {
+          "type": "string"
+        },
+        "culprit": {
+          "type": "string"
+        },
+        "entry": {
+          "pattern": "^[^@\\s]+@[1-9][0-9]*$",
+          "type": "string"
+        },
+        "fix": {
+          "type": "string"
+        },
+        "origin": {
+          "type": "string"
+        },
+        "where": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "entry"
+      ],
+      "type": "object"
     }
   },
   "$id": "https://github.com/MIERAI/remedy-platform/contracts/outcome.schema.json",
@@ -145,6 +174,13 @@
     },
     "schema": {
       "const": "outcome/v1"
+    },
+    "shadow": {
+      "description": "what shadow knowledge entries would have concluded (contract 1.4); informational",
+      "items": {
+        "$ref": "#/$defs/Shadow"
+      },
+      "type": "array"
     },
     "state": {
       "enum": [

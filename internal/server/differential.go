@@ -52,5 +52,17 @@ func (c *Config) differentialStage() func(contract.Symptom) (contract.Diagnosis,
 		slog.Warn("differential: trees", "err", err)
 		return nil
 	}
-	return (&diffdx.Stage{Trees: set, Vocab: c.VocabOf()}).Func()
+	active, shadow, entries := c.treesByStatus(set) // knowledge.go: all of set, nil, nil unless knowledge_runtime.shadow
+	f := (&diffdx.Stage{Trees: active, Vocab: c.VocabOf()}).Func()
+	if shadow == nil {
+		return f
+	}
+	sf := (&diffdx.Stage{Trees: shadow, Vocab: c.VocabOf()}).Func()
+	return func(s contract.Symptom) (contract.Diagnosis, bool) {
+		d, ok := f(s)
+		if sd, sok := sf(s); sok { // the shadow trees on their own: what they would have concluded
+			d.Shadow = append(d.Shadow, contract.ShadowOf(entries.EntryOf(sd), sd))
+		}
+		return d, ok
+	}
 }

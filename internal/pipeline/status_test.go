@@ -42,16 +42,35 @@ func TestStatusShadowDemoted(t *testing.T) {
 	o, sh := statusRun(t, map[string]string{"a": EntryShadow}, concludes("a"), concludes("b"))
 	if o.Winner == nil || o.Winner.Name() != "b" || steps(o) != "a:abstained,b:concluded" ||
 		!strings.Contains(strings.Join(o.Reasons(), " "), "a@1") || !strings.Contains(strings.Join(o.Reasons(), " "), "shadow") ||
-		len(sh) != 1 || sh[0].Stage != "a" || sh[0].Entry != "a@1" || sh[0].Verdict == nil || sh[0].Verdict.Conclusion == nil {
+		len(sh) != 1 || sh[0].Stage != "a" || sh[0].Entry != "a@1" || len(o.Shadow) != 1 || o.Shadow[0].Entry != "a@1" {
 		t.Fatalf("shadow: %s %v %+v", steps(o), o.Reasons(), sh)
 	}
 	o, sh = statusRun(t, map[string]string{"a": EntryDemoted}, concludes("a"))
-	if o.Winner != nil || steps(o) != "a:abstained" || len(sh) != 0 || !strings.Contains(strings.Join(o.Reasons(), " "), "a@1") {
+	if o.Winner != nil || steps(o) != "a:abstained" || len(sh) != 0 || o.Shadow != nil || !strings.Contains(strings.Join(o.Reasons(), " "), "a@1") {
 		t.Fatalf("demoted: %s %v %+v", steps(o), o.Reasons(), sh)
 	}
 	o, sh = statusRun(t, map[string]string{"a": "active"}, concludes("a"))
 	if o.Winner == nil || o.Winner.Name() != "a" || len(sh) != 0 {
 		t.Fatalf("active: %s %+v", steps(o), sh)
+	}
+}
+
+// A stage's own shadow records (it chose among active entries itself) are collected and traced, concluding or not.
+func TestStageShadowCollected(t *testing.T) {
+	rec := contract.Shadow{Entry: "x@1"}
+	a := fake{name: "a", run: func(context.Context) (Result, error) {
+		r := Abstain("no")
+		r.Shadow = []contract.Shadow{rec}
+		return r, nil
+	}}
+	b := fake{name: "b", run: func(context.Context) (Result, error) {
+		r := Conclude(contract.Diagnosis{ID: "b", Conclusion: &contract.Conclusion{}})
+		r.Shadow = []contract.Shadow{{Entry: "y@1"}}
+		return r, nil
+	}}
+	o, sh := statusRun(t, nil, a, b)
+	if o.Winner == nil || len(o.Shadow) != 2 || o.Shadow[0].Entry != "x@1" || o.Shadow[1].Entry != "y@1" || len(sh) != 2 || sh[1].Stage != "b" {
+		t.Fatalf("%+v %+v", o.Shadow, sh)
 	}
 }
 

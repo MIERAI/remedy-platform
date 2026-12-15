@@ -72,6 +72,7 @@ func (p *Policy) correlate(v view, inc port.Incident, now time.Time) (admission.
 	d := *best.Diagnosis
 	d.ID, d.Symptom, d.Source, d.Cost = inc.Symptom.ID+"/correlated/"+best.ID, inc.Symptom.ID, admission.SourceCorrelated+best.ID, nil
 	d.Fix, d.Mitigation, d.Verify, d.ReportOnly = nil, nil, nil, true
+	d.Shadow = nil // counted once, on the lead incident
 	d.Reason = joinReason(d.Reason, i18n.T("srv.correlated", best.ID))
 	inc.Diagnosis = &d
 	inc.Symptom.Annotations = withAnnotation(sy.Annotations, AnnotationCorrelatedWith, best.ID)

@@ -97,15 +97,17 @@ func stageEntries(f trace.StageFunc, set *knowledge.Set) trace.StageFunc {
 	}
 }
 
-// KnowledgeConfig: remedy.yaml knowledge — the runtime status of the knowledge entries (architecture v2 A4 step 5,
-// design §7.6). Shadow (switch knowledge.shadow, default off): a model-free conclusion (the rules, the model-free
-// stages) whose entry is shadow becomes an abstention and the conclusion it would have given is traced (event shadow);
-// one whose entry is demoted becomes an abstention, nothing traced. Off: every conclusion stands, as before.
-// Overrides: a file (knowledge.LoadOverrides) that lowers the status of entries without editing their files (a lab
-// shadows or demotes a product rule); an unknown id or a raised status refuses the config.
+// KnowledgeRuntimeConfig: remedy.yaml knowledge_runtime — the runtime status of the knowledge entries (architecture v2
+// A4 step 5, design §7.6). Shadow (switch knowledge_runtime.shadow, default off): the rule stage and the differential
+// stage choose only among active entries, as if the others were not loaded. A shadow entry is still evaluated: when
+// it would have concluded (a rule above the chosen one, the shadow trees on their own) its conclusion goes on the
+// diagnosis and outcome (shadow) and into the trace; it never concludes. A demoted entry is not evaluated. The
+// kernel's pipeline turns any non-active conclusion that still reaches it into an abstention (backstop). Off: every
+// conclusion stands, as before. Overrides: a file (knowledge.LoadOverrides) that lowers the status of entries without
+// editing their files (a lab shadows or demotes a product rule); an unknown id or a raised status refuses the config.
 //
-//	knowledge: {shadow: true, overrides: knowledge-overrides.yaml}
-type KnowledgeConfig struct {
+//	knowledge_runtime: {shadow: true, overrides: knowledge-overrides.yaml}
+type KnowledgeRuntimeConfig struct {
 	Shadow    bool   `yaml:"shadow"`
 	Overrides string `yaml:"overrides,omitempty"`
 
@@ -115,34 +117,66 @@ type KnowledgeConfig struct {
 // checkKnowledge: the override file loads and every line names an entry of this configuration (Knowledge) and only
 // lowers its status.
 func (c *Config) checkKnowledge() error {
-	k := c.KnowledgeCfg
+	k := c.KnowledgeRuntime
 	if k == nil || k.Overrides == "" {
 		return nil
 	}
 	ovs, err := knowledge.LoadOverrides(c.Path(k.Overrides))
 	if err != nil {
-		return fmt.Errorf("knowledge.overrides: %w", err)
+		return fmt.Errorf("knowledge_runtime.overrides: %w", err)
 	}
 	set, err := c.Knowledge()
 	if err != nil {
-		return fmt.Errorf("knowledge.overrides: %w", err)
+		return fmt.Errorf("knowledge_runtime.overrides: %w", err)
 	}
 	if err := set.Apply(ovs, true); err != nil {
-		return fmt.Errorf("knowledge.overrides: %w", err)
+		return fmt.Errorf("knowledge_runtime.overrides: %w", err)
 	}
 	k.overrides = ovs
 	return nil
 }
 
+// treesByStatus: the differential trees split by their entries' status (overrides applied): the active ones, the
+// shadow ones (nil when none) and the entries. Demoted trees are in neither: as if not loaded. Off: set, nil, nil.
+func (c *Config) treesByStatus(set *diffdx.Set) (active, shadow *diffdx.Set, entries *knowledge.Set) {
+	k := c.KnowledgeRuntime
+	if k == nil || !k.Shadow {
+		return set, nil, nil
+	}
+	entries, err := knowledge.NewSet(knowledge.FromTrees(set))
+	if err == nil {
+		err = entries.Apply(k.overrides, false)
+	}
+	if err != nil { // the trees were checked at load
+		slog.Warn("knowledge_runtime: trees", "err", err)
+		return set, nil, nil
+	}
+	active, shadow = &diffdx.Set{}, &diffdx.Set{}
+	for _, t := range set.Trees {
+		e, _ := entries.Get(knowledge.PrefixTree + t.Name)
+		switch e.Status {
+		case knowledge.StatusShadow:
+			shadow.Trees = append(shadow.Trees, t)
+		case knowledge.StatusDemoted:
+		default:
+			active.Trees = append(active.Trees, t)
+		}
+	}
+	if len(shadow.Trees) == 0 {
+		shadow = nil
+	}
+	return active, shadow, entries
+}
+
 // entryStatus: the pipeline's status hook (pipeline.Options.Status) over the engine's entries with the overrides
-// applied; nil when knowledge.shadow is off or there are no entries.
+// applied; nil when knowledge_runtime.shadow is off or there are no entries.
 func (c *Config) entryStatus(set *knowledge.Set) func(contract.Diagnosis) (string, string) {
-	k := c.KnowledgeCfg
+	k := c.KnowledgeRuntime
 	if k == nil || !k.Shadow || set == nil {
 		return nil
 	}
 	if err := set.Apply(k.overrides, false); err != nil { // checked at load against the full set
-		slog.Warn("knowledge.overrides", "err", err)
+		slog.Warn("knowledge_runtime.overrides", "err", err)
 	}
 	return set.StatusOf
 }

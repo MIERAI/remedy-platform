@@ -99,8 +99,8 @@ type Config struct {
 	DepLocalization *deploc.Config `yaml:"dep_localization,omitempty"`
 	// PeerDiff: unhealthy pods vs their healthy peers (peerdiff.go); nil = off.
 	PeerDiff *PeerDiffConfig `yaml:"peer_diff,omitempty"`
-	// Knowledge: the knowledge entries' runtime status (knowledge.go, design §7.6); nil = off.
-	KnowledgeCfg *KnowledgeConfig `yaml:"knowledge,omitempty"`
+	// KnowledgeRuntime: the knowledge entries' runtime status (knowledge.go, design §7.6); nil = off.
+	KnowledgeRuntime *KnowledgeRuntimeConfig `yaml:"knowledge_runtime,omitempty"`
 	// WorkloadSpec: give the diagnoser the target workload as its gitops repo renders it (probes, env, image,
 	// resources, replicas; context/workloadspec). Needs Target.Repo (workload_repos) and kustomize / kubectl /
 	// helm on PATH for the rendering (else the base manifest).

@@ -221,12 +221,11 @@ type Step struct {
 	Reasons []string `json:"reasons,omitempty"`
 }
 
-// Shadow: the conclusion a stage would have given under a shadow knowledge entry (knowledge.shadow, design §7.6): the
-// stage abstained instead. Never compared by replay; counted by the knowledge statistics.
+// Shadow: the conclusion a shadow knowledge entry would have given in a stage (knowledge_runtime.shadow, design §7.6),
+// in summary (contract.Shadow; the diagnosis carries the same). Never compared by replay.
 type Shadow struct {
-	Stage   string   `json:"stage"`
-	Entry   string   `json:"entry"` // "<id>@<version>"
-	Verdict *Verdict `json:"verdict"`
+	Stage string `json:"stage"`
+	contract.Shadow
 }
 
 // Shadow records one shadow conclusion (nil recorder: nothing).
