@@ -75,6 +75,9 @@ type Set struct {
 	Trees []*Tree
 }
 
+// File: where the tree was loaded from ("builtin:<name>.yaml" for the embedded trees; "" for Parse).
+func (t *Tree) File() string { return t.file }
+
 // Acts.
 const (
 	ActReport = "report"

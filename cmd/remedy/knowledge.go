@@ -1,0 +1,87 @@
+package main
+
+// remedy knowledge list: the knowledge entries (architecture v2 A4, step 1, design §7.6) — every rule, differential
+// tree and look-alike checklist group as an entry with its kind, status, version, provenance and source, then the
+// counts per kind and status. Read-only.
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/MIERAI/remedy-platform/internal/knowledge"
+	"github.com/MIERAI/remedy-platform/internal/server"
+)
+
+func init() {
+	register("knowledge", "知识库: list [--config remedy.yaml | --rules 目录,…](每个条目的种类、状态、版本、来源，以及按种类和状态的计数)", func(args []string) error {
+		return runKnowledge(os.Stdout, args)
+	})
+}
+
+func runKnowledge(out io.Writer, args []string) error {
+	const usage = "usage: remedy knowledge list [--config remedy.yaml | --rules dir[,dir…]]"
+	if len(args) == 0 || args[0] != "list" {
+		return errors.New(usage)
+	}
+	fs := flag.NewFlagSet("knowledge list", flag.ContinueOnError)
+	cfg := fs.String("config", "remedy.yaml", "配置文件(rules、differential.trees、domain.checklist)")
+	rules := fs.String("rules", "", "不读配置: 这些规则目录(逗号分隔) + 内置的判断树和相近故障清单")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return errors.New(usage)
+	}
+	var set *knowledge.Set
+	var err error
+	if *rules != "" {
+		set, err = server.LoadKnowledge(strings.Split(*rules, ","), "", "")
+	} else {
+		var c *server.Config
+		if c, err = server.LoadConfig(*cfg); err != nil {
+			return err
+		}
+		set, err = c.Knowledge()
+	}
+	if err != nil {
+		return err
+	}
+	printKnowledge(out, set)
+	return nil
+}
+
+func printKnowledge(out io.Writer, set *knowledge.Set) {
+	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "KIND\tID\tSTATUS\tVERSION\tPROVENANCE\tFAMILY\tSOURCE")
+	for _, e := range set.Entries {
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\t%s\t%s\n", e.Kind, e.ID, e.Status, e.Version, e.Provenance.By, e.Family, e.Source)
+	}
+	tw.Flush()
+	fmt.Fprintln(out)
+	counts := set.Counts()
+	tw = tabwriter.NewWriter(out, 0, 0, 2, ' ', tabwriter.AlignRight)
+	fmt.Fprintf(tw, "kind\t%s\ttotal\t\n", strings.Join(knowledge.Statuses, "\t"))
+	sum := map[string]int{}
+	total := 0
+	for _, k := range knowledge.Kinds {
+		row, n := []string{k}, 0
+		for _, s := range knowledge.Statuses {
+			row = append(row, fmt.Sprint(counts[k][s]))
+			n += counts[k][s]
+			sum[s] += counts[k][s]
+		}
+		total += n
+		fmt.Fprintf(tw, "%s\t%d\t\n", strings.Join(row, "\t"), n)
+	}
+	row := []string{"total"}
+	for _, s := range knowledge.Statuses {
+		row = append(row, fmt.Sprint(sum[s]))
+	}
+	fmt.Fprintf(tw, "%s\t%d\t\n", strings.Join(row, "\t"), total)
+	tw.Flush()
+}
