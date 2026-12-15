@@ -1090,6 +1090,23 @@ remedy-platform
 
 **重构的回归闸门**：`REMEDY_REPLAY_CORPUS=<目录> go test ./internal/server -run TestReplayCorpus` 在重构前写一次重放语料（仓库自带的案例在规则 PR 模式 / 只出报告模式 / 开关全开 / 不用模型的环节下各跑一遍，加上用脚本模型的 AI 路径），`scripts/replay-gate.sh <目录>` 用每一步的二进制重放，有差异就失败。验证器不在重放里（重放只到诊断和决定），由它的单元测试把关。
 
+### 7.4 安全策略：一节、有版本的数据（架构第 2 版 A3，2026-12-15）
+
+内核执行的每条安全规则，参数都在 `remedy.yaml` 的一节 `safety_policy` 里（`version: remedy.policy/v1`，必填；`internal/server/policycfg.go`）。不写的项 = 今天的缺省；旧键照读，映射进来；同一项在两处都写 → 加载失败（只能写在一处）。
+
+| 项 | 旧键 | 缺省 |
+|---|---|---|
+| `tier` | `action_policy.tier` | default |
+| `allow` | `action_policy.allow` | 关 |
+| `revert_only_cause` | `action_policy.revert_only_cause` | false |
+| `repeat` / `intensity` | `restart_limit.repeat` / `.intensity` | 关 |
+| `max_attempts` | （无，原来只在代码里） | 2（≥ 1） |
+| `prs_per_repo_per_day` | `limits.prs_per_repo_per_day` | 3（≥ 1） |
+| `accuracy_gate` `{window, min_samples, threshold}` | （无） | 30 / 20 / 0.90 |
+| `op_precision` | `gate.op_precision` | 关 |
+
+`remedy policy show [--config]` 打印生效的策略（每一项的值，不论来自这一节、旧键还是缺省）、没有参数的规则（永不合并、只读观察、模型修法只能是声明过的操作、闸门出错即只出报告、L3/L4 不开 PR、实验开关的条件）和摘要（sha256 前 16 位）。没有参数的规则不能用配置关掉。
+
 ## 8. 错误记录（M3，属于 api-factory 侧）
 
 只对计算类 API：逻辑是纯函数 `Logic(req, rows)`，记录 `(req, rows)` 就能完整重放。

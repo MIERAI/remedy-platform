@@ -147,6 +147,9 @@ type Config struct {
 	DataClass string `yaml:"data_class,omitempty"`
 	// ActionPolicy: the action policy tier (tier.go; default = the policy as it is, lab = LAB ONLY).
 	ActionPolicy ActionPolicyConfig `yaml:"action_policy,omitempty"`
+	// SafetyPolicy: every safety rule's parameters in one versioned section (policycfg.go; nil = the old keys and the
+	// defaults).
+	SafetyPolicy *SafetyPolicyConfig `yaml:"safety_policy,omitempty"`
 	// Vocab: the where vocabulary — "" / v1 (the default: as it has been) or v0.2 (the taxonomy contract v0.2: the
 	// place admission, the conclusion field culprit_object, constraint objects never stray_object, one drift table) or
 	// v0.3 (v0.2 plus the place node_component: a node / control-plane system component, reported).
@@ -682,6 +685,9 @@ func (c *Config) Path(p string) string {
 }
 
 func (c *Config) check() error {
+	if err := c.applySafetyPolicy(); err != nil { // policycfg.go: first, the rest checks the mapped fields
+		return err
+	}
 	if _, err := i18n.Parse(c.Language); err != nil {
 		return err
 	}
@@ -996,8 +1002,9 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	fail := func(err error) (*Built, error) { _ = b.Close(); return nil, err }
 	var d Deps
 	d.Log = log
-	tr := c.tracer()     // trace.go: nil = off
-	c.logPolicyTier(log) // tier.go: LAB ONLY, loudly
+	d.MaxAttempts = c.maxAttempts() // policycfg.go: 0 = DefaultMaxAttempts
+	tr := c.tracer()                // trace.go: nil = off
+	c.logPolicyTier(log)            // tier.go: LAB ONLY, loudly
 	var mapper *intake.Mapper
 	if a := c.Intake.Alerts; a != nil {
 		if mapper, err = intake.NewMapper(a.MappingConfig); err != nil {
@@ -1133,7 +1140,8 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 				eng.Fallback = aiFB
 				d.Reviser = aiFB
 				if d.Ledger != nil {
-					eng.Gate = c.gate(traceGate(tr, &gate.Accuracy{Ledger: d.Ledger, ExcludeRolloutCures: c.Gate.ExcludeRolloutCures}), log) // lab.go: lab_bypass; trace.go
+					eng.Gate = c.gate(traceGate(tr, &gate.Accuracy{Ledger: d.Ledger, ExcludeRolloutCures: c.Gate.ExcludeRolloutCures,
+						Window: c.accuracyGate().Window, MinSamples: c.accuracyGate().MinSamples, Threshold: c.accuracyGate().Threshold}), log) // lab.go: lab_bypass; trace.go
 				} // no ledger: the engine makes every AI conclusion report-only
 			}
 		}
