@@ -1170,7 +1170,16 @@ remedy-platform
   - **出错时关死（fail closed）**：开关开着时，加载配置就检查这份配置的条目能组成集合（编号不重复）、覆盖能用上，不行就拒绝加载。万一运行时还是失败（条目组不成集合、覆盖用不上）：记一行 WARN，**所有条目当作已降级**——规则一条都不求值，不用模型的环节的结论都当弃权；判断树一棵都不下结论。宁可不下结论，也不让本该是影子或降级的条目下结论。
   - **内核改动**：`internal/pipeline/pipeline.go`（状态钩子、两个状态常量、`Result` / `Outcome` 的 `Shadow`、汇总和留痕、`byStatus`）、`internal/diagnose/diagnose.go`（三种诊断带上 `Shadow`）、`internal/server/server.go`（结果照抄，改一行）、`internal/verify/verify.go`（结果照抄），内核 4152 → 4193 行。
   - **验证**：b5eb8cd 写的语料（7 个变体共 296 次处理）在开关关着时重放 0 差异；同一份 `rules-pr` 语料加上开关和一行覆盖（`drift-resync` → shadow）重放：57 次里正好 2 次不一致，都是这条规则的事件——一个没有别的正式规则命中，变成没有结论、只出报告；另一个（Service 被集群外改了）由同时命中、优先级更低的正式规则 `service-misrouted` 下结论（人工修改、只出报告，不再开 resync 的 PR）；其余 55 次一致。新测试：X、Y 两条正式规则都命中、X 优先级高——关：X；X 降级：Y，X 不求值；X 影子：Y，诊断带 X 的影子记录；Y 影子：X，不记（Y 本来也赢不了）；两条都影子：没有结论、两条都记。端到端：影子 → 诊断和结果都带记录、不开留痕也有，没有 PR；未知 id / 往上调 / 缺理由 / 坏日期拒绝；模型环节不受影响。
-- **后面几步**：④ `remedy knowledge stats` / `screen`（统计和胸腺筛选，离线）；⑥ `remedy learn` 产出影子条目。
+- **第 4 步之一：统计（2026-12-15，只读、离线）**：`remedy knowledge stats [--ledger 仓库 | --dir 目录] [--config remedy.yaml | --rules 目录,…] [--json]`。结果来自数据仓库默认分支上已合并的 `outcomes/`（`--ledger`：绝对路径 = 本地 git，`owner/repo` = GitHub；都没给 = 配置的 `ledger.repo`），或一个同样布局的普通目录（`--dir`，如 `remedy eval` 导出的）；条目和 `knowledge list` 读法相同。统计是结果的纯函数（`internal/knowledge/stats.go`），按 `<编号>@<版本>` 计：
+  - **命中**：结论出自它的诊断，即 `entry` 是它的结果（止血轨道 `track: mitigation` 的结果是止血的，不是诊断的，哪里都不计，只在总数里列出）。
+  - **验证**：修法上线后由验证判定的结果（`resolved`、`not-effective`、`mitigated`、`regressed`）；`report-only`、`no-fix`、`rejected` 只算命中。
+  - **真修好**：只有 `state: resolved`、`verified` 含 `cause`、且 `cure` 不是 `rollout`（和 `remedy learn --verified-only` 同一判定）。只靠告警消失（`verified` 只有 `symptom` / `trigger`）、或靠换 pod（`cure: rollout`）好的都不算，后者单列一栏 `ROLLOUT`。
+  - **验证失败**：`not-effective`、`mitigated`（症状没了、原因还在）、`regressed`；`LAST` = 最近 5 次验证里的失败数 / 验证数。
+  - **两档规则会给的状态**（`RULE`，只是显示，什么都不改）：已降级的不变；最近 5 次验证里失败 2 次 → `demoted`；失败过 1 次 → `shadow`；否则照旧。今天所有条目都是正式的。阈值是 `knowledge.DefaultPolicy`，以后进 `knowledge_policy`。
+  - 命中为 0 的条目也列出（相近故障清单从不下结论，永远是 0）；结果里有、条目集里没有的编号或旧版本排在后面，状态写 `not-in-set`。
+  - **没有条目编号的结果**（契约 1.3 之前的，或本来就没有条目可写的：模型、人）单列为"未归属"，按诊断者 × 类别计数；`by: rule` 的还列出家族等于该类别的规则条目（可能是哪条）。
+  - 共用领头事件诊断的事件（`correlated:`）在结果里看不出来源；它们没有自己的修法，所以只可能多算命中，验证和真修好不受影响。
+- **后面几步**：④ `remedy knowledge screen`（胸腺筛选，离线）；⑥ `remedy learn` 产出影子条目。
 
 ## 8. 错误记录（M3，属于 api-factory 侧）
 
