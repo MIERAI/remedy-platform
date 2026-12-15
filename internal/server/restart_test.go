@@ -205,3 +205,38 @@ func absRulesDir(t *testing.T) string {
 	}
 	return p
 }
+
+// B2: the repeat-fix limit is checked again when a deferred proposal is proposed later. Incident a is diagnosed while
+// the history is empty and deferred (the PR rate limit); meanwhile incident b opens the same action on the same object.
+// With limit 1 a must not open a second PR when it is proposed again: it is handed to a human.
+func TestRepeatLimitRecheckedOnDeferredRepropose(t *testing.T) {
+	g := newCascadeRig(t, Options{Repeat: &decide.RepeatLimit{Limit: 1, Window: time.Hour}})
+	g.s.d.Diagnoser = resyncDiag{}
+	prop := stampedProposer{g.prop, g.clock.now}
+	g.s.d.Proposer = prop
+	sy := sym("a", intake.KindRolloutStuck, "shop", "api", 0)
+	sy.StartsAt = g.clock.now().Add(-time.Minute)
+	g.alert.set(sy)
+	g.prop.held = "rate limit"
+	g.once(t)
+	a := g.state("a")
+	if a.State != StateProposed || a.Proposal == nil {
+		t.Fatalf("a: %s %+v", a.State, a.Proposal)
+	}
+	// another incident opened (and finished) the same action on the same object in the meantime
+	b := a
+	b.ID, b.State = "b", StateResolved
+	b.Symptom.ID, b.Symptom.Fingerprint = "b", "b"
+	bp := *a.Proposal
+	bp.Incident, bp.At = "b", g.clock.now()
+	b.Proposal, b.PR = &bp, &port.PR{ID: "pr-b", State: "merged"}
+	g.put(t, b)
+	g.clock.add(time.Minute)
+	g.prop.held = ""
+	g.once(t)
+	a = g.state("a")
+	if prop.n != 0 || a.State != StateReportOnly || a.PR != nil || a.Diagnosis.Fix != nil ||
+		a.Outcome == nil || !strings.Contains(a.Outcome.Note, "gitops/resync") {
+		t.Fatalf("a re-proposed past the limit: PRs %d, state %s, pr %+v, outcome %+v", prop.n, a.State, a.PR, a.Outcome)
+	}
+}
