@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/intake"
 	"github.com/MIERAI/remedy-platform/internal/port"
@@ -121,6 +122,44 @@ func TestRefusalRevisedOnce(t *testing.T) {
 	inc := onlyInc(t, st)
 	if inc.State != StatePROpen || rv.calls != 1 || inc.Diagnosis.Fix.Fields["limits.memory"] != "40Mi" || !strings.Contains(inc.Diagnosis.Reason, "改了一次") {
 		t.Fatalf("state %s revisions %d diag %+v", inc.State, rv.calls, inc.Diagnosis)
+	}
+}
+
+// A revised change goes through the allow-list again: a revision that adds fields a human must fill is refused under
+// action_policy.allow.needs_human (report-only with the policy's reason, no PR); without the allow-list it opens its PR.
+func TestRevisedFixRecheckedByAllowList(t *testing.T) {
+	refuse512 := func(c contract.FixSpec, _ string) string {
+		if c.Fields["limits.memory"] == "512Mi" {
+			return "超过 10 倍"
+		}
+		return ""
+	}
+	revised := memFix("40Mi")
+	revised.NeedsHuman = []string{"limits.memory"}
+	run := func(allow *decide.AllowPolicy) (port.Incident, *fakeLedger, *refusingProposer) {
+		p := &refusingProposer{refuse: refuse512}
+		st, l := newStore(), &fakeLedger{}
+		s, err := New(Deps{Diagnoser: fixedDiag{aiTermDiag(memFix("512Mi"), contract.L1Config)}, Proposer: p,
+			Forge: &fakeForge{prs: map[string]port.PR{}}, Store: st, Ledger: l, Verifier: &verify.Verifier{Hold: verify.NewMemHold()},
+			Reviser: &fakeReviser{fix: revised}}, Options{Allow: allow})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Accept(context.Background(), []contract.Symptom{{ID: "s1", Fingerprint: "f1", Kind: "crash-loop", Source: "manual", StartsAt: time.Now()}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Once(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		return onlyInc(t, st), l, p
+	}
+	inc, l, p := run(&decide.AllowPolicy{NeedsHuman: true})
+	if inc.State != StateReportOnly || inc.PR != nil || p.calls != 1 || inc.Diagnosis.Fix != nil || len(l.got) != 1 ||
+		!strings.Contains(l.got[0].Note, "a human must fill (limits.memory)") {
+		t.Fatalf("needs_human: state %s pr %+v proposals %d diag %+v outcomes %+v", inc.State, inc.PR, p.calls, inc.Diagnosis, l.got)
+	}
+	if inc, _, _ := run(nil); inc.State != StatePROpen {
+		t.Fatalf("no allow-list: state %s", inc.State)
 	}
 }
 
