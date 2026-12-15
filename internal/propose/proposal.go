@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 )
@@ -187,11 +188,20 @@ func CollectEvidence(d contract.Diagnosis) []contract.Evidence {
 
 // ChangedTarget: the object a change edits — proposal.target. Usually the symptom's target (the workload the fixer
 // resolves); a change that names another object (resync: fields kind / name, e.g. the Service that drifted while the
-// symptom is on its caller) targets that object, in the symptom's namespace and repository.
+// symptom is on its caller; revert-change: an upstream workload whose commit is reverted, action_policy.revert_upstream)
+// targets that object, in the symptom's namespace and repository. A revert-change is redirected only to a workload
+// (Deployment / StatefulSet / DaemonSet); otherwise the target stays the symptom's and the gitops plugin refuses the
+// fields that do not name it.
 func ChangedTarget(s contract.Symptom, c contract.FixSpec) contract.Target {
 	kind, _ := c.Fields["kind"].(string)
 	name, _ := c.Fields["name"].(string)
-	if c.Op != "resync" || name == "" || name == s.Target.Name {
+	if name == "" || name == s.Target.Name {
+		return s.Target
+	}
+	switch {
+	case c.Op == "resync":
+	case c.Op == "revert-change" && axisrules.UpstreamKind(kind):
+	default:
 		return s.Target
 	}
 	switch kind {

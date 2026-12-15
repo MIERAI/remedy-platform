@@ -33,6 +33,11 @@ type ActionPolicyConfig struct {
 	// the referenced-configuration check (labels only). Needs workload_spec. Default off. Formerly
 	// fixes_2026_12_14.revert_only_cause.
 	RevertOnlyCause bool `yaml:"revert_only_cause,omitempty"`
+	// RevertUpstream: a revert-change may undo the repository commit of a workload the alerting one depends on (same
+	// namespace and repository), when the platform's facts show that workload's commit followed by its rollout before
+	// the symptom (the dependency localization's suspect, or the upstream facts); the model's culprit only picks which
+	// workload's facts are read (axisrules.Fixes.RevertUpstream). PR only; verified on the alerting symptom. Default off.
+	RevertUpstream bool `yaml:"revert_upstream,omitempty"`
 }
 
 // AllowConfig: action_policy.allow.

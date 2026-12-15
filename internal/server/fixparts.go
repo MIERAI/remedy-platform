@@ -29,7 +29,8 @@ import (
 
 // FixesOf: the switches as decide reads them.
 func (c *Config) FixesOf() axisrules.Fixes {
-	return axisrules.Fixes{Origin: true, StrayOverDrift: true, DriftMemory: true, RevertOnlyCause: c.ActionPolicy.RevertOnlyCause}
+	return axisrules.Fixes{Origin: true, StrayOverDrift: true, DriftMemory: true, RevertOnlyCause: c.ActionPolicy.RevertOnlyCause,
+		RevertUpstream: c.ActionPolicy.RevertUpstream}
 }
 
 // driftParts: stray_over_drift, drift_memory and resync_cause have the drift check they read (kube_state compares with

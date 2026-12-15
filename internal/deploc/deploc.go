@@ -14,9 +14,12 @@
 //   - Stage (labels in → a conclusion with reasons, or abstain): the model-free diagnosis's conclusion when no rule
 //     matched and no model is configured. Report-only: it names the upstream object as the cause and the alerting
 //     incident as its symptom (diagnosis.target = the upstream workload), never acts on the alerting workload, and
-//     does not revert the upstream commit — revert-change acts on the proposal's target, which is always the
-//     symptom's workload for that op (propose.ChangedTarget redirects only resync), and takes no workload field: the
-//     gap is written into the reason.
+//     by default does not revert the upstream commit — revert-change acts on the proposal's target, which is the
+//     symptom's workload for that op unless the fix names another workload, and the gap is written into the reason.
+//     With action_policy.revert_upstream (Stage.Fixes.RevertUpstream) a suspect workload with its own repository commit
+//     and rollout (the Provider's change finding) instead gets revert-change with fields kind / name — the proposal
+//     then targets the suspect (propose.ChangedTarget) — when the axis rules revert for its place (axisrules.Decide
+//     over that workload's facts); verification stays on the alerting symptom.
 //
 // Without the block nothing is built: labels, documents and diagnoses are byte for byte as before.
 package deploc

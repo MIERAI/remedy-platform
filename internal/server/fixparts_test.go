@@ -13,6 +13,8 @@ func TestFixPartsConfig(t *testing.T) {
 	on := axisrules.Fixes{Origin: true, StrayOverDrift: true, DriftMemory: true}
 	only := on
 	only.RevertOnlyCause = true
+	upstream := on
+	upstream.RevertUpstream = true
 	const ks = "kube_state: {kubeconfig: k}\n"
 	for _, tc := range []struct {
 		name, body, err string
@@ -27,6 +29,7 @@ func TestFixPartsConfig(t *testing.T) {
 		{"fixes_2026_12_14 points to the new name", "workload_spec: true\nfixes_2026_12_14: {revert_only_cause: true}\n", "action_policy.revert_only_cause", on, false, 0},
 		{"revert_only_cause", "workload_spec: true\naction_policy: {revert_only_cause: true}\n", "", only, false, 0},
 		{"revert_only_cause without workload_spec", "action_policy: {revert_only_cause: true}\n", "revert_only_cause needs workload_spec", on, false, 0},
+		{"revert_upstream", "action_policy: {revert_upstream: true}\n", "", upstream, false, 0},
 		{"markers without workload_spec", "recent_change: {source: prometheus, baseline_markers: ['B: {namespace}']}\n", "needs workload_spec", on, false, 0},
 		{"markers", "workload_spec: true\nrecent_change: {source: prometheus, baseline_markers: ['B: {namespace}']}\n", "", on, false, 1},
 		{"empty marker", "workload_spec: true\nrecent_change: {source: prometheus, baseline_markers: [' ']}\n", "one-line", on, false, 0},
