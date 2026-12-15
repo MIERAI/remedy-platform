@@ -17,8 +17,7 @@ func TestFixesOffUnchanged(t *testing.T) {
 	facts := []Facts{
 		{},
 		{Rollout: true, Repo: RepoYes, CommitPaths: []string{"schedulingGates", "strategy"}},
-		{Rollout: true, Repo: RepoYes, ConfigRefs: ConfigRefsChanged},
-		{Rollout: true, Repo: RepoYes, ConfigRefs: ConfigRefsChanged, CommitPaths: []string{"containers[api].env[X]"}},
+		{Rollout: true, Repo: RepoYes, CommitPaths: []string{"containers[api].env[X]"}},
 		{Repo: RepoNo, Drift: true, DriftOnTarget: true},
 	}
 	for c := range Legacy {
@@ -73,33 +72,6 @@ func TestFixesSchedulingSurface(t *testing.T) {
 	g := FactsOf(map[string]string{contract.LabelChange: "rollout", contract.LabelChangeGitops: "1", contract.LabelRepoCommitPaths: "strategy,containers[api].env[X]"})
 	if r := ResolveFull("scheduling_failure", "scheduling", "gitops_change", g.WithFixes(fxOrigin)); r.Origin != decide.UnknownO {
 		t.Fatalf("unrelated commit, on: %+v", r)
-	}
-}
-
-// The referenced-configuration check: with the switch it decides only for a place a workload commit can explain.
-func TestFixesConfigRefsOnlyWhereCommitFits(t *testing.T) {
-	l := map[string]string{contract.LabelChange: "restart", contract.LabelChangeGitops: "1", labelConfigRefsChanged: "1",
-		contract.LabelRepoCommitPaths: "containers[web].env[X]"}
-	f := FactsOf(l)
-	// database internals: no workload commit reaches them; the model's out_of_band is drift-blind there
-	if r := ResolveFull("db_latency", "db_internal", "out_of_band", f); r.Origin != decide.UnknownO || !r.ConfigRefs {
-		t.Fatalf("off: %+v", r)
-	}
-	if r := ResolveFull("db_latency", "db_internal", "out_of_band", f.WithFixes(fxOrigin)); r.Origin != decide.OutOfBand || r.ConfigRefs || r.Source != SourceModel {
-		t.Fatalf("on: %+v", r)
-	}
-	// a commit whose fields are outside the place's surface: not the repository finding for it
-	if r := ResolveFull("probe_misconfiguration", "probe", "no_change", f.WithFixes(fxOrigin)); r.Origin != decide.NoChange || r.ConfigRefs {
-		t.Fatalf("probe, env commit, on: %+v", r)
-	}
-	// negative: a commit that does explain the place is still not trusted when a referenced ConfigMap changed after it
-	if r := ResolveFull("crash_loop_bad_config", "startup_config", "gitops_change", f.WithFixes(fxOrigin)); r.Origin != decide.UnknownO || !r.ConfigRefs {
-		t.Fatalf("startup_config, on: %+v", r)
-	}
-	// without the commit's fields anything that a commit can reach fits: unchanged
-	delete(l, contract.LabelRepoCommitPaths)
-	if r := ResolveFull("crash_loop_bad_config", "startup_config", "out_of_band", FactsOf(l).WithFixes(fxOrigin)); r.Origin != decide.UnknownO || !r.ConfigRefs {
-		t.Fatalf("no paths, on: %+v", r)
 	}
 }
 

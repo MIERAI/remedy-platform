@@ -8,7 +8,7 @@ import (
 // LabelConfigRefs: the ConfigMaps and Secrets the rendered workload's pod template references (env valueFrom, envFrom,
 // volumes, projected volume sources), "+"-joined as <Kind>/<name>, a name the repository itself declares marked with
 // the suffix ":repo"; "none" when it references none. Written only by a provider with ConfigRefs on
-// (recent_change.config_refs): the recent-change context reads it to check whether one of them was changed outside the
+// (fixes_2026_12_14.revert_only_cause): the recent-change context reads it to check whether one of them was changed outside the
 // repository after the repository commit (recentchange.ConfigRefsQueries). Names only, never a value.
 const LabelConfigRefs = "remedy_repo_config_refs"
 

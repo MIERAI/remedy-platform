@@ -141,7 +141,8 @@ func TestEnrichConfigRefsSwitch(t *testing.T) {
 	if strings.Contains(s0.Annotations[contract.AnnotationRecentChange], "referenced ConfigMaps") {
 		t.Errorf("off: text %q", s0.Annotations[contract.AnnotationRecentChange])
 	}
-	if s1.Target.Labels[LabelConfigRefsChanged] != "1" || !strings.Contains(s1.Annotations[contract.AnnotationRecentChange], "ConfigMap/worker-settings (written 2") {
+	// on: the label only; the text for the model is the same as off
+	if s1.Target.Labels[LabelConfigRefsChanged] != "1" || s1.Annotations[contract.AnnotationRecentChange] != s0.Annotations[contract.AnnotationRecentChange] {
 		t.Errorf("on: %q %q", s1.Target.Labels[LabelConfigRefsChanged], s1.Annotations[contract.AnnotationRecentChange])
 	}
 	// on, but the repository finding is "0": no check
@@ -155,41 +156,5 @@ func TestEnrichConfigRefsSwitch(t *testing.T) {
 	}
 	if _, ok := s2.Target.Labels[LabelConfigRefsChanged]; ok || len(none.asked) != 0 {
 		t.Errorf("finding 0: label written / asked %v", none.asked)
-	}
-}
-
-// FactsOnly: the same finding, the text without the platform's conclusion; off: the text as before (the conclusion
-// sentence is there).
-func TestGitopsFactsOnly(t *testing.T) {
-	lb := 2 * time.Hour
-	sec := time.Second
-	labels := map[string]string{contract.LabelRepoCommit: "abcdef123456", contract.LabelRepoCommitLead: "400",
-		contract.LabelRepoCommitSubject: "s", contract.LabelRepoCommitFiles: "f"}
-	for _, ch := range []Change{
-		{Kind: "restart", Lead: 90 * sec, RolloutsSeen: true, RolloutLeads: []time.Duration{150 * sec}},           // 1
-		{Kind: "restart", Lead: 90 * sec, RolloutsSeen: true, RolloutLeads: []time.Duration{80 * sec, 390 * sec}}, // changed twice
-		{Kind: "restart", Lead: 90 * sec, RolloutsSeen: true},                                                     // no rollout
-		{Kind: "restart", Lead: 90 * sec, RolloutsSeen: true, RolloutLeads: []time.Duration{10 * sec}},            // outside the sync window
-	} {
-		f0, _ := GitopsFact(labels, ch, lb, DefaultSyncWindow)
-		f1, l1 := GitopsFactsOnly(labels, ch, lb, DefaultSyncWindow)
-		if f0 != f1 {
-			t.Errorf("%v: fact %q vs facts-only %q", ch.RolloutLeads, f0, f1)
-		}
-		for _, conclusion := range []string{"the platform takes", "the platform does not take", "not taken as"} {
-			if strings.Contains(l1, conclusion) {
-				t.Errorf("%v: facts-only line has %q: %q", ch.RolloutLeads, conclusion, l1)
-			}
-		}
-		if !strings.Contains(l1, "abcdef123456") {
-			t.Errorf("facts-only line lost the commit: %q", l1)
-		}
-	}
-	if _, l := GitopsFact(labels, Change{Kind: "restart", Lead: 90 * sec, RolloutsSeen: true, RolloutLeads: []time.Duration{150 * sec}}, lb, DefaultSyncWindow); !strings.Contains(l, "the platform takes the origin as gitops_change") {
-		t.Errorf("off: the text changed: %q", l)
-	}
-	far := map[string]string{contract.LabelRepoCommit: "abcdef123456", contract.LabelRepoCommitLead: "9000", contract.LabelRepoCommitSubject: "s", contract.LabelRepoCommitFiles: "f"}
-	if f, l := GitopsFactsOnly(far, Change{Kind: "none"}, lb, DefaultSyncWindow); f != "0" || strings.Contains(l, "not taken") {
-		t.Errorf("outside the lookback: %q %q", f, l)
 	}
 }

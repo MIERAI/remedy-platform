@@ -34,8 +34,6 @@ func (d *Diagnoser) applyAxes(diag *contract.Diagnosis, s contract.Symptom) {
 		diag.Reason = joinReason(diag.Reason, i18n.T("ai.origin-from-repo", c.Origin))
 	case res.Source == axisrules.SourceDrift:
 		diag.Reason = joinReason(diag.Reason, i18n.T("ai.origin-from-drift", c.Origin))
-	case res.ConfigRefs:
-		diag.Reason = joinReason(diag.Reason, i18n.T("ai.origin-config-refs", originOrNone(c.Origin)))
 	case res.Unverified:
 		diag.Reason = joinReason(diag.Reason, i18n.T("ai.origin-unverified", c.Origin))
 	default:
@@ -57,6 +55,8 @@ func (d *Diagnoser) applyAxes(diag *contract.Diagnosis, s contract.Symptom) {
 		diag.ReportOnly = true
 		if dec.Policy != "" {
 			diag.Reason = joinReason(diag.Reason, i18n.T("ai.allow-report", dec.Policy))
+		} else if a.Origin == decide.GitopsChange && facts.OnlyCondition(a.Where) {
+			diag.Reason = joinReason(diag.Reason, i18n.T("ai.revert-only-condition", cc.Where))
 		} else {
 			diag.Reason = joinReason(diag.Reason, i18n.T("ai.axis-report", cc.Where))
 		}
@@ -69,14 +69,6 @@ func (d *Diagnoser) applyAxes(diag *contract.Diagnosis, s contract.Symptom) {
 	case decide.Suggest:
 		diag.Fix = nil
 	}
-}
-
-// originOrNone: the model's origin for a reason text ("-" when it gave none).
-func originOrNone(o string) string {
-	if o == "" {
-		return "-"
-	}
-	return o
 }
 
 // fixText: a fix as one line for a report (op and its values).

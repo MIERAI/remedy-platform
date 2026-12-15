@@ -185,11 +185,8 @@ type AIConfig struct {
 	Timeout    Duration `yaml:"timeout"`               // per model call; default 5m
 	Budget     float64  `yaml:"budget,omitempty"`      // USD per process (claude CLI only; it reports cost)
 	Samples    int      `yaml:"samples"`               // > 1: ai.Vote over that many runs
-	// Challenge: an independent reviewer of the conclusion (ai/challenge.go): "" = off, "revise" = a conclusion that is
-	// not confirmed goes back to the diagnoser once, "block" = and a still unconfirmed one is report-only.
-	Challenge  string `yaml:"challenge,omitempty"`
-	MaxTurns   int    `yaml:"max_turns"`   // default 10
-	MaxQueries int    `yaml:"max_queries"` // per diagnosis; default 16
+	MaxTurns   int      `yaml:"max_turns"`             // default 10
+	MaxQueries int      `yaml:"max_queries"`           // per diagnosis; default 16
 	// TemplateFixes: what becomes of a fix whose values the model filled in (fix templates other than restore-probe):
 	// pr (default) proposes it; suggest only writes it into the report, a human decides.
 	TemplateFixes string `yaml:"template_fixes,omitempty"`
@@ -271,14 +268,6 @@ type RecentChangeConfig struct {
 	// SyncWindow: how long after a repository commit the rollout it causes may start (the gitops controller's sync
 	// delay; default 5m). A later rollout is not taken as the commit's.
 	SyncWindow Duration `yaml:"sync_window,omitempty"`
-	// FactsOnly: the repository finding in the text for the model states facts only, never the platform's conclusion
-	// ("the platform takes the origin as gitops_change"). Default off (the text as before).
-	FactsOnly bool `yaml:"facts_only,omitempty"`
-	// ConfigRefs: a repository commit followed by a rollout is taken as the origin (gitops_change) only when none of
-	// the ConfigMaps / Secrets the workload references was written after the commit (kube-state-metrics metadata, never
-	// a value); one that was, or a check that cannot confirm it, makes the origin unknown (no revert). Needs
-	// workload_spec (the references come from the rendered workload). Default off.
-	ConfigRefs bool `yaml:"config_refs,omitempty"`
 	// BaselineMarkers: lines that mark a commit of the gitops repository as a reset to a known baseline ("{namespace}" =
 	// the target's namespace): the newest such commit before the symptom cuts the repository history and the lookback
 	// (context/workloadspec/baseline.go). Needs workload_spec. Empty = off.
@@ -627,6 +616,9 @@ func LoadConfig(path string) (*Config, error) {
 	if err := dec.Decode(&c); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	if err := checkRemoved(b); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
 	if c.dir, err = filepath.Abs(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
@@ -638,6 +630,42 @@ func LoadConfig(path string) (*Config, error) {
 		i18n.Set(l)
 	}
 	return &c, nil
+}
+
+// removedOptions: options that were removed (architecture v2 step 6). Other unknown keys are ignored, but a config
+// that still sets one of these is refused: it asks for a behaviour the platform no longer has.
+var removedOptions = []struct{ section, key, why string }{
+	{"ai", "challenge", "removed 2026-12-15: in evaluation the independent reviewer blocked 98% of correct conclusions"},
+	{"recent_change", "config_refs", "removed 2026-12-15: the single-switch examination showed no reduction of overreach"},
+	{"recent_change", "facts_only", "removed 2026-12-15: the single-switch examination showed no reduction of overreach"},
+}
+
+// checkRemoved: an error naming the first removed option the config sets (removedOptions).
+func checkRemoved(b []byte) error {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(b, &doc); err != nil || len(doc.Content) == 0 {
+		return nil // Decode above reports a bad document
+	}
+	top := doc.Content[0]
+	for _, r := range removedOptions {
+		if sec := mappingValue(top, r.section); sec != nil && mappingValue(sec, r.key) != nil {
+			return fmt.Errorf("%s.%s: option %s; remove it from the config", r.section, r.key, r.why)
+		}
+	}
+	return nil
+}
+
+// mappingValue: the value of key in mapping node n (nil when n is not a mapping or has no such key).
+func mappingValue(n *yaml.Node, key string) *yaml.Node {
+	if n.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Value == key {
+			return n.Content[i+1]
+		}
+	}
+	return nil
 }
 
 // Path resolves a config-relative path.
@@ -680,9 +708,6 @@ func (c *Config) check() error {
 		}
 		if rc.Lookback < 0 {
 			return fmt.Errorf("recent_change.lookback: negative")
-		}
-		if rc.ConfigRefs && !c.WorkloadSpec {
-			return fmt.Errorf("recent_change.config_refs needs workload_spec: true (the references come from the rendered workload)")
 		}
 	}
 	if sg := c.Signals; sg != nil {
@@ -812,9 +837,6 @@ func (c *Config) check() error {
 			if _, ok := c.Sources[n]; !ok {
 				return fmt.Errorf("ai.sources: %q is not a source", n)
 			}
-		}
-		if a.Challenge != "" && a.Challenge != "revise" && a.Challenge != "block" {
-			return fmt.Errorf("ai.challenge: want revise or block (or leave it out)")
 		}
 		if a.Samples < 0 || a.MaxTurns < 0 || a.MaxQueries < 0 || a.MaxPerDay < 0 {
 			return fmt.Errorf("ai: negative limits")
@@ -996,7 +1018,8 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		}
 		upstreamForge = f
 		ws := workloadspec.New(f) // after workload_repos: it reads Target.Repo
-		ws.ConfigRefs = c.RecentChange != nil && c.RecentChange.ConfigRefs
+		// revert_only_cause's "only a condition" case reads the references
+		ws.ConfigRefs = c.FixesOf().RevertOnlyCause
 		if c.RecentChange != nil {
 			ws.BaselineMarkers = c.RecentChange.BaselineMarkers
 		}
@@ -1026,7 +1049,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		rcp := recentchange.New(proms[rc.Source], time.Duration(rc.Lookback))
 		rcp.MinHealthy = time.Duration(rc.MinHealthy)
 		rcp.SyncWindow = time.Duration(rc.SyncWindow)
-		rcp.FactsOnly, rcp.ConfigRefs = rc.FactsOnly, rc.ConfigRefs
+		rcp.ConfigRefs = c.FixesOf().RevertOnlyCause
 		rcp.TemplateRollout = c.FixesOf().Origin
 		d.Context = append(d.Context, rcp)
 		rcProv = rcp

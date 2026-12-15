@@ -85,7 +85,7 @@ func TestGen1KnobsOnLoad(t *testing.T) {
 	if c.VocabOf() != decide.VocabV02 {
 		t.Errorf("vocab %q", c.Vocab)
 	}
-	if !c.WorkloadSpec || c.RecentChange == nil || !c.RecentChange.ConfigRefs || !c.RecentChange.FactsOnly || c.RecentChange.Lookback == 0 {
+	if !c.WorkloadSpec || c.RecentChange == nil || c.RecentChange.Lookback == 0 {
 		t.Errorf("recent_change %+v workload_spec %v", c.RecentChange, c.WorkloadSpec)
 	}
 	if !c.Verify.Discriminating || !c.Verify.Cure || c.Verify.Hold == 0 {
@@ -137,7 +137,8 @@ func TestGen1KnobsRefuse(t *testing.T) {
 		"vocab v0.3 twice":        {cfg + "vocab: v0.3\n", map[string]string{"ZOO_VOCAB": "v0.3"}, noFile},
 		"unknown vocab v0.4":      {cfg, map[string]string{"ZOO_VOCAB": "v0.4"}, noFile},
 		"unknown fixes value":     {cfg, map[string]string{"ZOO_GEN1_FIXES": "yes"}, noFile},
-		"no recent_change":        {"ai: {samples: 1}\n", map[string]string{"ZOO_GEN1_FIXES": "on"}, noFile},
+		"removed config_refs":     {cfg, map[string]string{"ZOO_GEN1_FIXES": "config_refs"}, noFile},
+		"removed facts_only":      {cfg, map[string]string{"ZOO_GEN1_FIXES": "resolved,facts_only"}, noFile},
 		"verify one-line":         {"recent_change: {source: p}\nverify: {hold: 2m}\n", map[string]string{"ZOO_GEN1_FIXES": "on"}, noFile},
 		"cure already set":        {"recent_change: {source: p}\nverify:\n  cure: false\n", map[string]string{"ZOO_GEN1_FIXES": "on"}, noFile},
 		"allow file missing":      {cfg, map[string]string{"ZOO_ACTION_ALLOW": "/nope"}, noFile},
@@ -153,14 +154,18 @@ func TestGen1KnobsRefuse(t *testing.T) {
 			t.Errorf("%s must be refused", name)
 		}
 	}
+	// resolved alone does not add workload_spec
+	if got, err := gen1FixesOn("recent_change: {source: p}\n", env(map[string]string{"ZOO_GEN1_FIXES": "resolved"})); err != nil || strings.Contains(got, "workload_spec") {
+		t.Errorf("resolved: %v\n%s", err, got)
+	}
 	// a config without the sections gets them as one-line sections
 	got, err := gen1FixesOn("recent_change: {source: p}\n", env(map[string]string{"ZOO_GEN1_FIXES": "on"}))
-	if err != nil || got != "recent_change: {source: p, config_refs: true, facts_only: true}\nworkload_spec: true\nverify: {discriminating: true, cure: true}\ngate: {exclude_rollout_cures: true}\n" {
+	if err != nil || got != "recent_change: {source: p}\nworkload_spec: true\nverify: {discriminating: true, cure: true}\ngate: {exclude_rollout_cures: true}\n" {
 		t.Errorf("%v\n%s", err, got)
 	}
 }
 
-// ZOO_GEN1_FIXES=<part>: only that fix is on (the examination compares each fix alone); a list combines them.
+// ZOO_GEN1_FIXES=<part>: resolved is the one part left (on also adds workload_spec); the removed parts are refused.
 func TestGen1FixesParts(t *testing.T) {
 	dir := t.TempDir()
 	cfg := zooTemplate(t, dir)
@@ -180,29 +185,18 @@ func TestGen1FixesParts(t *testing.T) {
 		}
 		return c
 	}
-	type on struct{ refs, facts, resolved bool }
-	for v, want := range map[string]on{
-		"config_refs":          {refs: true},
-		"facts_only":           {facts: true},
-		"resolved":             {resolved: true},
-		"config_refs,resolved": {refs: true, resolved: true},
-		"on":                   {true, true, true},
-	} {
+	for _, v := range []string{"resolved", "on"} {
 		c := load(v)
-		rc := c.RecentChange
-		got := on{
-			refs:     rc != nil && rc.ConfigRefs && c.WorkloadSpec,
-			facts:    rc != nil && rc.FactsOnly,
-			resolved: c.Verify.Discriminating && c.Verify.Cure && c.Gate.ExcludeRolloutCures,
-		}
-		if got != want {
-			t.Errorf("%s: got %+v, want %+v", v, got, want)
-		}
-		if !want.resolved && (c.Verify.Discriminating || c.Verify.Cure || c.Gate.ExcludeRolloutCures) {
-			t.Errorf("%s: a resolved switch is on", v)
+		if !c.Verify.Discriminating || !c.Verify.Cure || !c.Gate.ExcludeRolloutCures || (v == "on" && !c.WorkloadSpec) {
+			t.Errorf("%s: verify %+v gate %+v workload_spec %v", v, c.Verify, c.Gate, c.WorkloadSpec)
 		}
 	}
-	if _, err := gen1FixesOn(cfg, env(map[string]string{"ZOO_GEN1_FIXES": "config_refs,nope"})); err == nil {
+	if _, err := gen1FixesOn(cfg, env(map[string]string{"ZOO_GEN1_FIXES": "resolved,nope"})); err == nil {
 		t.Error("an unknown part must be refused")
+	}
+	for _, v := range []string{"config_refs", "facts_only", "config_refs,resolved"} {
+		if _, err := gen1FixesOn(cfg, env(map[string]string{"ZOO_GEN1_FIXES": v})); err == nil || !strings.Contains(err.Error(), "removed") {
+			t.Errorf("%s must be refused as removed: %v", v, err)
+		}
 	}
 }

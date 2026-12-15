@@ -497,7 +497,7 @@ func visibilityOf(cfgPath string) (map[string]any, string) {
 	}
 	if ai, ok := m["ai"].(map[string]any); ok {
 		c := map[string]any{}
-		for _, k := range []string{"samples", "max_turns", "max_queries", "challenge"} {
+		for _, k := range []string{"samples", "max_turns", "max_queries"} {
 			if v, ok := ai[k]; ok {
 				c[k] = v
 			}

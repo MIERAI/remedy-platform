@@ -268,7 +268,7 @@ func TestReplayErrorIsNotDisguisedAsAClusterError(t *testing.T) {
 func TestVisibilityRecordedWithoutPathsAndReplayAppliesItExactly(t *testing.T) {
 	dir := t.TempDir()
 	live := filepath.Join(dir, "live.yaml")
-	must(t, os.WriteFile(live, []byte("ai: {samples: 1, max_turns: 10, max_queries: 16, challenge: revise, model: secret-model-path}\n"+
+	must(t, os.WriteFile(live, []byte("ai: {samples: 1, max_turns: 10, max_queries: 16, model: secret-model-path}\n"+
 		"logs: {kubeconfig: /p/kubeconfig}\nkube_objects: {kubeconfig: /p/kubeconfig}\n"+ // restricted: no broad / raw
 		"db_observe: {command: [kubectl, exec, -n, shop]}\n"), 0o644))
 	snap, m := takeTestSnapshot(t, live)

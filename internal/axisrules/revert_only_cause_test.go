@@ -153,3 +153,58 @@ func TestRevertOnlyCauseUnknownPaths(t *testing.T) {
 		t.Errorf("upstream only: %+v", d)
 	}
 }
+
+// Case (b) changes only the action: the origin stays gitops_change from the repository whatever the label (the
+// origin → unknown step of the removed recent_change.config_refs is not back), and off the label changes nothing.
+func TestRevertOnlyCauseConditionKeepsOrigin(t *testing.T) {
+	for _, refs := range []string{"", "0", "1", "unknown"} {
+		f := causeFacts("containers[worker].env[TX_TIMEOUT]", refs)
+		for _, ff := range []Facts{f, f.WithFixes(fxOnlyCause)} {
+			if r := ResolveFull("runtime_config_value", "runtime_config", "out_of_band", ff); r.Origin != decide.GitopsChange || r.Source != SourceRepo {
+				t.Errorf("%q: %+v", refs, r)
+			}
+		}
+		if res, _, _ := decideFor(t, f, decide.RuntimeConfig); res.Kind != decide.Revert {
+			t.Errorf("%q off: %+v", refs, res)
+		}
+		res, forced, _ := decideFor(t, f.WithFixes(fxOnlyCause), decide.RuntimeConfig)
+		if fires := refs == "1" || refs == "unknown"; fires != (res.Kind == decide.ReportOnly) || fires != (forced.Kind == decide.ReportOnly) {
+			t.Errorf("%q on: %+v %+v", refs, res, forced)
+		}
+	}
+}
+
+// Case (b) applies only where the read configuration can be the cause. The zoo case g2-worker-scheduling-gate-left: the
+// commit added a scheduling gate (the whole cause), the worker references a Secret the check could not confirm ("?"):
+// at the scheduling place the reference is not the cause, so the commit is reverted. The same labels at a
+// configuration place stay report-only.
+func TestRevertOnlyCauseConditionOnlyAtConfigPlaces(t *testing.T) {
+	l := map[string]string{contract.LabelChange: "rollout", contract.LabelChangeGitops: "1", contract.LabelRepoCommitPaths: "schedulingGates,strategy",
+		labelConfigRefsChanged: "?", "remedy_repo_config_refs": "Secret/postgres-app:repo"}
+	f := FactsOfTarget("worker", l).WithFixes(Fixes{Origin: true, RevertOnlyCause: true})
+	if f.OnlyCondition(decide.Scheduling) {
+		t.Fatal("only a condition at scheduling")
+	}
+	r := ResolveFull("scheduling_failure", "scheduling", "gitops_change", f)
+	if r.Origin != decide.GitopsChange {
+		t.Fatalf("origin: %+v", r)
+	}
+	if d := Decide(Input{Category: "scheduling_failure", Axes: r.Axes, Facts: f}); d.Kind != decide.Revert {
+		t.Fatalf("scheduling with config_refs ?: %+v", d)
+	}
+	for _, w := range []decide.Where{decide.Image, decide.Probe, decide.Resources} {
+		if f.OnlyCondition(w) {
+			t.Errorf("only a condition at %s", w)
+		}
+	}
+	env := FactsOfTarget("worker", map[string]string{contract.LabelChange: "restart", contract.LabelChangeGitops: "1",
+		contract.LabelRepoCommitPaths: "containers[worker].env[X]", labelConfigRefsChanged: "?"}).WithFixes(fxOnlyCause)
+	for _, w := range []decide.Where{decide.StartupConfig, decide.RuntimeConfig, decide.Credentials} {
+		if !env.OnlyCondition(w) {
+			t.Errorf("not only a condition at %s", w)
+		}
+	}
+	if d := Decide(Input{Category: "runtime_config_value", Axes: decide.Axes{Where: decide.RuntimeConfig, Origin: decide.GitopsChange}, Facts: env}); d.Kind != decide.ReportOnly {
+		t.Errorf("runtime_config with config_refs ?: %+v", d)
+	}
+}

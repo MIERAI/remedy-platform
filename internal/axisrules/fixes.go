@@ -13,11 +13,7 @@ import (
 type Fixes struct {
 	// Origin: the origin check against a repository commit
 	//   - the scheduling place's fix surface has every pod spec field the scheduler reads (schedulingSurfaceAll), not
-	//     only the first few;
-	//   - the referenced-configuration check (Facts.ConfigRefs) turns the origin to unknown only when a workload commit
-	//     can explain the place at all (commitFits): a place no workload commit reaches (inside the database, a
-	//     dependency, an undeclared object) or a commit whose fields are outside the place's surface is not a
-	//     repository finding, so the model's origin goes through the ordinary check (originAllowed).
+	//     only the first few.
 	// (Its context side, a rollout seen from the ReplicaSet / StatefulSet revision when no new pod started, is the
 	// recent-change provider's; decide reads its label value "rollout" whatever the switch.)
 	Origin bool
@@ -105,13 +101,26 @@ func wholeContainer(path string) bool {
 	return false
 }
 
+// configReadWheres: the places where the configuration the target reads (env, mounted ConfigMaps / Secrets) can be the
+// cause: the only ones revert_only_cause's "only a condition" case applies to.
+var configReadWheres = map[decide.Where]bool{decide.StartupConfig: true, decide.RuntimeConfig: true, decide.Credentials: true}
+
+// OnlyCondition (RevertOnlyCause; false with it off): the "only a condition" case of revertBeyondCause for place w —
+// w is one where the read configuration can be the cause and the referenced-configuration check did not confirm it is
+// the commit's. Callers use it to say why a revert became report-only.
+func (f Facts) OnlyCondition(w decide.Where) bool {
+	return f.fx.RevertOnlyCause && configReadWheres[w] && f.configNotFromRepo()
+}
+
 // revertBeyondCause (RevertOnlyCause; false with it off): reverting the commit for a fault of place w would not remove
 // just the cause —
 //   - extra changes: a change the partial revert would undo (FaultRelated) is outside w's fix surface (for a
 //     per-container place a whole container added or removed counts as outside): the revert undoes more than the cause;
-//   - only a condition: the configuration the target reads was not confirmed to be the commit's (a referenced
-//     ConfigMap / Secret written outside the repository after it, or not known: configNotFromRepo): the commit set up
-//     the condition, the value came from outside.
+//   - only a condition (OnlyCondition): for a place where the configuration the target reads can be the cause
+//     (configReadWheres), that configuration was not confirmed to be the commit's (a referenced ConfigMap / Secret
+//     written outside the repository after it, or not known: configNotFromRepo): the commit set up the condition, the
+//     value came from outside. At any other place (scheduling, image, probe, resources, …) the references are not the
+//     cause and this case never applies.
 //
 // Not known counts as more than the cause (report-only when unsure): no paths for the commit (not recorded, or the list
 // was cut: FactsOfTarget leaves CommitPaths nil), or a path that does not say what changed ("…", "(object)").
@@ -119,7 +128,7 @@ func (f Facts) revertBeyondCause(w decide.Where) bool {
 	if !f.fx.RevertOnlyCause {
 		return false
 	}
-	if f.configNotFromRepo() || len(f.CommitPaths) == 0 {
+	if f.OnlyCondition(w) || len(f.CommitPaths) == 0 {
 		return true
 	}
 	surface, _ := f.surface(w)

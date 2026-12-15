@@ -45,7 +45,7 @@ type Checkouter interface {
 // Provider: see the package doc.
 type Provider struct {
 	Forge Checkouter
-	// ConfigRefs: also write LabelConfigRefs (recent_change.config_refs; off = the labels as before).
+	// ConfigRefs: also write LabelConfigRefs (on with fixes_2026_12_14.revert_only_cause; off = the labels as before).
 	ConfigRefs bool
 	// BaselineMarkers: recent_change.baseline_markers (baseline.go); empty = the labels as before.
 	BaselineMarkers []string

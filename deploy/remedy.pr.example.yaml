@@ -132,12 +132,6 @@ verify:
 recent_change:
   source: prometheus
   lookback: 2h
-  # facts_only: true                 # 给模型的「最近变更」材料只写事实(提交、之后的滚动、模板改了几次), 不写平台的结论
-  #                                  # (「平台采信 origin=gitops_change」之类)。标签和动作不变。默认关
-  # config_refs: true                # 仓库里有改了目标的提交、之后有滚动时, 还要确认它引用的 ConfigMap / Secret
-  #                                  # (env valueFrom / envFrom / volume)在提交之后没在仓库外被改过(kube-state-metrics 的
-  #                                  # 元数据, 不读值); 被改过或确认不了 → 来源按 unknown, 不出撤销提交的 PR。
-  #                                  # 需要 workload_spec: true。默认关
 # 目标的信号(design §6.13, 只读): 请求量相对平时(症状开始时刻的 5 分钟速率 / 症状前 1h15m〜15m 里最忙的一分钟)
 # 和 kubelet 的探针结果(prober_probe_total, 需要抓 kubelet 的 /metrics/probes)。规则 traffic-spike-scale-out /
 # probe-liveness-wrong-path 和 AI 的文档 load / probes 靠它; 不配置 → 这两条规则不命中。

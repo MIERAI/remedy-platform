@@ -5,9 +5,9 @@ package main
 //	ZOO_VOCAB=v0.2           vocab: v0.2 — the where vocabulary of the taxonomy contract v0.2 (the place admission, the
 //	                         conclusion field culprit_object, constraint objects never stray_object, one drift table)
 //	ZOO_VOCAB=v0.3           vocab: v0.3 — v0.2 plus the place node_component (a node / control-plane system component)
-//	ZOO_GEN1_FIXES=on        every platform switch of #155 / #156: workload_spec + recent_change.config_refs,
-//	                         recent_change.facts_only, verify.discriminating, verify.cure, gate.exclude_rollout_cures;
-//	                         or a comma list of config_refs, facts_only, resolved (one fix at a time)
+//	ZOO_GEN1_FIXES=on        workload_spec: true and the platform switches of #156 that remain: verify.discriminating,
+//	                         verify.cure, gate.exclude_rollout_cures; or the part name resolved (those three only).
+//	                         config_refs and facts_only were removed (2026-12-15) and are an error
 //	ZOO_ACTION_ALLOW=<file>  action_policy.allow from that YAML file (the allow section itself: min_confidence,
 //	                         needs_human, rules, default, mitigations); the file lives on the machine that runs the zoo
 //
@@ -44,12 +44,14 @@ func vocabOn(rendered string, getenv func(string) string) (string, error) {
 }
 
 // gen1FixParts: the parts ZOO_GEN1_FIXES can name, one at a time or comma-separated (2026-12-13: the examination
-// compares each fix alone); on = all of them.
+// compares each fix alone); on = all of them and workload_spec: true (as before the removal of config_refs).
 //
-//	config_refs  workload_spec + recent_change.config_refs (no forced origin when a referenced ConfigMap / Secret changed)
-//	facts_only   recent_change.facts_only (the model gets the facts of a recent change, not the platform's conclusion)
 //	resolved     verify.discriminating, verify.cure, gate.exclude_rollout_cures (what "resolved" rests on)
-var gen1FixParts = []string{"config_refs", "facts_only", "resolved"}
+var gen1FixParts = []string{"resolved"}
+
+// gen1FixRemoved: parts that were removed with their platform switches (2026-12-15: the single-switch examination
+// showed no reduction of overreach); naming one is an error, not a run without it.
+var gen1FixRemoved = []string{"config_refs", "facts_only"}
 
 func gen1FixesWanted(v string) (map[string]bool, error) {
 	want := map[string]bool{}
@@ -60,6 +62,7 @@ func gen1FixesWanted(v string) (map[string]bool, error) {
 		for _, p := range gen1FixParts {
 			want[p] = true
 		}
+		want["workload_spec"] = true
 		return want, nil
 	}
 	for _, p := range strings.Split(v, ",") {
@@ -67,6 +70,11 @@ func gen1FixesWanted(v string) (map[string]bool, error) {
 		known := false
 		for _, k := range gen1FixParts {
 			known = known || p == k
+		}
+		for _, k := range gen1FixRemoved {
+			if p == k {
+				return nil, fmt.Errorf("ZOO_GEN1_FIXES=%q: %s was removed (2026-12-15: the single-switch examination showed no reduction of overreach)", v, p)
+			}
 		}
 		if !known {
 			return nil, fmt.Errorf("ZOO_GEN1_FIXES=%q: want on, off or a comma list of %s", v, strings.Join(gen1FixParts, ", "))
@@ -76,7 +84,7 @@ func gen1FixesWanted(v string) (map[string]bool, error) {
 	return want, nil
 }
 
-// gen1FixesOn: ZOO_GEN1_FIXES turns on the switches of #155 / #156 it names (on = all) in the rendered config.
+// gen1FixesOn: ZOO_GEN1_FIXES turns on the switches of #156 it names (on = all) in the rendered config.
 // "" / off = as rendered.
 func gen1FixesOn(rendered string, getenv func(string) string) (string, error) {
 	want, err := gen1FixesWanted(getenv("ZOO_GEN1_FIXES"))
@@ -84,8 +92,7 @@ func gen1FixesOn(rendered string, getenv func(string) string) (string, error) {
 		return rendered, err
 	}
 	s := rendered
-	if want["config_refs"] {
-		// workload_spec: true (config_refs takes the references from the rendered workload)
+	if want["workload_spec"] {
 		ws := regexp.MustCompile(`(?m)^workload_spec:.*$`)
 		switch m := ws.FindString(s); {
 		case m == "":
@@ -93,24 +100,6 @@ func gen1FixesOn(rendered string, getenv func(string) string) (string, error) {
 		case !regexp.MustCompile(`^workload_spec:\s*true\b`).MatchString(m):
 			s = ws.ReplaceAllString(s, "workload_spec: true")
 		}
-	}
-	// recent_change: a one-line section; config_refs and facts_only go into it
-	var rcKeys []string
-	for _, k := range []string{"config_refs", "facts_only"} {
-		if want[k] {
-			rcKeys = append(rcKeys, k+": true")
-		}
-	}
-	if len(rcKeys) > 0 {
-		rc := regexp.MustCompile(`(?m)^recent_change: \{(.*)\}(.*)$`)
-		m := rc.FindStringSubmatch(s)
-		if m == nil {
-			return "", fmt.Errorf("ZOO_GEN1_FIXES: the config has no one-line `recent_change: {...}` section to put config_refs / facts_only into")
-		}
-		if strings.Contains(m[1], "config_refs") || strings.Contains(m[1], "facts_only") {
-			return "", fmt.Errorf("ZOO_GEN1_FIXES: recent_change already sets config_refs / facts_only")
-		}
-		s = strings.Replace(s, m[0], "recent_change: {"+m[1]+", "+strings.Join(rcKeys, ", ")+"}"+m[2], 1)
 	}
 	if want["resolved"] {
 		if s, err = blockKeys(s, "verify", "discriminating: true", "cure: true"); err != nil {

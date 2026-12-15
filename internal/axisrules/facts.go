@@ -39,8 +39,9 @@ type Facts struct {
 	// with CommitPaths.
 	CommitOthers []string
 	// ConfigRefs: whether a ConfigMap / Secret the target references was written outside the repository after the
-	// repository commit (recentchange.LabelConfigRefsChanged, written only with recent_change.config_refs and a RepoYes
-	// finding). ConfigRefsUnchecked (no label) = the check is off: everything as before.
+	// repository commit (recentchange.LabelConfigRefsChanged, written only with fixes_2026_12_14.revert_only_cause and a
+	// RepoYes finding). Read only by revert_only_cause's "only a condition" case; ConfigRefsUnchecked (no label) = the
+	// check did not run.
 	ConfigRefs ConfigRefFact
 	// DriftRestored: the kube_state context saw a drift in the namespace shortly before (a recent drift finding) on an
 	// object that matches the repository again now (kubestate LabelDriftRestored ≥ 1; written only with
@@ -107,8 +108,7 @@ const (
 const labelConfigRefsChanged = "remedy_change_config_refs"
 
 // configNotFromRepo: the referenced-configuration check ran and did not confirm that the configuration the target
-// reads is what the repository commit left: a commit and the rollout after it are then not enough to take the origin
-// as gitops_change.
+// reads is what the repository commit left: the commit only set up the condition.
 func (f Facts) configNotFromRepo() bool {
 	return f.ConfigRefs == ConfigRefsChanged || f.ConfigRefs == ConfigRefsUnknown
 }
@@ -192,9 +192,6 @@ type Resolution struct {
 	// Unverified: the model's origin stands, but the platform's checks cannot see this kind of fault (the drift check
 	// does not compare these fields): kept, not confirmed.
 	Unverified bool
-	// ConfigRefs: the origin is unknown because the referenced-configuration check (Facts.ConfigRefs) did not confirm
-	// that the configuration the target reads is the repository commit's (only with recent_change.config_refs).
-	ConfigRefs bool
 }
 
 // Origin sources.
@@ -249,13 +246,6 @@ func Resolve(category, where, origin string, f Facts) (a decide.Axes, note strin
 //     model said;
 //  3. otherwise the model's (else the category's) when the facts allow it, else unknown — the model cannot raise it
 //     to gitops_change against the repository (RepoNo), and not against pods changed in place.
-//
-// With the referenced-configuration check (recent_change.config_refs) a repository finding whose check found a
-// ConfigMap / Secret of the target written after the commit, or could not confirm none was, is not taken as the
-// origin (step 2 does not apply) and the origin is unknown, whatever the model said: the commit came before the symptom,
-// but what the pods read may have been changed around the repository. Without the check (no label) nothing changes.
-// With fixes_2026_12_14.origin (Facts.WithFixes) that happens only when the commit can explain the place (commitFits):
-// otherwise the commit is not a repository finding for this place and step 3 decides.
 func ResolveFull(category, where, origin string, f Facts) Resolution {
 	return ResolveFullIn(decide.VocabV1, category, where, origin, f)
 }
@@ -277,12 +267,6 @@ func ResolveFullIn(v decide.Vocab, category, where, origin string, f Facts) Reso
 		r.Origin, r.Source = decide.OutOfBand, SourceDrift
 		if o != decide.OutOfBand && o != "" {
 			r.Note = "origin " + string(o) + " replaced by out_of_band: a live object of the target differs from the repository, which takes priority over the repository commit"
-		}
-	case f.Repo == RepoYes && r.Where != decide.NotAFault && f.configNotFromRepo() && (!f.fx.Origin || f.commitFits(r.Where)):
-		r.Origin, r.Source, r.ConfigRefs = decide.UnknownO, SourceFacts, true
-		r.Note = "origin taken as unknown: a repository commit changed the target and a rollout followed it, but a ConfigMap / Secret the target references was written after the commit, or that could not be ruled out"
-		if o != "" {
-			r.Note = "origin " + string(o) + " not taken: " + r.Note[len("origin taken as unknown: "):] + "; taken as unknown"
 		}
 	case f.Repo == RepoYes && r.Where != decide.NotAFault && !f.PodMutated && f.commitFits(r.Where):
 		r.Origin, r.Source = decide.GitopsChange, SourceRepo
