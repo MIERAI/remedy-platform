@@ -97,7 +97,7 @@ func ruleDecide(d *contract.Diagnosis, s contract.Symptom, t decide.Tier, allow 
 	d.Reason = joinReason(d.Reason, i18n.T("ai.axis-revert", c.Where))
 }
 
-// strayOverDrift (fixes_2026_12_14.stray_over_drift): a rule's resync of an object that a stray object names in what it
+// strayOverDrift (the stray_over_drift part): a rule's resync of an object that a stray object names in what it
 // runs (kube_state LabelStrayDrives, written only with the switch) would be undone by that object: the conclusion is
 // the stray object (a human removes it), report-only, no resync. Without the label nothing changes.
 func strayOverDrift(d *contract.Diagnosis, s contract.Symptom, v decide.Vocab) {
@@ -137,7 +137,7 @@ func ruleAxesIn(v decide.Vocab, c *contract.Conclusion, s contract.Symptom) *con
 	return ruleAxesFx(v, axisrules.Fixes{}, c, s)
 }
 
-// ruleAxesFx: ruleAxesIn with the facts read under the switches fx (fixes_2026_12_14).
+// ruleAxesFx: ruleAxesIn with the facts read under the switches fx (the fix parts).
 func ruleAxesFx(v decide.Vocab, fx axisrules.Fixes, c *contract.Conclusion, s contract.Symptom) *contract.Conclusion {
 	where := ""
 	if c.Category == "config_drift" {

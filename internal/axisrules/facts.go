@@ -39,18 +39,18 @@ type Facts struct {
 	// with CommitPaths.
 	CommitOthers []string
 	// ConfigRefs: whether a ConfigMap / Secret the target references was written outside the repository after the
-	// repository commit (recentchange.LabelConfigRefsChanged, written only with fixes_2026_12_14.revert_only_cause and a
+	// repository commit (recentchange.LabelConfigRefsChanged, written only with action_policy.revert_only_cause and a
 	// RepoYes finding). Read only by revert_only_cause's "only a condition" case; ConfigRefsUnchecked (no label) = the
 	// check did not run.
 	ConfigRefs ConfigRefFact
 	// DriftRestored: the kube_state context saw a drift in the namespace shortly before (a recent drift finding) on an
 	// object that matches the repository again now (kubestate LabelDriftRestored ≥ 1; written only with
-	// fixes_2026_12_14.drift_memory): a drift fact that existed for this fault even though this snapshot no longer
+	// the drift_memory part): a drift fact that existed for this fault even though this snapshot no longer
 	// shows it (re-applied by a resync for another incident while the pods still crash).
 	DriftRestored bool
 	// fx: the switches the facts are read under (WithFixes; zero = off).
 	fx Fixes
-	// Upstream / UpstreamPaths (fixes_2026_12_14.upstream_facts; upstream.LabelChange): a workload the target depends on had a
+	// Upstream / UpstreamPaths (the upstream_facts part; upstream.LabelChange): a workload the target depends on had a
 	// repository commit followed by its rollout before the symptom, and that commit's field paths (nil = not known).
 	// Without the label (the switch off) false: everything as before.
 	Upstream      bool
@@ -129,7 +129,7 @@ func FactsOf(labels map[string]string) Facts { return FactsOfTarget("", labels) 
 func FactsOfTarget(name string, labels map[string]string) Facts {
 	var f Facts
 	switch labels[contract.LabelChange] {
-	case "image", "restart", "rollout": // rollout: only with fixes_2026_12_14.origin (a new template, no new pod yet)
+	case "image", "restart", "rollout": // rollout: only with the origin part (a new template, no new pod yet)
 		f.Rollout = true
 	}
 	f.ImageChanged = labels[contract.LabelChange] == "image"

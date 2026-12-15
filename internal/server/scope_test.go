@@ -145,6 +145,7 @@ func writeConfig(t *testing.T, body string) string {
 func TestScopeConfig(t *testing.T) {
 	c, err := LoadConfig(writeConfig(t, `
 lab: true
+data_class: synthetic
 verify:
   hold: 5m
   defaults:

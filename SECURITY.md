@@ -13,7 +13,7 @@ Design rules the product keeps (docs/design.md §9):
   checked for residual secrets before they are written;
 - incident data goes to a cloud model only with an explicit `cloud_ok: true` (escalation), never by default;
 - lab-only switches (`gate.lab_bypass`, verify window overrides, `horizontal_scan.open_prs`) are refused unless the
-  config says `lab: true`.
+  config says `lab: true`; `gate.lab_bypass` and the verify window overrides also need `data_class: synthetic`.
 
 In scope: anything that lets observed data steer remedy into writing outside the configured repositories, leaking
 credentials or data, or bypassing the accuracy gate on a non-lab config.

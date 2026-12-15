@@ -56,12 +56,12 @@ type Provider struct {
 	// delay); default DefaultSyncWindow. A rollout of the commit's change that starts later is not taken as its
 	// rollout.
 	SyncWindow time.Duration
-	// ConfigRefs (on with fixes_2026_12_14.revert_only_cause): when the repository finding is "1", also check the
+	// ConfigRefs (on with action_policy.revert_only_cause): when the repository finding is "1", also check the
 	// ConfigMaps / Secrets the workload references (workloadspec.LabelConfigRefs) for writes after the commit
 	// (configrefs.go) and write LabelConfigRefsChanged, for revert_only_cause's "only a condition" case. Only the label:
 	// the text and the origin are unchanged. Off = no query, no label.
 	ConfigRefs bool
-	// TemplateRollout (fixes_2026_12_14.origin, rollout.go): a rollout is also seen from the workload's pod template
+	// TemplateRollout (the origin part, rollout.go): a rollout is also seen from the workload's pod template
 	// (a ReplicaSet / StatefulSet revision created in the lookback) when no container of the new template started —
 	// pods that stay Pending, gated or are never created. Off = as before.
 	TemplateRollout bool
@@ -451,7 +451,7 @@ func (c Change) Text(ns, name string, startsAt time.Time, lookback time.Duration
 		if c.Lead < 0 {
 			b.WriteString("  The change happened AFTER the symptom started: it cannot have caused it.\n")
 		}
-	case "rollout": // fixes_2026_12_14.origin only (rollout.go)
+	case "rollout": // the origin part only (rollout.go)
 		fmt.Fprintf(&b, "  the pod template changed at %s (%s before the symptom: a new ReplicaSet / StatefulSet revision), but no container of the workload started since: "+
 			"the new pods are Pending, gated, not created or not starting.\n", c.At.Format(time.RFC3339), c.Lead.Round(time.Second))
 	case "restart":

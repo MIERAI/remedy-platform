@@ -14,61 +14,98 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/server"
 )
 
-// Unset or off: the rendered config byte for byte, and no baseline commit.
-func TestGen2KnobsOffChangesNothing(t *testing.T) {
-	cfg := zooTemplate(t, t.TempDir())
-	for _, m := range []map[string]string{nil, {"ZOO_GEN2_FIXES": "off"}, {"ZOO_GEN2_FIXES": " "}} {
-		got, err := gen2FixesOn(cfg, env(m))
-		if err != nil || got != cfg {
-			t.Fatalf("%v: the config must be as rendered (err %v)", m, err)
-		}
-		if gen2BaselineOn(env(m)) {
-			t.Fatalf("%v: baseline commit on", m)
-		}
+// ZOO_GEN2_FIXES is removed: any value is refused, pointing to the new knob.
+func TestGen2FixesRemoved(t *testing.T) {
+	if err := gen2FixesRemoved(env(nil)); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := gen2FixesOn(cfg, env(map[string]string{"ZOO_GEN2_FIXES": "origin,nope"})); err == nil {
-		t.Fatal("unknown part accepted")
+	for _, v := range []string{"on", "off", "revert_only_cause"} {
+		if err := gen2FixesRemoved(env(map[string]string{"ZOO_GEN2_FIXES": v})); err == nil || !strings.Contains(err.Error(), "ZOO_REVERT_ONLY_CAUSE") {
+			t.Errorf("%q: %v", v, err)
+		}
 	}
 }
 
-// on: the platform loads the config with every switch and the marker; one part at a time sets only that part.
-func TestGen2KnobsOn(t *testing.T) {
+// The zoo configs carry the baseline marker the runner commits, and the platform loads them with every former
+// fixes_2026_12_14 part on (the drift parts: kube_state and workload_spec are there).
+func TestZooConfigBaselineAndParts(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "remedy.yaml")
+	if err := os.WriteFile(p, []byte(zooTemplate(t, dir)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := server.LoadConfig(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.RecentChange == nil || len(c.RecentChange.BaselineMarkers) != 1 || c.RecentChange.BaselineMarkers[0] != gen2BaselineMarker || !c.WorkloadSpec || c.KubeState == nil {
+		t.Errorf("recent_change %+v", c.RecentChange)
+	}
+	if c.FixesOf() != (axisrules.Fixes{Origin: true, StrayOverDrift: true, DriftMemory: true}) {
+		t.Errorf("fixes %+v", c.FixesOf())
+	}
+}
+
+// ZOO_REVERT_ONLY_CAUSE=on: action_policy.revert_only_cause, alone or joined to the allow-list's section; unset / off
+// = as rendered.
+func TestRevertOnlyCauseKnob(t *testing.T) {
 	dir := t.TempDir()
 	cfg := zooTemplate(t, dir)
-	load := func(v string) *server.Config {
+	load := func(s string) *server.Config {
 		t.Helper()
-		got, err := gen2FixesOn(cfg, env(map[string]string{"ZOO_GEN2_FIXES": v}))
-		if err != nil {
-			t.Fatal(err)
-		}
 		p := filepath.Join(dir, "remedy.yaml")
-		if err := os.WriteFile(p, []byte(got), 0o644); err != nil {
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		c, err := server.LoadConfig(p)
 		if err != nil {
-			t.Fatalf("%v\n%s", err, got)
+			t.Fatalf("%v\n%s", err, s)
 		}
 		return c
 	}
-	c := load("on")
-	if c.FixesOf() != (axisrules.Fixes{Origin: true, StrayOverDrift: true, DriftMemory: true}) {
-		t.Errorf("fixes %+v", c.FixesOf())
+	for _, v := range []string{"", "off"} {
+		if got, err := revertOnlyCauseOn(cfg, env(map[string]string{"ZOO_REVERT_ONLY_CAUSE": v})); err != nil || got != cfg {
+			t.Fatalf("%q: as rendered (err %v)", v, err)
+		}
 	}
-	if c.RecentChange == nil || len(c.RecentChange.BaselineMarkers) != 1 || c.RecentChange.BaselineMarkers[0] != gen2BaselineMarker || !c.WorkloadSpec {
-		t.Errorf("recent_change %+v", c.RecentChange)
+	on := env(map[string]string{"ZOO_REVERT_ONLY_CAUSE": "on"})
+	got, err := revertOnlyCauseOn(cfg, on)
+	if err != nil || got != cfg+"action_policy: {revert_only_cause: true}\n" || !load(got).FixesOf().RevertOnlyCause {
+		t.Fatalf("alone: %v\n%s", err, got[len(cfg)-20:])
 	}
-	if !gen2BaselineOn(env(map[string]string{"ZOO_GEN2_FIXES": "on"})) {
-		t.Error("baseline commit off")
+	read := func(string) ([]byte, error) { return []byte(allowFile), nil }
+	withAllow, err := actionAllowOn(cfg, env(map[string]string{"ZOO_ACTION_ALLOW": "/f"}), read)
+	if err != nil {
+		t.Fatal(err)
 	}
-	c = load("drift_memory")
-	if c.FixesOf() != (axisrules.Fixes{DriftMemory: true}) || len(c.RecentChange.BaselineMarkers) != 0 {
-		t.Errorf("one part: %+v %+v", c.FixesOf(), c.RecentChange)
+	got, err = revertOnlyCauseOn(withAllow, on)
+	if err != nil {
+		t.Fatal(err)
 	}
-	c = load("baseline")
-	if c.FixesOf().Any() || len(c.RecentChange.BaselineMarkers) != 1 {
-		t.Errorf("baseline only: %+v %+v", c.FixesOf(), c.RecentChange)
+	if c := load(got); !c.FixesOf().RevertOnlyCause || c.AllowPolicy() == nil || c.AllowPolicy().MinConfidence != 0.5 {
+		t.Errorf("with the allow-list: %+v\n%s", c.ActionPolicy, got[len(cfg):])
 	}
+	if c := load(must2(revertOnlyCauseOn(cfg+"action_policy: {tier: default}\n", on))); !c.FixesOf().RevertOnlyCause || c.ActionPolicy.Tier != "default" {
+		t.Errorf("one-line: %+v", c.ActionPolicy)
+	}
+	for name, bad := range map[string]string{
+		"twice":         cfg + "action_policy: {revert_only_cause: false}\n",
+		"twice (block)": cfg + "action_policy:\n  revert_only_cause: false\n",
+	} {
+		if _, err := revertOnlyCauseOn(bad, on); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	if _, err := revertOnlyCauseOn(cfg, env(map[string]string{"ZOO_REVERT_ONLY_CAUSE": "yes"})); err == nil {
+		t.Error("unknown value accepted")
+	}
+}
+
+func must2(s string, err error) string {
+	if err != nil {
+		panic(err)
+	}
+	return s
 }
 
 // The runner's baseline commit is what the platform finds as the lane's baseline, and only for that lane.
@@ -93,7 +130,7 @@ func TestBaselineMessageFound(t *testing.T) {
 	if _, ok := workloadspec.BaselineAt(context.Background(), dir, "storefront-ab", m, at.Add(time.Minute)); ok {
 		t.Fatal("another lane found the baseline")
 	}
-	if !strings.Contains(gen1EnvSummary(env(map[string]string{"ZOO_GEN2_FIXES": "on"})), "ZOO_GEN2_FIXES=on") {
+	if !strings.Contains(gen1EnvSummary(env(map[string]string{"ZOO_REVERT_ONLY_CAUSE": "on"})), "ZOO_REVERT_ONLY_CAUSE=on") {
 		t.Error("summary")
 	}
 }

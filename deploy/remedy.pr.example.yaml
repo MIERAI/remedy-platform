@@ -4,7 +4,7 @@
 # !! to trust the diagnoses on YOUR system. In PR mode remedy pushes branches and opens pull requests in the repos
 # !! listed under `repos` (it never merges them: a human reviews every PR, and your own CI / admission gates decide).
 # !! AI conclusions open a PR only after their category passed the accuracy gate (labeled outcomes in the ledger);
-# !! `gate.lab_bypass` exists for throwaway test beds only and is refused without `lab: true`.
+# !! `gate.lab_bypass` exists for throwaway test beds only and is refused without `lab: true` and `data_class: synthetic`.
 mode: pr
 # optional in PR mode: a report (<date>/<incident>.md) for every incident that ends report-only after the proposer —
 # a change the fixer plugin refused (the report says which change and why), or no landable fix
