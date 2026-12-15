@@ -56,6 +56,7 @@ type Engine struct {
 	Pipeline []string
 	// Arbitration: how the stages' conclusions are arbitrated (pipeline.arbitration; zero = the first conclusion wins).
 	// Conservative: a later stage's differing conclusion makes the diagnosis a report-only conflict (conflictOf).
+	// Its Status (knowledge_runtime.shadow): a model-free conclusion of a shadow / demoted entry is an abstention.
 	Arbitration pipeline.Options
 	// Timeouts: the supervision bounds of the plugin calls (internal/supervise; nil = the defaults).
 	Timeouts supervise.Timeouts
@@ -123,6 +124,7 @@ func (e *Engine) Trace(ctx context.Context, s contract.Symptom) (contract.Diagno
 		return e.conflictOf(s, out), results, nil
 	case out.Winner != nil:
 		d := *out.Result.Diagnosis
+		d.Shadow = out.Shadow
 		if pipeline.PolicyOf(out.Winner).Gated {
 			d = e.gate(ctx, d)
 		}
@@ -147,6 +149,7 @@ func (e *Engine) Trace(ctx context.Context, s contract.Symptom) (contract.Diagno
 		By:         "rule",
 		ReportOnly: true,
 		Reason:     reason,
+		Shadow:     out.Shadow,
 		At:         e.now(),
 	}, results, nil
 }
@@ -157,7 +160,7 @@ func (e *Engine) Trace(ctx context.Context, s contract.Symptom) (contract.Diagno
 func (e *Engine) conflictOf(s contract.Symptom, out pipeline.Outcome) contract.Diagnosis {
 	first := out.Result.Diagnosis
 	d := contract.Diagnosis{Schema: contract.SchemaDiagnosis, ID: s.ID + "/conflict", Symptom: s.ID, By: first.By,
-		ReportOnly: true, At: e.now()}
+		ReportOnly: true, Shadow: out.Shadow, At: e.now()}
 	var parts []string
 	add := func(stage string, c *contract.Diagnosis) {
 		for _, h := range c.Hypotheses {

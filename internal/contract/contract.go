@@ -17,10 +17,11 @@ import "time"
 //	1.3  diagnosis.entry, proposal.diagnosis.entry, outcome.entry (the knowledge entry "<id>@<version>" behind a
 //	     conclusion; architecture v2 A4). outcome.cure and conclusion.culprit_object came in under 1.2 without a bump.
 //	1.4  rule.knowledge (the knowledge/v1 envelope of a rule file; architecture v2 A4)
+//	1.5  diagnosis.shadow, outcome.shadow (what shadow knowledge entries would have concluded; informational)
 //
 // A consumer built against an older minor version ignores unknown fields and treats an unknown outcome state as
 // unresolved: the incident is not closed, the fix is not counted as effective (design §0「版本化契约」).
-const ContractVersion = "1.4"
+const ContractVersion = "1.5"
 
 // Schema identifiers. Every top-level document carries one in its "schema" field.
 const (
@@ -321,6 +322,9 @@ type Diagnosis struct {
 	// differential tree. "" = none applies (the model, a stage that is code, no conclusion). Informational: nothing
 	// decides on it (architecture v2 A4, design §7.6).
 	Entry string `json:"entry,omitempty"`
+	// Shadow: what knowledge entries in shadow (or a demoted one that reached the kernel) would have concluded for this
+	// symptom instead of concluding (knowledge_runtime.shadow, design §7.6). Informational: nothing decides on it.
+	Shadow []Shadow `json:"shadow,omitempty"`
 	// Source: "" = diagnosed by this incident's own run; "correlated:<incident id>" = the diagnosis of the lead incident of
 	// the same workload, copied (no model call, no cost, no fix of its own) — see internal/server/correlate.go.
 	Source     string       `json:"source,omitempty"`
@@ -338,6 +342,31 @@ type Diagnosis struct {
 	Reason     string    `json:"reason,omitempty"`      // why report-only / why no conclusion
 	Cost       *Cost     `json:"cost,omitempty"`        // AI: the model calls of this diagnosis
 	At         time.Time `json:"at"`
+}
+
+// Shadow: the conclusion a shadow knowledge entry would have given, in summary (contract 1.5).
+type Shadow struct {
+	Entry    string `json:"entry"` // "<id>@<version>"
+	Category string `json:"category,omitempty"`
+	Where    string `json:"where,omitempty"`
+	Origin   string `json:"origin,omitempty"`
+	Culprit  string `json:"culprit,omitempty"` // conclusion.culprit_object, else the diagnosis's target "<kind>/<namespace>/<name>"
+	Fix      string `json:"fix,omitempty"`     // "<plugin>/<op>"
+}
+
+// ShadowOf: the summary of d, the conclusion of the entry ref.
+func ShadowOf(ref string, d Diagnosis) Shadow {
+	s := Shadow{Entry: ref}
+	if c := d.Conclusion; c != nil {
+		s.Category, s.Where, s.Origin, s.Culprit = c.Category, c.Where, c.Origin, c.CulpritObject
+	}
+	if t := d.Target; s.Culprit == "" && t != nil {
+		s.Culprit = t.Kind + "/" + t.Namespace + "/" + t.Name
+	}
+	if f := d.Fix; f != nil {
+		s.Fix = f.Plugin + "/" + f.Op
+	}
+	return s
 }
 
 // DiagnosisRef: how a proposal was diagnosed (kept small inside the proposal).
@@ -394,6 +423,8 @@ type Outcome struct {
 	By       string `json:"by,omitempty"` // rule | ai | human (who diagnosed)
 	// Entry: the knowledge entry behind the diagnosis, "<id>@<version>" (Diagnosis.Entry); "" = none applies.
 	Entry string `json:"entry,omitempty"`
+	// Shadow: the diagnosis's shadow conclusions (Diagnosis.Shadow), for the knowledge statistics.
+	Shadow []Shadow `json:"shadow,omitempty"`
 	// Model: the pinned model id that made the diagnosis (By == ai). The accuracy gate keys AI samples
 	// by it, so an escalation model's diagnoses never count for the primary model and vice versa.
 	Model      string     `json:"model,omitempty"`

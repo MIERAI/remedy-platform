@@ -56,8 +56,15 @@ func (rs *ruleStage) Run(ctx context.Context, in pipeline.Input) (pipeline.Resul
 	cache := map[[2]string]port.Result{}
 	var results []RuleResult
 	defer func() { rs.keep(results) }()
+	status := map[string]string{} // knowledge_runtime.shadow: id → status, "<id>@<version>" under id+"@"
 	for _, r := range e.Rules.Rules {
 		rr := RuleResult{Rule: r.ID, Priority: r.Priority}
+		status[r.ID+"@"], status[r.ID] = e.ruleStatus(r.ID)
+		if status[r.ID] == pipeline.EntryDemoted { // not evaluated: as if the rule were not loaded
+			rr.Reason = i18n.T("dg.entry-demoted", status[r.ID+"@"])
+			results = append(results, rr)
+			continue
+		}
 		if !r.Applies(s) {
 			rr.Reason = i18n.T("dg.not-applicable")
 			results = append(results, rr)
@@ -88,13 +95,24 @@ func (rs *ruleStage) Run(ctx context.Context, in pipeline.Input) (pipeline.Resul
 		results = append(results, rr)
 	}
 
-	var matched []*RuleResult
+	var matched, shadow []*RuleResult
 	for i := range results {
-		if results[i].Matched {
+		switch {
+		case results[i].Matched && status[results[i].Rule] == pipeline.EntryShadow: // evaluated, never chosen
+			results[i].Reason = i18n.T("dg.entry-shadow", status[results[i].Rule+"@"])
+			shadow = append(shadow, &results[i])
+		case results[i].Matched:
 			matched = append(matched, &results[i])
 		}
 	}
 	sort.SliceStable(matched, func(i, j int) bool { return matched[i].Priority > matched[j].Priority })
+	var shadows []contract.Shadow // the shadow matches that would have won over the chosen active one
+	for _, m := range shadow {
+		if len(matched) == 0 || m.Priority > matched[0].Priority {
+			d, _ := e.fromRule(s, m) // an error leaves only the entry
+			shadows = append(shadows, contract.ShadowOf(status[m.Rule+"@"], d))
+		}
+	}
 	if len(matched) > 1 && matched[0].Priority == matched[1].Priority {
 		var ids []string
 		for _, m := range matched {
@@ -107,9 +125,19 @@ func (rs *ruleStage) Run(ctx context.Context, in pipeline.Input) (pipeline.Resul
 	}
 	if len(matched) > 0 {
 		d, err := e.fromRule(s, matched[0])
-		return pipeline.Result{Diagnosis: &d, Confidence: 1}, err // a rule's match: its claims all hold
+		return pipeline.Result{Diagnosis: &d, Confidence: 1, Shadow: shadows}, err // a rule's match: its claims all hold
 	}
-	return pipeline.Abstain(noMatchReason(results)), nil
+	res := pipeline.Abstain(noMatchReason(results))
+	res.Shadow = shadows
+	return res, nil
+}
+
+// ruleStatus: the knowledge entry of rule id and its status through the pipeline's status hook ("", "" when off).
+func (e *Engine) ruleStatus(id string) (ref, status string) {
+	if e.Arbitration.Status == nil {
+		return "", ""
+	}
+	return e.Arbitration.Status(contract.Diagnosis{By: "rule", Rule: id, Conclusion: &contract.Conclusion{}})
 }
 
 // modelStage: the AI fallback. It concludes whatever it finds (its "no conclusion" too); it abstains only when it
@@ -155,12 +183,18 @@ func (FuncStage) Supervision() pipeline.Policy {
 
 func (f FuncStage) Run(_ context.Context, in pipeline.Input) (pipeline.Result, error) {
 	d, ok := f.F(in.Symptom)
-	if !ok {
-		if d.Reason == "" {
-			return pipeline.Abstain(i18n.T("dg.stage-no-reason")), nil
-		}
-		return pipeline.Abstain(d.Reason), nil
+	sh := d.Shadow // the stage's shadow entries' conclusions travel on the result
+	d.Shadow = nil
+	var res pipeline.Result
+	switch {
+	case !ok && d.Reason == "":
+		res = pipeline.Abstain(i18n.T("dg.stage-no-reason"))
+	case !ok:
+		res = pipeline.Abstain(d.Reason)
+	default:
+		strayOverDrift(&d, in.Symptom, f.Vocab) // no-op without a resync
+		res = pipeline.Conclude(d)
 	}
-	strayOverDrift(&d, in.Symptom, f.Vocab) // no-op without a resync
-	return pipeline.Conclude(d), nil
+	res.Shadow = sh
+	return res, nil
 }

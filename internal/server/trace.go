@@ -87,6 +87,7 @@ func (c *Config) modelFreeStageNames() []string {
 func (c *Config) traceDiagnoser(tr *trace.Tracer, eng *diagnose.Engine, aiFB *AIFallback) port.Diagnoser {
 	entries := c.entrySet(eng)
 	eng.Entry = entries.EntryOf
+	eng.Arbitration.Status = c.entryStatus(entries) // knowledge.go: nil unless knowledge_runtime.shadow
 	if tr == nil {
 		return eng
 	}
