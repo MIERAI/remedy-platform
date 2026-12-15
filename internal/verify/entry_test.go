@@ -20,7 +20,7 @@ func TestOutcomeEntry(t *testing.T) {
 	}
 }
 
-// The verifier's outcome carries the diagnosis's shadow conclusions (contract 1.4); none without a diagnosis.
+// The verifier's outcome carries the diagnosis's shadow conclusions (contract 1.5); none without a diagnosis.
 func TestOutcomeShadow(t *testing.T) {
 	v, _, c := setup(f(0))
 	inc := incident()

@@ -61,14 +61,14 @@ func TestDomainConfigChecks(t *testing.T) {
 	}
 }
 
-// The built-in checklist is the repository's eval/discriminate/k8s-lookalike.yaml.
+// The built-in checklist is the repository's eval/discriminate/k8s-lookalike.yaml (the one source, embedded).
 func TestDomainBuiltinChecklist(t *testing.T) {
 	b, err := os.ReadFile("../../eval/discriminate/k8s-lookalike.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(b) != string(builtinChecklist) {
-		t.Fatal("internal/server/domain_lookalike.yaml differs from eval/discriminate/k8s-lookalike.yaml: copy it")
+		t.Fatal("the built-in checklist differs from eval/discriminate/k8s-lookalike.yaml")
 	}
 }
 

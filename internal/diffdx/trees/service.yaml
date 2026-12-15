@@ -2,6 +2,17 @@
 # that matches no pod, a target port no selected pod serves, the right port with another protocol; and the callers'
 # declared addresses: a host that is not a Service but nearly one, or a Service with a port it does not have. A
 # workload short of pods (not created, not scheduled, not ready) also leaves a Service without endpoints: abstain then.
+knowledge:
+  schema: knowledge/v1
+  id: diffdx:service
+  kind: tree
+  version: 1
+  status: active
+  provenance: {by: human}
+  owner: maintainers
+  family: network
+  screening: {}
+  history: []
 version: 1
 tree: service
 domain: network

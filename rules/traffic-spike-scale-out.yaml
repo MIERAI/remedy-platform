@@ -8,6 +8,17 @@
 # 上一个场景高峰的尾巴, 诊断时已经回到平时 —— 第一版只看开始时刻, 把它判成了流量高峰。
 # 平时用中位数: 第一版用最大值, 下一次 traffic-spike 在上一次之后 1 小时内跑, 平时被上一次高峰抬到 2980 req/s(平常 4.5)→ 没命中。
 # 副本数 = 现在的副本 × ceil(两个比值里小的那个), 至少 2 倍、一次最多 4 倍、不超过 50 (signals.Suggest); 还不够时确认失败 → 重新诊断再扩。
+knowledge:
+  schema: knowledge/v1
+  id: traffic-spike-scale-out
+  kind: rule
+  version: 1
+  status: active
+  provenance: {by: human}
+  owner: maintainers
+  family: traffic_spike
+  screening: {}
+  history: []
 schema: rule/v1
 id: traffic-spike-scale-out
 category: traffic_spike

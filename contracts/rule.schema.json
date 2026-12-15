@@ -1,5 +1,5 @@
 {
-  "$comment": "contract version 1.4 (CHANGELOG.md); unknown fields are ignored, an unknown outcome state means unresolved",
+  "$comment": "contract version 1.5 (CHANGELOG.md); unknown fields are ignored, an unknown outcome state means unresolved",
   "$defs": {
     "FixSpec": {
       "additionalProperties": false,
@@ -31,6 +31,132 @@
       "required": [
         "plugin",
         "op"
+      ],
+      "type": "object"
+    },
+    "KnowledgeEnvelope": {
+      "additionalProperties": false,
+      "description": "knowledge/v1 envelope of a knowledge entry (architecture v2 A4); optional: absent = active, version 1, provenance human",
+      "properties": {
+        "family": {
+          "type": "string"
+        },
+        "history": {
+          "items": {
+            "$ref": "#/$defs/KnowledgeTransition"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "rule",
+            "tree",
+            "checklist",
+            "runbook",
+            "signature"
+          ],
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "provenance": {
+          "$ref": "#/$defs/KnowledgeProvenance"
+        },
+        "schema": {
+          "const": "knowledge/v1",
+          "type": "string"
+        },
+        "screening": {
+          "$ref": "#/$defs/KnowledgeScreening"
+        },
+        "status": {
+          "enum": [
+            "active",
+            "shadow",
+            "demoted"
+          ],
+          "type": "string"
+        },
+        "version": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "schema",
+        "id",
+        "kind",
+        "version",
+        "status",
+        "provenance"
+      ],
+      "type": "object"
+    },
+    "KnowledgeProvenance": {
+      "additionalProperties": false,
+      "properties": {
+        "by": {
+          "enum": [
+            "human",
+            "model",
+            "cases"
+          ],
+          "type": "string"
+        },
+        "ref": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "by"
+      ],
+      "type": "object"
+    },
+    "KnowledgeScreening": {
+      "additionalProperties": false,
+      "properties": {
+        "corpus": {
+          "type": "string"
+        },
+        "report": {
+          "type": "string"
+        },
+        "wrong_fires": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "KnowledgeTransition": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "pr": {
+          "type": "string"
+        },
+        "to": {
+          "enum": [
+            "active",
+            "shadow",
+            "demoted"
+          ],
+          "type": "string"
+        },
+        "why": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "to",
+        "at"
       ],
       "type": "object"
     },
@@ -185,6 +311,9 @@
     "id": {
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "knowledge": {
+      "$ref": "#/$defs/KnowledgeEnvelope"
     },
     "layer": {
       "$ref": "#/$defs/Layer"

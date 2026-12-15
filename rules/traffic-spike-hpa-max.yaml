@@ -3,6 +3,17 @@
 # HPA 的 maxReplicas。HPA 常不在应用的 gitops 清单里 / 修法插件没有这个操作: 只出报告。
 # 事实来源: signals (请求量) + kube_state (HPA: current ≥ max, 并且 desired > max 或 ScalingLimited=TooManyReplicas)。
 # 优先级高于 traffic-spike-scale-out (12): 两条都命中时用这条。
+knowledge:
+  schema: knowledge/v1
+  id: traffic-spike-hpa-max
+  kind: rule
+  version: 1
+  status: active
+  provenance: {by: human}
+  owner: maintainers
+  family: traffic_spike
+  screening: {}
+  history: []
 schema: rule/v1
 id: traffic-spike-hpa-max
 category: traffic_spike

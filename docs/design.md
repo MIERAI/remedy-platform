@@ -10,7 +10,7 @@
 
 1. **通用核心**：核心只懂「症状 → 诊断 → 提案 → 效果确认」这个闭环，不懂任何具体系统。
 2. **环境插件**：症状从哪来（Prometheus、Alertmanager、日志、追踪）、上下文从哪取（部署历史、API 清单）、修法写到哪（api-factory 的设计书、GitOps 仓库、issue），全部是插件。
-3. **版本化契约**：部件之间只通过带 `schema` 版本的契约连接（`symptom/v1`、`diagnosis/v1`、`proposal/v1`、`outcome/v1`、`case/v1`）。v1 之内只做加法（可选字段、新的枚举值），每次加法把契约的 minor 版本（`contract.ContractVersion`，各 schema 的 `$comment`，当前 1.3）加一并写进 CHANGELOG；读的一方忽略不认识的字段，**不认识的 `outcome.state` 一律当作「未解决」**（不关事件、不算修法有效）。其他改动是新的 schema 版本（`/v2`），分两步引入。
+3. **版本化契约**：部件之间只通过带 `schema` 版本的契约连接（`symptom/v1`、`diagnosis/v1`、`proposal/v1`、`outcome/v1`、`case/v1`）。v1 之内只做加法（可选字段、新的枚举值），每次加法把契约的 minor 版本（`contract.ContractVersion`，各 schema 的 `$comment`，当前 1.4）加一并写进 CHANGELOG；读的一方忽略不认识的字段，**不认识的 `outcome.state` 一律当作「未解决」**（不关事件、不算修法有效）。其他改动是新的 schema 版本（`/v2`），分两步引入。
 4. **只读 + 只开 PR**：平台对被观察的系统永远只读；唯一的「写」是开 PR / issue。**永远不自动合并**。
 5. **确定性优先**：能写成规则的不用 AI；AI 的每个输出后面都有确定性的检查兜底。
 6. **经验在 AI 外面**：经验存成可审查、可测试的规则和案例，不存在模型权重或提示词里。
@@ -964,7 +964,7 @@ dep_localization: {source: prometheus, max_depth: 4, max_nodes: 12, where: suspe
 
 - **分诊**（`internal/domain`，确定性、不调模型）：把平台在模型开始之前已经看到的东西变成信号（事件原因、pod / 节点 / 组件状态、配额、错误文字、异常告警），按固定优先级映射到最多 2 个领域：`node`、`image`、`scheduling`、`admission`、`app`、`database`、`network`。「下游信号」（Service 没有就绪端点、调用方的连接 / 请求错误）只在没有本地故障信号时才算领域。没有信号 = 不确定 = 不用专家（走原来的通用路径）。线上从上下文插件写在症状上的事实取信号（`domain.FromSymptom`：kube_state、探针、db_state、节点组件文档、告警名），所以分诊在上下文插件之后。
 - **专家**（`ai.Expert`）= 证据文档 + 系统提示的一节 + 需要的词表 + 可选的相近故障清单（`ai.Discrimination`，门控模式下是「答案检查」：一个会被接受的结论属于该组、而且证据里有该组的信号时，带着清单退回一次；同样的答案原样保留、不再复核，改了的答案照常复核、不成立就保留原来的）+ 可选的单事件能力。`ai.DomainExperts`（`Diagnoser.Domain`）只把分到的领域的专家加到这一次运行（用诊断器的副本，共享的诊断器不变）；`triage: false` = 全部专家都开（对照组）。运行记录 `domain`：分诊结果和用了哪些专家；`disc_gates`：退回过的清单和结果（kept / changed / fallback / kept-at-end）。
-- **线上的专家**：`node`（提示一节 + 词表 v0.3，要求 `vocab: v0.3`；线上还没有读节点组件状态的上下文插件，所以只有某个插件把 `node_components` 文档放到症状上时才有这份证据）；`lookalike`（清单的每一组是一个专家：image-pull / scheduling / admission-quota；清单默认用内置的一份，即 `eval/discriminate/k8s-lookalike.yaml` 的副本 `internal/server/domain_lookalike.yaml`，测试保证两者相同）；`network`（2026-12-15，提示一节，见下）；`code`（线上没有代码来源，是空操作，启动时记一条警告）。数据库没有专家：分诊仍会分出这个领域，只是不路由。
+- **线上的专家**：`node`（提示一节 + 词表 v0.3，要求 `vocab: v0.3`；线上还没有读节点组件状态的上下文插件，所以只有某个插件把 `node_components` 文档放到症状上时才有这份证据）；`lookalike`（清单的每一组是一个专家：image-pull / scheduling / admission-quota；清单默认用内置的一份，即嵌入的 `eval/discriminate/k8s-lookalike.yaml`（2026-12-15 起只有这一份，§7.6 第 3 步））；`network`（2026-12-15，提示一节，见下）；`code`（线上没有代码来源，是空操作，启动时记一条警告）。数据库没有专家：分诊仍会分出这个领域，只是不路由。
 - **网络专家**（`ai.NetworkExpertPrompt`，2026-12-15）：调用方连不上依赖（connection refused / reset、Unavailable、域名解析失败、超时）时，网络链路只是嫌疑之一，请求也可能发错了地方。先从两头核对地址，再怪链路或节点：① 调用方配置的目标（环境变量、启动参数、配置里的主机名、端口、协议）是否指向一个存在的 Service、端口是否等于该 Service 的端口；要沿调用链找到「自己的出站调用失败」的那个服务，而不只是向用户报错的入口服务；② Service 的 port → targetPort 与目标容器真正监听的端口、选择器与目标 pod 的标签、端口名 / 协议与服务端实际说的协议；③ 都对上了才看链路（NetworkPolicy、DNS、调用方所在节点的 kube-proxy / CNI、节点网络告警、依赖自身健康）。依赖的 pod 运行且就绪、没有节点 / 网络告警却拒绝连接，多半是端口、选择器或协议不匹配。不匹配是配置故障，元凶是设置错了的那个对象（调用方的工作负载，或 Service）。分诊不变：连接错误仍分到 `network`，靠这位专家去查调用方的配置。
 - **复核的两处修正**（2026-12-15，对所有模型诊断生效）：① 结论选中的假设复核通过、只有 category 不在词表里时，这是命名失误而不是被驳倒：给一轮重说 category（不占修订次数；发生在最后一轮时多给一轮），新结论照常复核；② `toolreplay` 的 `| grep` 按意思读：模式外面包了一对引号就用引号里面的；空白多少不计（模式和行都把连续空白压成一个再比）；「No … found」这类「什么都没有」的回答只匹配找这句话本身的模式（`No resources found`），不匹配其中被查对象的词（`No error logs found` 里的 `error`）；JSON 输出没有任何一行匹配时，把每条记录（不含嵌套对象的对象）当一行再匹配一次，能把同一条告警的名字和证据连起来。真正不成立的声明仍然不成立（测试覆盖）。
 - **形状：模型环节的选项，不是单独的环节**。分诊本身从不下结论，它只决定模型这一次的提示、词表和答案检查；做成 §6.29 的单独环节，要么是一个永远弃权、靠 `Prior` 传话的空环节，要么得把模型环节（监督、准确率闸门、升级模型、每日额度、运行记录）整个复制一份。所以它是 `ai` 一节旁边的 `domain:` 一节，`BuildAI` 把它装到主模型和升级模型的诊断器上；`pipeline.diagnose` 里仍然是 `model`。内核（`internal/pipeline`、`internal/supervise`、`internal/contract`、`internal/port`）不变。
@@ -1148,13 +1148,26 @@ remedy-platform
 - **查看**：`remedy knowledge list [--config remedy.yaml]` 列出每个条目（种类、编号、状态、版本、来源、家族、文件）和按种类 × 状态的计数；`--rules 目录,…` 不读配置，用这些规则目录加内置的树和清单。仓库自带的：规则 18、树 9、清单 3，共 30，全部正式。
 - **验证**：重放闸门（024a50d 写的语料，7 个变体共 296 次处理）0 差异；内核行数不变（4146）。
 - **第 2 步（2026-12-15）**：诊断、提案的诊断引用、修复结果都带 `entry: <编号>@<版本>`（§6.3 末尾），事件留痕里环节和决定的结论（`verdict.entry`）也带。诊断引擎有一个可选的 `Entry` 函数（内核 +6 行，`internal/diagnose/diagnose.go`），由服务器按引擎自己的规则和（开着时的）判断树接上（`internal/server/knowledge.go`）；两处结果的构造（`server.go`、`verify.go`）只是照抄。重放比较时，录下的结论里没有、重放时才有的 `entry` 不算差异（`trace.AddedLater`），录下了就照常比较。验证：3379cb2 写的语料（296 次处理）重放 0 差异；不忽略时正好 246 处差异，全是 `verdict.entry`（决定 122、引擎 122、判断树环节 2），别的没有变；新写的语料（带 `entry`）重放也是 0 差异。契约升到 1.3（只加了可选字段；`schema` 的值仍是 `outcome/v1` 等）。
+- **第 3 步（2026-12-15）：文件带信封**。产品自带的规则（每个文档一个）、判断树（每棵一个）、相近故障清单（顶层 `knowledge:` 列表，每组一个）在正文前带 `knowledge/v1` 信封：编号、种类、版本 1、正式、人写、负责人 `maintainers`、家族（规则的类别、树的领域、组名）、空的筛选结果和历史。信封的类型在 `internal/contract/knowledge.go`（`KnowledgeEnvelope`），规则的信封是 `rule/v1` 的可选字段 `knowledge`（契约 1.4，`contracts/rule.schema.json`），树和清单的信封是各自格式的可选键。三个加载器检查信封（`schema`、种类、编号与正文一致、状态、来源）；**没有信封照常加载**，当作正式、版本 1、人写——使用方数据仓库的 `rules/` 和旧部署不用改。信封只描述条目，不参与求值，正文逐字节没变。
+  - **相近故障清单只剩一份**：`eval/discriminate/k8s-lookalike.yaml`，由它自己的包嵌入（`eval/discriminate`，`discriminate.Lookalike`），服务器的内置清单就是它（原来的副本 `internal/server/domain_lookalike.yaml` 删除）；配置、动物园和评测仍按原路径读。测试保证嵌入的内容和文件逐字节相同。`remedy knowledge list` 里清单条目的来源随之从 `builtin:domain_lookalike.yaml` 变成 `builtin:k8s-lookalike.yaml`，其余各列不变。
+  - **判断树的哈希只钉正文**：`trees_pin_test.go` 算哈希前去掉顶层 `knowledge:` 一块，钉住的值没有改——证明九棵树的正文没变；以后改状态、历史不会碰它。
+  - **验证**：b5eb8cd 写的语料（296 次处理）重放 0 差异；`remedy knowledge list --rules rules` 前后都是同样的 30 个条目（种类、编号、状态、版本、来源、家族相同；只有清单三行的来源文件名变了）；内核行数不变（4152）。
+- **第 4 步之一：统计（2026-12-15，只读、离线）**：`remedy knowledge stats [--ledger 仓库 | --dir 目录] [--config remedy.yaml | --rules 目录,…] [--json]`。结果来自数据仓库默认分支上已合并的 `outcomes/`（`--ledger`：绝对路径 = 本地 git，`owner/repo` = GitHub；都没给 = 配置的 `ledger.repo`），或一个同样布局的普通目录（`--dir`，如 `remedy eval` 导出的）；条目和 `knowledge list` 读法相同。统计是结果的纯函数（`internal/knowledge/stats.go`），按 `<编号>@<版本>` 计：
+  - **命中**：结论出自它的诊断，即 `entry` 是它的结果（止血轨道 `track: mitigation` 的结果是止血的，不是诊断的，哪里都不计，只在总数里列出）。
+  - **验证**：修法上线后由验证判定的结果（`resolved`、`not-effective`、`mitigated`、`regressed`）；`report-only`、`no-fix`、`rejected` 只算命中。
+  - **真修好**：只有 `state: resolved`、`verified` 含 `cause`、且 `cure` 不是 `rollout`（和 `remedy learn --verified-only` 同一判定）。只靠告警消失（`verified` 只有 `symptom` / `trigger`）、或靠换 pod（`cure: rollout`）好的都不算，后者单列一栏 `ROLLOUT`。
+  - **验证失败**：`not-effective`、`mitigated`（症状没了、原因还在）、`regressed`；`LAST` = 最近 5 次验证里的失败数 / 验证数。
+  - **两档规则会给的状态**（`RULE`，只是显示，什么都不改）：已降级的不变；最近 5 次验证里失败 2 次 → `demoted`；失败过 1 次 → `shadow`；否则照旧。今天所有条目都是正式的。阈值是 `knowledge.DefaultPolicy`，以后进 `knowledge_policy`。
+  - 命中为 0 的条目也列出（相近故障清单从不下结论，永远是 0）；结果里有、条目集里没有的编号或旧版本排在后面，状态写 `not-in-set`。
+  - **没有条目编号的结果**（契约 1.3 之前的，或本来就没有条目可写的：模型、人）单列为"未归属"，按诊断者 × 类别计数；`by: rule` 的还列出家族等于该类别的规则条目（可能是哪条）。
+  - 共用领头事件诊断的事件（`correlated:`）在结果里看不出来源；它们没有自己的修法，所以只可能多算命中，验证和真修好不受影响。
 - **第 5 步（2026-12-15）：影子求值**。开关 `knowledge_runtime.shadow`（默认关，登记为 `unverified`，到期 2027-01-31；单独一节，不和第 3 步规则 / 树 / 清单文件里的 `knowledge:` 信封混用）：
   ```yaml
   knowledge_runtime: {shadow: true, overrides: knowledge-overrides.yaml}   # overrides 可不写
   ```
   - **关**：和以前逐字节相同（状态函数是 nil，各环节和流水线都不看状态，诊断和结果里没有 `shadow`）。
   - **开：各环节只在正式条目里挑**（在内核外）。规则环节：已降级的规则**不求值**（不查证据，每条规则的结果里写明已降级），就像没加载；影子规则照常求值，命中了也**不参与挑选**（同优先级冲突也只在正式规则之间算），挑出的是命中的正式规则里优先级最高的——所以把 X 调成影子或降级，同时命中的更低优先级的正式规则 Y 照常下结论，不会被连带关掉。判断树环节：正式的树照常求值；已降级的树不加载；影子的树另外单独求值，它们得出结论时记下来（单独求值是近似：和正式的树"互相打架"的情况不算）。
-  - **影子记录**：影子条目**本会胜出**时（规则：比挑出的正式规则优先级高，或者没有正式规则命中；判断树：影子的树自己得出结论），把它的结论摘要记下：`{entry, category, where, origin, culprit, fix}`（契约 1.4 `contract.Shadow`，`fix` = `<插件>/<op>`，`culprit` = `culprit_object`，没有就是诊断目标）。记录随环节结果交给流水线（`pipeline.Result.Shadow`），流水线汇总（`Outcome.Shadow`）并逐条写进留痕事件 `shadow`（重放不比较）；诊断引擎把汇总写进诊断的 `shadow`，结果 `outcome/v1` 从诊断照抄 `shadow`（服务器和验证器两处）——**不开留痕也有记录**，`remedy knowledge stats` 之后可以拿影子结论和结果里验证过的原因比对，决定转正。同一工作负载复用的诊断（`correlated:`）清掉 `shadow`，只在领头的事件上算一次。只是信息，没有任何代码按它决定。
+  - **影子记录**：影子条目**本会胜出**时（规则：比挑出的正式规则优先级高，或者没有正式规则命中；判断树：影子的树自己得出结论），把它的结论摘要记下：`{entry, category, where, origin, culprit, fix}`（契约 1.5 `contract.Shadow`，`fix` = `<插件>/<op>`，`culprit` = `culprit_object`，没有就是诊断目标）。记录随环节结果交给流水线（`pipeline.Result.Shadow`），流水线汇总（`Outcome.Shadow`）并逐条写进留痕事件 `shadow`（重放不比较）；诊断引擎把汇总写进诊断的 `shadow`，结果 `outcome/v1` 从诊断照抄 `shadow`（服务器和验证器两处）——**不开留痕也有记录**，`remedy knowledge stats` 之后可以拿影子结论和结果里验证过的原因比对，决定转正。同一工作负载复用的诊断（`correlated:`）清掉 `shadow`，只在领头的事件上算一次。只是信息，没有任何代码按它决定。
   - **内核兜底**：流水线（`internal/pipeline` 的 `RunWith`）对不用模型的环节的结论再查一次状态：影子 → 改成弃权并记影子记录；已降级 → 弃权、不记。各环节已经只在正式条目里挑，这里正常不会触发，是纵深防御。模型环节（`supervise.AI`）永远不看状态。
   - **状态从哪来**：知识集合（第 1 步，今天全是正式；第 3 步加信封后读文件里的 `status`），加上可选的**覆盖文件** `knowledge_runtime.overrides`（相对配置文件的路径），让实验环境不改产品文件就能把产品自带的条目调成影子或降级：
     ```yaml
@@ -1166,7 +1179,7 @@ remedy-platform
   - **出错时关死（fail closed）**：开关开着时，加载配置就检查这份配置的条目能组成集合（编号不重复）、覆盖能用上，不行就拒绝加载。万一运行时还是失败（条目组不成集合、覆盖用不上）：记一行 WARN，**所有条目当作已降级**——规则一条都不求值，不用模型的环节的结论都当弃权；判断树一棵都不下结论。宁可不下结论，也不让本该是影子或降级的条目下结论。
   - **内核改动**：`internal/pipeline/pipeline.go`（状态钩子、两个状态常量、`Result` / `Outcome` 的 `Shadow`、汇总和留痕、`byStatus`）、`internal/diagnose/diagnose.go`（三种诊断带上 `Shadow`）、`internal/server/server.go`（结果照抄，改一行）、`internal/verify/verify.go`（结果照抄），内核 4152 → 4193 行。
   - **验证**：b5eb8cd 写的语料（7 个变体共 296 次处理）在开关关着时重放 0 差异；同一份 `rules-pr` 语料加上开关和一行覆盖（`drift-resync` → shadow）重放：57 次里正好 2 次不一致，都是这条规则的事件——一个没有别的正式规则命中，变成没有结论、只出报告；另一个（Service 被集群外改了）由同时命中、优先级更低的正式规则 `service-misrouted` 下结论（人工修改、只出报告，不再开 resync 的 PR）；其余 55 次一致。新测试：X、Y 两条正式规则都命中、X 优先级高——关：X；X 降级：Y，X 不求值；X 影子：Y，诊断带 X 的影子记录；Y 影子：X，不记（Y 本来也赢不了）；两条都影子：没有结论、两条都记。端到端：影子 → 诊断和结果都带记录、不开留痕也有，没有 PR；未知 id / 往上调 / 缺理由 / 坏日期拒绝；模型环节不受影响。
-- **后面几步**：③ 文件加信封（`knowledge/v1`）、两份清单合成一份、树的哈希只钉正文；④ `remedy knowledge stats` / `screen`（统计和胸腺筛选，离线）；⑥ `remedy learn` 产出影子条目。
+- **后面几步**：④ 之二 `remedy knowledge screen`（胸腺筛选，离线）；⑥ `remedy learn` 产出影子条目。
 
 ## 8. 错误记录（M3，属于 api-factory 侧）
 

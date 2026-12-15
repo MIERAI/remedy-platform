@@ -4,6 +4,17 @@
 # 「每个调度不了的 pod 都有已知原因」: 调度器说的话是确定的, 不需要推理。
 # 修法不在修法插件里(删 / 建 PVC、改 nodeSelector、调配额、加节点 —— 选哪个要看原因和意图), 所以只出报告, 交给人。
 # 不命中: 没配 kube_state、调度器的话是没见过的格式(other)、pod 已经调度了(镜像拉不下来 / 初始化卡住是别的原因)。
+knowledge:
+  schema: knowledge/v1
+  id: pod-unschedulable
+  kind: rule
+  version: 1
+  status: active
+  provenance: {by: human}
+  owner: maintainers
+  family: scheduling_failure
+  screening: {}
+  history: []
 schema: rule/v1
 id: pod-unschedulable
 category: scheduling_failure
@@ -29,6 +40,17 @@ manual: "按调度器给的原因($label_remedy_k8s_unschedulable_reasons)改: �
 # 老 pod 往往还在跑(用户可能无感), 唯一的现象是滚动更新卡住 / 副本不够。
 # 事实来源: kube_state (ReplicaSet 的 status.conditions, 没有时看最近 10 分钟的 FailedCreate 事件)。
 # 修法是改 namespace 的 ResourceQuota 或降低 pod 的 requests / limits —— 配额常由平台团队管, 不在修法插件里: 只出报告。
+knowledge:
+  schema: knowledge/v1
+  id: pod-create-quota
+  kind: rule
+  version: 1
+  status: active
+  provenance: {by: human}
+  owner: maintainers
+  family: scheduling_failure
+  screening: {}
+  history: []
 schema: rule/v1
 id: pod-create-quota
 category: scheduling_failure

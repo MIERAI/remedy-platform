@@ -5,6 +5,17 @@
 # 修法 op = set-load: 模板算不了数字, 所以 fields 里写证据的名字 (qps_evidence / p99_evidence),
 # 诊断步骤把这两个证据的值 (3 位有效数字) 复制成 fields.qps / fields.p99_seconds; api-factory 修复插件把它们写成设计书的
 # 负载: { QPS, p99 }。p99_seconds 是观测值: 人审时决定目标 (needs_human 不填, 但 PR 说明里会写)。
+knowledge:
+  schema: knowledge/v1
+  id: load-beyond-default
+  kind: rule
+  version: 1
+  status: active
+  provenance: {by: human}
+  owner: maintainers
+  family: load-assumption
+  screening: {}
+  history: []
 schema: rule/v1
 id: load-beyond-default
 category: load-assumption

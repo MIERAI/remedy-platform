@@ -23,11 +23,11 @@ import (
 
 // Kinds of entries. Runbook and signature entries are defined by the design but nothing produces them yet.
 const (
-	KindRule      = "rule"
-	KindTree      = "tree"
-	KindChecklist = "checklist"
-	KindRunbook   = "runbook"
-	KindSignature = "signature"
+	KindRule      = contract.KnowledgeRule
+	KindTree      = contract.KnowledgeTree
+	KindChecklist = contract.KnowledgeChecklist
+	KindRunbook   = contract.KnowledgeRunbook
+	KindSignature = contract.KnowledgeSignature
 )
 
 // Kinds: every kind, in listing order.
@@ -36,9 +36,9 @@ var Kinds = []string{KindRule, KindTree, KindChecklist, KindRunbook, KindSignatu
 // Statuses. Shadow: evaluated and recorded, never concludes. Active: concludes. Demoted: not evaluated (kept for
 // history).
 const (
-	StatusShadow  = "shadow"
-	StatusActive  = "active"
-	StatusDemoted = "demoted"
+	StatusShadow  = contract.KnowledgeShadow
+	StatusActive  = contract.KnowledgeActive
+	StatusDemoted = contract.KnowledgeDemoted
 )
 
 // Statuses: every status, in listing order.
@@ -46,16 +46,16 @@ var Statuses = []string{StatusActive, StatusShadow, StatusDemoted}
 
 // Provenance kinds: written by a human, learned from a model's diagnoses, induced from verified cases.
 const (
-	ByHuman = "human"
-	ByModel = "model"
-	ByCases = "cases"
+	ByHuman = contract.KnowledgeByHuman
+	ByModel = contract.KnowledgeByModel
+	ByCases = contract.KnowledgeByCases
 )
 
 // ID prefixes of the entries that are not rules. A tree entry's id is the prefix of its candidates' diagnosis.rule
 // (diffdx.RulePrefix + tree + "/" + candidate).
 const (
 	PrefixTree      = diffdx.RulePrefix
-	PrefixChecklist = "lookalike:"
+	PrefixChecklist = ai.DiscEntryPrefix
 )
 
 // Provenance: where an entry came from.
@@ -160,6 +160,24 @@ func existing(id, kind, family, source string, body any) Entry {
 		Family: family, Source: source, Body: body}
 }
 
+// enveloped: the entry as its knowledge/v1 envelope describes it (the parsers checked kind and id); nil = the implicit
+// envelope of existing. A provenance without a ref refers to the file; an envelope without a family keeps the derived one.
+func enveloped(env *contract.KnowledgeEnvelope, id, kind, family, source string, body any) Entry {
+	e := existing(id, kind, family, source, body)
+	if env == nil {
+		return e
+	}
+	e.Version, e.Status, e.Owner = env.Version, env.Status, env.Owner
+	e.Provenance = Provenance{By: env.Provenance.By, Ref: env.Provenance.Ref}
+	if e.Provenance.Ref == "" {
+		e.Provenance.Ref = source
+	}
+	if env.Family != "" {
+		e.Family = env.Family
+	}
+	return e
+}
+
 // FromRules: one entry per rule (id = the rule id, the diagnosis.rule of its conclusions).
 func FromRules(rs *rule.Set) []Entry {
 	if rs == nil {
@@ -167,7 +185,7 @@ func FromRules(rs *rule.Set) []Entry {
 	}
 	out := make([]Entry, 0, len(rs.Rules))
 	for _, r := range rs.Rules {
-		out = append(out, existing(r.ID, KindRule, r.Category, r.File, r))
+		out = append(out, enveloped(r.Knowledge, r.ID, KindRule, r.Category, r.File, r))
 	}
 	return out
 }
@@ -179,7 +197,7 @@ func FromTrees(ts *diffdx.Set) []Entry {
 	}
 	out := make([]Entry, 0, len(ts.Trees))
 	for _, t := range ts.Trees {
-		out = append(out, existing(PrefixTree+t.Name, KindTree, t.Domain, t.File(), t))
+		out = append(out, enveloped(t.Knowledge, PrefixTree+t.Name, KindTree, t.Domain, t.File(), t))
 	}
 	return out
 }
@@ -191,7 +209,7 @@ func FromChecklist(d *ai.Discrimination, source string) []Entry {
 	}
 	out := make([]Entry, 0, len(d.Groups))
 	for _, g := range d.Groups {
-		out = append(out, existing(PrefixChecklist+g.Name, KindChecklist, g.Name, source, g))
+		out = append(out, enveloped(d.Envelope(g.Name), PrefixChecklist+g.Name, KindChecklist, g.Name, source, g))
 	}
 	return out
 }

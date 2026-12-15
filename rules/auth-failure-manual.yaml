@@ -3,6 +3,17 @@
 # 日志本身不可信 (应用想写什么都行): 这条规则只在「日志 + 指标 / 状态」同时成立时命中, 而且只出报告 (manual) ——
 # 凭据在 Secret / 配置里, 平台看不到也不改它的值, 交给人。日志只用来把原因缩小到「凭据」。
 # 需要 logs 上下文 (kubectl logs, 只读); 没有配置时 $label_remedy_log_auth_failures 不存在, 这条规则不适用。
+knowledge:
+  schema: knowledge/v1
+  id: auth-failure-manual
+  kind: rule
+  version: 1
+  status: active
+  provenance: {by: human}
+  owner: maintainers
+  family: auth_credential_failure
+  screening: {}
+  history: []
 schema: rule/v1
 id: auth-failure-manual
 category: auth_credential_failure

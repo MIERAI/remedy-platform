@@ -1,5 +1,16 @@
 # Containers that start and exit at once. Only causes the container's own output names are separated here; the rest
 # (application configuration, code) is left to the normal path.
+knowledge:
+  schema: knowledge/v1
+  id: diffdx:startup
+  kind: tree
+  version: 1
+  status: active
+  provenance: {by: human}
+  owner: maintainers
+  family: app
+  screening: {}
+  history: []
 version: 1
 tree: startup
 domain: app

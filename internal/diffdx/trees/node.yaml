@@ -1,6 +1,17 @@
 # Node and control-plane components. A component that is not running is the cause of what follows from it (pods not
 # placed, not started, Services not reachable, a node NotReady); the differential names it only when exactly one kind
 # of component is down, on one node.
+knowledge:
+  schema: knowledge/v1
+  id: diffdx:node
+  kind: tree
+  version: 1
+  status: active
+  provenance: {by: human}
+  owner: maintainers
+  family: node
+  screening: {}
+  history: []
 version: 1
 tree: node
 domain: node
