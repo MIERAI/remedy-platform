@@ -42,6 +42,7 @@ type corpusVariant struct {
 	reportOnly bool
 	cases      bool // every recorded case
 	stages     bool // the synthetic stage incidents (differential, peer diff, dependency localization)
+	conflict   bool // and the one two stages conclude differently on (the conservative arbitration's conflict)
 }
 
 var corpusVariants = []corpusVariant{
@@ -53,9 +54,12 @@ var corpusVariants = []corpusVariant{
 		"action_policy:\n  tier: lab\n  allow:\n    min_confidence: 0.8\n    needs_human: true\n" +
 		"    rules:\n      - {where: runtime_config, actions: []}\n      - {where: capacity, actions: [gitops/set-replicas]}\n" +
 		"    default: [revert, fix, gitops/resync]\n    mitigations: [gitops/rollback]\n"},
-	{name: "stages", cases: true, stages: true, yaml: "mode: pr\nsources: {prometheus: {type: prometheus, url: 'http://x'}}\nrules: [rules]\n" +
-		"kube_state: {kubeconfig: /k}\nworkload_spec: true\nvocab: v0.2\npeer_diff: {enabled: true}\ndifferential: {enabled: true}\ndep_localization: {}\n"},
+	{name: "stages", cases: true, stages: true, yaml: corpusStagesYAML},
+	{name: "stages-conservative", cases: true, stages: true, conflict: true, yaml: corpusStagesYAML + "pipeline: {arbitration: conservative}\n"},
 }
+
+const corpusStagesYAML = "mode: pr\nsources: {prometheus: {type: prometheus, url: 'http://x'}}\nrules: [rules]\n" +
+	"kube_state: {kubeconfig: /k}\nworkload_spec: true\nvocab: v0.2\npeer_diff: {enabled: true}\ndifferential: {enabled: true}\ndep_localization: {}\n"
 
 // corpusAIReplies: the AI variants (report-only mode, the alert of fakePromHTTP): what the scripted model answers.
 var corpusAIReplies = map[string][]string{
@@ -94,7 +98,7 @@ func TestReplayCorpus(t *testing.T) {
 		if v.stages {
 			at := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
 			srcs := Sources{"prometheus": &promFake{values: map[string]*float64{}}}
-			ss := corpusStageSymptoms(at)
+			ss := corpusStageSymptoms(at, v.conflict)
 			corpusRun(t, c, tr, v.reportOnly, srcs, []port.ContextProvider{corpusStageContexts}, at, ss...)
 			n += len(ss)
 		}
@@ -222,9 +226,13 @@ func corpusAI(t *testing.T, dir string, replies []string) int {
 }
 
 // corpusStageSymptoms: one incident per model-free stage (and one none of them concludes on).
-func corpusStageSymptoms(at time.Time) []contract.Symptom {
+func corpusStageSymptoms(at time.Time, conflict bool) []contract.Symptom {
 	var out []contract.Symptom
-	for _, id := range []string{"stage-dx", "stage-peer", "stage-dep", "stage-none"} {
+	ids := []string{"stage-dx", "stage-peer", "stage-dep", "stage-none"}
+	if conflict {
+		ids = append(ids, "stage-conflict")
+	}
+	for _, id := range ids {
 		out = append(out, contract.Symptom{Schema: contract.SchemaSymptom, ID: id, Fingerprint: "fp-" + id, Kind: "custom", Source: "manual", StartsAt: at,
 			Target: contract.Target{Kind: "k8s-workload", Namespace: "shop", Name: "api"}})
 	}
@@ -238,5 +246,11 @@ var corpusStageContexts = labelsBy{
 		peerdiff.LabelObject: "Deployment/api", peerdiff.LabelDeclared: "good", peerdiff.LabelAction: "resync",
 		peerdiff.LabelWhere: "startup_config", peerdiff.LabelBad: "1", peerdiff.LabelGood: "1"}}},
 	"stage-dep": {Target: contract.Target{Labels: map[string]string{deploc.LabelVerdict: deploc.VerdictSuspect, deploc.LabelSuspect: "StatefulSet/postgres",
+		deploc.LabelSignals: "image_pull", deploc.LabelPath: "api>postgres"}}},
+	// peer diff blames the workload's own startup config, dependency localization its upstream: a conflict
+	"stage-conflict": {Target: contract.Target{Labels: map[string]string{peerdiff.LabelResult: "decisive", peerdiff.LabelKind: "env",
+		peerdiff.LabelObject: "Deployment/api", peerdiff.LabelDeclared: "good", peerdiff.LabelAction: "resync",
+		peerdiff.LabelWhere: "startup_config", peerdiff.LabelBad: "1", peerdiff.LabelGood: "1",
+		deploc.LabelVerdict: deploc.VerdictSuspect, deploc.LabelSuspect: "StatefulSet/postgres",
 		deploc.LabelSignals: "image_pull", deploc.LabelPath: "api>postgres"}}},
 }

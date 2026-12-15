@@ -33,7 +33,7 @@ func (*ruleStage) Name() string { return StageRules }
 // Supervision: a crash or timeout of the rules ends the diagnosis (retried), as a source fault does: a rule never
 // silently "does not match".
 func (*ruleStage) Supervision() pipeline.Policy {
-	return pipeline.Policy{Kind: supervise.Rules, FaultEnds: true}
+	return pipeline.Policy{Kind: supervise.Rules, FaultEnds: true, Final: true} // a rule's conclusion is never overridden
 }
 
 func (rs *ruleStage) taken() []RuleResult {

@@ -54,6 +54,9 @@ type Engine struct {
 	// Pipeline: the order of the diagnosis stages by name (pipeline.diagnose: rules, model, the names of Stages); nil
 	// = DefaultPipeline. A name of no stage is an error.
 	Pipeline []string
+	// Arbitration: how the stages' conclusions are arbitrated (pipeline.arbitration; zero = the first conclusion wins).
+	// Conservative: a later stage's differing conclusion makes the diagnosis a report-only conflict (conflictOf).
+	Arbitration pipeline.Options
 	// Timeouts: the supervision bounds of the plugin calls (internal/supervise; nil = the defaults).
 	Timeouts supervise.Timeouts
 	Now      func() time.Time
@@ -90,7 +93,8 @@ func (e *Engine) Diagnose(ctx context.Context, s contract.Symptom) (contract.Dia
 // DefaultPipeline) through the kernel's pipeline: the first that concludes wins, an abstention hands the symptom to
 // the next. A model conclusion passes the accuracy gate. When every stage abstains the diagnosis is "no conclusion",
 // report only, with every stage's reasons in the pipeline's order (each but the rules' prefixed by the stage's name).
-// A stage error aborts (the caller retries).
+// A stage error aborts (the caller retries). Under the conservative arbitration a conflict between conclusions is a
+// report-only diagnosis without a conclusion (conflictOf); on agreement the first conclusion stands as it is.
 func (e *Engine) Trace(ctx context.Context, s contract.Symptom) (contract.Diagnosis, []RuleResult, error) {
 	if e.Rules == nil {
 		return contract.Diagnosis{}, nil, errors.New("diagnose: no rule set")
@@ -100,7 +104,7 @@ func (e *Engine) Trace(ctx context.Context, s contract.Symptom) (contract.Diagno
 	if err != nil {
 		return contract.Diagnosis{}, nil, err
 	}
-	out, err := pipeline.Run(ctx, stages, pipeline.Input{Symptom: s}, e.Timeouts)
+	out, err := pipeline.RunWith(ctx, stages, pipeline.Input{Symptom: s}, e.Timeouts, e.Arbitration)
 	results := rs.taken()
 	switch {
 	case err != nil:
@@ -109,6 +113,8 @@ func (e *Engine) Trace(ctx context.Context, s contract.Symptom) (contract.Diagno
 			d = *out.Result.Diagnosis
 		}
 		return d, results, err
+	case out.Conflict:
+		return e.conflictOf(s, out), results, nil
 	case out.Winner != nil:
 		d := *out.Result.Diagnosis
 		if pipeline.PolicyOf(out.Winner).Gated {
@@ -137,6 +143,33 @@ func (e *Engine) Trace(ctx context.Context, s contract.Symptom) (contract.Diagno
 		Reason:     reason,
 		At:         e.now(),
 	}, results, nil
+}
+
+// conflictOf: the diagnosis of a conflict between the stages' conclusions (conservative arbitration): report only, no
+// conclusion, no fix, no mitigation, no target; every concluding stage's hypotheses, none accepted; the reason names
+// each stage's cause in the pipeline's order.
+func (e *Engine) conflictOf(s contract.Symptom, out pipeline.Outcome) contract.Diagnosis {
+	first := out.Result.Diagnosis
+	d := contract.Diagnosis{Schema: contract.SchemaDiagnosis, ID: s.ID + "/conflict", Symptom: s.ID, By: first.By,
+		ReportOnly: true, At: e.now()}
+	var parts []string
+	add := func(stage string, c *contract.Diagnosis) {
+		for _, h := range c.Hypotheses {
+			h.Accepted = false
+			d.Hypotheses = append(d.Hypotheses, h)
+		}
+		cause := i18n.T("dg.conflict-none")
+		if c.Conclusion != nil {
+			cause = c.Conclusion.Cause
+		}
+		parts = append(parts, stage+": "+cause)
+	}
+	add(out.Winner.Name(), first)
+	for _, o := range out.Others {
+		add(o.Stage, o.Result.Diagnosis)
+	}
+	d.Reason = i18n.T("dg.conflict", strings.Join(parts, "; "))
+	return d
 }
 
 // Built-in stage names (pipeline.diagnose).

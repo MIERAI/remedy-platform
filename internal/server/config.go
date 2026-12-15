@@ -1248,7 +1248,7 @@ func ruleEngine(c *Config, srcs port.Sources) (*diagnose.Engine, error) {
 		return nil, err
 	}
 	return &diagnose.Engine{Rules: set, Sources: srcs, PolicyTier: c.PolicyTier(), Allow: c.AllowPolicy(), Vocab: c.VocabOf(), Fixes: c.FixesOf(),
-		Stages: c.diagnoseStages(), Pipeline: c.diagnosePipeline(), Timeouts: c.timeouts()}, nil
+		Stages: c.diagnoseStages(), Pipeline: c.diagnosePipeline(), Arbitration: c.arbitration(), Timeouts: c.timeouts()}, nil
 }
 
 // driftedFields: verify.Verifier.Drifted over kube_state — what the resynced object (the proposal's kind / name) still

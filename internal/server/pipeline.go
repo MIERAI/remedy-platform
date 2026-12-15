@@ -16,8 +16,24 @@ import (
 // peer_diff, dep_localization) — behind the model they run only when it crashed or hung.
 //
 //	pipeline: {diagnose: [rules, differential, peer_diff, dep_localization, model]}   # fast stages first, the model for what is left
+//
+// Arbitration (step A2): first (or unset) = the first conclusion wins, as before; conservative = the stages after the
+// first conclusion run too and a differing conclusion makes the diagnosis a report-only conflict (a rules conclusion
+// still ends the chain; the model runs after a conclusion only with ArbitrateModel).
+//
+//	pipeline: {arbitration: conservative}
 type PipelineConfig struct {
-	Diagnose []string `yaml:"diagnose,omitempty"`
+	Diagnose       []string `yaml:"diagnose,omitempty"`
+	Arbitration    string   `yaml:"arbitration,omitempty"`
+	ArbitrateModel bool     `yaml:"arbitrate_model,omitempty"`
+}
+
+// arbitration: the configured arbitration (zero = first).
+func (c *Config) arbitration() pipeline.Options {
+	if c.Pipeline == nil {
+		return pipeline.Options{}
+	}
+	return pipeline.Options{Mode: pipeline.Mode(c.Pipeline.Arbitration), ArbitrateModel: c.Pipeline.ArbitrateModel}
 }
 
 // diagnoseStages: the configured model-free stages, in their default order.
@@ -54,6 +70,18 @@ func (c *Config) checkPipeline() error {
 	order := c.diagnosePipeline()
 	if c.Pipeline == nil {
 		return nil
+	}
+	switch pipeline.Mode(c.Pipeline.Arbitration) {
+	case "", pipeline.First:
+		if c.Pipeline.ArbitrateModel {
+			return fmt.Errorf("pipeline.arbitrate_model: only with arbitration: conservative")
+		}
+	case pipeline.Conservative:
+	default:
+		return fmt.Errorf("pipeline.arbitration: %q (want first or conservative)", c.Pipeline.Arbitration)
+	}
+	if c.Pipeline.Diagnose == nil && c.Pipeline.Arbitration != "" {
+		return nil // the default order, arbitrated
 	}
 	if len(order) == 0 {
 		return fmt.Errorf("pipeline.diagnose: at least one stage (or leave pipeline out for the default order)")
