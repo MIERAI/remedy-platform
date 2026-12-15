@@ -165,6 +165,7 @@ type Diagnoser struct {
 type Verdict struct {
 	By         string               `json:"by,omitempty"`
 	Rule       string               `json:"rule,omitempty"`
+	Entry      string               `json:"entry,omitempty"` // the knowledge entry "<id>@<version>" (contract 1.3)
 	Model      string               `json:"model,omitempty"`
 	Conclusion *contract.Conclusion `json:"conclusion,omitempty"`
 	Fix        *contract.FixSpec    `json:"fix,omitempty"`
@@ -176,7 +177,7 @@ type Verdict struct {
 
 // VerdictOf: the comparable part of d.
 func VerdictOf(d contract.Diagnosis) *Verdict {
-	return &Verdict{By: d.By, Rule: d.Rule, Model: d.Model, Conclusion: d.Conclusion, Fix: d.Fix, Mitigation: d.Mitigation,
+	return &Verdict{By: d.By, Rule: d.Rule, Entry: d.Entry, Model: d.Model, Conclusion: d.Conclusion, Fix: d.Fix, Mitigation: d.Mitigation,
 		Target: d.Target, ReportOnly: d.ReportOnly, Reason: d.Reason}
 }
 

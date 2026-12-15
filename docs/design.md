@@ -10,7 +10,7 @@
 
 1. **通用核心**：核心只懂「症状 → 诊断 → 提案 → 效果确认」这个闭环，不懂任何具体系统。
 2. **环境插件**：症状从哪来（Prometheus、Alertmanager、日志、追踪）、上下文从哪取（部署历史、API 清单）、修法写到哪（api-factory 的设计书、GitOps 仓库、issue），全部是插件。
-3. **版本化契约**：部件之间只通过带 `schema` 版本的契约连接（`symptom/v1`、`diagnosis/v1`、`proposal/v1`、`outcome/v1`、`case/v1`）。v1 之内只做加法（可选字段、新的枚举值），每次加法把契约的 minor 版本（`contract.ContractVersion`，各 schema 的 `$comment`，当前 1.1）加一并写进 CHANGELOG；读的一方忽略不认识的字段，**不认识的 `outcome.state` 一律当作「未解决」**（不关事件、不算修法有效）。其他改动是新的 schema 版本（`/v2`），分两步引入。
+3. **版本化契约**：部件之间只通过带 `schema` 版本的契约连接（`symptom/v1`、`diagnosis/v1`、`proposal/v1`、`outcome/v1`、`case/v1`）。v1 之内只做加法（可选字段、新的枚举值），每次加法把契约的 minor 版本（`contract.ContractVersion`，各 schema 的 `$comment`，当前 1.3）加一并写进 CHANGELOG；读的一方忽略不认识的字段，**不认识的 `outcome.state` 一律当作「未解决」**（不关事件、不算修法有效）。其他改动是新的 schema 版本（`/v2`），分两步引入。
 4. **只读 + 只开 PR**：平台对被观察的系统永远只读；唯一的「写」是开 PR / issue。**永远不自动合并**。
 5. **确定性优先**：能写成规则的不用 AI；AI 的每个输出后面都有确定性的检查兜底。
 6. **经验在 AI 外面**：经验存成可审查、可测试的规则和案例，不存在模型权重或提示词里。
@@ -319,6 +319,8 @@ verify: { query: '...', expect: '< 0.5', within: 7d }
   - `trigger: true` 时默认打开（`regression_watch: false` 关闭）。
 
 `outcome` 的累计就是「**哪种症状用哪种修法真的有效**」的数据，用于评估规则和 AI 的准确率。
+
+- **结果记下是哪条知识下的结论**（`outcome.entry`，2026-12-15，契约 1.3，§7.6 第 2 步）：`<编号>@<版本>`，编号和 `remedy knowledge list` 打印的相同——规则的结论是规则 id，判断树的候选是 `diffdx:<树名>`。模型、人、评测的标准答案、作为代码的环节（`peer-diff`、`dep-localization`）、没有结论 → 不写这个字段。诊断（`diagnosis.entry`）和提案里的诊断引用（`proposal.diagnosis.entry`）带同一个值，结果从它们抄过来；共用诊断的事件（`source: correlated:…`）带领头事件的值，以后按条目统计时要按 `source` 去重。只是记录：没有任何决定读它。
 
 ### 6.4 事件的状态
 
@@ -1145,7 +1147,8 @@ remedy-platform
 - 判断树和清单不论 `differential` / `domain` 开没开都列出；诊断时没有任何代码读这个视图——规则环节、判断树环节、模型的清单照旧各自加载。
 - **查看**：`remedy knowledge list [--config remedy.yaml]` 列出每个条目（种类、编号、状态、版本、来源、家族、文件）和按种类 × 状态的计数；`--rules 目录,…` 不读配置，用这些规则目录加内置的树和清单。仓库自带的：规则 18、树 9、清单 3，共 30，全部正式。
 - **验证**：重放闸门（024a50d 写的语料，7 个变体共 296 次处理）0 差异；内核行数不变（4146）。
-- **后面几步**：② 修复结果加 `entry: 编号@版本`；③ 文件加信封（`knowledge/v1`）、两份清单合成一份、树的哈希只钉正文；④ `remedy knowledge stats` / `screen`（统计和胸腺筛选，离线）；⑤ 内核：非正式的结论一律当弃权并记影子留痕（开关默认关）；⑥ `remedy learn` 产出影子条目。
+- **第 2 步（2026-12-15）**：诊断、提案的诊断引用、修复结果都带 `entry: <编号>@<版本>`（§6.3 末尾），事件留痕里环节和决定的结论（`verdict.entry`）也带。诊断引擎有一个可选的 `Entry` 函数（内核 +6 行，`internal/diagnose/diagnose.go`），由服务器按引擎自己的规则和（开着时的）判断树接上（`internal/server/knowledge.go`）；两处结果的构造（`server.go`、`verify.go`）只是照抄。重放比较时，录下的结论里没有、重放时才有的 `entry` 不算差异（`trace.AddedLater`），录下了就照常比较。验证：3379cb2 写的语料（296 次处理）重放 0 差异；不忽略时正好 246 处差异，全是 `verdict.entry`（决定 122、引擎 122、判断树环节 2），别的没有变；新写的语料（带 `entry`）重放也是 0 差异。契约升到 1.3（只加了可选字段；`schema` 的值仍是 `outcome/v1` 等）。
+- **后面几步**：③ 文件加信封（`knowledge/v1`）、两份清单合成一份、树的哈希只钉正文；④ `remedy knowledge stats` / `screen`（统计和胸腺筛选，离线）；⑤ 内核：非正式的结论一律当弃权并记影子留痕（开关默认关）；⑥ `remedy learn` 产出影子条目。
 
 ## 8. 错误记录（M3，属于 api-factory 侧）
 

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/MIERAI/remedy-platform/internal/ai"
+	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/diffdx"
 	"github.com/MIERAI/remedy-platform/internal/rule"
 )
@@ -98,5 +99,37 @@ func TestDuplicateAndEmptyIDs(t *testing.T) {
 func TestNilSources(t *testing.T) {
 	if FromRules(nil) != nil || FromTrees(nil) != nil || FromChecklist(nil, "") != nil {
 		t.Fatal("nil sources give entries")
+	}
+}
+
+// EntryOf: the rule a conclusion names, a differential candidate's tree; nothing for the model, code stages, checklist
+// ids, unknown rules or no conclusion.
+func TestEntryOf(t *testing.T) {
+	set := load(t)
+	con := &contract.Conclusion{Category: "x"}
+	for _, c := range []struct {
+		d    contract.Diagnosis
+		want string
+	}{
+		{contract.Diagnosis{By: "rule", Rule: "drift-resync", Conclusion: con}, "drift-resync@1"},
+		{contract.Diagnosis{By: "rule", Rule: diffdx.RulePrefix + "node/kubelet_down", Conclusion: con}, "diffdx:node@1"},
+		{contract.Diagnosis{By: "rule", Rule: "drift-resync"}, ""},                                  // no conclusion
+		{contract.Diagnosis{By: "ai", Model: "m", Conclusion: con}, ""},                             // the model
+		{contract.Diagnosis{By: "ai", Rule: "drift-resync", Conclusion: con}, ""},                   // not a rule-kind diagnosis
+		{contract.Diagnosis{By: "rule", Rule: "peer-diff", Conclusion: con}, ""},                    // a stage that is code
+		{contract.Diagnosis{By: "rule", Rule: "dep-localization", Conclusion: con}, ""},             // a stage that is code
+		{contract.Diagnosis{By: "rule", Rule: PrefixChecklist + "image-pull", Conclusion: con}, ""}, // never concludes
+		{contract.Diagnosis{By: "rule", Rule: "no-such-rule", Conclusion: con}, ""},
+	} {
+		if got := set.EntryOf(c.d); got != c.want {
+			t.Errorf("%s/%s: %q, want %q", c.d.By, c.d.Rule, got, c.want)
+		}
+	}
+	var none *Set
+	if none.EntryOf(contract.Diagnosis{By: "rule", Rule: "drift-resync", Conclusion: con}) != "" {
+		t.Fatal("nil set gives an entry")
+	}
+	if (Entry{ID: "a", Version: 3}).Ref() != "a@3" {
+		t.Fatal("ref")
 	}
 }

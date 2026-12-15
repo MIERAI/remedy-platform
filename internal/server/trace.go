@@ -82,14 +82,18 @@ func (c *Config) modelFreeStageNames() []string {
 
 // traceDiagnoser: the engine with its sources, stages and AI fallback (model, sources) recording; the engine as a
 // whole records its output. tr nil = eng unchanged. Build and Replay both go through it.
+// Every diagnosis (and every stage's, where the trace records it) carries the knowledge entry behind its conclusion
+// (knowledge.go).
 func (c *Config) traceDiagnoser(tr *trace.Tracer, eng *diagnose.Engine, aiFB *AIFallback) port.Diagnoser {
+	entries := c.entrySet(eng)
+	eng.Entry = entries.EntryOf
 	if tr == nil {
 		return eng
 	}
 	eng.Sources = tr.Sources(eng.Sources)
 	for i, st := range eng.Stages {
 		if f, ok := st.(diagnose.FuncStage); ok {
-			f.F = tr.Stages([]string{f.N}, []trace.StageFunc{f.F})[0]
+			f.F = tr.Stages([]string{f.N}, []trace.StageFunc{stageEntries(f.F, entries)})[0]
 			eng.Stages[i] = f
 		}
 	}

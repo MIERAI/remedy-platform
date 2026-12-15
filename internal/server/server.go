@@ -818,7 +818,7 @@ func SetLive(ctx context.Context, st port.Store, id string, at time.Time) (port.
 func outcome(inc port.Incident, state string, now time.Time, note string) contract.Outcome {
 	o := contract.Outcome{Schema: contract.SchemaOutcome, Incident: inc.ID, State: state, Note: note, At: now}
 	if d := inc.Diagnosis; d != nil {
-		o.By, o.Model = d.By, d.Model
+		o.By, o.Model, o.Entry = d.By, d.Model, d.Entry
 		if d.Conclusion != nil {
 			o.Category, o.Layer = d.Conclusion.Category, d.Conclusion.Layer
 		}
@@ -827,7 +827,7 @@ func outcome(inc port.Incident, state string, now time.Time, note string) contra
 		o.Proposal, o.Category, o.Layer = p.ID, p.Category, p.Layer
 		o.Track, o.Op = p.Track, p.Change.Plugin+"/"+p.Change.Op
 		if p.Diagnosis.By != "" {
-			o.By, o.Model = p.Diagnosis.By, p.Diagnosis.Model
+			o.By, o.Model, o.Entry = p.Diagnosis.By, p.Diagnosis.Model, p.Diagnosis.Entry
 		}
 	}
 	if inc.PR != nil {
