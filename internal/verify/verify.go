@@ -71,7 +71,7 @@ type Verifier struct {
 	// Cure (verify.cure; discriminate.go): a resolution records Outcome.Cure (cause_removed / rollout). Off = not
 	// recorded.
 	Cure bool
-	// ResyncCause (fixes_2026_12_14.resync_cause; discriminate.go): a resync names its cause — the object's fields that differ from
+	// ResyncCause (the resync_cause part; discriminate.go): a resync names its cause — the object's fields that differ from
 	// the repository. When Drifted says the resynced object no longer differs, the resolution records a check of the
 	// cause (VerifiedCause; with Cure, cure cause_removed). Off, or Drifted nil = as before.
 	ResyncCause bool

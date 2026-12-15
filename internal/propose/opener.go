@@ -42,7 +42,7 @@ type Opener struct {
 	// PartialRevert: for a revert-change, tell the gitops plugin the fix surface of the conclusion (propose.partial_revert)
 	// so it undoes only the commit's changes inside it. false (default): the whole commit, as always.
 	PartialRevert bool
-	// Fixes: fixes_2026_12_14 (the fix surface of a place under its switches: axisrules.FixSurfaceIn); zero = as before.
+	// Fixes: the fix parts (the fix surface of a place under its switches: axisrules.FixSurfaceIn); zero = as before.
 	Fixes axisrules.Fixes
 }
 

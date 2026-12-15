@@ -45,7 +45,7 @@ type Engine struct {
 	// Vocab: the where vocabulary ("" = as it has been). decide.VocabV02: a config_drift rule's where comes from the one
 	// drift table (axisrules.WhereOfDriftIn).
 	Vocab decide.Vocab
-	// Fixes: the switches of fixes_2026_12_14 the rule conclusions' facts are read under (axisrules.Facts.WithFixes; zero =
+	// Fixes: the switches of the fix parts the rule conclusions' facts are read under (axisrules.Facts.WithFixes; zero =
 	// as before).
 	Fixes axisrules.Fixes
 	// Stages: the plugin stages of the pipeline (the model-free ones: differential, peer_diff, dep_localization; e.g.

@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// Outside the namespace (fixes_2026_12_14.stray_cluster, default off; 2026-12-14). The stray check (stray.go) and every other
+// Outside the namespace (the stray_cluster part, 2026-12-14; always on since 2026-12-15). The stray check (stray.go) and every other
 // fact of this provider look at the target's namespace only. Two kinds of objects outside it can still be the cause:
 //
 //   - a workload or Job in another namespace that nobody declared, made shortly before the symptom, that takes the
@@ -43,7 +43,7 @@ var (
 		"validatingadmissionpolicybindings.admissionregistration.k8s.io"}
 )
 
-// Labels written only with fixes_2026_12_14.stray_cluster (absent otherwise: the labels as before).
+// Labels written only with the stray_cluster part (absent otherwise: the labels as before).
 const (
 	LabelForeign        = "remedy_k8s_foreign"         // foreign workloads listed (see the package comment of cluster.go)
 	LabelForeignObjects = "remedy_k8s_foreign_objects" // them, <Kind>/<namespace>/<name> "+"-joined, at most 5 ("none")
@@ -79,7 +79,7 @@ type AdmissionFinding struct {
 
 func (a AdmissionFinding) String() string { return a.Kind + "/" + a.Name }
 
-// ClusterFacts: the facts from outside the namespace (nil = fixes_2026_12_14.stray_cluster is off).
+// ClusterFacts: the facts from outside the namespace (nil = the stray_cluster part is off).
 type ClusterFacts struct {
 	Foreign   []ForeignFinding
 	NForeign  int // before the cut
@@ -154,7 +154,7 @@ func (p *Provider) clusterFacts(ctx context.Context, cg ClusterGetter, snap *Sna
 			}
 		}
 		if _, done := p.warned.LoadOrStore("cluster "+kinds[0], true); !done {
-			slog.Warn("fixes_2026_12_14.stray_cluster: this part is left out", "kinds", strings.Join(kinds, ","), "err", err)
+			slog.Warn("kube_state stray_cluster: this part is left out", "kinds", strings.Join(kinds, ","), "err", err)
 		}
 		return nil
 	}

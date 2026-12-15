@@ -98,7 +98,7 @@ type Diagnoser struct {
 	// Vocab: the where vocabulary ("" = as it has been; decide.VocabV02 adds the place admission and the conclusion
 	// field culprit_object to the prompt and the parsing; decide.VocabV03 also the place node_component). Off, the prompt and every conclusion are as before.
 	Vocab decide.Vocab
-	// Fixes: the switches of fixes_2026_12_14 the conclusion's facts are read under (zero = as before).
+	// Fixes: the switches of the fix parts the conclusion's facts are read under (zero = as before).
 	Fixes axisrules.Fixes
 	Now   func() time.Time
 	// NoEvidenceTrace: do not record Run.ContextDocs / PromptLabels / CitedDocs (ai.evidence_trace: false). The
@@ -330,7 +330,7 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 			diag.Target = PlatformTarget(fix, s)
 			labDecision(st.d.PolicyTier, fix, s)
 			if l := s.Target.Labels; fix == nil && decide.For(conc.Category).Resync {
-				// fixes_2026_12_14.stray_over_drift: the resync was left out because a stray object re-applies the drift
+				// the stray_over_drift part: the resync was left out because a stray object re-applies the drift
 				if strays := axisrules.StrayDrives(l, l[labelDriftKind], l[labelDriftName]); len(strays) > 0 {
 					diag.Reason = joinReason(diag.Reason, i18n.T("ai.stray-over-drift", l[labelDriftKind], l[labelDriftName], strings.Join(strays, ", ")))
 				}

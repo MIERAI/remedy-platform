@@ -11,9 +11,9 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/source/prometheus"
 )
 
-// Two parts of fixes_2026_12_14 on the recent-change side.
+// Two fix parts on the recent-change side.
 //
-// A rollout whose pods never start (Provider.TemplateRollout, fixes_2026_12_14.origin). The change is read from the
+// A rollout whose pods never start (Provider.TemplateRollout, the origin part). The change is read from the
 // running containers (kube_pod_container_info); a pod that never gets a container — Pending on a scheduling gate, a
 // node selector nothing matches, a quota that refuses it — has none, and a rollout of such pods (with the old ones
 // gone: a Recreate strategy, a scale-up) looked like "no new pods": no rollout, so a repository commit that caused it
