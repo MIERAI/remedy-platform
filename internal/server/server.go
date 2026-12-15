@@ -593,8 +593,22 @@ func (s *Server) propose(ctx context.Context, r *Report, inc port.Incident, now 
 				ok, cost := s.revise(ctx, &d, inc.Symptom, ref)
 				inc.Cost = inc.Cost.Add(cost)
 				if ok {
+					// the revised change goes through the same policy as the first one: the allow-list and the
+					// repeat-fix limit (a revision may name other fields, e.g. ones a human must fill)
+					allowFinal(s.o.Allow, &d)
+					s.repeatLimit(ctx, r, inc, &d, now)
 					inc.Diagnosis = &d
-					continue
+					if ref.Track != contract.TrackMitigation && d.Fix == nil {
+						inc.State, inc.UpdatedAt = StateReportOnly, now
+						o := outcome(inc, contract.OutcomeReportOnly, now, d.Reason+i18n.T("srv.handover"))
+						inc.Outcome = &o
+						if s.put(ctx, r, inc) {
+							s.record(ctx, r, o)
+							s.endReport(ctx, r, inc)
+						}
+						return
+					}
+					continue // a mitigation the policy made report-only: the root track
 				}
 			}
 			reason := i18n.T("srv.plugin-refused") + ref.Reason
