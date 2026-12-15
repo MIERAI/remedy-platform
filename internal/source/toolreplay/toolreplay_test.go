@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -166,5 +167,45 @@ func TestNodeReader(t *testing.T) {
 	}
 	if len(s.Calls) != 0 {
 		t.Fatalf("platform reads counted as calls: %v", s.Calls)
+	}
+}
+
+// grep reads what the output means, not its layout; a claim that is false stays false.
+func TestGrepSemantics(t *testing.T) {
+	alerts := `{
+  "alerts": [
+    {"evidence": ["NETWORK_QUALITY_DEGRADED [TCP Retransmission] | x"], "name": "node-a", "type": "Node"},
+    {"evidence": ["LATENCY_DEGRADATION [Slow Response] | y"], "name": "svc-b", "type": "Service"}
+  ],
+  "status": "has_anomalies"
+}`
+	describe := "    Readiness:  http-get http://:3550/ delay=5s\n      cpu:         5\n"
+	cases := []struct {
+		out, pat string
+		want     int
+	}{
+		{describe, `Readiness: http-get http://:3550/`, 1},                   // blank space
+		{describe, `"cpu: 5"`, 1},                                            // quotes and blank space
+		{describe, `cpu: 6`, 0},                                              // false stays false
+		{describe, `Liveness`, 0},                                            //
+		{"No error logs found for svc-b in shop namespace.", `(?i)error`, 0}, // nothing found
+		{"No resources found in shop namespace.", `(?i)shop`, 0},
+		{"No resources found in shop namespace.", `No resources found`, 1}, // the answer itself
+		{"No resources found in shop namespace.", `(?i)found in shop`, 1},
+		{"No resources found in shop namespace.", `No matching pods`, 0}, // false stays false
+		{"error: something\nNo resources found", `(?i)error`, 1},         // not a nothing-found answer
+		{alerts, `(?i)NETWORK_QUALITY_DEGRADED.*node-a`, 1},              // one record, two fields
+		{alerts, `(?i)NETWORK_QUALITY_DEGRADED.*svc-b`, 0},               // two records do not join
+		{alerts, `(?i)status`, 1},                                        // a line match wins: no record pass
+	}
+	for _, c := range cases {
+		re := regexp.MustCompile(unquote(c.pat))
+		var ws *regexp.Regexp
+		if w := collapseWS(unquote(c.pat)); w != unquote(c.pat) {
+			ws = regexp.MustCompile(w)
+		}
+		if got := grepLines(c.out, re, ws); len(got) != c.want {
+			t.Errorf("%q on %q: got %d lines %q, want %d", c.pat, c.out, len(got), got, c.want)
+		}
 	}
 }

@@ -256,6 +256,14 @@ func (c *Config) BuildAI() (*AIFallback, func() error, error) {
 		TemplateFixes: axisrules.TemplateMode(a.TemplateFixes), PolicyTier: c.PolicyTier(), NoEvidenceTrace: a.EvidenceTrace != nil && !*a.EvidenceTrace,
 		Allow: c.AllowPolicy(), Vocab: c.VocabOf(), Fixes: c.FixesOf(),
 	}
+	de, deMode, err := c.domainExperts()
+	if err != nil {
+		_ = m.Close()
+		return nil, nil, err
+	}
+	if de != nil {
+		d.Domain, d.DiscriminateMode = de, deMode
+	}
 	fb := &AIFallback{D: d, Samples: a.Samples, MaxPerDay: a.MaxPerDay, BudgetPerDay: a.BudgetPerDay, RunsDir: c.Path(a.RunsDir)}
 	if a.RunsDir == "" {
 		fb.RunsDir = ""
@@ -275,6 +283,9 @@ func (c *Config) BuildAI() (*AIFallback, func() error, error) {
 			MaxTurns: turns, MaxQueries: e.maxQueries(), MaxExprLen: a.maxQueryLen(),
 			TemplateFixes: axisrules.TemplateMode(a.TemplateFixes), PolicyTier: c.PolicyTier(), NoEvidenceTrace: d.NoEvidenceTrace,
 			Allow: c.AllowPolicy(), Vocab: c.VocabOf(), Fixes: c.FixesOf(),
+		}
+		if de != nil { // the escalation model gets the same triage and experts
+			fb.Escalate.Domain, fb.Escalate.DiscriminateMode = de, deMode
 		}
 		fb.EscalatePolicy, fb.EscalateMaxPerDay = e.policy(), e.MaxPerDay
 		fb.EscalateBudgetPerDay, fb.EscalateReserve = e.BudgetPerDay, e.Reserve
