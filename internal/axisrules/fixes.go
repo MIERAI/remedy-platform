@@ -202,7 +202,8 @@ func (f Facts) networkRevert(o decide.Origin) bool {
 	if !f.fx.RevertNetworkFields || o != decide.GitopsChange {
 		return false
 	}
-	if f.Repo != RepoYes || !f.targetRollout() || f.DriftOnTarget || !f.commitFits(decide.Network) {
+	// PodMutated is also in targetRollout; checked here on its own so this exception never rests on that helper
+	if f.Repo != RepoYes || !f.targetRollout() || f.PodMutated || f.DriftOnTarget || !f.commitFits(decide.Network) {
 		return false
 	}
 	if len(f.CommitPaths) == 0 || len(f.CommitOthers) > 0 {

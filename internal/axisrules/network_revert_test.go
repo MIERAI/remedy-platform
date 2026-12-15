@@ -120,6 +120,23 @@ func TestNetworkRevertRefusals(t *testing.T) {
 	}
 }
 
+// Pods changed in place refuse the exception whatever else holds (facts built directly, not from labels), with the
+// gitops_change origin given as a model or rule would.
+func TestNetworkRevertRefusesPodMutated(t *testing.T) {
+	ax := decide.Axes{Where: decide.Network, Origin: decide.GitopsChange}
+	ok := Facts{Rollout: true, Repo: RepoYes, CommitPaths: []string{"hostAliases"}}.WithFixes(fxNet)
+	if d := Decide(Input{Category: "network_issue", Axes: ax, Facts: ok}); d.Kind != decide.Revert {
+		t.Fatalf("baseline: %+v", d)
+	}
+	bad := Facts{Rollout: true, Repo: RepoYes, CommitPaths: []string{"hostAliases"}, PodMutated: true}.WithFixes(fxNet)
+	if bad.networkRevert(decide.GitopsChange) {
+		t.Fatal("networkRevert with pods changed in place")
+	}
+	if d := Decide(Input{Category: "network_issue", Axes: ax, Facts: bad}); d.Kind != decide.ReportOnly || d.Fix != nil {
+		t.Fatalf("pods changed in place: %+v", d)
+	}
+}
+
 // A model-filled template fix never stands at the network place (pr mode: report-only, the revert or nothing); in
 // suggest mode the revert is a suggestion as at the other places. revert_only_cause and the allow-list apply as
 // everywhere.
