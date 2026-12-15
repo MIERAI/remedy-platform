@@ -37,12 +37,18 @@ func TestLabBypassNeedsLabAndPR(t *testing.T) {
 	}{
 		{"gate: {lab_bypass: true}\n", "lab: true"},
 		{"lab: true\nmode: report-only\nreports: r\ngate: {lab_bypass: true}\n", "only with mode pr"},
-		{"lab: true\ngate: {lab_bypass: true}\n", ""},
-		{"lab: true\nmode: pr\ngate: {lab_bypass: true}\n", ""},
+		{"lab: true\ndata_class: synthetic\ngate: {lab_bypass: true}\n", ""},
+		{"lab: true\nmode: pr\ndata_class: synthetic\ngate: {lab_bypass: true}\n", ""},
+		// lab_bypass needs synthetic data: data_class unset (= production), production or personal is refused
+		{"lab: true\ngate: {lab_bypass: true}\n", "needs data_class: synthetic (it is production"},
+		{"lab: true\ndata_class: production\ngate: {lab_bypass: true}\n", "needs data_class: synthetic (it is production"},
+		{"lab: true\ndata_class: personal\ngate: {lab_bypass: true}\n", "needs data_class: synthetic (it is personal"},
 		{"workload_repos: [{namespace: 'a-(', repo: /r}]\n", "namespace"},
 		{"workload_repos: [{namespace: 'a-.*'}]\n", "required"},
 		{"verify: {hold: 2m}\n", "lab environments only"},
-		{"lab: true\nverify: {hold: 2m, within: 10m}\n", ""},
+		{"lab: true\ndata_class: synthetic\nverify: {hold: 2m, within: 10m}\n", ""},
+		{"lab: true\nverify: {hold: 2m}\n", "needs data_class: synthetic (it is production"},
+		{"lab: true\ndata_class: personal\nverify: {within: 10m}\n", "needs data_class: synthetic (it is personal"},
 	} {
 		_, err := loadYAML(t, labBase+tc.body)
 		if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
@@ -66,7 +72,7 @@ func TestLabBypassGate(t *testing.T) {
 	if _, ok := c.gate(denyGate{}, log).(denyGate); !ok {
 		t.Fatal("without lab_bypass the gate must be unchanged")
 	}
-	c, err = loadYAML(t, labBase+"lab: true\ngate: {lab_bypass: true}\n")
+	c, err = loadYAML(t, labBase+"lab: true\ndata_class: synthetic\ngate: {lab_bypass: true}\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +118,7 @@ func TestWorkloadRepos(t *testing.T) {
 
 func TestLabBypassMitigationAndModel(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	c, err := loadYAML(t, labBase+"lab: true\ngate: {lab_bypass: true}\n")
+	c, err := loadYAML(t, labBase+"lab: true\ndata_class: synthetic\ngate: {lab_bypass: true}\n")
 	if err != nil {
 		t.Fatal(err)
 	}

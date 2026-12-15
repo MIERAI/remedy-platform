@@ -12,8 +12,8 @@ package server
 //	lab: true                       LAB ONLY. Marks a throwaway environment (the zoo's own cluster, ledger and
 //	gate: {lab_bypass: true}        gitops repo). lab_bypass lets AI conclusions of layer L0/L1/L2 through the
 //	                                accuracy gate although the category has too few labeled samples, so the
-//	                                zoo can exercise the PR path end to end. Refused unless mode is pr and
-//	                                lab: true is set; logged at WARN on every build and every bypassed
+//	                                zoo can exercise the PR path end to end. Refused unless mode is pr,
+//	                                lab: true and data_class: synthetic are set; logged at WARN on every build and every bypassed
 //	                                decision. L3/L4 stay report-only (the layer rule is not bypassed).
 
 import (
@@ -71,11 +71,19 @@ func (c *Config) checkExtra() error {
 		if c.Mode != "" && c.Mode != ModePR {
 			return fmt.Errorf("gate.lab_bypass: only with mode pr (mode %q)", c.Mode)
 		}
+		if c.dataClass() != DataSynthetic {
+			return fmt.Errorf("gate.lab_bypass is for lab environments with synthetic data only: needs data_class: synthetic (it is %s; never on a real system)", c.dataClass())
+		}
 	}
-	if (c.Verify.Hold > 0 || c.Verify.Within > 0) && !x.Lab {
+	if c.Verify.Hold > 0 || c.Verify.Within > 0 {
 		// shortened verify windows (every spec's hold / within) are for test beds: a real system confirms a fix
 		// over the windows its rules and defaults state
-		return fmt.Errorf("verify.hold / verify.within override every verify window: lab environments only (set lab: true)")
+		if !x.Lab {
+			return fmt.Errorf("verify.hold / verify.within override every verify window: lab environments only (set lab: true)")
+		}
+		if c.dataClass() != DataSynthetic {
+			return fmt.Errorf("verify.hold / verify.within override every verify window: lab environments with synthetic data only: needs data_class: synthetic (it is %s)", c.dataClass())
+		}
 	}
 	if h := c.HorizontalScan; h != nil {
 		if h.OpenPRs && (!x.Lab || (c.Mode != "" && c.Mode != ModePR)) {

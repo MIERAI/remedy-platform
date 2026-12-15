@@ -166,7 +166,8 @@ and [docs/design.md](docs/design.md) §6.
 - **Safe defaults, explicit opt-in.** `mode` has no default; the shipped examples are report-only. PR mode needs
   `mode: pr` plus configured repos. Accuracy-gate bypass (`gate.lab_bypass`), shortened verify windows
   (`verify.hold/within`) and PRs from horizontal scans (`horizontal_scan.open_prs`) are **lab-only**: refused unless
-  `lab: true` is set, and logged at WARN. Never set `lab: true` on a real system.
+  `lab: true` is set (the gate bypass and the verify windows also need `data_class: synthetic`), and logged at WARN.
+  Never set `lab: true` on a real system.
 - **Data leaving your environment.** Only with a cloud model (see Models). Evidence keeps aggregates and short
   excerpts, never keys or raw records.
 - **Untrusted input.** Alert labels, logs and metric values can carry text written by anyone who can influence your
