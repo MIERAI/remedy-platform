@@ -4,6 +4,17 @@
 # (period × failureThreshold < 15s), 同时放宽到 10s × 3, 否则时间参数不变。
 # 事实来源: 上下文插件 signals (kubelet /metrics/probes 的 prober_probe_total, 症状开始前 10 分钟) 和 workload_spec
 # (gitops 仓库里渲染后的探针)。任一没有配置 / 没有数据 → 标签是空的 → 不命中, 交给 AI。
+knowledge:
+  schema: knowledge/v1
+  id: probe-liveness-wrong-path
+  kind: rule
+  version: 1
+  status: active
+  provenance: {by: human}
+  owner: maintainers
+  family: probe_misconfiguration
+  screening: {}
+  history: []
 schema: rule/v1
 id: probe-liveness-wrong-path
 category: probe_misconfiguration

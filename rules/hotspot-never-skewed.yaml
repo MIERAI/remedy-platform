@@ -2,6 +2,17 @@
 # 症状来自定期扫描 (kind: review)。改回「否」降低复杂度 (桶表、视图、触发器都不需要了)。
 # 注意: api-factory 现在只在 同时抢 = 不确定 时生成热键监控; 「是」的 API 要先有这些指标, 这条规则才可能命中
 # (没有数据 = 缺少证据 = 不命中, 不会误报)。
+knowledge:
+  schema: knowledge/v1
+  id: hotspot-never-skewed
+  kind: rule
+  version: 1
+  status: active
+  provenance: {by: human}
+  owner: maintainers
+  family: hotspot-unneeded
+  screening: {}
+  history: []
 schema: rule/v1
 id: hotspot-never-skewed
 category: hotspot-unneeded

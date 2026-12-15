@@ -45,7 +45,10 @@ const (
 
 // Discrimination: the checklist file (version 1).
 type Discrimination struct {
-	Version int `yaml:"version"`
+	// Knowledge: the knowledge/v1 envelopes of the groups (id lookalike:<group>, kind checklist), at most one per group;
+	// a group without one is active, version 1, by a human. Not evaluated.
+	Knowledge []contract.KnowledgeEnvelope `yaml:"knowledge,omitempty"`
+	Version   int                          `yaml:"version"`
 	// Never: RE2 patterns (case-insensitive) against the answer fields; a conclusion matching any is never sent back.
 	Never  []string    `yaml:"never"`
 	Groups []DiscGroup `yaml:"groups"`
@@ -93,6 +96,19 @@ type discHeld struct {
 	answer string
 }
 
+// DiscEntryPrefix: the knowledge entry id of a checklist group is DiscEntryPrefix + the group's name.
+const DiscEntryPrefix = "lookalike:"
+
+// Envelope: the knowledge envelope of the named group; nil = none.
+func (d *Discrimination) Envelope(group string) *contract.KnowledgeEnvelope {
+	for i := range d.Knowledge {
+		if d.Knowledge[i].ID == DiscEntryPrefix+group {
+			return &d.Knowledge[i]
+		}
+	}
+	return nil
+}
+
 // LoadDiscrimination reads and checks a checklist file.
 func LoadDiscrimination(path string) (*Discrimination, error) {
 	b, err := os.ReadFile(path)
@@ -127,6 +143,21 @@ func ParseDiscrimination(b []byte) (*Discrimination, error) {
 	}
 	if len(d.Groups) == 0 {
 		return nil, fmt.Errorf("discrimination: no groups")
+	}
+	groups := map[string]bool{}
+	for _, g := range d.Groups {
+		groups[DiscEntryPrefix+g.Name] = true
+	}
+	enveloped := map[string]bool{}
+	for i := range d.Knowledge {
+		e := &d.Knowledge[i]
+		if !groups[e.ID] || enveloped[e.ID] {
+			return nil, fmt.Errorf("discrimination: knowledge[%d]: id %q is no group's or repeated", i, e.ID)
+		}
+		enveloped[e.ID] = true
+		if err := e.Check(contract.KnowledgeChecklist, e.ID); err != nil {
+			return nil, fmt.Errorf("discrimination: %w", err)
+		}
 	}
 	var err error
 	if d.never, err = compileAll("never", d.Never); err != nil {

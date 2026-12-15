@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/expr-lang/expr"
 	"github.com/expr-lang/expr/vm"
 	"gopkg.in/yaml.v3"
@@ -31,9 +32,12 @@ var builtin embed.FS
 
 // Tree: the differential of one domain (one YAML file).
 type Tree struct {
-	Version int    `yaml:"version"`
-	Name    string `yaml:"tree"`
-	Domain  string `yaml:"domain"`
+	// Knowledge: the tree's knowledge/v1 envelope (id diffdx:<tree>, kind tree); nil = active, version 1, by a human.
+	// Not evaluated, and not part of the pinned body (trees_pin_test.go).
+	Knowledge *contract.KnowledgeEnvelope `yaml:"knowledge,omitempty"`
+	Version   int                         `yaml:"version"`
+	Name      string                      `yaml:"tree"`
+	Domain    string                      `yaml:"domain"`
 	// When: the entry condition (the findings that open this differential at all); "" = always.
 	When       string      `yaml:"when"`
 	Candidates []Candidate `yaml:"candidates"`
@@ -145,6 +149,11 @@ func Parse(b []byte) (*Tree, error) {
 	}
 	if t.Name == "" || len(t.Candidates) == 0 {
 		return nil, errors.New("a tree needs a name (tree:) and candidates")
+	}
+	if t.Knowledge != nil {
+		if err := t.Knowledge.Check(contract.KnowledgeTree, RulePrefix+t.Name); err != nil {
+			return nil, err
+		}
 	}
 	var err error
 	if strings.TrimSpace(t.When) != "" {

@@ -2,6 +2,17 @@
 # 记录里有那一次的请求和读到的行: 逻辑是纯函数,`factory replay` 能在当前的代码上确定地重放。
 # 修法 = 设计书的「计算例子」加一条: 输入 / 输入行 = 记录里的,结果 = 待确认(正确的值只有人知道;
 # 闸门在人填之前不让合并)。之后 AI 改计算函数直到通过含新例子的验收(工厂现有流程)。
+knowledge:
+  schema: knowledge/v1
+  id: output-violation-replay
+  kind: rule
+  version: 1
+  status: active
+  provenance: {by: human}
+  owner: maintainers
+  family: logic-error
+  screening: {}
+  history: []
 schema: rule/v1
 id: output-violation-replay
 category: logic-error

@@ -2,6 +2,17 @@
 # A filesystem write surge of one workload without a traffic surge is the workload's own doing. CPU saturation of one
 # workload is listed with both of its usual causes (more work than its CPU limit allows, or a code path that spins):
 # nothing in metrics alone separates them, so this tree abstains on it by construction (the AI path reads code).
+knowledge:
+  schema: knowledge/v1
+  id: diffdx:workload
+  kind: tree
+  version: 1
+  status: active
+  provenance: {by: human}
+  owner: maintainers
+  family: app
+  screening: {}
+  history: []
 version: 1
 tree: workload
 domain: app

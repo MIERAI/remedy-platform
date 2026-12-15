@@ -212,6 +212,11 @@ func Compile(r contract.Rule) (*Compiled, error) {
 	if r.Category == "" {
 		bad("category is required")
 	}
+	if r.Knowledge != nil {
+		if err := r.Knowledge.Check(contract.KnowledgeRule, r.ID); err != nil {
+			bad("%v", err)
+		}
+	}
 	if r.Cause == "" {
 		bad("cause is required")
 	}

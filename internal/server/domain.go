@@ -2,10 +2,10 @@ package server
 
 import (
 	"context"
-	_ "embed"
 	"fmt"
 	"log/slog"
 
+	"github.com/MIERAI/remedy-platform/eval/discriminate"
 	"github.com/MIERAI/remedy-platform/internal/ai"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/decide"
@@ -38,11 +38,9 @@ const (
 	ExpertCode      = "code"      // code reading: the live platform has no code source, so a no-op (logged)
 )
 
-// builtinChecklist: the look-alike checklists used when domain.checklist is not set (a copy of
-// eval/discriminate/k8s-lookalike.yaml; a test keeps the two identical).
-//
-//go:embed domain_lookalike.yaml
-var builtinChecklist []byte
+// builtinChecklist: the look-alike checklists used when domain.checklist is not set: eval/discriminate/k8s-lookalike.yaml,
+// embedded by its own package (one source).
+var builtinChecklist = discriminate.Lookalike
 
 // domainOn: domain diagnosis applies (an ai section, and not turned off).
 func (c *Config) domainOn() bool {

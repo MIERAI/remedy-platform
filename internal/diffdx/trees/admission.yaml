@@ -1,6 +1,17 @@
 # Admission: an object is refused at creation, so it is missing rather than broken. The refusal text names the cause
 # (a quota and the resources it would exceed, a missing ServiceAccount); an object that the application declares but
 # that does not exist, next to a quota on that object kind, is the same refusal seen from the other side.
+knowledge:
+  schema: knowledge/v1
+  id: diffdx:admission
+  kind: tree
+  version: 1
+  status: active
+  provenance: {by: human}
+  owner: maintainers
+  family: admission
+  screening: {}
+  history: []
 version: 1
 tree: admission
 domain: admission

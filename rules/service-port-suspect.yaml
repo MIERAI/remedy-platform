@@ -3,6 +3,17 @@
 # 的一个 chart 里 targetPort 8080 / 声明 8081, 流量正常, 原来的 service-misrouted 把它当成了原因, 每个症状都指向它)。
 # 只有同时看到「流量到不了」才命中: Service 同名 workload 收到的请求在症状前还有、现在塌了(< 10%)。
 # 指标名默认 http_requests_total(和 signals 的请求量一样); 应用用别的名字时这条规则不命中(没有数据 = 没有证据)。
+knowledge:
+  schema: knowledge/v1
+  id: service-port-suspect
+  kind: rule
+  version: 1
+  status: active
+  provenance: {by: human}
+  owner: maintainers
+  family: network_issue
+  screening: {}
+  history: []
 schema: rule/v1
 id: service-port-suspect
 category: network_issue
