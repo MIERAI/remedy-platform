@@ -25,6 +25,13 @@ type ActionPolicyConfig struct {
 	Tier string `yaml:"tier,omitempty"` // default (the default) | lab
 	// Allow: the allow-list of actions (decide.AllowPolicy); nil = off (the action policy as before). Every tier.
 	Allow *AllowConfig `yaml:"allow,omitempty"`
+	// RevertOnlyCause: a revert of the repository commit is the action only when it removes just the cause: a commit
+	// with fault-related changes outside the place's fix surface (a whole container for a per-container place), or one
+	// that only set up the condition (at a configuration place, referenced configuration written outside the
+	// repository after it), is report-only (axisrules.Fixes.RevertOnlyCause; the origin is unchanged). It also runs
+	// the referenced-configuration check (labels only). Needs workload_spec. Default off. Formerly
+	// fixes_2026_12_14.revert_only_cause.
+	RevertOnlyCause bool `yaml:"revert_only_cause,omitempty"`
 }
 
 // AllowConfig: action_policy.allow.

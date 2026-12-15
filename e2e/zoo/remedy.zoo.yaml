@@ -46,7 +46,7 @@ ai:
   sources: [prometheus]
 limits: {prs_per_repo_per_day: 100}
 # 最近变更(design §6.7): 回滚止血要平台自己看到「症状前目标换过镜像」
-recent_change: {source: prometheus, lookback: 2h}
+recent_change: {source: prometheus, lookback: 2h, baseline_markers: ["Remedy-Baseline: {namespace}"]}
 # 请求量相对平时 + kubelet 的探针结果(design §6.13): 规则 traffic-spike-scale-out / probe-liveness-wrong-path, AI 的文档 load / probes
 signals: {source: prometheus}
 # 同一 namespace 里其他 workload 的错误计数在涨 / 处理量掉到 0(design §6.15): 共用的依赖(数据库、队列、网络)出事时告警常常

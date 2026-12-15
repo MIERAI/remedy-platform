@@ -159,7 +159,7 @@ type RuleMitigation struct {
 // Recent-change context (design §6.7): target labels set by the recentchange context provider, read
 // by rules ($label_remedy_change_lead_seconds ...) and by the platform's check of a rollback mitigation.
 const (
-	LabelChange          = "remedy_change"              // image | restart | rollout (fixes_2026_12_14.origin) | none
+	LabelChange          = "remedy_change"              // image | restart | rollout (the origin part) | none
 	LabelChangeLead      = "remedy_change_lead_seconds" // symptom start − change time, whole seconds (may be < 0)
 	LabelChangeContainer = "remedy_change_container"    // the container whose image changed
 	LabelChangeImageFrom = "remedy_change_image_from"   // image before the change (repo:tag)
