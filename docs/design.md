@@ -1112,6 +1112,23 @@ remedy-platform
 **内核的安全闸口**（`internal/policy/check.go`，内核只算这一个文件）：`policy.Gate.Check` 在每次可能提出修改之前过一遍——诊断之后、插件拒绝后改稿之后、被推迟的提案重提之前（`server.check`，三处都走它）——不论修法是谁给的（规则、模型、不用模型的环节、平台自己的重新同步）。依次：① 操作表（`policy.DefaultOps`，模型的词表 `ai.FixOps` 读同一张表，测试保证一致）：只作止血的操作（`gitops/rollback`、`gitops/scale-out`）不能当根因修法；只能由人填的字段（`api-factory/append-example` 的 `结果`）必须留在 `needs_human` 里；`safety_policy.needs_human_fields` / `mitigation_only_ops` 只能往表里加，不能删。② 白名单（`decide.AllowPolicy.Final`）。③ 重复上限与升级阶梯（`decide.RepeatLimit`）。拦下根因修法 → 只出报告并写明理由；拦下止血 → 止血只出报告，根因照走。通过的诊断原样不动。实验开关的条件（档位 lab、`gate.lab_bypass`、`verify.hold / within`）只在 `policy.Lab` 定义一次（加载时检查，不算内核）。`port.Forge` 没有合并方法，由 `internal/arch` 的测试保证。
 
 
+### 7.5 开关的寿命：登记表与到期日（架构第 2 版第 6 步：开关清理之三，2026-12-15）
+
+开关只在两种情况下存在：它是**真正的配置选择**（数据类别、环境、成本、实验室），或者它是**还没测过的实验**。后一种不能无限期地挂着。`remedy.yaml` 的每个行为开关都登记在代码里的一张表上（`internal/server/switches.go` 的 `Switches`），每条写明键路径（`safety_policy` 里的同一设置作为别名）、状态、负责人（`maintainers`）和一句说明：
+
+| 状态 | 含义 | 数量（2026-12-15） |
+|---|---|---|
+| `default` | 默认开，开关留着是为了能关掉（`domain.enabled`、`cascade.hold` 等） | 9 |
+| `option` | 真正的配置选择，保持现状（数据类别、实验室、观测范围、成本、存储） | 32 |
+| `unverified` | 没测过或等着测；**到期日 2027-01-31** | 18 |
+
+`unverified` 分三类：① 第一版就有、从没测过：`consistency`、`horizontal_scan`、`observability_gap`、`gate.op_precision`、`ai.samples`、`propose.partial_revert`、`kube_state.without`；② 大测时量：`restart_limit.repeat` / `.intensity`、`pipeline.arbitration: conservative`、`differential`、`peer_diff`、`dep_localization`；③ 闭环阶段量：`verify.discriminating`、`verify.cure`、`gate.exclude_rollout_cures`、`verify.trigger`、`action_policy.revert_only_cause`。到期前要决定：改成默认、留作选项，或者连代码一起删（§6.34 的做法）。
+
+- **加载时**：配置打开了 `unverified` 开关，每个开关记一行 WARN（开关名、到期日、负责人）。行为不变，不失败。
+- **自动检查**（`go test ./internal/server -run Switch`，属于常规测试）：① 遍历 `Config` 类型，每个布尔键和每个块（指针节，nil = 关）都必须在登记表里，或者在 `notSwitches`（证据来源、症状来源、参数组、开关的容器，各写理由）里——新开关不登记就过不了测试；登记的键必须真的存在。② 今天（UTC）过了某个 `unverified` 开关的到期日 → 测试失败，直到它被决定。其他测试用固定时钟，不依赖今天的日期。
+- **查看**：`remedy switches` 按状态分组打印登记表和各状态数量。
+- **验证**：重放闸门（f70a357 写的语料，7 个变体共 296 次处理）0 差异；内核行数不变（4146，登记表不在内核里）。
+
 ## 8. 错误记录（M3，属于 api-factory 侧）
 
 只对计算类 API：逻辑是纯函数 `Logic(req, rows)`，记录 `(req, rows)` 就能完整重放。

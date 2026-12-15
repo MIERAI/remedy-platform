@@ -630,6 +630,7 @@ func LoadConfig(path string) (*Config, error) {
 		l, _ := i18n.Parse(c.Language) // checked
 		i18n.Set(l)
 	}
+	c.warnUnverified(slog.Default()) // switches.go
 	return &c, nil
 }
 
