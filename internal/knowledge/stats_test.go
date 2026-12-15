@@ -198,3 +198,105 @@ func TestPolicyRuleStatus(t *testing.T) {
 		}
 	}
 }
+
+// shadowOut: an outcome concluded by another stage (the model) on which entry would have concluded category.
+func shadowOut(inc string, min int, entry, shadowCat, cat string, verified bool) contract.Outcome {
+	o := contract.Outcome{Schema: contract.SchemaOutcome, Incident: inc, By: "ai", Category: cat, State: "report-only",
+		Shadow: []contract.Shadow{{Entry: entry, Category: shadowCat}}, At: time.Date(2026, 12, 1, 0, min, 0, 0, time.UTC)}
+	if verified {
+		o.State, o.Verified = contract.OutcomeResolved, []string{contract.VerifiedSymptom, contract.VerifiedCause}
+	}
+	return o
+}
+
+func shadowSet(t *testing.T, since time.Time) *Set {
+	t.Helper()
+	set, err := NewSet([]Entry{{ID: "r-new", Kind: KindRule, Version: 1, Status: StatusShadow, Family: "oom", Since: since}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return set
+}
+
+func TestStatsShadowPromotion(t *testing.T) {
+	// newest first: 3 consecutive right, then a wrong one, older
+	outs := []contract.Outcome{
+		shadowOut("i5", 5, "r-new@1", "oom", "oom", true),
+		shadowOut("i4", 4, "r-new@1", "oom", "oom", true),
+		shadowOut("i3", 3, "r-new@1", "oom", "oom", true),
+		shadowOut("i2", 2, "r-new@1", "oom", "cpu", true),
+	}
+	e := entryOf(t, Stats(shadowSet(t, time.Time{}), outs, DefaultPolicy, statsNow), "r-new@1")
+	if e.ShadowCorrect != 3 || e.ShadowWrong != 1 || e.ShadowStreak != 3 || e.ShadowLast != (Window{4, 1}) || e.RuleStatus != StatusActive {
+		t.Fatalf("%+v", e)
+	}
+	// two right: stays shadow
+	e = entryOf(t, Stats(shadowSet(t, time.Time{}), outs[1:], DefaultPolicy, statsNow), "r-new@1")
+	if e.ShadowStreak != 2 || e.RuleStatus != StatusShadow {
+		t.Fatalf("%+v", e)
+	}
+	// the reference is the verified cause, not the model: the model said oom but nothing verified it → undecided
+	unverified := []contract.Outcome{shadowOut("i9", 9, "r-new@1", "oom", "oom", false), outs[1], outs[2]}
+	e = entryOf(t, Stats(shadowSet(t, time.Time{}), unverified, DefaultPolicy, statsNow), "r-new@1")
+	if e.ShadowUndecided != 1 || e.ShadowCorrect != 2 || e.RuleStatus != StatusShadow {
+		t.Fatalf("%+v", e)
+	}
+	// a human's correction is the truth: the model was wrong (cpu), verified, the human says oom → the shadow was right
+	h := shadowOut("i8", 8, "r-new@1", "oom", "cpu", true)
+	h.Human, h.Actual = "incorrect", "oom"
+	if d, c := ShadowVerdict(h.Shadow[0], h); d { // incorrect: the verification judged the wrong cause
+		t.Errorf("incorrect counted: %v %v", d, c)
+	}
+	h.Human = ""
+	if d, c := ShadowVerdict(h.Shadow[0], h); !d || !c {
+		t.Errorf("actual: %v %v", d, c)
+	}
+	// verdicts before the entry entered shadow do not count toward the streak
+	e = entryOf(t, Stats(shadowSet(t, outs[0].At), outs, DefaultPolicy, statsNow), "r-new@1")
+	if e.ShadowStreak != 1 || e.ShadowCorrect != 3 || e.RuleStatus != StatusShadow || e.Since == nil {
+		t.Fatalf("since: %+v", e)
+	}
+}
+
+func TestStatsShadowDemotion(t *testing.T) {
+	outs := []contract.Outcome{
+		shadowOut("i5", 5, "r-new@1", "oom", "cpu", true),
+		shadowOut("i4", 4, "r-new@1", "oom", "oom", true),
+		shadowOut("i3", 3, "r-new@1", "oom", "oom", true),
+		shadowOut("i2", 2, "r-new@1", "oom", "cpu", true),
+	}
+	e := entryOf(t, Stats(shadowSet(t, time.Time{}), outs, DefaultPolicy, statsNow), "r-new@1")
+	if e.ShadowLast != (Window{4, 2}) || e.ShadowStreak != 0 || e.RuleStatus != StatusDemoted {
+		t.Fatalf("%+v", e)
+	}
+	// one wrong in the window: still shadow
+	e = entryOf(t, Stats(shadowSet(t, time.Time{}), outs[:3], DefaultPolicy, statsNow), "r-new@1")
+	if e.RuleStatus != StatusShadow {
+		t.Fatalf("%+v", e)
+	}
+	// a different fix op on the same category is wrong
+	o := shadowOut("i1", 1, "r-new@1", "oom", "oom", true)
+	o.Op, o.Shadow[0].Fix = "bump-memory", "rollback"
+	if d, c := ShadowVerdict(o.Shadow[0], o); !d || c {
+		t.Errorf("fix: %v %v", d, c)
+	}
+}
+
+func TestStatsSkipsSharedDiagnoses(t *testing.T) {
+	lead := out("i1", "r-cure@1", contract.OutcomeResolved, 1, []string{contract.VerifiedCause}, "")
+	shared := out("i2", "r-cure@1", "report-only", 2, nil, "")
+	shared.SharedFrom = "i1"
+	sh := shadowOut("i3", 3, "r-new@1", "oom", "oom", true)
+	sh.SharedFrom = "i1"
+	set, _ := NewSet(append(statsSet(t).Entries, Entry{ID: "r-new", Kind: KindRule, Version: 1, Status: StatusShadow, Family: "oom"}))
+	r := Stats(set, []contract.Outcome{lead, shared, sh}, DefaultPolicy, statsNow)
+	if e := entryOf(t, r, "r-cure@1"); e.Hits != 1 {
+		t.Errorf("shared hit counted: %+v", e)
+	}
+	if e := entryOf(t, r, "r-new@1"); e.ShadowCorrect+e.ShadowWrong+e.ShadowUndecided != 0 {
+		t.Errorf("shared shadow counted: %+v", e)
+	}
+	if r.Totals.Shared != 2 || r.Totals.Outcomes != 3 {
+		t.Errorf("totals %+v", r.Totals)
+	}
+}

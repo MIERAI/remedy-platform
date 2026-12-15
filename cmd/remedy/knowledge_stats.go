@@ -1,8 +1,10 @@
 package main
 
 // remedy knowledge stats: hits and verification results per knowledge entry version, counted from the outcomes
-// (architecture v2 A4, step 4, design §7.6). Offline and read-only: the status the two-tier rule would give is shown,
-// nothing is applied.
+// (architecture v2 A4, step 4, design §7.6), and the shadow verdicts of each entry against the verified cause. Offline
+// and read-only: the status the knowledge_policy would give is shown, nothing is applied. A future step applies it:
+// the platform opens a status PR on the data repository (the entry's envelope status + a history line), which
+// auto-merges in the lab and goes to human review elsewhere.
 
 import (
 	"context"
@@ -83,7 +85,11 @@ func runKnowledgeStats(out io.Writer, args []string, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	rep := knowledge.Stats(set, outs, knowledge.DefaultPolicy, now)
+	policy := knowledge.DefaultPolicy
+	if c != nil {
+		policy = c.KnowledgePolicy() // knowledge_policy; the defaults without it (and with --rules alone)
+	}
+	rep := knowledge.Stats(set, outs, policy, now)
 	if *asJSON {
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
@@ -95,19 +101,21 @@ func runKnowledgeStats(out io.Writer, args []string, now time.Time) error {
 
 func printKnowledgeStats(out io.Writer, r knowledge.StatsReport) {
 	p := r.Policy
-	fmt.Fprintf(out, "knowledge stats at %s: %d outcomes (%d with an entry, %d without, %d mitigation track not counted)\n",
-		r.At.UTC().Format(time.RFC3339), r.Totals.Outcomes, r.Totals.Attributed, r.Totals.Unattributed, r.Totals.Mitigation)
-	fmt.Fprintf(out, "cure = resolved + verified cause + cure != rollout; RULE = the two-tier rule (%d failure -> shadow, %d of the last %d -> demoted), informational only, nothing is applied\n\n",
-		p.ShadowFailures, p.DemoteFailures, p.Window)
+	fmt.Fprintf(out, "knowledge stats at %s: %d outcomes (%d with an entry, %d without, %d mitigation track and %d shared diagnoses not counted)\n",
+		r.At.UTC().Format(time.RFC3339), r.Totals.Outcomes, r.Totals.Attributed, r.Totals.Unattributed, r.Totals.Mitigation, r.Totals.Shared)
+	fmt.Fprintf(out, "cure = resolved + verified cause + cure != rollout; SHADOW = shadow verdicts right/wrong against the verified cause (not the model), STREAK = consecutive right\n")
+	fmt.Fprintf(out, "RULE = %s: active %d failure -> shadow, %d of the last %d -> demoted; shadow %d consecutive right -> active. Informational only, nothing is applied\n\n",
+		p.Ref(), p.ShadowFailures, p.DemoteFailures, p.Window, p.PromoteConsecutive)
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "KIND\tENTRY\tSTATUS\tHITS\tVERIFIED\tCURES\tROLLOUT\tFAILS\tLAST\tRULE")
+	fmt.Fprintln(tw, "KIND\tENTRY\tSTATUS\tHITS\tVERIFIED\tCURES\tROLLOUT\tFAILS\tLAST\tSHADOW\tSTREAK\tRULE")
 	for _, e := range r.Entries {
 		kind, status := e.Kind, e.Status
 		if !e.InSet {
 			kind, status = "-", "not-in-set"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d/%d\t%s\n", kind, e.Ref, status, e.Hits, e.Verifications,
-			e.VerifiedCures, e.RolloutOnly, e.Failures, e.Last.Failures, e.Last.Verifications, e.RuleStatus)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d/%d\t%d/%d\t%d\t%s\n", kind, e.Ref, status, e.Hits, e.Verifications,
+			e.VerifiedCures, e.RolloutOnly, e.Failures, e.Last.Failures, e.Last.Verifications, e.ShadowCorrect, e.ShadowWrong,
+			e.ShadowStreak, e.RuleStatus)
 	}
 	tw.Flush()
 	if len(r.Unattributed) == 0 {

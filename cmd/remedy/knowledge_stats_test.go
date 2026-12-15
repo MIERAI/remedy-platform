@@ -48,8 +48,8 @@ func TestKnowledgeStatsDir(t *testing.T) {
 	}
 	s := b.String()
 	for _, want := range []string{
-		"4 outcomes (3 with an entry, 1 without, 0 mitigation track not counted)",
-		"KIND       ENTRY", "HITS  VERIFIED  CURES  ROLLOUT  FAILS  LAST  RULE",
+		"4 outcomes (3 with an entry, 1 without, 0 mitigation track and 0 shared diagnoses not counted)",
+		"KIND       ENTRY", "HITS  VERIFIED  CURES  ROLLOUT  FAILS  LAST  SHADOW  STREAK  RULE",
 		"rule       drift-resync@1",
 		"checklist  lookalike:image-pull@1",
 		"unattributed (no entry",
@@ -65,8 +65,8 @@ func TestKnowledgeStatsDir(t *testing.T) {
 			line = strings.Join(strings.Fields(l), " ")
 		}
 	}
-	// 3 hits, 3 verifications, 1 cure (the rollout one does not count), 1 rollout-only, 1 failure, 1/3 → shadow
-	if line != "rule drift-resync@1 active 3 3 1 1 1 1/3 shadow" {
+	// 3 hits, 3 verifications, 1 cure (the rollout one does not count), 1 rollout-only, 1 failure, 1/3, no shadow verdicts → shadow
+	if line != "rule drift-resync@1 active 3 3 1 1 1 1/3 0/0 0 shadow" {
 		t.Errorf("drift-resync row %q", line)
 	}
 }

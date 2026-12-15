@@ -54,14 +54,32 @@ type KnowledgeEnvelope struct {
 type KnowledgeProvenance struct {
 	By  string `json:"by" yaml:"by"`                       // human | model | cases
 	Ref string `json:"ref,omitempty" yaml:"ref,omitempty"` // a PR, a model id, the cases
+	// Incidents: the source incidents an entry was learned from (contract 1.5); the screen looks their verified outcomes
+	// and cases up in the ledger.
+	Incidents []string `json:"incidents,omitempty" yaml:"incidents,omitempty"`
 }
 
 // KnowledgeScreening: the screening of a candidate entry.
 type KnowledgeScreening struct {
-	Corpus     string `json:"corpus,omitempty" yaml:"corpus,omitempty"` // digest of the replay corpus
+	Corpus     string `json:"corpus,omitempty" yaml:"corpus,omitempty"` // digest of the screening cases
 	WrongFires int    `json:"wrong_fires,omitempty" yaml:"wrong_fires,omitempty"`
 	Report     string `json:"report,omitempty" yaml:"report,omitempty"`
+	// The rest: contract 1.5 (remedy knowledge screen).
+	At            *time.Time `json:"at,omitempty" yaml:"at,omitempty"`
+	Result        string     `json:"result,omitempty" yaml:"result,omitempty"` // pass | fail
+	Reasons       []string   `json:"reasons,omitempty" yaml:"reasons,omitempty"`
+	Policy        string     `json:"policy,omitempty" yaml:"policy,omitempty"` // the knowledge_policy version and digest
+	VerifiedCases int        `json:"verified_cases,omitempty" yaml:"verified_cases,omitempty"`
+	Signatures    int        `json:"signatures,omitempty" yaml:"signatures,omitempty"` // distinct feature signatures among them
+	Cases         int        `json:"cases,omitempty" yaml:"cases,omitempty"`           // screening cases evaluated
+	Unevaluated   int        `json:"unevaluated,omitempty" yaml:"unevaluated,omitempty"`
 }
+
+// Screening results.
+const (
+	ScreenPass = "pass"
+	ScreenFail = "fail"
+)
 
 // KnowledgeTransition: one status change.
 type KnowledgeTransition struct {

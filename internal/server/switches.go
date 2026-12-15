@@ -160,6 +160,11 @@ var notSwitches = map[string]string{
 	"knowledge_runtime":           "container of knowledge_runtime.shadow (and its overrides file)",
 	"supervise":                   "parameters: per-kind timeouts",
 	"safety_policy.accuracy_gate": "parameters: window / min_samples / threshold",
+	"knowledge_policy":            "parameters: the knowledge loop's thresholds (read by offline commands only)",
+	"knowledge_policy.candidate":  "parameters: min_verified_cases / distinct_signatures",
+	"knowledge_policy.screen":     "parameters: max_false_fires",
+	"knowledge_policy.promote":    "parameters: consecutive_correct",
+	"knowledge_policy.demote":     "parameters: shadow_failures / demoted_failures / window",
 	"observability_gap.callers":   "part of observability_gap",
 }
 

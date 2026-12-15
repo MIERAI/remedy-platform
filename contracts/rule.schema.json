@@ -107,6 +107,12 @@
           ],
           "type": "string"
         },
+        "incidents": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "ref": {
           "type": "string"
         }
@@ -119,11 +125,47 @@
     "KnowledgeScreening": {
       "additionalProperties": false,
       "properties": {
+        "at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "cases": {
+          "minimum": 0,
+          "type": "integer"
+        },
         "corpus": {
           "type": "string"
         },
+        "policy": {
+          "type": "string"
+        },
+        "reasons": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "report": {
           "type": "string"
+        },
+        "result": {
+          "enum": [
+            "pass",
+            "fail"
+          ],
+          "type": "string"
+        },
+        "signatures": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unevaluated": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "verified_cases": {
+          "minimum": 0,
+          "type": "integer"
         },
         "wrong_fires": {
           "minimum": 0,

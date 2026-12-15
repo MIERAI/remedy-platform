@@ -182,6 +182,10 @@
       },
       "type": "array"
     },
+    "shared_from": {
+      "description": "the incident whose diagnosis this one shares (correlated); knowledge statistics skip it (contract 1.5)",
+      "type": "string"
+    },
     "state": {
       "enum": [
         "resolved",
