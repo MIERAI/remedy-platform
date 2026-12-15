@@ -55,6 +55,8 @@ func (d *Diagnoser) applyAxes(diag *contract.Diagnosis, s contract.Symptom) {
 		diag.ReportOnly = true
 		if dec.Policy != "" {
 			diag.Reason = joinReason(diag.Reason, i18n.T("ai.allow-report", dec.Policy))
+		} else if a.Origin == decide.GitopsChange && facts.OnlyCondition(a.Where) {
+			diag.Reason = joinReason(diag.Reason, i18n.T("ai.revert-only-condition", cc.Where))
 		} else {
 			diag.Reason = joinReason(diag.Reason, i18n.T("ai.axis-report", cc.Where))
 		}
