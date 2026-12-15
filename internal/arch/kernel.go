@@ -48,6 +48,7 @@ var Plugins = []string{
 	"internal/learn",
 	"internal/scan",
 	"internal/runbook",
+	"internal/knowledge",
 }
 
 // KnownDebt: kernel → plugin imports that exist today and are still to be moved out ("<kernel dir>/<file> → <plugin

@@ -1,0 +1,102 @@
+package knowledge
+
+import (
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/MIERAI/remedy-platform/internal/ai"
+	"github.com/MIERAI/remedy-platform/internal/diffdx"
+	"github.com/MIERAI/remedy-platform/internal/rule"
+)
+
+func load(t *testing.T) *Set {
+	t.Helper()
+	rs, err := rule.LoadDir("../../rules")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts, err := diffdx.LoadBuiltin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile("../../eval/discriminate/k8s-lookalike.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chk, err := ai.ParseDiscrimination(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all []Entry
+	all = append(all, FromRules(rs)...)
+	all = append(all, FromTrees(ts)...)
+	all = append(all, FromChecklist(chk, "k8s-lookalike.yaml")...)
+	set, err := NewSet(all)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs.Rules) == 0 || len(ts.Trees) == 0 || len(chk.Groups) == 0 {
+		t.Fatalf("nothing loaded: %d rules, %d trees, %d groups", len(rs.Rules), len(ts.Trees), len(chk.Groups))
+	}
+	c := set.Counts()
+	if c[KindRule][StatusActive] != len(rs.Rules) || c[KindTree][StatusActive] != len(ts.Trees) ||
+		c[KindChecklist][StatusActive] != len(chk.Groups) || len(set.Entries) != len(rs.Rules)+len(ts.Trees)+len(chk.Groups) {
+		t.Fatalf("counts %v", c)
+	}
+	return set
+}
+
+// Every existing artifact is an active, version 1, human entry whose body is the artifact the platform evaluates.
+func TestExistingArtifactsAreActiveHumanV1(t *testing.T) {
+	set := load(t)
+	for _, e := range set.Entries {
+		if e.Status != StatusActive || e.Version != 1 || e.Provenance.By != ByHuman || e.Provenance.Ref != e.Source || e.Source == "" || e.Body == nil {
+			t.Errorf("%+v", e)
+		}
+	}
+	r, ok := set.Get("drift-resync")
+	if !ok || r.Kind != KindRule || r.Family != "config_drift" || r.Body.(*rule.Compiled).ID != "drift-resync" {
+		t.Fatalf("drift-resync: %+v %v", r, ok)
+	}
+	tr, ok := set.Get(diffdx.RulePrefix + "admission")
+	if !ok || tr.Kind != KindTree || tr.Family != "admission" || tr.Source != "builtin:admission.yaml" {
+		t.Fatalf("tree: %+v %v", tr, ok)
+	}
+	g, ok := set.Get("lookalike:image-pull")
+	if !ok || g.Kind != KindChecklist || g.Body.(ai.DiscGroup).Name != "image-pull" {
+		t.Fatalf("checklist: %+v %v", g, ok)
+	}
+}
+
+// Entries are sorted by kind (rule, tree, checklist) then id.
+func TestOrder(t *testing.T) {
+	set := load(t)
+	rank := map[string]int{}
+	for i, k := range Kinds {
+		rank[k] = i
+	}
+	for i := 1; i < len(set.Entries); i++ {
+		a, b := set.Entries[i-1], set.Entries[i]
+		if rank[a.Kind] > rank[b.Kind] || (a.Kind == b.Kind && a.ID >= b.ID) {
+			t.Fatalf("out of order: %s %s, %s %s", a.Kind, a.ID, b.Kind, b.ID)
+		}
+	}
+}
+
+func TestDuplicateAndEmptyIDs(t *testing.T) {
+	a := Entry{ID: "x", Kind: KindRule, Source: "a.yaml"}
+	b := Entry{ID: "x", Kind: KindTree, Source: "b.yaml"}
+	if _, err := NewSet([]Entry{a, b}); err == nil || !strings.Contains(err.Error(), "a.yaml") || !strings.Contains(err.Error(), "b.yaml") {
+		t.Fatalf("duplicate: %v", err)
+	}
+	if _, err := NewSet([]Entry{{Kind: KindRule, Source: "c.yaml"}}); err == nil {
+		t.Fatal("empty id accepted")
+	}
+}
+
+func TestNilSources(t *testing.T) {
+	if FromRules(nil) != nil || FromTrees(nil) != nil || FromChecklist(nil, "") != nil {
+		t.Fatal("nil sources give entries")
+	}
+}
