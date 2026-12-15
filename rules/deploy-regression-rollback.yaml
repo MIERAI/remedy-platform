@@ -4,6 +4,17 @@
 # 「最近变更」来自上下文插件 recent_change (kube-state-metrics: kube_pod_container_info + kube_pod_start_time,
 # 按症状开始时刻查询); 没有配置这个插件时, 下面的 $label_remedy_change_* 不存在, 这条规则不适用。
 # 只看镜像变更: 配置 / 环境变量 / 资源的变更 (remedy_change = restart) 回滚不了镜像, 不命中。
+knowledge:
+  schema: knowledge/v1
+  id: deploy-regression-rollback
+  kind: rule
+  version: 1
+  status: active
+  provenance: {by: human}
+  owner: maintainers
+  family: bad_deployment
+  screening: {}
+  history: []
 schema: rule/v1
 id: deploy-regression-rollback
 category: bad_deployment

@@ -103,6 +103,26 @@ fix: { plugin: api-factory, op: set-load, file: $label_design_file, path: 负载
 `drift-resync` 的修法是 gitops 插件的 `resync`(`fields: {kind, name}`): 字段值只从 kube_state 的漂移标签来
 (`$label_remedy_k8s_drift_kind` / `_name`), 不写死对象。`resync` / `revert` 只由平台提出, 不在 AI 的白名单里。
 
+### `knowledge`: 知识条目的信封(可选)
+
+规则也是知识库的条目(设计书 §7.6)。文件里每条规则前面可以写一个 `knowledge/v1` 信封,描述这个条目,不参与求值:
+
+```yaml
+knowledge:
+  schema: knowledge/v1
+  id: hotspot-row-lock        # 必须等于规则的 id
+  kind: rule
+  version: 1                  # 正文改一次加 1
+  status: active              # active 下结论 / shadow 只记录 / demoted 不求值
+  provenance: {by: human}     # human / model / cases;可加 ref
+  owner: maintainers
+  family: hotspot             # 故障家族;不写 = 规则的类别
+  screening: {}
+  history: []
+```
+
+不写信封 = 正式、版本 1、人写(使用方仓库里没有信封的旧规则照常可用)。信封写错(编号不等、状态不认识、多了字段)是加载错误。
+
 ### priority
 
 两条规则的 `when` 有重叠、priority 又相同,`remedy rule lint` 会报出来;运行时两条同时命中也会报错(不会随便挑一条)。

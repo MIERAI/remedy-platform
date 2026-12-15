@@ -1,6 +1,17 @@
 # Image pull. Classify by the error text of the kubelet's "Failed to pull image" event, not by how the image address
 # looks: a registry that answered says "not found" or refuses authorization; a registry that was never reached says
 # nothing about the image. A bare 403 / "pull access denied" can be either a wrong name or missing credentials: abstain.
+knowledge:
+  schema: knowledge/v1
+  id: diffdx:image
+  kind: tree
+  version: 1
+  status: active
+  provenance: {by: human}
+  owner: maintainers
+  family: image
+  screening: {}
+  history: []
 version: 1
 tree: image
 domain: image

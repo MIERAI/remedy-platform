@@ -4,6 +4,17 @@
 # check the same server, so what differs between them is what is wrong. Probes rewritten by a service-mesh sidecar
 # hide the real target: abstain. A container whose init is OOM-killed before it starts has a memory limit too low to
 # start at all; an OOM kill after running (a leak, a load, a code path) is not separated here.
+knowledge:
+  schema: knowledge/v1
+  id: diffdx:runtime
+  kind: tree
+  version: 1
+  status: active
+  provenance: {by: human}
+  owner: maintainers
+  family: app
+  screening: {}
+  history: []
 version: 1
 tree: runtime
 domain: app

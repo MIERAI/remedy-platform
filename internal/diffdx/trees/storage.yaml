@@ -1,6 +1,17 @@
 # Claims that do not bind. The provisioner's event names a missing storage class; for static binding, compare the
 # claim's declared spec with every PersistentVolume: a volume that fails on exactly one attribute (class, access modes,
 # capacity, selector, already bound to another claim) names the attribute, when all such volumes agree on it.
+knowledge:
+  schema: knowledge/v1
+  id: diffdx:storage
+  kind: tree
+  version: 1
+  status: active
+  provenance: {by: human}
+  owner: maintainers
+  family: scheduling
+  screening: {}
+  history: []
 version: 1
 tree: storage
 domain: scheduling

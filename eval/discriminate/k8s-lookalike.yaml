@@ -3,6 +3,37 @@
 # Gate mode (internal/ai/discriminate.go) sends a group back only when no "never" pattern matches the conclusion's answer
 # fields (category, where, extra fields), the group's "family" matches them, and its "signals" match the evidence.
 # Patterns: RE2, case-insensitive.
+knowledge:
+  - schema: knowledge/v1
+    id: lookalike:image-pull
+    kind: checklist
+    version: 1
+    status: active
+    provenance: {by: human}
+    owner: maintainers
+    family: image-pull
+    screening: {}
+    history: []
+  - schema: knowledge/v1
+    id: lookalike:scheduling
+    kind: checklist
+    version: 1
+    status: active
+    provenance: {by: human}
+    owner: maintainers
+    family: scheduling
+    screening: {}
+    history: []
+  - schema: knowledge/v1
+    id: lookalike:admission-quota
+    kind: checklist
+    version: 1
+    status: active
+    provenance: {by: human}
+    owner: maintainers
+    family: admission-quota
+    screening: {}
+    history: []
 version: 1
 # code, runtime (probes, memory limits) and performance conclusions are never sent back
 never:

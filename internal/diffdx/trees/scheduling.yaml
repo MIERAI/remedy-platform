@@ -4,6 +4,17 @@
 # are cordoned are a cordon; selected nodes that carry a taint the pod does not tolerate are a taint; the scheduler's
 # "node affinity/selector" with a selector that is satisfied (or no selector) leaves node affinity. A node fault
 # (NotReady, a component down) explains placement failures by itself: abstain then.
+knowledge:
+  schema: knowledge/v1
+  id: diffdx:scheduling
+  kind: tree
+  version: 1
+  status: active
+  provenance: {by: human}
+  owner: maintainers
+  family: scheduling
+  screening: {}
+  history: []
 version: 1
 tree: scheduling
 domain: scheduling

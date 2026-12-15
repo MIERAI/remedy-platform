@@ -1,6 +1,7 @@
 package server
 
 import (
+	"github.com/MIERAI/remedy-platform/eval/discriminate"
 	"github.com/MIERAI/remedy-platform/internal/ai"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/diagnose"
@@ -53,7 +54,7 @@ func LoadKnowledge(ruleDirs []string, trees, checklist string) (*knowledge.Set, 
 	src := checklist
 	if checklist == "" {
 		chk, err = ai.ParseDiscrimination(builtinChecklist)
-		src = "builtin:domain_lookalike.yaml"
+		src = "builtin:" + discriminate.LookalikeName
 	} else {
 		chk, err = ai.LoadDiscrimination(checklist)
 	}
