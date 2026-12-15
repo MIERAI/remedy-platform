@@ -7,8 +7,9 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/contract"
 )
 
-// Fixes: the switches of 2026-12-14 (remedy.yaml fixes_2026_12_14), each off by default. Off, every decision is byte
-// for byte as before. They are carried on Facts (Facts.WithFixes) so every caller of ResolveFullIn / Decide reads the
+// Fixes: the decision switches of the 2026-12-14 fix parts. The server turns Origin, StrayOverDrift and DriftMemory on
+// (server/fixparts.go; the former fixes_2026_12_14 group) and RevertOnlyCause with action_policy.revert_only_cause;
+// zero = the decisions before them (the tests compare against it). They are carried on Facts (Facts.WithFixes) so every caller of ResolveFullIn / Decide reads the
 // same switches as the facts they decide on.
 type Fixes struct {
 	// Origin: the origin check against a repository commit

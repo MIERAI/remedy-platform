@@ -188,11 +188,11 @@ type Provider struct {
 	// EnvValueDrift: LAB ONLY (action_policy.tier lab, decide.TierDiff): a declared literal env value changed live is
 	// drift, not only evidence (drift_env_lab.go). false = the default tier: evidence only.
 	EnvValueDrift bool
-	// StrayOverDrift / DriftMemory: fixes_2026_12_14 (fixes_20261214.go): a stray object that names a drifted object
+	// StrayOverDrift / DriftMemory: the fix parts (fixes_20261214.go): a stray object that names a drifted object
 	// (LabelStrayDrives); drifts seen shortly before and restored since (LabelDriftRestored). Off = as before.
 	StrayOverDrift, DriftMemory bool
 	memory                      driftMemory
-	// ClusterWide (fixes_2026_12_14.stray_cluster): also look outside the namespace (cluster.go): foreign workloads that
+	// ClusterWide (the stray_cluster part): also look outside the namespace (cluster.go): foreign workloads that
 	// take the capacity the namespace's Pending pods need, cluster-level admission objects changed shortly before that
 	// apply to the namespace. Needs a Getter that is a ClusterGetter. false = the namespace only, as before.
 	ClusterWide bool
@@ -291,7 +291,7 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 	if f.Notable() {
 		ann[AnnotationState] = f.Text()
 	}
-	if len(fxLines) > 0 { // only with a fixes_2026_12_14 switch on
+	if len(fxLines) > 0 { // only with a fix part switch on
 		head := strings.TrimRight(ann[AnnotationState], "\n")
 		if head != "" {
 			head += "\n"
@@ -829,7 +829,7 @@ type Facts struct {
 	DriftChecked      bool
 	Strays            []StrayFinding // live objects the repository does not declare (stray.go; only with a desired state)
 	EnvChanges        []EnvChange    // declared env values that differ live (drift_env.go): evidence only, not drift
-	Cluster           *ClusterFacts  // outside the namespace (cluster.go; nil = fixes_2026_12_14.stray_cluster off)
+	Cluster           *ClusterFacts  // outside the namespace (cluster.go; nil = the stray_cluster part off)
 }
 
 // RecentDrift: drifted objects changed after Since.

@@ -62,7 +62,7 @@ type Proposer struct {
 	NoIssues bool
 	// PartialRevert: a revert-change undoes only the commit's changes inside the conclusion's fix surface (propose.partial_revert).
 	PartialRevert bool
-	// Fixes: fixes_2026_12_14, for the fix surface the Opener sends (zero = as before).
+	// Fixes: the fix parts, for the fix surface the Opener sends (zero = as before).
 	Fixes axisrules.Fixes
 	// MitigationDefaults: verify templates for mitigations by op ("*" = any op), user config
 	// verify.mitigation. Rule mitigations bring their own.

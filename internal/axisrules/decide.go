@@ -1,7 +1,7 @@
 // Package axisrules: the axis rules of a conclusion — moved out of the kernel's decision package (architecture v2,
 // slim kernel) because they are domain rules, not safety: the platform's facts read from the context labels (Facts,
 // the repository commit, drift, upstream), the origin resolution (ResolveFull), fix surfaces and the drift table,
-// the dated switch group fixes_2026_12_14 (Fixes), the 1.1 category names (legacy.go), the drift resync a category
+// the 2026-12-14 fix parts (Fixes), the 1.1 category names (legacy.go), the drift resync a category
 // gets from the facts (PlatformFix), and Decide: revert / keep / suggest / report-only from the axes and the facts.
 // The vocabulary (decide.Where, decide.Origin, decide.Vocab), the action policy tiers, the category policies and the
 // allow-list stay in package decide: Decide ends with decide.AllowPolicy.Apply, and the loop applies
@@ -97,7 +97,7 @@ func revertable(w decide.Where, f Facts) bool {
 //     unless a model-filled template fix is proposed (pr mode): that direct fix stands, the revert is the platform's
 //     own fix for when there is none (the plugin refuses a revert it cannot do cleanly, so a working template fix is
 //     not traded for a refusal);
-//     With fixes_2026_12_14.revert_only_cause a commit whose revert would undo more than the cause, or that only set up
+//     With action_policy.revert_only_cause a commit whose revert would undo more than the cause, or that only set up
 //     the condition (Facts.revertBeyondCause), is reported instead: report-only, the template fix included;
 //  4. a model-filled template fix in suggest mode → suggestion only;
 //  5. otherwise the category's action stands.
@@ -123,7 +123,7 @@ func decideAxes(in Input) decide.Decision {
 	tpl := in.Template && in.Fix != nil
 	suggest := tpl && in.Mode == TemplateSuggest
 	if in.Axes.Origin == decide.GitopsChange && revertable(in.Axes.Where, in.Facts) && !in.Facts.upstreamOnly() && in.Facts.revertBeyondCause(in.Axes.Where) {
-		return decide.Decision{Kind: decide.ReportOnly} // fixes_2026_12_14.revert_only_cause: the commit is not just the cause
+		return decide.Decision{Kind: decide.ReportOnly} // action_policy.revert_only_cause: the commit is not just the cause
 	}
 	if in.Axes.Origin == decide.GitopsChange && revertable(in.Axes.Where, in.Facts) && (!tpl || suggest) && !in.Facts.upstreamOnly() {
 		return decide.Decision{Kind: decide.Revert, Fix: &contract.FixSpec{Plugin: "gitops", Op: decide.OpRevertChange, Fields: map[string]any{}}, Suggest: suggest}
