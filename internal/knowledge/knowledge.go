@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/ai"
 	"github.com/MIERAI/remedy-platform/internal/contract"
@@ -74,6 +75,9 @@ type Entry struct {
 	Owner      string // "" = not recorded yet
 	Family     string // the fault family: a rule's category, a tree's domain, a checklist group's name
 	Source     string // the file it was read from ("builtin:…" for embedded data)
+	// Since: when the entry entered its status (the last history line to it); zero = no history. Statistics count
+	// verifications and shadow verdicts from then on.
+	Since time.Time
 	// Body: the parsed artifact (*rule.Compiled, *diffdx.Tree, ai.DiscGroup).
 	Body any
 }
@@ -174,6 +178,11 @@ func enveloped(env *contract.KnowledgeEnvelope, id, kind, family, source string,
 	}
 	if env.Family != "" {
 		e.Family = env.Family
+	}
+	for _, h := range env.History {
+		if h.To == e.Status && h.At.After(e.Since) {
+			e.Since = h.At
+		}
 	}
 	return e
 }

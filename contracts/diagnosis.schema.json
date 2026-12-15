@@ -1,5 +1,5 @@
 {
-  "$comment": "contract version 1.5 (CHANGELOG.md); unknown fields are ignored, an unknown outcome state means unresolved",
+  "$comment": "contract version 1.6 (CHANGELOG.md); unknown fields are ignored, an unknown outcome state means unresolved",
   "$defs": {
     "AICall": {
       "additionalProperties": false,
@@ -287,7 +287,7 @@
     },
     "Shadow": {
       "additionalProperties": false,
-      "description": "the conclusion a shadow knowledge entry would have given, in summary (contract 1.4); informational",
+      "description": "the conclusion a shadow knowledge entry would have given, in summary (contract 1.5); informational",
       "properties": {
         "category": {
           "type": "string"
@@ -462,7 +462,7 @@
       "const": "diagnosis/v1"
     },
     "shadow": {
-      "description": "what shadow knowledge entries would have concluded (contract 1.4); informational",
+      "description": "what shadow knowledge entries would have concluded (contract 1.5); informational",
       "items": {
         "$ref": "#/$defs/Shadow"
       },

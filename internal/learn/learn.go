@@ -39,6 +39,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/ai"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/diagnose"
+	"github.com/MIERAI/remedy-platform/internal/knowledge"
 	"github.com/MIERAI/remedy-platform/internal/ledger"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/rule"
@@ -123,6 +124,13 @@ type Config struct {
 	CategoryBudget float64
 	Log            io.Writer
 	Now            func() time.Time
+	// With VerifiedOnly, a valid draft becomes a knowledge entry candidate (status shadow, provenance model with the
+	// source incidents, version 1) and goes through the thymus screen (knowledge.Screen) with Policy (zero =
+	// knowledge.DefaultPolicy; MinCases 0 = its min_verified_cases): only a candidate that passes is proposed, with the
+	// screening in its envelope. ScreenCorpus: look-alike, control and normal cases it is screened on besides the
+	// ledger's past incidents (replayed from their bundles).
+	Policy       knowledge.Policy
+	ScreenCorpus []knowledge.ScreenCase
 }
 
 // Row: one line of the validation table.
@@ -151,6 +159,9 @@ type Proposal struct {
 	CostUSD  float64
 	Skipped  string // why the category was not drafted
 	GaveUp   bool   // the model said no rule can meet the constraints
+	// Screen: the thymus screen's result (VerifiedOnly); Rejected: it failed, nothing was proposed.
+	Screen   *knowledge.ScreenResult
+	Rejected bool
 }
 
 // Candidate: a category eligible for migration.
@@ -231,8 +242,14 @@ func CandidatesOf(d *Data, set *rule.Set, minCases int, verifiedOnly bool) ([]Ca
 
 // Run drafts, validates and proposes rules for every candidate.
 func Run(ctx context.Context, cfg Config) ([]Proposal, []string, error) {
+	if cfg.Policy == (knowledge.Policy{}) {
+		cfg.Policy = knowledge.DefaultPolicy
+	}
 	if cfg.MinCases == 0 {
 		cfg.MinCases = 3
+		if cfg.VerifiedOnly {
+			cfg.MinCases = cfg.Policy.MinVerifiedCases
+		}
 	}
 	if cfg.MaxAttempts == 0 {
 		cfg.MaxAttempts = 3
@@ -319,6 +336,12 @@ func draft(ctx context.Context, cfg Config, c Candidate, bundles map[string]*bun
 	if !p.Valid {
 		return p, nil
 	}
+	if cfg.VerifiedOnly {
+		if !screen(ctx, cfg, &p, c, bundles, all) {
+			fmt.Fprintf(cfg.Log, "  筛选未通过: %s\n", strings.Join(p.Screen.Reasons, "; "))
+			return p, nil
+		}
+	}
 	y, err := RuleYAML(*p.Rule, c)
 	if err != nil {
 		return p, err
@@ -337,6 +360,9 @@ func draft(ctx context.Context, cfg Config, c Candidate, bundles map[string]*bun
 	}
 	p.Branch = "remedy/learn-" + p.Rule.ID
 	p.PRBody = PRBody(p, cfg.Model.ID())
+	if p.Screen != nil {
+		p.PRBody += ScreenBody(*p.Screen)
+	}
 	if cfg.Proposer != nil {
 		pr, err := cfg.Proposer.Propose(ctx, p.Branch, fmt.Sprintf("新规则 %s（经验迁移：%s）", p.Rule.ID, c.Category), p.PRBody, files)
 		if err != nil {
@@ -686,4 +712,59 @@ func yes(b bool) string {
 		return "是"
 	}
 	return "否"
+}
+
+// screen: the candidate as a knowledge entry (status shadow, provenance model + its source incidents, version 1)
+// through the thymus screen. Past incidents are replayed from their bundles with the candidate's evidence (truth = their
+// outcome, knowledge.TruthOf), the source incidents give the feature signatures; cfg.ScreenCorpus is added. Pass: the
+// screening goes into the envelope on the rule and true. Fail: p.Rejected.
+func screen(ctx context.Context, cfg Config, p *Proposal, c Candidate, bundles map[string]*bundle.Bundle, all []string) bool {
+	env := knowledge.CandidateEnvelope(*p.Rule, knowledge.ByModel, cfg.Model.ID(), c.Cases)
+	latest := map[string]contract.Outcome{}
+	for _, o := range cfg.Data.Outcomes {
+		if prev, ok := latest[o.Incident]; !ok || o.At.After(prev.At) {
+			latest[o.Incident] = o
+		}
+	}
+	own := map[string]bool{}
+	for _, id := range c.Cases {
+		own[id] = true
+	}
+	sigs := map[string]string{}
+	var cases []knowledge.ScreenCase
+	for _, id := range all {
+		rc := ReplayCase(*p.Rule, bundles[id], c, cfg.now())
+		if own[id] {
+			sigs[id] = knowledge.CaseSignature(rc)
+			continue
+		}
+		truth, ok := knowledge.TruthOf(latest[id])
+		if !ok {
+			continue
+		}
+		rc.ID = id
+		cases = append(cases, knowledge.CaseScreen(rc, knowledge.CasePast, truth))
+	}
+	cases = append(cases, cfg.ScreenCorpus...)
+	r := mustCompile(*p.Rule)
+	res := knowledge.Screen(ctx, knowledge.ScreenInput{Rule: r, Envelope: env, Outcomes: cfg.Data.Outcomes, Signatures: sigs,
+		Cases: cases, Policy: cfg.Policy})
+	p.Screen = &res
+	if !res.Pass {
+		p.Rejected = true
+		return false
+	}
+	knowledge.ApplyScreen(&env, res, cfg.now())
+	p.Rule.Knowledge = &env
+	return true
+}
+
+// ScreenBody: the PR description's screening section.
+func ScreenBody(r knowledge.ScreenResult) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "\n### 胸腺筛选（%s）\n\n", r.Policy)
+	fmt.Fprintf(&sb, "- 已验证的来源案例 %d 个（%s），不同特征签名 %d 个\n", len(r.VerifiedCases), strings.Join(r.VerifiedCases, "、"), r.Signatures)
+	fmt.Fprintf(&sb, "- 在 %d 个过去正确诊断的事件和相近/对照案例上误报 %d 次（%d 个缺证据、无法回放）\n", r.Cases, len(r.WrongFires), len(r.Unevaluated))
+	sb.WriteString("- 状态：影子（shadow）。合并后它只在旁边判断、不下结论；连续判对（以验证确认的原因为准）才会提议转为正式。\n")
+	return sb.String()
 }

@@ -819,6 +819,9 @@ func outcome(inc port.Incident, state string, now time.Time, note string) contra
 	o := contract.Outcome{Schema: contract.SchemaOutcome, Incident: inc.ID, State: state, Note: note, At: now}
 	if d := inc.Diagnosis; d != nil {
 		o.By, o.Model, o.Entry, o.Shadow = d.By, d.Model, d.Entry, d.Shadow
+		if lead, ok := strings.CutPrefix(d.Source, admission.SourceCorrelated); ok {
+			o.SharedFrom = lead // the lead's diagnosis: statistics count it there
+		}
 		if d.Conclusion != nil {
 			o.Category, o.Layer = d.Conclusion.Category, d.Conclusion.Layer
 		}

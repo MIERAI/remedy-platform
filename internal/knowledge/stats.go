@@ -15,17 +15,6 @@ import (
 // StatsSchema: the schema id of the JSON form.
 const StatsSchema = "remedy-knowledge-stats/v1"
 
-// Policy: the two-tier rule (user decision 2026-12-15): an active entry that fails ShadowFailures verifications goes
-// back to shadow; DemoteFailures failures among its last Window verifications demote it.
-type Policy struct {
-	ShadowFailures int `json:"shadow_failures"`
-	DemoteFailures int `json:"demote_failures"`
-	Window         int `json:"window"`
-}
-
-// DefaultPolicy: 1 failure → shadow; 2 of the last 5 → demoted.
-var DefaultPolicy = Policy{ShadowFailures: 1, DemoteFailures: 2, Window: 5}
-
 // Window: the last Policy.Window verifications of an entry.
 type Window struct {
 	Verifications int `json:"verifications"`
@@ -51,9 +40,23 @@ type EntryStats struct {
 	// Failures: verifications that failed (Failed).
 	Failures int    `json:"failures"`
 	Last     Window `json:"last"`
-	// RuleStatus: the status the two-tier rule would give (informational, not applied).
+	// Shadow verdicts (outcome.shadow, contract 1.5): what the entry would have concluded while in shadow, compared with
+	// the outcome's verified cause (ShadowVerdict). Undecided: the outcome has no verified cause to compare with.
+	ShadowCorrect   int `json:"shadow_correct"`
+	ShadowWrong     int `json:"shadow_wrong"`
+	ShadowUndecided int `json:"shadow_undecided"`
+	// ShadowStreak: consecutive correct verdicts, newest first, since Since; ShadowLast: the last Policy.Window decided
+	// verdicts since Since (failures = wrong).
+	ShadowStreak int    `json:"shadow_streak"`
+	ShadowLast   Window `json:"shadow_last"`
+	// Since: when the entry entered its status (its envelope's history); failures, Last and the shadow streak count
+	// from then on. nil = no history: everything counts.
+	Since *time.Time `json:"since,omitempty"`
+	// RuleStatus: the status the policy would give (informational, not applied).
 	RuleStatus string     `json:"rule_status"`
 	LastAt     *time.Time `json:"last_at,omitempty"`
+
+	streakOpen bool
 }
 
 // Unattributed: outcomes without an entry (before contract 1.3, or no entry applies), by who diagnosed and category.
@@ -75,6 +78,9 @@ type Totals struct {
 	Attributed   int `json:"attributed"`
 	Unattributed int `json:"unattributed"`
 	Mitigation   int `json:"mitigation_track"` // not counted anywhere: the mitigation's outcome, not the diagnosis's
+	// Shared: outcomes of incidents that shared another incident's diagnosis (outcome.shared_from): not counted, the
+	// lead's outcome carries the hit.
+	Shared int `json:"shared"`
 }
 
 // StatsReport: the result of Stats.
@@ -123,6 +129,40 @@ func rolloutOnly(o contract.Outcome) bool {
 	return o.State == contract.OutcomeResolved && o.Cure == contract.CureRollout && !CauseRemoved(o)
 }
 
+// ShadowVerdict: a shadow record against its outcome. decided: the outcome has a verified cause (CauseRemoved, not
+// labelled incorrect by a human, not shared, not the mitigation track). correct: the shadow's category is the verified
+// cause's (the human's actual category when given) and, when both name one, the same fix op. The model's or any other
+// stage's answer is not the reference: only what verify found removed the cause.
+func ShadowVerdict(s contract.Shadow, o contract.Outcome) (decided, correct bool) {
+	if !CauseRemoved(o) || o.Human == "incorrect" || o.SharedFrom != "" || o.Track == contract.TrackMitigation {
+		return false, false
+	}
+	truth := o.Category
+	if o.Actual != "" {
+		truth = o.Actual
+	}
+	if truth == "" || s.Category != truth {
+		return true, false
+	}
+	return true, s.Fix == "" || o.Op == "" || s.Fix == o.Op
+}
+
+// StatusFor: the status the policy gives the entry. A shadow entry: DemoteFailures wrong among its last Window
+// decided verdicts → demoted; PromoteConsecutive consecutive correct → active; otherwise shadow. Every other entry:
+// RuleStatus.
+func (p Policy) StatusFor(es EntryStats) string {
+	if es.Status == StatusShadow {
+		switch {
+		case p.DemoteFailures > 0 && es.ShadowLast.Failures >= p.DemoteFailures:
+			return StatusDemoted
+		case p.PromoteConsecutive > 0 && es.ShadowStreak >= p.PromoteConsecutive:
+			return StatusActive
+		}
+		return StatusShadow
+	}
+	return p.RuleStatus(es.Status, es.Failures, es.Last.Failures)
+}
+
 // RuleStatus: the status the two-tier rule gives an entry with this status, failures and last-window failures.
 // Demoted stays demoted; DemoteFailures in the window → demoted; ShadowFailures in all → shadow (an active entry goes
 // back, a shadow one stays); otherwise unchanged.
@@ -162,7 +202,7 @@ func Stats(set *Set, outcomes []contract.Outcome, p Policy, now time.Time) Stats
 			return es
 		}
 		id, ver, _ := strings.Cut(ref, "@")
-		byRef[ref] = &EntryStats{Ref: ref, ID: id, Version: ver}
+		byRef[ref] = &EntryStats{Ref: ref, ID: id, Version: ver, streakOpen: true}
 		order = append(order, ref)
 		return byRef[ref]
 	}
@@ -170,6 +210,10 @@ func Stats(set *Set, outcomes []contract.Outcome, p Policy, now time.Time) Stats
 		for _, e := range set.Entries {
 			es := add(e.Ref())
 			es.Kind, es.Status, es.InSet = e.Kind, e.Status, true
+			if !e.Since.IsZero() {
+				since := e.Since
+				es.Since = &since
+			}
 		}
 	}
 	nSet := len(order)
@@ -179,6 +223,39 @@ func Stats(set *Set, outcomes []contract.Outcome, p Policy, now time.Time) Stats
 		if o.Track == contract.TrackMitigation {
 			r.Totals.Mitigation++
 			continue
+		}
+		if o.SharedFrom != "" {
+			r.Totals.Shared++
+			continue
+		}
+		for _, sh := range o.Shadow {
+			es := add(sh.Entry)
+			decided, correct := ShadowVerdict(sh, o)
+			switch {
+			case !decided:
+				es.ShadowUndecided++
+				continue
+			case correct:
+				es.ShadowCorrect++
+			default:
+				es.ShadowWrong++
+			}
+			if es.Since != nil && o.At.Before(*es.Since) {
+				continue
+			}
+			if es.streakOpen {
+				if correct {
+					es.ShadowStreak++
+				} else {
+					es.streakOpen = false
+				}
+			}
+			if es.ShadowLast.Verifications < p.Window {
+				es.ShadowLast.Verifications++
+				if !correct {
+					es.ShadowLast.Failures++
+				}
+			}
 		}
 		if o.Entry == "" {
 			r.Totals.Unattributed++
@@ -215,14 +292,17 @@ func Stats(set *Set, outcomes []contract.Outcome, p Policy, now time.Time) Stats
 		}
 		es.Verifications++
 		failed := Failed(o)
-		if failed {
-			es.Failures++
-		}
 		if CauseRemoved(o) {
 			es.VerifiedCures++
 		}
 		if rolloutOnly(o) {
 			es.RolloutOnly++
+		}
+		if es.Since != nil && o.At.Before(*es.Since) {
+			continue // before the entry entered its status
+		}
+		if failed {
+			es.Failures++
 		}
 		if es.Last.Verifications < p.Window {
 			es.Last.Verifications++
@@ -235,7 +315,7 @@ func Stats(set *Set, outcomes []contract.Outcome, p Policy, now time.Time) Stats
 	sort.Strings(extra)
 	for _, ref := range order {
 		es := byRef[ref]
-		es.RuleStatus = p.RuleStatus(es.Status, es.Failures, es.Last.Failures)
+		es.RuleStatus = p.StatusFor(*es)
 		r.Entries = append(r.Entries, *es)
 	}
 	for _, u := range unattr {

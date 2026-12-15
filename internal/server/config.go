@@ -101,6 +101,8 @@ type Config struct {
 	PeerDiff *PeerDiffConfig `yaml:"peer_diff,omitempty"`
 	// KnowledgeRuntime: the knowledge entries' runtime status (knowledge.go, design §7.6); nil = off.
 	KnowledgeRuntime *KnowledgeRuntimeConfig `yaml:"knowledge_runtime,omitempty"`
+	// KnowledgePolicyCfg: the thresholds of the knowledge loop (knowledgepolicy.go); nil = knowledge.DefaultPolicy.
+	KnowledgePolicyCfg *KnowledgePolicyConfig `yaml:"knowledge_policy,omitempty"`
 	// WorkloadSpec: give the diagnoser the target workload as its gitops repo renders it (probes, env, image,
 	// resources, replicas; context/workloadspec). Needs Target.Repo (workload_repos) and kustomize / kubectl /
 	// helm on PATH for the rendering (else the base manifest).
@@ -692,6 +694,9 @@ func (c *Config) check() error {
 		return err
 	}
 	if _, err := i18n.Parse(c.Language); err != nil {
+		return err
+	}
+	if err := c.checkKnowledgePolicy(); err != nil { // knowledgepolicy.go
 		return err
 	}
 	if err := c.checkTraces(); err != nil {

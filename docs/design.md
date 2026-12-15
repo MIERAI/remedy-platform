@@ -10,7 +10,7 @@
 
 1. **通用核心**：核心只懂「症状 → 诊断 → 提案 → 效果确认」这个闭环，不懂任何具体系统。
 2. **环境插件**：症状从哪来（Prometheus、Alertmanager、日志、追踪）、上下文从哪取（部署历史、API 清单）、修法写到哪（api-factory 的设计书、GitOps 仓库、issue），全部是插件。
-3. **版本化契约**：部件之间只通过带 `schema` 版本的契约连接（`symptom/v1`、`diagnosis/v1`、`proposal/v1`、`outcome/v1`、`case/v1`）。v1 之内只做加法（可选字段、新的枚举值），每次加法把契约的 minor 版本（`contract.ContractVersion`，各 schema 的 `$comment`，当前 1.4）加一并写进 CHANGELOG；读的一方忽略不认识的字段，**不认识的 `outcome.state` 一律当作「未解决」**（不关事件、不算修法有效）。其他改动是新的 schema 版本（`/v2`），分两步引入。
+3. **版本化契约**：部件之间只通过带 `schema` 版本的契约连接（`symptom/v1`、`diagnosis/v1`、`proposal/v1`、`outcome/v1`、`case/v1`）。v1 之内只做加法（可选字段、新的枚举值），每次加法把契约的 minor 版本（`contract.ContractVersion`，各 schema 的 `$comment`，当前 1.5）加一并写进 CHANGELOG；读的一方忽略不认识的字段，**不认识的 `outcome.state` 一律当作「未解决」**（不关事件、不算修法有效）。其他改动是新的 schema 版本（`/v2`），分两步引入。
 4. **只读 + 只开 PR**：平台对被观察的系统永远只读；唯一的「写」是开 PR / issue。**永远不自动合并**。
 5. **确定性优先**：能写成规则的不用 AI；AI 的每个输出后面都有确定性的检查兜底。
 6. **经验在 AI 外面**：经验存成可审查、可测试的规则和案例，不存在模型权重或提示词里。
@@ -320,7 +320,7 @@ verify: { query: '...', expect: '< 0.5', within: 7d }
 
 `outcome` 的累计就是「**哪种症状用哪种修法真的有效**」的数据，用于评估规则和 AI 的准确率。
 
-- **结果记下是哪条知识下的结论**（`outcome.entry`，2026-12-15，契约 1.3，§7.6 第 2 步）：`<编号>@<版本>`，编号和 `remedy knowledge list` 打印的相同——规则的结论是规则 id，判断树的候选是 `diffdx:<树名>`。模型、人、评测的标准答案、作为代码的环节（`peer-diff`、`dep-localization`）、没有结论 → 不写这个字段。诊断（`diagnosis.entry`）和提案里的诊断引用（`proposal.diagnosis.entry`）带同一个值，结果从它们抄过来；共用诊断的事件（`source: correlated:…`）带领头事件的值，以后按条目统计时要按 `source` 去重。只是记录：没有任何决定读它。
+- **结果记下是哪条知识下的结论**（`outcome.entry`，2026-12-15，契约 1.3，§7.6 第 2 步）：`<编号>@<版本>`，编号和 `remedy knowledge list` 打印的相同——规则的结论是规则 id，判断树的候选是 `diffdx:<树名>`。模型、人、评测的标准答案、作为代码的环节（`peer-diff`、`dep-localization`）、没有结论 → 不写这个字段。诊断（`diagnosis.entry`）和提案里的诊断引用（`proposal.diagnosis.entry`）带同一个值，结果从它们抄过来；共用诊断的事件（`source: correlated:…`）带领头事件的值，结果另带 `shared_from: <领头事件>`（契约 1.6），按条目统计时跳过它们（§7.6 第 4 步）。只是记录：没有任何决定读它。
 
 ### 6.4 事件的状态
 
@@ -1131,7 +1131,7 @@ remedy-platform
 - **查看**：`remedy switches` 按状态分组打印登记表和各状态数量。
 - **验证**：重放闸门（f70a357 写的语料，7 个变体共 296 次处理）0 差异；内核行数不变（4146，登记表不在内核里）。
 
-### 7.6 知识库：条目、状态、来源（架构第 2 版 A4，2026-12-15；第 1 步：只读的条目视图；第 5 步：影子求值）
+### 7.6 知识库：条目、状态、来源（架构第 2 版 A4，2026-12-15；第 1 步：只读的条目视图；第 5 步：影子求值；第 4、6 步：筛选、学来的影子条目、影子统计）
 
 **目标**：规则、判断树、相近故障清单、处置手册、案例特征都是**和代码分开的数据条目**，每条带版本、来源（人写 / 模型学来 / 从案例归纳）、状态（影子 / 正式 / 已降级）、负责人；命中和验证统计从修复结果推算，不写进条目。影子 = 照样求值、只记进留痕、永不下结论；正式 = 下结论；已降级 = 不求值、留作历史。正式条目验证失败一次就退回影子；最近 5 次验证有 2 次失败就降级。转正只经合并的 PR（实验环境自动合并并记录，真实环境人审）；降级可以先在运行时生效，再补 PR。分 6 步做，开影子求值之前每一步都是重放闸门 0 差异。
 
@@ -1152,15 +1152,6 @@ remedy-platform
   - **相近故障清单只剩一份**：`eval/discriminate/k8s-lookalike.yaml`，由它自己的包嵌入（`eval/discriminate`，`discriminate.Lookalike`），服务器的内置清单就是它（原来的副本 `internal/server/domain_lookalike.yaml` 删除）；配置、动物园和评测仍按原路径读。测试保证嵌入的内容和文件逐字节相同。`remedy knowledge list` 里清单条目的来源随之从 `builtin:domain_lookalike.yaml` 变成 `builtin:k8s-lookalike.yaml`，其余各列不变。
   - **判断树的哈希只钉正文**：`trees_pin_test.go` 算哈希前去掉顶层 `knowledge:` 一块，钉住的值没有改——证明九棵树的正文没变；以后改状态、历史不会碰它。
   - **验证**：b5eb8cd 写的语料（296 次处理）重放 0 差异；`remedy knowledge list --rules rules` 前后都是同样的 30 个条目（种类、编号、状态、版本、来源、家族相同；只有清单三行的来源文件名变了）；内核行数不变（4152）。
-- **第 4 步之一：统计（2026-12-15，只读、离线）**：`remedy knowledge stats [--ledger 仓库 | --dir 目录] [--config remedy.yaml | --rules 目录,…] [--json]`。结果来自数据仓库默认分支上已合并的 `outcomes/`（`--ledger`：绝对路径 = 本地 git，`owner/repo` = GitHub；都没给 = 配置的 `ledger.repo`），或一个同样布局的普通目录（`--dir`，如 `remedy eval` 导出的）；条目和 `knowledge list` 读法相同。统计是结果的纯函数（`internal/knowledge/stats.go`），按 `<编号>@<版本>` 计：
-  - **命中**：结论出自它的诊断，即 `entry` 是它的结果（止血轨道 `track: mitigation` 的结果是止血的，不是诊断的，哪里都不计，只在总数里列出）。
-  - **验证**：修法上线后由验证判定的结果（`resolved`、`not-effective`、`mitigated`、`regressed`）；`report-only`、`no-fix`、`rejected` 只算命中。
-  - **真修好**：只有 `state: resolved`、`verified` 含 `cause`、且 `cure` 不是 `rollout`（和 `remedy learn --verified-only` 同一判定）。只靠告警消失（`verified` 只有 `symptom` / `trigger`）、或靠换 pod（`cure: rollout`）好的都不算，后者单列一栏 `ROLLOUT`。
-  - **验证失败**：`not-effective`、`mitigated`（症状没了、原因还在）、`regressed`；`LAST` = 最近 5 次验证里的失败数 / 验证数。
-  - **两档规则会给的状态**（`RULE`，只是显示，什么都不改）：已降级的不变；最近 5 次验证里失败 2 次 → `demoted`；失败过 1 次 → `shadow`；否则照旧。今天所有条目都是正式的。阈值是 `knowledge.DefaultPolicy`，以后进 `knowledge_policy`。
-  - 命中为 0 的条目也列出（相近故障清单从不下结论，永远是 0）；结果里有、条目集里没有的编号或旧版本排在后面，状态写 `not-in-set`。
-  - **没有条目编号的结果**（契约 1.3 之前的，或本来就没有条目可写的：模型、人）单列为"未归属"，按诊断者 × 类别计数；`by: rule` 的还列出家族等于该类别的规则条目（可能是哪条）。
-  - 共用领头事件诊断的事件（`correlated:`）在结果里看不出来源；它们没有自己的修法，所以只可能多算命中，验证和真修好不受影响。
 - **第 5 步（2026-12-15）：影子求值**。开关 `knowledge_runtime.shadow`（默认关，登记为 `unverified`，到期 2027-01-31；单独一节，不和第 3 步规则 / 树 / 清单文件里的 `knowledge:` 信封混用）：
   ```yaml
   knowledge_runtime: {shadow: true, overrides: knowledge-overrides.yaml}   # overrides 可不写
@@ -1179,7 +1170,34 @@ remedy-platform
   - **出错时关死（fail closed）**：开关开着时，加载配置就检查这份配置的条目能组成集合（编号不重复）、覆盖能用上，不行就拒绝加载。万一运行时还是失败（条目组不成集合、覆盖用不上）：记一行 WARN，**所有条目当作已降级**——规则一条都不求值，不用模型的环节的结论都当弃权；判断树一棵都不下结论。宁可不下结论，也不让本该是影子或降级的条目下结论。
   - **内核改动**：`internal/pipeline/pipeline.go`（状态钩子、两个状态常量、`Result` / `Outcome` 的 `Shadow`、汇总和留痕、`byStatus`）、`internal/diagnose/diagnose.go`（三种诊断带上 `Shadow`）、`internal/server/server.go`（结果照抄，改一行）、`internal/verify/verify.go`（结果照抄），内核 4152 → 4193 行。
   - **验证**：b5eb8cd 写的语料（7 个变体共 296 次处理）在开关关着时重放 0 差异；同一份 `rules-pr` 语料加上开关和一行覆盖（`drift-resync` → shadow）重放：57 次里正好 2 次不一致，都是这条规则的事件——一个没有别的正式规则命中，变成没有结论、只出报告；另一个（Service 被集群外改了）由同时命中、优先级更低的正式规则 `service-misrouted` 下结论（人工修改、只出报告，不再开 resync 的 PR）；其余 55 次一致。新测试：X、Y 两条正式规则都命中、X 优先级高——关：X；X 降级：Y，X 不求值；X 影子：Y，诊断带 X 的影子记录；Y 影子：X，不记（Y 本来也赢不了）；两条都影子：没有结论、两条都记。端到端：影子 → 诊断和结果都带记录、不开留痕也有，没有 PR；未知 id / 往上调 / 缺理由 / 坏日期拒绝；模型环节不受影响。
-- **后面几步**：④ 之二 `remedy knowledge screen`（胸腺筛选，离线）；⑥ `remedy learn` 产出影子条目。
+- **第 4 步之一：统计（2026-12-15，只读、离线）**：`remedy knowledge stats [--ledger 仓库 | --dir 目录] [--config remedy.yaml | --rules 目录,…] [--json]`。结果来自数据仓库默认分支上已合并的 `outcomes/`（`--ledger`：绝对路径 = 本地 git，`owner/repo` = GitHub；都没给 = 配置的 `ledger.repo`），或一个同样布局的普通目录（`--dir`，如 `remedy eval` 导出的）；条目和 `knowledge list` 读法相同。统计是结果的纯函数（`internal/knowledge/stats.go`），按 `<编号>@<版本>` 计：
+  - **命中**：结论出自它的诊断，即 `entry` 是它的结果（止血轨道 `track: mitigation` 的结果是止血的，不是诊断的，哪里都不计，只在总数里列出）。
+  - **验证**：修法上线后由验证判定的结果（`resolved`、`not-effective`、`mitigated`、`regressed`）；`report-only`、`no-fix`、`rejected` 只算命中。
+  - **真修好**：只有 `state: resolved`、`verified` 含 `cause`、且 `cure` 不是 `rollout`（和 `remedy learn --verified-only` 同一判定）。只靠告警消失（`verified` 只有 `symptom` / `trigger`）、或靠换 pod（`cure: rollout`）好的都不算，后者单列一栏 `ROLLOUT`。
+  - **验证失败**：`not-effective`、`mitigated`（症状没了、原因还在）、`regressed`；`LAST` = 最近 5 次验证里的失败数 / 验证数。
+  - **两档规则会给的状态**（`RULE`，只是显示，什么都不改）：已降级的不变；最近 5 次验证里失败 2 次 → `demoted`；失败过 1 次 → `shadow`；否则照旧。影子条目看影子判断（见下面第 4 步之二）。阈值来自 `knowledge_policy`（没写就是默认值）。条目的信封历史里有进入当前状态的时间时，失败数、`LAST` 和连续判对只从那时起算。
+  - 命中为 0 的条目也列出（相近故障清单从不下结论，永远是 0）；结果里有、条目集里没有的编号或旧版本排在后面，状态写 `not-in-set`。
+  - **没有条目编号的结果**（契约 1.3 之前的，或本来就没有条目可写的：模型、人）单列为"未归属"，按诊断者 × 类别计数；`by: rule` 的还列出家族等于该类别的规则条目（可能是哪条）。
+  - **共用的诊断不计**：共用领头事件诊断的事件（`correlated:`）的结果带 `shared_from: <领头事件>`（契约 1.6，只加字段；内核 `server.go` 的结果构造按诊断的 `source` 填，+3 行）。统计跳过它们（命中和影子判断都只在领头事件上算一次），总数里列为 `shared`。
+- **第 4 步之二：阈值成为数据（`knowledge_policy`，2026-12-15）**。和 `safety_policy` 一样是带版本的一节（`internal/server/knowledgepolicy.go`，类型和默认值在 `internal/knowledge/policy.go`）：
+  ```yaml
+  knowledge_policy:
+    version: remedy.knowledge-policy/v1                 # 必填
+    candidate: {min_verified_cases: 2, distinct_signatures: 2}
+    screen: {max_false_fires: 0}
+    promote: {consecutive_correct: 3}
+    demote: {shadow_failures: 1, demoted_failures: 2, window: 5}
+  ```
+  不写的项用默认值（上面就是默认值）；版本不对、取值越界（如 `demoted_failures` 大于 `window`）加载时拒绝。它只是参数，不是行为开关（开关表里列为 parameters）；只有离线命令读它（`knowledge screen` / `stats`、`learn --verified-only`），运行时没有任何东西按它改状态。每次筛选记下 `<版本> sha256:<摘要>`。
+- **第 4 步之三：胸腺筛选**：`remedy knowledge screen (--ledger 仓库 | --dir 目录) [--corpus 目录,…] [--config | --rules] [--dry-run] [--json] 候选.yaml…`（`internal/knowledge/screen.go`）。候选是一个规则文件，带信封（状态 shadow 或 demoted；正式的拒绝），`provenance.incidents` 写来源事件（契约 1.6）。三道关：
+  - **已验证的来源案例 ≥ 2**：来源事件里结果是真修好（同上判定），且正确类别（人改过的 `actual` 优先）等于候选的类别。
+  - **不同特征签名 ≥ 2**：签名 = 症状的 alertname 和种类、目标（种类、命名空间、名称、API）、录下的每个证据值（3 位有效数字）和文本的哈希。同一个事件抄几份只算一个签名。来源事件优先用候选随附的回放案例（`<规则>-<事件>`，带候选自己的证据）签名，没有就用事件自己的案例。
+  - **误报 0 次**：在"自己人"上跑候选：数据仓库里**过去正确诊断的事件**（结果给出可靠的正确类别：验证确认的原因，或人的标注）、数据仓库和 `--corpus`（默认 `testdata/cases`）里的**相近、对照、正常案例**（正确类别 = 期望的类别，或期望规则的类别；`no_match` = 什么都不该下结论）。候选在正确答案不同的案例上下了结论就是误报；自己的来源事件不算；缺候选证据、回放不了的案例单列（不算通过也不算误报）；一个都回放不了 → 不通过（没东西可筛）。
+  - **结果写回信封**：`screening: {result, reasons, policy, corpus, verified_cases, signatures, cases, unevaluated, wrong_fires, at}` 加一行历史；通过 → `shadow`，不通过 → `demoted`（带理由，命令以非零退出）。只改信封那一块，正文逐行保留。**这里永远不会变成正式**。
+- **第 6 步：`remedy learn --verified-only` 产出影子条目**。起草和机械验证照旧；验证通过后，候选成为知识条目（版本 1、状态 shadow、来源 `model`，`ref` = 起草模型，`incidents` = 来源事件）并过胸腺筛选：过去的事件从各自的 bundle 用候选的证据回放（正确类别取自结果），加上 `--corpus` 的案例；阈值来自 `--config` 的 `knowledge_policy`（不给 = 默认；`--min-cases` 不给时 = `min_verified_cases`）。**只有通过的才写进数据仓库**（照旧开 PR，PR 说明多一节筛选结果，信封里带筛选和历史）；不通过的不写、不开 PR，列出理由。不加 `--verified-only` 时和以前逐字节相同（没有信封、不筛选）。
+- **第 4 步之四：影子判断对不对（`remedy knowledge stats`）**。结果里的每条影子记录（`outcome.shadow`）和**验证确认的原因**比，不和模型的答案比：结果是真修好、没被人标成错、不是共用、不是止血轨道时才算"判过"——类别相同（人改过的 `actual` 优先）、两边都有修法时修法也相同 → 判对，否则判错；其余算"未判"。每个条目列出判对 / 判错、连续判对（从新到旧，从进入影子起算）、最近 5 次判过里的判错数。影子条目的**策略会给的状态**：最近 5 次判错 ≥ 2 → `demoted`；连续判对 ≥ 3 → `active`；否则 `shadow`。正式条目照旧（失败 1 次 → `shadow`，最近 5 次失败 2 次 → `demoted`）。
+  - **只是信息**，什么都不改。以后应用它的那一步：平台对数据仓库开一个**状态 PR**（改条目信封的 `status`、加一行 `history`，`why` 写统计依据和策略摘要，`pr` 写回 PR 号），在实验环境自动合并，在别的环境由人审；PR 合并后下一次加载生效。降级可以像今天的覆盖文件那样先在运行时生效、再补 PR；转正只经合并的 PR。
+  - **验证**：4d1033f（#197、#198 合并后）写的语料，开关关着重放 7 个变体共 296 次处理 0 差异；内核 4193 → 4196 行（只有 `shared_from`）。
 
 ## 8. 错误记录（M3，属于 api-factory 侧）
 

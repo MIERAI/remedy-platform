@@ -123,6 +123,8 @@ knowledge:
 
 不写信封 = 正式、版本 1、人写(使用方仓库里没有信封的旧规则照常可用)。信封写错(编号不等、状态不认识、多了字段)是加载错误。
 
+学来的候选(`remedy learn --verified-only` 产出)是 `status: shadow`、`provenance: {by: model, ref: <模型>, incidents: [<来源事件>…]}`;`remedy knowledge screen` 把胸腺筛选的结果写进 `screening`(result、reasons、policy、corpus 和各项计数)并加一行 `history`。阈值在 remedy.yaml 的 `knowledge_policy`(设计书 §7.6)。
+
 ### priority
 
 两条规则的 `when` 有重叠、priority 又相同,`remedy rule lint` 会报出来;运行时两条同时命中也会报错(不会随便挑一条)。

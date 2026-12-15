@@ -11,13 +11,16 @@ import (
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/ai"
+	"github.com/MIERAI/remedy-platform/internal/diagnose"
 	"github.com/MIERAI/remedy-platform/internal/forge/localgit"
+	"github.com/MIERAI/remedy-platform/internal/knowledge"
 	"github.com/MIERAI/remedy-platform/internal/learn"
 	"github.com/MIERAI/remedy-platform/internal/rule"
+	"github.com/MIERAI/remedy-platform/internal/server"
 )
 
 func init() {
-	register("learn", "经验迁移(M4): AI 确认正确 ≥3 次且无规则覆盖的类别 → 起草规则、机械验证、在 ledger 仓库开 PR(--ledger REPO --rules DIR)", runLearn)
+	register("learn", "经验迁移(M4): AI 确认正确 ≥3 次且无规则覆盖的类别 → 起草规则、机械验证、在 ledger 仓库开 PR(--ledger REPO --rules DIR); --verified-only: 产出影子知识条目, 过胸腺筛选才开 PR, 列出被拒的和原因", runLearn)
 }
 
 func runLearn(args []string) error {
@@ -28,8 +31,10 @@ func runLearn(args []string) error {
 	dataset := fs.String("dataset", filepath.Join(home, "workspace/sre/dataset/incidents"), "故障集目录(规则证据在 bundle 上求值; 只读取 INC-1*)")
 	model := fs.String("model", "claude-opus-5-5", "起草规则的强模型 id")
 	budget := fs.Float64("budget", 3, "费用上限(USD)")
-	minCases := fs.Int("min-cases", 3, "至少几个确认正确的 AI 案例")
-	verifiedOnly := fs.Bool("verified-only", false, "只算修复确实去掉了原因的案例(已修好且原因检查成立; 只是告警消失或换 pod 后好的不算)")
+	minCases := fs.Int("min-cases", 0, "至少几个确认正确的 AI 案例(0 = 3; 加 --verified-only 时 = knowledge_policy 的 candidate.min_verified_cases)")
+	verifiedOnly := fs.Bool("verified-only", false, "只算修复确实去掉了原因的案例(已修好且原因检查成立; 只是告警消失或换 pod 后好的不算); 产出影子知识条目, 过胸腺筛选才开 PR")
+	cfgPath := fs.String("config", "", "配置文件(只读 knowledge_policy 阈值和规则类别; 空 = 默认阈值)")
+	corpus := fs.String("corpus", "testdata/cases", "筛选用的相近、对照和正常案例目录(逗号分隔; 默认目录不存在时跳过)")
 	timeout := fs.Duration("timeout", 15*time.Minute, "每次模型调用的超时")
 	effort := fs.String("effort", "medium", "模型推理强度(claude --effort; 空 = CLI 默认)")
 	perCat := fs.Float64("category-budget", 1, "每个类别的费用上限(USD)")
@@ -71,10 +76,16 @@ func runLearn(args []string) error {
 		return err
 	}
 	defer m.Close()
-	props, notes, err := learn.Run(ctx, learn.Config{
+	lc := learn.Config{
 		Data: data, Rules: set, Dataset: *dataset, Model: m, MinCases: *minCases, VerifiedOnly: *verifiedOnly, CategoryBudget: *perCat,
 		Proposer: learn.ForgeProposer{Forge: forge, Repo: repo}, Log: os.Stdout,
-	})
+	}
+	if *verifiedOnly {
+		if lc.Policy, lc.ScreenCorpus, err = learnScreenInputs(*cfgPath, *corpus, set); err != nil {
+			return err
+		}
+	}
+	props, notes, err := learn.Run(ctx, lc)
 	for _, n := range notes {
 		fmt.Println("·", n)
 	}
@@ -84,6 +95,13 @@ func runLearn(args []string) error {
 			fmt.Printf("模型放弃起草（第 %d 稿），继续走 AI，不开 PR\n", p.Attempts)
 			for _, pr := range p.Problems {
 				fmt.Println("  -", pr)
+			}
+			continue
+		}
+		if p.Rejected {
+			fmt.Printf("通过验证但未通过胸腺筛选，不写入、不开 PR\n")
+			for _, why := range p.Screen.Reasons {
+				fmt.Println("  -", why)
 			}
 			continue
 		}
@@ -111,4 +129,44 @@ func runLearn(args []string) error {
 	}
 	fmt.Printf("\n模型费用 $%.3f\n", m.Spent())
 	return err
+}
+
+// learnScreenInputs: the knowledge policy (the config's knowledge_policy, else the defaults) and the corpus cases the
+// thymus screen uses, with the truths their expectations give (the expected rule's category from set).
+func learnScreenInputs(cfgPath, corpus string, set *rule.Set) (knowledge.Policy, []knowledge.ScreenCase, error) {
+	p := knowledge.DefaultPolicy
+	if cfgPath != "" {
+		c, err := server.LoadConfig(cfgPath)
+		if err != nil {
+			return p, nil, err
+		}
+		p = c.KnowledgePolicy()
+	}
+	categoryOf := func(id string) string {
+		for _, r := range set.Rules {
+			if r.ID == id {
+				return r.Category
+			}
+		}
+		return ""
+	}
+	var out []knowledge.ScreenCase
+	for _, d := range strings.Split(corpus, ",") {
+		if d = strings.TrimSpace(d); d == "" {
+			continue
+		}
+		if _, err := os.Stat(d); err != nil && d == "testdata/cases" {
+			continue // the default, not present here
+		}
+		cs, err := diagnose.LoadCases(d)
+		if err != nil {
+			return p, nil, err
+		}
+		for _, c := range cs {
+			if truth, ok := knowledge.CorpusTruth(c, categoryOf); ok {
+				out = append(out, knowledge.CaseScreen(c, knowledge.CaseCorpus, truth))
+			}
+		}
+	}
+	return p, out, nil
 }
