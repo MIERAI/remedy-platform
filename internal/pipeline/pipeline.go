@@ -13,6 +13,7 @@ import (
 	"fmt"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/supervise"
 	"github.com/MIERAI/remedy-platform/internal/trace"
 )
@@ -41,6 +42,7 @@ type Result struct {
 	Diagnosis  *contract.Diagnosis
 	Confidence float64
 	Reasons    []string
+	Shadow     []contract.Shadow // what shadow entries of the stage would have concluded (concluding or not)
 }
 
 // Concludes: the stage concluded.
@@ -125,13 +127,23 @@ const (
 	Conservative Mode = "conservative"
 )
 
-// Options: the arbitration (zero = First).
+// Options: the arbitration (zero = First) and the knowledge status of conclusions.
 type Options struct {
 	Mode Mode
 	// ArbitrateModel: under Conservative, a model stage (kind ai) after the first conclusion runs too; off = it is
 	// never called only to arbitrate.
 	ArbitrateModel bool
+	// Status: the knowledge entry behind a model-free conclusion ("<id>@<version>") and its status (EntryShadow,
+	// EntryDemoted; anything else concludes). nil = off (knowledge_runtime.shadow): every conclusion stands as before.
+	// The stages choose among active entries themselves; this is the backstop for a conclusion that still is not.
+	Status func(contract.Diagnosis) (ref, status string)
 }
+
+// Knowledge statuses that keep a model-free conclusion from concluding (design §7.6).
+const (
+	EntryShadow  = "shadow"
+	EntryDemoted = "demoted"
+)
 
 // Step: what one stage did.
 type Step struct {
@@ -150,6 +162,7 @@ type Outcome struct {
 	Others     []Later
 	Conflict   bool
 	Confidence float64
+	Shadow     []contract.Shadow // every stage's Result.Shadow, in order (also traced)
 }
 
 // Later: a later stage's conclusion and how it compares with the first (Compare).
@@ -223,6 +236,13 @@ func RunWith(ctx context.Context, stages []Stage, in Input, timeouts supervise.T
 		res, err := supervise.Call(cctx, p.Kind, p.Name, timeouts.Of(p.Kind), func(ctx context.Context) (Result, error) {
 			return st.Run(ctx, stepIn)
 		})
+		if err == nil && res.Concludes() && opt.Status != nil && p.Kind != supervise.AI {
+			res = byStatus(res, opt.Status)
+		}
+		out.Shadow = append(out.Shadow, res.Shadow...)
+		for _, sh := range res.Shadow {
+			rec.Shadow(trace.Shadow{Stage: st.Name(), Shadow: sh})
+		}
 		var f *supervise.Fault
 		switch {
 		case err != nil && errors.As(err, &f) && f.Kind == p.Kind && f.Name == p.Name && f.Cause != supervise.Cancelled && !p.FaultEnds:
@@ -264,6 +284,21 @@ func RunWith(ctx context.Context, stages []Stage, in Input, timeouts supervise.T
 		rec.Step(traceStep(arbitration(out)))
 	}
 	return out, nil
+}
+
+// byStatus: a model-free conclusion under its entry's status. Shadow: an abstention that records the conclusion it
+// would have given. Demoted: an abstention, nothing recorded. Else (active, no entry): as it is.
+func byStatus(res Result, status func(contract.Diagnosis) (string, string)) Result {
+	r := Result{Shadow: res.Shadow}
+	switch ref, st := status(*res.Diagnosis); st {
+	case EntryShadow:
+		r.Reasons, r.Shadow = []string{i18n.T("dg.entry-shadow", ref)}, append(r.Shadow, contract.ShadowOf(ref, *res.Diagnosis))
+	case EntryDemoted:
+		r.Reasons = []string{i18n.T("dg.entry-demoted", ref)}
+	default:
+		return res
+	}
+	return r
 }
 
 // arbitration: the trace step of the conservative arbitration: its outcome and each later conclusion's comparison.

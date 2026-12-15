@@ -69,7 +69,7 @@ func TestPipelineArbitrationConfig(t *testing.T) {
 			t.Fatalf("%q: %v", body, err)
 		}
 		eng, err := ruleEngine(c, Sources{})
-		if err != nil || eng.Arbitration != want {
+		if err != nil || eng.Arbitration.Mode != want.Mode || eng.Arbitration.ArbitrateModel != want.ArbitrateModel || eng.Arbitration.Status != nil {
 			t.Errorf("%q: %+v %v, want %+v", body, eng.Arbitration, err, want)
 		}
 	}

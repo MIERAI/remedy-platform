@@ -67,6 +67,8 @@ const (
 	KindFault     = "fault"
 	KindStep      = "step"
 	KindEscalate  = "escalation"
+	// KindShadow: a model-free conclusion of a shadow knowledge entry, recorded instead of concluding (design §7.6).
+	KindShadow = "shadow"
 	// KindMiss: replay only — an input the replay asked for that the trace does not hold (or holds differently).
 	KindMiss = "miss"
 )
@@ -93,6 +95,7 @@ type Event struct {
 	Fault     *Fault      `json:"fault,omitempty"`
 	Step      *Step       `json:"step,omitempty"`
 	Escalate  *Escalation `json:"escalation,omitempty"`
+	Shadow    *Shadow     `json:"shadow,omitempty"`
 	Miss      string      `json:"miss,omitempty"`
 }
 
@@ -217,6 +220,16 @@ type Step struct {
 	Outcome string   `json:"outcome"` // concluded | abstained | fault | error
 	Reasons []string `json:"reasons,omitempty"`
 }
+
+// Shadow: the conclusion a shadow knowledge entry would have given in a stage (knowledge_runtime.shadow, design §7.6),
+// in summary (contract.Shadow; the diagnosis carries the same). Never compared by replay.
+type Shadow struct {
+	Stage string `json:"stage"`
+	contract.Shadow
+}
+
+// Shadow records one shadow conclusion (nil recorder: nothing).
+func (r *Recorder) Shadow(s Shadow) { r.add(Event{Kind: KindShadow, Shadow: &s}) }
 
 // Fault: a supervised plugin call that did not return (internal/supervise): kind and name of the call, cause panic |
 // timeout, and the (redacted) panic value or the bound.
