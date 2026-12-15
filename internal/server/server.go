@@ -567,6 +567,39 @@ func (s *Server) reportOnly(ctx context.Context, r *Report, inc port.Incident, n
 	s.record(ctx, r, o)
 }
 
+// recheck: the allow-list and the repeat-fix limit once more right before proposing — a proposal deferred (PR rate
+// limit, a lock on its object) is proposed passes later, when the history the limit counts may have grown (another
+// incident opened the same action on the same object meanwhile). A diagnosis that passes is left untouched. A root fix
+// stopped now with no mitigation to go on ends report-only for a human (true = ended).
+func (s *Server) recheck(ctx context.Context, r *Report, inc *port.Incident, now time.Time) bool {
+	if inc.Diagnosis == nil || (s.o.Allow == nil && s.o.Repeat == nil) {
+		return false
+	}
+	d := *inc.Diagnosis
+	fix, mit := d.Fix != nil && !d.ReportOnly, d.Mitigation != nil && !d.Mitigation.ReportOnly
+	allowFinal(s.o.Allow, &d)
+	s.repeatLimit(ctx, r, *inc, &d, now)
+	if fix == (d.Fix != nil && !d.ReportOnly) && mit == (d.Mitigation != nil && !d.Mitigation.ReportOnly) {
+		return false // nothing stopped
+	}
+	inc.Diagnosis, inc.UpdatedAt = &d, now
+	mitigate := propose.MitigationTried(inc.Tried) < propose.MaxMitigations
+	if mitigate {
+		mitigate, _ = propose.MitigationEligible(d)
+	}
+	if mitigate || (d.Fix != nil && !d.ReportOnly) {
+		return !s.put(ctx, r, *inc) // the rest goes on to the proposer
+	}
+	inc.State = StateReportOnly
+	o := outcome(*inc, contract.OutcomeReportOnly, now, d.Reason+i18n.T("srv.handover"))
+	inc.Outcome = &o
+	if s.put(ctx, r, *inc) {
+		s.record(ctx, r, o)
+		s.endReport(ctx, r, *inc)
+	}
+	return true
+}
+
 // Reviser: the diagnoser's one revision of a change the fixer plugin refused (ai.Diagnoser.Revise).
 type Reviser interface {
 	Revise(ctx context.Context, s contract.Symptom, d contract.Diagnosis, track, refusal string) (*contract.FixSpec, *contract.Mitigation, *contract.Cost, error)
@@ -578,6 +611,9 @@ type Reviser interface {
 // root fix closes the incident report-only for a human. Never retried pass after pass.
 func (s *Server) propose(ctx context.Context, r *Report, inc port.Incident, now time.Time) {
 	if s.bindToRoot(ctx, r, &inc, now) {
+		return
+	}
+	if s.recheck(ctx, r, &inc, now) {
 		return
 	}
 	revised := map[string]bool{}
