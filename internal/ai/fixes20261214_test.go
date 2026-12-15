@@ -44,3 +44,23 @@ func TestApplyAxesRevertOnlyCondition(t *testing.T) {
 		t.Errorf("scheduling: %v %+v %q", sch.ReportOnly, sch.Fix, sch.Reason)
 	}
 }
+
+// revert_only_cause's case (a), the revert would undo more than the cause (an unrelated sidecar in the same commit):
+// its own reason — the plugin could revert, but that goes beyond the cause — never "no plugin changes it", in every
+// language.
+func TestApplyAxesRevertBeyondCause(t *testing.T) {
+	s := contract.Symptom{Target: contract.Target{Kind: "k8s-workload", Name: "worker", Labels: map[string]string{
+		contract.LabelChange: "rollout", contract.LabelChangeGitops: "1",
+		contract.LabelRepoCommitPaths: "containers[debug],containers[worker].env[TX_TIMEOUT],shareProcessNamespace"}}}
+	d := &Diagnoser{Fixes: axisrules.Fixes{Origin: true, RevertOnlyCause: true}}
+	for _, l := range i18n.Langs {
+		restore := i18n.Use(l)
+		cfg := &contract.Diagnosis{Conclusion: &contract.Conclusion{Category: "runtime_config_value", Where: "runtime_config", Origin: "gitops_change", Layer: contract.L1Config}}
+		d.applyAxes(cfg, s)
+		if !cfg.ReportOnly || cfg.Fix != nil || !strings.Contains(cfg.Reason, i18n.T("ai.revert-beyond-cause", "runtime_config")) ||
+			strings.Contains(cfg.Reason, i18n.T("ai.axis-report", "runtime_config")) || strings.Contains(cfg.Reason, i18n.T("ai.revert-only-condition", "runtime_config")) {
+			t.Errorf("%s: %v %+v %q", l, cfg.ReportOnly, cfg.Fix, cfg.Reason)
+		}
+		restore()
+	}
+}

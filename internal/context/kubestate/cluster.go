@@ -11,7 +11,8 @@ import (
 	"time"
 )
 
-// Outside the namespace (the stray_cluster part, 2026-12-14; always on since 2026-12-15). The stray check (stray.go) and every other
+// Outside the namespace (the stray_cluster part, 2026-12-14; since 2026-12-15 by data class: on for synthetic data,
+// opt-in for personal / production, safety_policy.cluster_wide_reads). The stray check (stray.go) and every other
 // fact of this provider look at the target's namespace only. Two kinds of objects outside it can still be the cause:
 //
 //   - a workload or Job in another namespace that nobody declared, made shortly before the symptom, that takes the

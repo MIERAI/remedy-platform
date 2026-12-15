@@ -26,4 +26,7 @@ type Decision struct {
 	// Policy: why the allow-list (Input.Allow) made the decision report-only ("" = it did not; English, for logs and
 	// reasons).
 	Policy string
+	// BeyondCause: report-only because a revert of the commit would undo more than the cause
+	// (action_policy.revert_only_cause), for the reason text.
+	BeyondCause bool
 }
