@@ -921,7 +921,7 @@ dep_localization: {source: prometheus, max_depth: 4, max_nodes: 12, where: suspe
 - **弃权必须说明理由**（2026-12-15，A2 前置）：每个不用模型的环节弃权时都给出简短具体的理由（`differential`：没有事实 / 进入几棵树、剩几个候选；`peer_diff`：没有不健康的 pod / 没有健康的同伴 / 没有决定性的不同 / 有决定性的不同但仓库没声明健康的一边；`dep_localization`：没有定位结果 / 结论不是唯一的上游嫌疑；函数环节的弃权只读返回诊断的 `Reason`，没给理由时写"弃权(没有给出理由)"）。全部弃权时，"没有结论"诊断的理由按流水线顺序列出每个环节的全部理由，除规则外都以环节名开头（`differential: …; peer_diff: …`；规则的理由本身以"没有规则命中"开头）。只改理由文字，结论和动作不变。
 - **配置**：`pipeline: {diagnose: [rules, differential, peer_diff, dep_localization, model]}`。没有这一节 = 今天的顺序（`diagnose.DefaultPipeline`）：`rules` →（配置了模型时）`model` → 已配置的不用模型的环节（differential → peer_diff → dep_localization）。模型只在崩溃/超时时弃权，所以默认顺序下不用模型的环节只在没有模型、或模型出故障时运行——就是以前的条件，现在由顺序表达，不再写在引擎里。写了这一节，可以把不用模型的环节放到模型前面（"快系统先、慢系统处理剩下的"），环节下结论时省掉一次模型调用；默认不这样。名字不认识、没配置（`model` 要 `ai`，其他要各自的一节）、重复、或列表为空 → 配置错误。
 - **验证**：重放闸门（a11a79f 和 df7e2f2 写的两份语料，各 234 次处理）0 差异；把默认顺序故意改成不用模型的环节在前，闸门报 24 处不一致（证明闸门能发现顺序变化）。新测试：显式顺序改变谁下结论；模型前的环节下结论时模型调用次数为 0；未知环节名是配置错误；默认顺序和显式写出今天的顺序在全部案例上结果相同。
-- **不在这一步**：仲裁（多个结论按把握合并，A2）；把 `stop_when` 做成配置（现在固定为"第一个结论就停"）；领域专家、质疑者等新环节（A2 搬成插件）。
+- **不在这一步**：仲裁（多个结论按把握合并，A2，见 §6.33）；把 `stop_when` 做成配置（现在固定为"第一个结论就停"）；领域专家、质疑者等新环节（A2 搬成插件）。
 
 ### 6.30 进口扩展点：准入策略（`admission`，2026-12-14，`internal/admission` + `internal/cascade`；架构第 2 版 §4"进口"、A5）
 
@@ -969,6 +969,26 @@ dep_localization: {source: prometheus, max_depth: 4, max_nodes: 12, where: suspe
 - **验证**：关时重放闸门 0 差异；研究分支上的分诊和新代码在开发集 200 题上逐题输出相同；用只记录提示的假模型渲染开发集 200 题（分诊 / 全部专家 × 门控 / both 四组），系统提示和第一轮提示与研究分支逐字节相同。
 - **没有搬过来的**：`remedy cobench --domain` / `--all-experts`（依赖还没进主线的 `cobench` 命令和它的附加结论字段、节点组件文档、读代码）；质疑者（规格 v1 的第 4 步，已放弃）。
 
+
+### 6.33 诊断结论的仲裁（`pipeline.arbitration`，2026-12-15，默认 `first`；架构第 2 版 A2，`internal/pipeline`）
+
+**问题**：流水线是"第一个下结论的为准"。依赖定位在开发集上的精确率只有 56%，它先下了错误结论时，后面的环节即使有不同看法也没有机会说出来；环节之间的冲突被静默地选成了第一个。
+
+**做法**：
+
+- **配置**：`pipeline: {arbitration: first | conservative, arbitrate_model: false}`。不写 / `first` = 和以前逐字节相同（第一个结论就停）。`arbitrate_model` 只能和 `conservative` 一起用；其他值是配置错误。只写 `arbitration` 不写 `diagnose` = 默认顺序加仲裁。
+- **`conservative`**：第一个结论之后，后面的环节照样跑；但：
+  - 规则的结论是最终的（环节声明 `Policy.Final`，规则环节声明了）：规则先下结论时链照旧结束，后面的环节不会推翻它；
+  - 模型（监督种类 `ai`）不会只为了仲裁而调用，留痕记 `skipped`；`arbitrate_model: true` 才调用；
+  - 后面环节出错仍然让整次诊断中止重试，崩溃/超时仍然是弃权。
+- **冲突的定义**（`pipeline.Compare`，只看合约里已有的字段，不看把握）：两个都有结论时，地点不同（两边都写了 `Where` 就比 `Where`，否则比 `Category`），或原因所在的对象不同（诊断的 `Target`，没有就是症状的目标；比 Kind / Namespace / Name）。没有结论的诊断（模型的"找不到可验证的结论"）不算意见，不参与比较。
+- **冲突时**：只出报告的诊断 `<症状>/conflict`：没有结论、修法、止血、目标；各方的假设都列出、都不采纳；理由按流水线顺序列出"环节: 原因"。准确率统计里和"没有结论"一样。
+- **一致时**：第一个结论原样不动（理由不加字）；各方中最高的把握只记在 `Outcome.Confidence` 和留痕里。
+- **留痕**：后面环节的 `step` 结果是 `agrees` / `conflicts`（和第一个结论比）或 `skipped`；最后一条 `step{name: arbitration, outcome: agreed | conflict | single}`，理由列出各环节的比较和第一个结论的环节与最高把握。
+- **内核**：`pipeline.RunWith(…, Options{Mode, ArbitrateModel})`（`Run` = 零选项 = `first`）、`Policy.Final`、`Outcome.Others/Conflict/Confidence`、`Compare`；引擎（`diagnose.go`）在冲突时构造只出报告的诊断。决策代码不变。内核 3987 行（上限 4000）。
+- **验证**：重放闸门在 933d98c 写的语料上 0 差异；a11a79f / df7e2f2 两份旧语料的结果和 933d98c 的二进制逐字相同（`stages` 变体那 34 处是 #182 有意改的理由文字）。新的语料变体 `stages-conservative`（加一个两个环节结论冲突的合成事件）。`conservative` 和 `first` 在全部案例和合成事件上的诊断对比（`TestArbitrationDifferencesOnCorpus`）：只有合成的冲突事件不同（同伴比较的 resync → 只出报告的冲突）；仓库自带的案例没有两个环节同时下结论的，规则的结论不受影响。用 `conservative` 重放旧语料时，`stage-dx` / `stage-peer` 两个事件多跑了后面的环节（都弃权，诊断不变），重放报为结构差异。
+- **限制**：规则只在它是第一个结论时是最终的；自定义顺序把规则放在别的环节后面时，规则的结论和其他结论一样参与比较。依赖定位的把握（0.9 / 0.7）仍只写在理由里，`Conclusion.Confidence` 为 0，第一版不按把握区分冲突。
+- **Zoo**：`ZOO_ARBITRATION=first|conservative` 在渲染出的配置里加 `pipeline: {arbitration: …}`（不设 = 平台默认）。
 
 ## 7. 架构
 

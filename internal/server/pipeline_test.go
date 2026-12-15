@@ -44,3 +44,33 @@ func TestPipelineConfig(t *testing.T) {
 		t.Fatalf("default: %v %v %v", eng.Pipeline, pipeline.Names(eng.Stages), err)
 	}
 }
+
+// pipeline.arbitration: first / conservative (with or without an order); another value, or arbitrate_model without
+// conservative, is a configuration error; the setting reaches the engine; none = the zero options (first).
+func TestPipelineArbitrationConfig(t *testing.T) {
+	for body, want := range map[string]string{
+		"pipeline: {arbitration: majority}\n":                     "want first or conservative",
+		"pipeline: {arbitrate_model: true}\n":                     "only with arbitration: conservative",
+		"pipeline: {arbitration: first, arbitrate_model: true}\n": "only with arbitration: conservative",
+		"pipeline: {}\n": "at least one",
+	} {
+		if _, err := loadYAML(t, pipelineBase+body); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v, want %q", body, err, want)
+		}
+	}
+	for body, want := range map[string]pipeline.Options{
+		"":                                 {},
+		"pipeline: {arbitration: first}\n": {Mode: pipeline.First},
+		"pipeline: {arbitration: conservative, arbitrate_model: true}\n":               {Mode: pipeline.Conservative, ArbitrateModel: true},
+		"pipeline: {arbitration: conservative, diagnose: [rules, dep_localization]}\n": {Mode: pipeline.Conservative},
+	} {
+		c, err := loadYAML(t, pipelineBase+body)
+		if err != nil {
+			t.Fatalf("%q: %v", body, err)
+		}
+		eng, err := ruleEngine(c, Sources{})
+		if err != nil || eng.Arbitration != want {
+			t.Errorf("%q: %+v %v, want %+v", body, eng.Arbitration, err, want)
+		}
+	}
+}

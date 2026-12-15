@@ -2,7 +2,9 @@
 // is one way of diagnosing — the rules, a model-free method (differential trees, peer diff, dependency localization),
 // the model — behind one interface: it concludes or it abstains. The kernel runs the configured stages in order, each
 // under supervision (internal/supervise) and traced; the first that concludes ends the chain, an abstention hands the
-// symptom to the next. What a stage does is its own package's business; how stages are chained is decided here only.
+// symptom to the next. Under the conservative arbitration (step A2) the stages after the first conclusion still run and
+// a conclusion that differs from the first makes the outcome a conflict. What a stage does is its own package's
+// business; how stages are chained and arbitrated is decided here only.
 package pipeline
 
 import (
@@ -74,6 +76,8 @@ type Policy struct {
 	Err func(error) error
 	// Gated: the stage's conclusions pass through the accuracy gate (the engine's; every model conclusion does).
 	Gated bool
+	// Final: the stage's conclusion ends the chain under every arbitration (the rules: no later stage overrides them).
+	Final bool
 }
 
 // Supervised: a stage that states its supervision policy.
@@ -99,7 +103,35 @@ const (
 	Abstained = "abstained"
 	Faulted   = "fault"
 	Failed    = "error"
+	// conservative: a later conclusion against the first (Compare); a model not run; the arbitration step and outcomes
+	Agrees      = "agrees"
+	Conflicts   = "conflicts"
+	Skipped     = "skipped"
+	Arbitration = "arbitration"
+	Agreed      = "agreed"
+	Conflict    = "conflict"
+	Single      = "single"
 )
+
+// Mode: how the conclusions of the stages are arbitrated.
+type Mode string
+
+const (
+	// First: the first conclusion ends the chain (the default; as before step A2).
+	First Mode = "first"
+	// Conservative: after the first conclusion the remaining stages still run (but the model, unless ArbitrateModel; a
+	// Final stage's conclusion ends it as under First); a later conclusion that differs from the first (Compare) makes
+	// the outcome a conflict, which the engine reports without acting on.
+	Conservative Mode = "conservative"
+)
+
+// Options: the arbitration (zero = First).
+type Options struct {
+	Mode Mode
+	// ArbitrateModel: under Conservative, a model stage (kind ai) after the first conclusion runs too; off = it is
+	// never called only to arbitrate.
+	ArbitrateModel bool
+}
 
 // Step: what one stage did.
 type Step struct {
@@ -108,12 +140,48 @@ type Step struct {
 	Reasons []string
 }
 
-// Outcome: the chain's result. Winner: the stage that concluded (nil = every stage abstained); Result: its answer
-// (on an error: what the failing stage returned).
+// Outcome: the chain's result. Winner: the stage that concluded first (nil = every stage abstained); Result: its
+// answer (on an error: what the failing stage returned). Conservative only: Others, the later conclusions in order;
+// Conflict, one of them differs from the Winner's; Confidence, the highest of the Winner's and the agreeing ones.
 type Outcome struct {
-	Winner Stage
-	Result Result
-	Steps  []Step
+	Winner     Stage
+	Result     Result
+	Steps      []Step
+	Others     []Later
+	Conflict   bool
+	Confidence float64
+}
+
+// Later: a later stage's conclusion and how it compares with the first (Compare).
+type Later struct {
+	Stage   string
+	Result  Result
+	Compare string
+}
+
+// Compare: Agrees, Conflicts, or Concluded when either has no conclusion (the model's "nothing verifiable" is no
+// opinion). Two conclusions about the same symptom (target: its target) conflict when the place of the cause differs
+// (Where when both state one, else Category) or the entity it is in (the diagnosis's Target, else the symptom's:
+// kind, namespace, name). Confidence is not read.
+func Compare(a, b *contract.Diagnosis, target contract.Target) string {
+	if a.Conclusion == nil || b.Conclusion == nil {
+		return Concluded
+	}
+	ca, cb, ta, tb := a.Conclusion, b.Conclusion, target, target
+	place := ca.Category != cb.Category
+	if ca.Where != "" && cb.Where != "" {
+		place = ca.Where != cb.Where
+	}
+	if a.Target != nil {
+		ta = *a.Target
+	}
+	if b.Target != nil {
+		tb = *b.Target
+	}
+	if place || ta.Kind != tb.Kind || ta.Namespace != tb.Namespace || ta.Name != tb.Name {
+		return Conflicts
+	}
+	return Agrees
 }
 
 // Reasons: every reason of the steps, in order (the "no conclusion" diagnosis's).
@@ -128,10 +196,25 @@ func (o Outcome) Reasons() []string {
 // Run: the stages in order, each under supervise.Call with its policy's bound, each step traced; the first that
 // concludes ends it. A fault is an abstention (or, FaultEnds, the error); the pass's own cancellation is an error.
 func Run(ctx context.Context, stages []Stage, in Input, timeouts supervise.Timeouts) (Outcome, error) {
+	return RunWith(ctx, stages, in, timeouts, Options{})
+}
+
+// RunWith: Run under the arbitration opt. Conservative: after the first conclusion the remaining stages run too (a
+// model stage only with ArbitrateModel; a Final stage's conclusion still ends it), each later conclusion is compared
+// with the first and traced as agrees / conflicts, and a last trace step (Arbitration) records agreed / conflict /
+// single. An error of a later stage ends the diagnosis as it does before a conclusion.
+func RunWith(ctx context.Context, stages []Stage, in Input, timeouts supervise.Timeouts, opt Options) (Outcome, error) {
 	var out Outcome
 	rec := trace.FromContext(ctx)
 	for _, st := range stages {
 		p := PolicyOf(st)
+		step := Step{Stage: st.Name()}
+		if out.Winner != nil && p.Kind == supervise.AI && !opt.ArbitrateModel {
+			step.Outcome = Skipped // never a model call only to arbitrate
+			out.Steps = append(out.Steps, step)
+			rec.Step(traceStep(step))
+			continue
+		}
 		cctx := ctx
 		if p.Detached {
 			cctx = context.WithoutCancel(ctx)
@@ -140,7 +223,6 @@ func Run(ctx context.Context, stages []Stage, in Input, timeouts supervise.Timeo
 		res, err := supervise.Call(cctx, p.Kind, p.Name, timeouts.Of(p.Kind), func(ctx context.Context) (Result, error) {
 			return st.Run(ctx, stepIn)
 		})
-		step := Step{Stage: st.Name()}
 		var f *supervise.Fault
 		switch {
 		case err != nil && errors.As(err, &f) && f.Kind == p.Kind && f.Name == p.Name && f.Cause != supervise.Cancelled && !p.FaultEnds:
@@ -156,18 +238,48 @@ func Run(ctx context.Context, stages []Stage, in Input, timeouts supervise.Timeo
 				err = p.Err(err)
 			}
 			return out, err
-		case res.Concludes():
+		case res.Concludes() && out.Winner == nil:
 			step.Outcome, step.Reasons = Concluded, res.Reasons
-			out.Steps, out.Winner, out.Result = append(out.Steps, step), st, res
+			out.Steps, out.Winner, out.Result, out.Confidence = append(out.Steps, step), st, res, res.Confidence
 			rec.Step(traceStep(step))
-			return out, nil
+			if opt.Mode != Conservative || p.Final {
+				return out, nil
+			}
+			continue
+		case res.Concludes():
+			c := Later{Stage: st.Name(), Result: res, Compare: Compare(out.Result.Diagnosis, res.Diagnosis, in.Symptom.Target)}
+			step.Outcome, step.Reasons = c.Compare, res.Reasons
+			if c.Compare == Agrees {
+				out.Confidence = max(out.Confidence, res.Confidence)
+			}
+			out.Conflict = out.Conflict || c.Compare == Conflicts
+			out.Others = append(out.Others, c)
 		default:
 			step.Outcome, step.Reasons = Abstained, res.Reasons
 		}
 		out.Steps = append(out.Steps, step)
 		rec.Step(traceStep(step))
 	}
+	if opt.Mode == Conservative && out.Winner != nil {
+		rec.Step(traceStep(arbitration(out)))
+	}
 	return out, nil
+}
+
+// arbitration: the trace step of the conservative arbitration: its outcome and each later conclusion's comparison.
+func arbitration(o Outcome) Step {
+	s := Step{Stage: Arbitration, Outcome: Single}
+	for _, c := range o.Others {
+		s.Reasons = append(s.Reasons, c.Stage+": "+c.Compare)
+		if c.Compare == Agrees {
+			s.Outcome = Agreed
+		}
+	}
+	if o.Conflict {
+		s.Outcome = Conflict
+	}
+	s.Reasons = append(s.Reasons, fmt.Sprintf("first: %s, confidence %.2f", o.Winner.Name(), o.Confidence))
+	return s
 }
 
 func traceStep(s Step) trace.Step {

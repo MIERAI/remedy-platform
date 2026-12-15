@@ -119,3 +119,35 @@ func TestPipelineDefaultIsToday(t *testing.T) {
 		}
 	}
 }
+
+// The conservative arbitration in the engine: two model-free stages that differ make a report-only conflict with no
+// conclusion, fix, mitigation or target and both stages' causes in the reason; agreeing ones leave the first
+// conclusion as it is; a rule's conclusion is final; under the default the first conclusion wins as before.
+func TestPipelineConservativeArbitration(t *testing.T) {
+	miss := loadCase(t, "hotspot-high-cpu")
+	other := func(contract.Symptom) (contract.Diagnosis, bool) {
+		d := stagedDiagnosis()
+		d.ID, d.Conclusion.Cause, d.Conclusion.Category = "other", "drift", "config_drift"
+		d.Fix = &contract.FixSpec{}
+		return d, true
+	}
+	e := &Engine{Rules: shipped(t), Sources: casesrc.NewSources(miss), Stages: stages(concludes, other), Now: fixedNow}
+	if d, err := e.Diagnose(context.Background(), miss.Symptom); err != nil || d.ID != "staged" {
+		t.Fatalf("first: %+v %v", d, err)
+	}
+	e.Arbitration = pipeline.Options{Mode: pipeline.Conservative}
+	d, err := e.Diagnose(context.Background(), miss.Symptom)
+	if err != nil || d.ID != miss.Symptom.ID+"/conflict" || !d.ReportOnly || d.Conclusion != nil || d.Fix != nil || d.Mitigation != nil ||
+		d.Target != nil || !strings.Contains(d.Reason, "stage1: upstream") || !strings.Contains(d.Reason, "stage2: drift") {
+		t.Fatalf("conflict: %+v %v", d, err)
+	}
+	e.Stages = stages(concludes, concludes)
+	if d, err := e.Diagnose(context.Background(), miss.Symptom); err != nil || !reflect.DeepEqual(d, stagedDiagnosis()) {
+		t.Fatalf("agreement: the first conclusion as it is: %+v %v", d, err)
+	}
+	hit := loadCase(t, "hotspot-row-lock-flash-sale")
+	e.Sources, e.Stages = casesrc.NewSources(hit), stages(other)
+	if d, err := e.Diagnose(context.Background(), hit.Symptom); err != nil || d.Rule == "" || d.Rule == "dep-localization" || d.Conclusion == nil {
+		t.Fatalf("a rule's conclusion is final: %+v %v", d, err)
+	}
+}
