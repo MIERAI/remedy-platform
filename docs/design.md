@@ -995,7 +995,7 @@ dep_localization: {source: prometheus, max_depth: 4, max_nodes: 12, where: suspe
 以下选项和它们的代码一起删除。配置里还写着它们时**加载失败**，错误信息写明这个选项已删除和原因（`server.removedOptions`）；其他不认识的键照旧忽略，但这几个代表平台已经没有的行为，不能悄悄当作没写。
 
 - **`ai.challenge`（质疑者，#128，第二版设计 #129；`revise` / `block`）**：结论之后再调一次模型找反证。用户 2026-12-14 决定去掉：评测里它挡掉了 98% 的正确结论。动物园的 `ZOO_AI_CHALLENGE` 一起删除（设成 `off` 以外的值报错）；快照的可见性记录不再记 `challenge`。
-- **`recent_change.config_refs` 和 `recent_change.facts_only`（#155）**：前者在仓库提交之后检查目标引用的 ConfigMap / Secret 有没有在仓库外被写过（被写过或确认不了 → 来源 unknown，§6.24 第 1 条第 3 点、`revert_only_cause` 的 (b)）；后者让给模型的最近变更材料只写事实、不写平台的结论。单独打开的考试显示越位没有减少。标签 `remedy_repo_config_refs`、`remedy_change_config_refs` 不再写出；`axisrules` 的 `Facts.ConfigRefs` / `Resolution.ConfigRefs` 删除。动物园 `ZOO_GEN1_FIXES` 的部分 `config_refs` / `facts_only` 删除（点名报错），`on` 和 `resolved` 现在只打开 `verify.discriminating` / `cure` 与 `gate.exclude_rollout_cures`（`on` 不再加 `workload_spec: true`）。
+- **`recent_change.config_refs` 和 `recent_change.facts_only`（#155）**：前者在仓库提交之后检查目标引用的 ConfigMap / Secret 有没有在仓库外被写过（被写过或确认不了 → 来源 unknown，§6.24 第 1 条第 3 点、`revert_only_cause` 的 (b)）；后者让给模型的最近变更材料只写事实、不写平台的结论。单独打开的考试显示越位没有减少。标签 `remedy_repo_config_refs`、`remedy_change_config_refs` 不再写出；`axisrules` 的 `Facts.ConfigRefs` / `Resolution.ConfigRefs` 删除。动物园 `ZOO_GEN1_FIXES` 的部分 `config_refs` / `facts_only` 删除（点名报错），`resolved` 打开 `verify.discriminating` / `cure` 与 `gate.exclude_rollout_cures`，`on` 是这些加 `workload_spec: true`（和以前一样）。
 - **验证**：重放闸门（3092237 写的语料，没有用到这些选项）0 差异；内核行数不变（这些代码都不在内核里）。
 
 ## 7. 架构

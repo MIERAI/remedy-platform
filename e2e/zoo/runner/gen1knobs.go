@@ -5,9 +5,9 @@ package main
 //	ZOO_VOCAB=v0.2           vocab: v0.2 — the where vocabulary of the taxonomy contract v0.2 (the place admission, the
 //	                         conclusion field culprit_object, constraint objects never stray_object, one drift table)
 //	ZOO_VOCAB=v0.3           vocab: v0.3 — v0.2 plus the place node_component (a node / control-plane system component)
-//	ZOO_GEN1_FIXES=on        the platform switches of #156 that remain: verify.discriminating, verify.cure,
-//	                         gate.exclude_rollout_cures; or the part name resolved (the same). config_refs and facts_only
-//	                         were removed (2026-12-15) and are an error
+//	ZOO_GEN1_FIXES=on        workload_spec: true and the platform switches of #156 that remain: verify.discriminating,
+//	                         verify.cure, gate.exclude_rollout_cures; or the part name resolved (those three only).
+//	                         config_refs and facts_only were removed (2026-12-15) and are an error
 //	ZOO_ACTION_ALLOW=<file>  action_policy.allow from that YAML file (the allow section itself: min_confidence,
 //	                         needs_human, rules, default, mitigations); the file lives on the machine that runs the zoo
 //
@@ -44,7 +44,7 @@ func vocabOn(rendered string, getenv func(string) string) (string, error) {
 }
 
 // gen1FixParts: the parts ZOO_GEN1_FIXES can name, one at a time or comma-separated (2026-12-13: the examination
-// compares each fix alone); on = all of them.
+// compares each fix alone); on = all of them and workload_spec: true (as before the removal of config_refs).
 //
 //	resolved     verify.discriminating, verify.cure, gate.exclude_rollout_cures (what "resolved" rests on)
 var gen1FixParts = []string{"resolved"}
@@ -62,6 +62,7 @@ func gen1FixesWanted(v string) (map[string]bool, error) {
 		for _, p := range gen1FixParts {
 			want[p] = true
 		}
+		want["workload_spec"] = true
 		return want, nil
 	}
 	for _, p := range strings.Split(v, ",") {
@@ -91,6 +92,15 @@ func gen1FixesOn(rendered string, getenv func(string) string) (string, error) {
 		return rendered, err
 	}
 	s := rendered
+	if want["workload_spec"] {
+		ws := regexp.MustCompile(`(?m)^workload_spec:.*$`)
+		switch m := ws.FindString(s); {
+		case m == "":
+			s = appendTop(s, "workload_spec: true")
+		case !regexp.MustCompile(`^workload_spec:\s*true\b`).MatchString(m):
+			s = ws.ReplaceAllString(s, "workload_spec: true")
+		}
+	}
 	if want["resolved"] {
 		if s, err = blockKeys(s, "verify", "discriminating: true", "cure: true"); err != nil {
 			return "", err

@@ -85,8 +85,8 @@ func TestGen1KnobsOnLoad(t *testing.T) {
 	if c.VocabOf() != decide.VocabV02 {
 		t.Errorf("vocab %q", c.Vocab)
 	}
-	if c.RecentChange == nil || c.RecentChange.Lookback == 0 {
-		t.Errorf("recent_change %+v", c.RecentChange)
+	if !c.WorkloadSpec || c.RecentChange == nil || c.RecentChange.Lookback == 0 {
+		t.Errorf("recent_change %+v workload_spec %v", c.RecentChange, c.WorkloadSpec)
 	}
 	if !c.Verify.Discriminating || !c.Verify.Cure || c.Verify.Hold == 0 {
 		t.Errorf("verify %+v", c.Verify)
@@ -154,14 +154,18 @@ func TestGen1KnobsRefuse(t *testing.T) {
 			t.Errorf("%s must be refused", name)
 		}
 	}
+	// resolved alone does not add workload_spec
+	if got, err := gen1FixesOn("recent_change: {source: p}\n", env(map[string]string{"ZOO_GEN1_FIXES": "resolved"})); err != nil || strings.Contains(got, "workload_spec") {
+		t.Errorf("resolved: %v\n%s", err, got)
+	}
 	// a config without the sections gets them as one-line sections
 	got, err := gen1FixesOn("recent_change: {source: p}\n", env(map[string]string{"ZOO_GEN1_FIXES": "on"}))
-	if err != nil || got != "recent_change: {source: p}\nverify: {discriminating: true, cure: true}\ngate: {exclude_rollout_cures: true}\n" {
+	if err != nil || got != "recent_change: {source: p}\nworkload_spec: true\nverify: {discriminating: true, cure: true}\ngate: {exclude_rollout_cures: true}\n" {
 		t.Errorf("%v\n%s", err, got)
 	}
 }
 
-// ZOO_GEN1_FIXES=<part>: resolved (= on) is the one part left; the removed parts are refused.
+// ZOO_GEN1_FIXES=<part>: resolved is the one part left (on also adds workload_spec); the removed parts are refused.
 func TestGen1FixesParts(t *testing.T) {
 	dir := t.TempDir()
 	cfg := zooTemplate(t, dir)
@@ -183,8 +187,8 @@ func TestGen1FixesParts(t *testing.T) {
 	}
 	for _, v := range []string{"resolved", "on"} {
 		c := load(v)
-		if !c.Verify.Discriminating || !c.Verify.Cure || !c.Gate.ExcludeRolloutCures {
-			t.Errorf("%s: verify %+v gate %+v", v, c.Verify, c.Gate)
+		if !c.Verify.Discriminating || !c.Verify.Cure || !c.Gate.ExcludeRolloutCures || (v == "on" && !c.WorkloadSpec) {
+			t.Errorf("%s: verify %+v gate %+v workload_spec %v", v, c.Verify, c.Gate, c.WorkloadSpec)
 		}
 	}
 	if _, err := gen1FixesOn(cfg, env(map[string]string{"ZOO_GEN1_FIXES": "resolved,nope"})); err == nil {
