@@ -1152,7 +1152,16 @@ remedy-platform
   - **相近故障清单只剩一份**：`eval/discriminate/k8s-lookalike.yaml`，由它自己的包嵌入（`eval/discriminate`，`discriminate.Lookalike`），服务器的内置清单就是它（原来的副本 `internal/server/domain_lookalike.yaml` 删除）；配置、动物园和评测仍按原路径读。测试保证嵌入的内容和文件逐字节相同。`remedy knowledge list` 里清单条目的来源随之从 `builtin:domain_lookalike.yaml` 变成 `builtin:k8s-lookalike.yaml`，其余各列不变。
   - **判断树的哈希只钉正文**：`trees_pin_test.go` 算哈希前去掉顶层 `knowledge:` 一块，钉住的值没有改——证明九棵树的正文没变；以后改状态、历史不会碰它。
   - **验证**：b5eb8cd 写的语料（296 次处理）重放 0 差异；`remedy knowledge list --rules rules` 前后都是同样的 30 个条目（种类、编号、状态、版本、来源、家族相同；只有清单三行的来源文件名变了）；内核行数不变（4152）。
-- **后面几步**：④ `remedy knowledge stats` / `screen`（统计和胸腺筛选，离线）；⑤ 内核：非正式的结论一律当弃权并记影子留痕（开关默认关）；⑥ `remedy learn` 产出影子条目。
+- **第 4 步之一：统计（2026-12-15，只读、离线）**：`remedy knowledge stats [--ledger 仓库 | --dir 目录] [--config remedy.yaml | --rules 目录,…] [--json]`。结果来自数据仓库默认分支上已合并的 `outcomes/`（`--ledger`：绝对路径 = 本地 git，`owner/repo` = GitHub；都没给 = 配置的 `ledger.repo`），或一个同样布局的普通目录（`--dir`，如 `remedy eval` 导出的）；条目和 `knowledge list` 读法相同。统计是结果的纯函数（`internal/knowledge/stats.go`），按 `<编号>@<版本>` 计：
+  - **命中**：结论出自它的诊断，即 `entry` 是它的结果（止血轨道 `track: mitigation` 的结果是止血的，不是诊断的，哪里都不计，只在总数里列出）。
+  - **验证**：修法上线后由验证判定的结果（`resolved`、`not-effective`、`mitigated`、`regressed`）；`report-only`、`no-fix`、`rejected` 只算命中。
+  - **真修好**：只有 `state: resolved`、`verified` 含 `cause`、且 `cure` 不是 `rollout`（和 `remedy learn --verified-only` 同一判定）。只靠告警消失（`verified` 只有 `symptom` / `trigger`）、或靠换 pod（`cure: rollout`）好的都不算，后者单列一栏 `ROLLOUT`。
+  - **验证失败**：`not-effective`、`mitigated`（症状没了、原因还在）、`regressed`；`LAST` = 最近 5 次验证里的失败数 / 验证数。
+  - **两档规则会给的状态**（`RULE`，只是显示，什么都不改）：已降级的不变；最近 5 次验证里失败 2 次 → `demoted`；失败过 1 次 → `shadow`；否则照旧。今天所有条目都是正式的。阈值是 `knowledge.DefaultPolicy`，以后进 `knowledge_policy`。
+  - 命中为 0 的条目也列出（相近故障清单从不下结论，永远是 0）；结果里有、条目集里没有的编号或旧版本排在后面，状态写 `not-in-set`。
+  - **没有条目编号的结果**（契约 1.3 之前的，或本来就没有条目可写的：模型、人）单列为"未归属"，按诊断者 × 类别计数；`by: rule` 的还列出家族等于该类别的规则条目（可能是哪条）。
+  - 共用领头事件诊断的事件（`correlated:`）在结果里看不出来源；它们没有自己的修法，所以只可能多算命中，验证和真修好不受影响。
+- **后面几步**：④ 之二 `remedy knowledge screen`（胸腺筛选，离线）；⑤ 内核：非正式的结论一律当弃权并记影子留痕（开关默认关）；⑥ `remedy learn` 产出影子条目。
 
 ## 8. 错误记录（M3，属于 api-factory 侧）
 

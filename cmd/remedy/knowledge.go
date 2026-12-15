@@ -12,19 +12,23 @@ import (
 	"os"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/knowledge"
 	"github.com/MIERAI/remedy-platform/internal/server"
 )
 
 func init() {
-	register("knowledge", "知识库: list [--config remedy.yaml | --rules 目录,…](每个条目的种类、状态、版本、来源，以及按种类和状态的计数)", func(args []string) error {
+	register("knowledge", "知识库: list [--config remedy.yaml | --rules 目录,…](每个条目的种类、状态、版本、来源，以及按种类和状态的计数); stats --ledger 仓库 | --dir 目录 [--json](每个条目的命中、验证、真修好、失败和两档规则会给的状态，只读)", func(args []string) error {
 		return runKnowledge(os.Stdout, args)
 	})
 }
 
 func runKnowledge(out io.Writer, args []string) error {
-	const usage = "usage: remedy knowledge list [--config remedy.yaml | --rules dir[,dir…]]"
+	const usage = "usage: remedy knowledge list [--config remedy.yaml | --rules dir[,dir…]] | stats (--ledger REPO | --dir DIR) [--json]"
+	if len(args) > 0 && args[0] == "stats" {
+		return runKnowledgeStats(out, args[1:], time.Now())
+	}
 	if len(args) == 0 || args[0] != "list" {
 		return errors.New(usage)
 	}

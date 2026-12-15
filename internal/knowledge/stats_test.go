@@ -1,0 +1,200 @@
+package knowledge
+
+import (
+	"fmt"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/MIERAI/remedy-platform/internal/contract"
+)
+
+var statsNow = time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+
+func statsSet(t *testing.T) *Set {
+	t.Helper()
+	set, err := NewSet([]Entry{
+		{ID: "r-cure", Kind: KindRule, Version: 1, Status: StatusActive, Family: "config_drift"},
+		{ID: "r-fail", Kind: KindRule, Version: 1, Status: StatusActive, Family: "oom"},
+		{ID: "r-demote", Kind: KindRule, Version: 1, Status: StatusActive, Family: "image"},
+		{ID: "r-old", Kind: KindRule, Version: 2, Status: StatusActive, Family: "quota"},
+		{ID: "r-idle", Kind: KindRule, Version: 1, Status: StatusActive, Family: "dns"},
+		{ID: "diffdx:image", Kind: KindTree, Version: 1, Status: StatusActive, Family: "image"},
+		{ID: "lookalike:image-pull", Kind: KindChecklist, Version: 1, Status: StatusActive, Family: "image-pull"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return set
+}
+
+// out: an outcome of the given entry and state, minutes after a fixed time.
+func out(inc, entry, state string, min int, verified []string, cure string) contract.Outcome {
+	return contract.Outcome{Schema: contract.SchemaOutcome, Incident: inc, By: "rule", Entry: entry, State: state,
+		Verified: verified, Cure: cure, At: time.Date(2026, 12, 1, 0, min, 0, 0, time.UTC)}
+}
+
+func entryOf(t *testing.T, r StatsReport, ref string) EntryStats {
+	t.Helper()
+	for _, e := range r.Entries {
+		if e.Ref == ref {
+			return e
+		}
+	}
+	t.Fatalf("no %s in %+v", ref, r.Entries)
+	return EntryStats{}
+}
+
+func TestStatsCountingRules(t *testing.T) {
+	cause := []string{contract.VerifiedSymptom, contract.VerifiedCause}
+	symptom := []string{contract.VerifiedSymptom}
+	outs := []contract.Outcome{
+		// r-cure: one real cure; a cure resting on the rollout (no cause check) and one whose cure says rollout even with
+		// a cause listed do not count; symptom only is a verification, not a cure; report-only and no-fix are hits only.
+		out("c1", "r-cure@1", contract.OutcomeResolved, 1, cause, contract.CureCauseRemoved),
+		out("c2", "r-cure@1", contract.OutcomeResolved, 2, symptom, contract.CureRollout),
+		out("c3", "r-cure@1", contract.OutcomeResolved, 3, cause, contract.CureRollout),
+		out("c4", "r-cure@1", contract.OutcomeResolved, 4, symptom, ""),
+		out("c5", "r-cure@1", contract.OutcomeReportOnly, 5, nil, ""),
+		out("c6", "r-cure@1", contract.OutcomeNoFix, 6, nil, ""),
+		out("c7", "r-cure@1", contract.OutcomeRejected, 7, nil, ""),
+		// a cause check without a cure field (verify.cure off) still counts
+		out("c8", "r-cure@1", contract.OutcomeResolved, 8, cause, ""),
+		// r-fail: one failure → shadow
+		out("f1", "r-fail@1", contract.OutcomeResolved, 1, cause, contract.CureCauseRemoved),
+		out("f2", "r-fail@1", contract.OutcomeMitigated, 2, nil, ""),
+		// r-demote: not-effective and regressed among the last 5 → demoted
+		out("d1", "r-demote@1", contract.OutcomeNotEffective, 1, nil, ""),
+		out("d2", "r-demote@1", contract.OutcomeResolved, 2, cause, contract.CureCauseRemoved),
+		out("d3", "r-demote@1", contract.OutcomeRegressed, 3, nil, ""),
+		// tree, via its candidate's entry
+		out("t1", "diffdx:image@1", contract.OutcomeResolved, 1, cause, contract.CureCauseRemoved),
+		// a version the set no longer has
+		out("o1", "r-old@1", contract.OutcomeNotEffective, 1, nil, ""),
+		// the mitigation track is not the diagnosis's outcome: counted nowhere
+		func() contract.Outcome {
+			o := out("c1", "r-cure@1", contract.OutcomeMitigated, 9, nil, "")
+			o.Track = contract.TrackMitigation
+			return o
+		}(),
+	}
+	r := Stats(statsSet(t), outs, DefaultPolicy, statsNow)
+	if r.Schema != StatsSchema || !r.At.Equal(statsNow) || r.Policy != DefaultPolicy {
+		t.Fatalf("header %+v", r)
+	}
+	cases := []struct {
+		ref                                       string
+		hits, verif, cures, rollout, fails, lastF int
+		lastN                                     int
+		rule                                      string
+		inSet                                     bool
+	}{
+		{"r-cure@1", 8, 5, 2, 2, 0, 0, 5, StatusActive, true},
+		{"r-fail@1", 2, 2, 1, 0, 1, 1, 2, StatusShadow, true},
+		{"r-demote@1", 3, 3, 1, 0, 2, 2, 3, StatusDemoted, true},
+		{"diffdx:image@1", 1, 1, 1, 0, 0, 0, 1, StatusActive, true},
+		{"r-idle@1", 0, 0, 0, 0, 0, 0, 0, StatusActive, true},
+		{"lookalike:image-pull@1", 0, 0, 0, 0, 0, 0, 0, StatusActive, true},
+		{"r-old@2", 0, 0, 0, 0, 0, 0, 0, StatusActive, true},
+		{"r-old@1", 1, 1, 0, 0, 1, 1, 1, StatusShadow, false},
+	}
+	for _, c := range cases {
+		e := entryOf(t, r, c.ref)
+		got := []int{e.Hits, e.Verifications, e.VerifiedCures, e.RolloutOnly, e.Failures, e.Last.Failures, e.Last.Verifications}
+		want := []int{c.hits, c.verif, c.cures, c.rollout, c.fails, c.lastF, c.lastN}
+		if !reflect.DeepEqual(got, want) || e.RuleStatus != c.rule || e.InSet != c.inSet {
+			t.Errorf("%s: counts %v rule %s in_set %v, want %v %s %v", c.ref, got, e.RuleStatus, e.InSet, want, c.rule, c.inSet)
+		}
+	}
+	// every set entry first (set order), then the refs the set lacks
+	if len(r.Entries) != 8 || r.Entries[7].Ref != "r-old@1" {
+		t.Errorf("order %+v", r.Entries)
+	}
+	if r.Totals != (Totals{Outcomes: 16, Attributed: 15, Unattributed: 0, Mitigation: 1}) {
+		t.Errorf("totals %+v", r.Totals)
+	}
+	if e := entryOf(t, r, "r-cure@1"); e.LastAt == nil || !e.LastAt.Equal(time.Date(2026, 12, 1, 0, 8, 0, 0, time.UTC)) {
+		t.Errorf("last_at %v", e.LastAt)
+	}
+}
+
+// Only failures among the last 5 verifications demote: two old ones followed by five passes only send it to shadow.
+func TestStatsLastWindow(t *testing.T) {
+	cause := []string{contract.VerifiedCause}
+	outs := []contract.Outcome{
+		out("a1", "r-demote@1", contract.OutcomeNotEffective, 1, nil, ""),
+		out("a2", "r-demote@1", contract.OutcomeMitigated, 2, nil, ""),
+		out("a3", "r-demote@1", contract.OutcomeReportOnly, 3, nil, ""), // not a verification: does not push the window
+	}
+	for i := 0; i < 5; i++ {
+		outs = append(outs, out(fmt.Sprintf("b%d", i), "r-demote@1", contract.OutcomeResolved, 10+i, cause, contract.CureCauseRemoved))
+	}
+	e := entryOf(t, Stats(statsSet(t), outs, DefaultPolicy, statsNow), "r-demote@1")
+	if e.Failures != 2 || e.Last != (Window{Verifications: 5, Failures: 0}) || e.RuleStatus != StatusShadow || e.VerifiedCures != 5 {
+		t.Errorf("%+v", e)
+	}
+	// one more failure now: 1 of the last 5 → still shadow; a second → demoted
+	outs = append(outs, out("c1", "r-demote@1", contract.OutcomeRegressed, 20, nil, ""))
+	if e := entryOf(t, Stats(statsSet(t), outs, DefaultPolicy, statsNow), "r-demote@1"); e.Last.Failures != 1 || e.RuleStatus != StatusShadow {
+		t.Errorf("%+v", e)
+	}
+	outs = append(outs, out("c2", "r-demote@1", contract.OutcomeNotEffective, 21, nil, ""))
+	if e := entryOf(t, Stats(statsSet(t), outs, DefaultPolicy, statsNow), "r-demote@1"); e.Last != (Window{5, 2}) || e.RuleStatus != StatusDemoted {
+		t.Errorf("%+v", e)
+	}
+}
+
+func TestStatsUnattributed(t *testing.T) {
+	cause := []string{contract.VerifiedCause}
+	ai := out("u3", "", contract.OutcomeResolved, 3, cause, contract.CureCauseRemoved)
+	ai.By, ai.Category = "ai", "oom"
+	outs := []contract.Outcome{
+		func() contract.Outcome {
+			o := out("u1", "", contract.OutcomeResolved, 1, cause, contract.CureCauseRemoved)
+			o.Category = "image"
+			return o
+		}(),
+		func() contract.Outcome {
+			o := out("u2", "", contract.OutcomeResolved, 2, nil, contract.CureRollout)
+			o.Category = "image"
+			return o
+		}(),
+		ai,
+	}
+	r := Stats(statsSet(t), outs, DefaultPolicy, statsNow)
+	want := []Unattributed{
+		{By: "ai", Category: "oom", Outcomes: 1, Verifications: 1, VerifiedCures: 1},
+		{By: "rule", Category: "image", Candidates: []string{"r-demote@1"}, Outcomes: 2, Verifications: 2, VerifiedCures: 1, RolloutOnly: 1},
+	}
+	if !reflect.DeepEqual(r.Unattributed, want) {
+		t.Errorf("unattributed %+v", r.Unattributed)
+	}
+	if r.Totals != (Totals{Outcomes: 3, Unattributed: 3}) {
+		t.Errorf("totals %+v", r.Totals)
+	}
+	for _, e := range r.Entries {
+		if e.Hits != 0 || e.RuleStatus != StatusActive {
+			t.Errorf("%+v", e)
+		}
+	}
+}
+
+func TestPolicyRuleStatus(t *testing.T) {
+	p := DefaultPolicy
+	for _, c := range []struct {
+		status         string
+		fails, windowF int
+		want           string
+	}{
+		{StatusActive, 0, 0, StatusActive},
+		{StatusActive, 1, 0, StatusShadow},
+		{StatusActive, 1, 1, StatusShadow},
+		{StatusActive, 2, 2, StatusDemoted},
+		{StatusShadow, 0, 0, StatusShadow},
+		{StatusDemoted, 0, 0, StatusDemoted},
+	} {
+		if got := p.RuleStatus(c.status, c.fails, c.windowF); got != c.want {
+			t.Errorf("%+v: %s", c, got)
+		}
+	}
+}
