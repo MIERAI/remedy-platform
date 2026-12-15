@@ -20,6 +20,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
+	"github.com/MIERAI/remedy-platform/internal/policy"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/propose"
 	"github.com/MIERAI/remedy-platform/internal/supervise"
@@ -35,11 +36,12 @@ const (
 var allStates = []string{StateOpen, StateDiagnosing, StateDiagnosed, StateProposed, StatePROpen, StateMerged, StateVerifying,
 	StateResolved, StateNotEffective, StateRejected, StateReportOnly, StateNoFix}
 
-// repeatLimit: Options.Repeat over the finished diagnosis d of inc; the history is every incident's opened PR.
-func (s *Server) repeatLimit(ctx context.Context, r *Report, inc port.Incident, d *contract.Diagnosis, now time.Time) {
-	if s.o.Repeat == nil || d.Conclusion == nil {
-		return
-	}
+// check: the kernel's safety gate (policy.Gate.Check: the op table, the allow-list, the repeat-fix limit) over the
+// diagnosis d of inc, right before anything of it may be proposed — after the diagnosis, after a revision, when a
+// deferred proposal is proposed again. The repeat limit's history is every incident's opened PR; what it stops is
+// said in the reasons, traced and counted.
+func (s *Server) check(ctx context.Context, r *Report, inc port.Incident, d *contract.Diagnosis, now time.Time) {
+	g := policy.Gate{Allow: s.o.Allow, Repeat: s.o.Repeat, Ops: s.o.Ops}
 	var hist []port.Incident
 	loaded := false
 	tried := func(f contract.FixSpec, window time.Duration) int {
@@ -63,7 +65,7 @@ func (s *Server) repeatLimit(ctx context.Context, r *Report, inc port.Incident, 
 		}
 		return n
 	}
-	for _, e := range s.o.Repeat.Apply(d, tried) {
+	for _, e := range g.Check(d, tried) {
 		rung := i18n.T("srv.rung-human")
 		if e.To == decide.RungMitigation {
 			rung = i18n.T("srv.rung-mitigation")

@@ -272,3 +272,24 @@ func TestHeldChildBindsToResolvedRoot(t *testing.T) {
 		t.Fatalf("a different proposal must be applied, proposer calls %d", len(g.prop.calls))
 	}
 }
+
+// The safety gate applies to every producer, not only the model: a rule (or a model-free stage) whose root fix is a
+// mitigation-only op, or fills a field only a human may fill, gets no PR — report only with the policy's reason.
+func TestSafetyGateRefusesAnyProducer(t *testing.T) {
+	for _, fix := range []*contract.FixSpec{
+		{Plugin: "gitops", Op: "rollback"},
+		{Plugin: "api-factory", Op: "append-example", Fields: map[string]any{"结果": "x"}},
+	} {
+		d := aiTermDiag(fix, contract.L1Config)
+		d.By = "rule"
+		p := &refusingProposer{refuse: func(contract.FixSpec, string) string { return "" }}
+		s, st, l := terminalServer(t, d, p, nil)
+		if _, err := s.Once(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		inc := onlyInc(t, st)
+		if inc.State != StateReportOnly || inc.PR != nil || p.calls != 0 || len(l.got) != 1 || !strings.Contains(l.got[0].Note, "safety_policy") {
+			t.Errorf("%s/%s: state %s pr %+v proposals %d outcomes %+v", fix.Plugin, fix.Op, inc.State, inc.PR, p.calls, l.got)
+		}
+	}
+}

@@ -25,6 +25,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/intake"
+	"github.com/MIERAI/remedy-platform/internal/policy"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/propose"
 	"github.com/MIERAI/remedy-platform/internal/supervise"
@@ -138,6 +139,8 @@ type Options struct {
 	Allow *decide.AllowPolicy
 	// Repeat: the repeat-fix limit and its escalation ladder (restart_limit.repeat, restart.go; nil = off).
 	Repeat *decide.RepeatLimit
+	// Ops: the op table of the safety gate (safety_policy; nil = policy.DefaultOps).
+	Ops *policy.Ops
 	// Timeouts: the supervision bounds of the loop's plugin calls (context providers, scanners; supervise.go; nil = the
 	// defaults).
 	Timeouts supervise.Timeouts
@@ -487,9 +490,8 @@ func (s *Server) diagnose(ctx context.Context, r *Report, inc port.Incident, now
 		r.fail(fmt.Errorf("diagnose %s: %w", inc.ID, err)) // stays diagnosing: retried next pass
 		return
 	}
-	reconcileDrift(&d, sy) // ai.go: the drift reconciliation (design §6.16)
-	allowFinal(s.o.Allow, &d)
-	s.repeatLimit(ctx, r, inc, &d, now) // restart.go: off unless restart_limit.repeat
+	reconcileDrift(&d, sy)        // ai.go: the drift reconciliation (design §6.16)
+	s.check(ctx, r, inc, &d, now) // restart.go: the kernel's safety gate (policy.Check)
 	inc.Diagnosis, inc.UpdatedAt = &d, now
 	inc.Cost = inc.Cost.Add(d.Cost)
 	s.sink.Lock() // the rest writes the ledger, reports and gap incidents: one diagnosis at a time
@@ -567,18 +569,17 @@ func (s *Server) reportOnly(ctx context.Context, r *Report, inc port.Incident, n
 	s.record(ctx, r, o)
 }
 
-// recheck: the allow-list and the repeat-fix limit once more right before proposing — a proposal deferred (PR rate
+// recheck: the safety gate (check) once more right before proposing — a proposal deferred (PR rate
 // limit, a lock on its object) is proposed passes later, when the history the limit counts may have grown (another
 // incident opened the same action on the same object meanwhile). A diagnosis that passes is left untouched. A root fix
 // stopped now with no mitigation to go on ends report-only for a human (true = ended).
 func (s *Server) recheck(ctx context.Context, r *Report, inc *port.Incident, now time.Time) bool {
-	if inc.Diagnosis == nil || (s.o.Allow == nil && s.o.Repeat == nil) {
+	if inc.Diagnosis == nil {
 		return false
 	}
 	d := *inc.Diagnosis
 	fix, mit := d.Fix != nil && !d.ReportOnly, d.Mitigation != nil && !d.Mitigation.ReportOnly
-	allowFinal(s.o.Allow, &d)
-	s.repeatLimit(ctx, r, *inc, &d, now)
+	s.check(ctx, r, *inc, &d, now)
 	if fix == (d.Fix != nil && !d.ReportOnly) && mit == (d.Mitigation != nil && !d.Mitigation.ReportOnly) {
 		return false // nothing stopped
 	}
@@ -631,8 +632,7 @@ func (s *Server) propose(ctx context.Context, r *Report, inc port.Incident, now 
 				if ok {
 					// the revised change goes through the same policy as the first one: the allow-list and the
 					// repeat-fix limit (a revision may name other fields, e.g. ones a human must fill)
-					allowFinal(s.o.Allow, &d)
-					s.repeatLimit(ctx, r, inc, &d, now)
+					s.check(ctx, r, inc, &d, now)
 					inc.Diagnosis = &d
 					if ref.Track != contract.TrackMitigation && d.Fix == nil {
 						inc.State, inc.UpdatedAt = StateReportOnly, now
@@ -916,15 +916,4 @@ func (t tierStore) PutIncident(ctx context.Context, inc port.Incident) error {
 		inc.PolicyTier = t.tier
 	}
 	return t.Store.PutIncident(ctx, inc)
-}
-
-// allowFinal: the allow-list (action_policy.allow) over the finished diagnosis (decide.AllowPolicy.Final); nil = off.
-func allowFinal(p *decide.AllowPolicy, d *contract.Diagnosis) {
-	fixWhy, mitWhy := p.Final(d)
-	if fixWhy != "" {
-		d.Reason = joinReasonCN(d.Reason, i18n.T("ai.allow-report", fixWhy))
-	}
-	if mitWhy != "" && d.Mitigation != nil {
-		d.Mitigation.Reason = i18n.T("ai.allow-report", mitWhy)
-	}
 }

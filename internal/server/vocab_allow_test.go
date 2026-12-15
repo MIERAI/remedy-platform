@@ -6,6 +6,7 @@ import (
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/decide"
+	"github.com/MIERAI/remedy-platform/internal/policy"
 )
 
 // vocab: off unless set; v0.2 / v0.3 reach the diagnoser and the rule engine; anything else is refused.
@@ -66,7 +67,7 @@ func TestAllowOpsConfig(t *testing.T) {
 	}
 }
 
-// allowFinal: off changes nothing; on, a rule's own fix outside the list is dropped with the reason, a mitigation is
+// the gate's allow-list: off changes nothing; on, a rule's own fix outside the list is dropped with the reason, a mitigation is
 // made report-only with the reason.
 func TestAllowFinalServer(t *testing.T) {
 	mk := func() *contract.Diagnosis {
@@ -76,12 +77,12 @@ func TestAllowFinalServer(t *testing.T) {
 			Mitigation: &contract.Mitigation{Fix: contract.FixSpec{Plugin: "gitops", Op: "rollback"}}}
 	}
 	d := mk()
-	allowFinal(nil, d)
+	(&policy.Gate{}).Check(d, nil)
 	if d.Fix == nil || d.ReportOnly || d.Reason != "r" || d.Mitigation.ReportOnly {
 		t.Fatalf("off: %+v", d)
 	}
 	d = mk()
-	allowFinal(&decide.AllowPolicy{Default: []string{"revert", "gitops/resync"}, Mitigations: []string{}}, d)
+	(&policy.Gate{Allow: &decide.AllowPolicy{Default: []string{"revert", "gitops/resync"}, Mitigations: []string{}}}).Check(d, nil)
 	if d.Fix != nil || !d.ReportOnly || !strings.Contains(d.Reason, "gitops/set-probe") || !strings.HasPrefix(d.Reason, "r; ") {
 		t.Errorf("fix: %+v %q", d.Fix, d.Reason)
 	}
