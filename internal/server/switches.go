@@ -1,0 +1,228 @@
+package server
+
+// The switch registry (architecture v2 step 6, switch cleanup 3 of 3; design §7.5): every behaviour switch of
+// remedy.yaml in one table, with its status, its owner and — for a switch nobody has measured yet — the date by which
+// it must be decided (made a default, kept as an option, or removed with its code).
+//
+//	default     the behaviour is on unless the config turns it off; the switch stays so it can be turned off
+//	option      a real configuration choice (data class, environment, cost, lab, storage): stays as it is
+//	unverified  never measured, or waiting for its measurement: a config that turns it on gets a WARN line at load;
+//	            past its expiry the test suite fails until it is decided
+//
+// A test (switches_test.go) walks the Config type: every boolean key and every block (a pointer section, nil = off)
+// must be in Switches or in notSwitches, so a new switch cannot be added without an entry. `remedy switches` prints
+// the table with the counts per status.
+
+import (
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"time"
+)
+
+// SwitchStatus: what is decided about a switch.
+type SwitchStatus string
+
+const (
+	SwitchDefault    SwitchStatus = "default"
+	SwitchOption     SwitchStatus = "option"
+	SwitchUnverified SwitchStatus = "unverified"
+)
+
+// SwitchStatuses: every status, in print order.
+var SwitchStatuses = []SwitchStatus{SwitchDefault, SwitchOption, SwitchUnverified}
+
+// Switch: one entry of the registry.
+type Switch struct {
+	Key     string   // yaml key path, e.g. verify.cure
+	Aliases []string // other key paths of the same setting (safety_policy.*, a block's enabled)
+	Status  SwitchStatus
+	Owner   string
+	Expires string // unverified only: YYYY-MM-DD, the last day it may stay undecided
+	What    string
+	// On: this config turns the switch on (unverified only: the load-time warning; read after check, so the
+	// safety_policy items are already mapped onto their old keys).
+	On func(*Config) bool
+}
+
+const (
+	switchOwner = "maintainers"
+	// expiry of the unverified switches set on 2026-12-15 (user's decision, SWITCH-FATES v0.1)
+	unverifiedUntil = "2027-01-31"
+	whyFirst        = "first version, never measured"
+	whyBigTest      = "measured at the big test"
+	whyClosedLoop   = "measured at the closed loop"
+)
+
+func unverified(key, what, why string, on func(*Config) bool, aliases ...string) Switch {
+	return Switch{Key: key, Aliases: aliases, Status: SwitchUnverified, Owner: switchOwner, Expires: unverifiedUntil, What: what + " (" + why + ")", On: on}
+}
+
+func option(key, what string, aliases ...string) Switch {
+	return Switch{Key: key, Aliases: aliases, Status: SwitchOption, Owner: switchOwner, What: what}
+}
+
+func onByDefault(key, what string, aliases ...string) Switch {
+	return Switch{Key: key, Aliases: aliases, Status: SwitchDefault, Owner: switchOwner, What: what}
+}
+
+// Switches: the registry.
+var Switches = []Switch{
+	// unverified: first-version features never measured
+	unverified("consistency", "symptom / action consistency check before a PR", whyFirst, func(c *Config) bool { return c.Consistency != nil }),
+	unverified("horizontal_scan", "after a verified fix, scan other workloads for the same defect", whyFirst, func(c *Config) bool { return c.HorizontalScan != nil }),
+	unverified("observability_gap", "which side an absent SLI is wrong on; definition-side changes", whyFirst, func(c *Config) bool { return c.ObsGap != nil }),
+	unverified("gate.op_precision", "per-op precision gate over a recent window", whyFirst, func(c *Config) bool { return c.Gate.OpPrecision != nil }, "safety_policy.op_precision"),
+	unverified("ai.samples", "> 1: several model runs, conclude only on a majority", whyFirst, func(c *Config) bool { return c.AI != nil && c.AI.Samples > 1 }),
+	unverified("propose.partial_revert", "revert only the commit's changes inside the fix surface", whyFirst, func(c *Config) bool { return c.Propose.PartialRevert }),
+	unverified("kube_state.without", "leave evidence parts out (blocked / strays), for ablation", whyFirst, func(c *Config) bool { return c.KubeState != nil && len(c.KubeState.Without) > 0 }),
+	// unverified: waiting for the big test
+	unverified("restart_limit.repeat", "repeat-fix limit, then the escalation ladder", whyBigTest, func(c *Config) bool { return c.RestartLimit != nil && c.RestartLimit.Repeat != nil }, "safety_policy.repeat"),
+	unverified("restart_limit.intensity", "back off plugin calls that crash / time out repeatedly", whyBigTest, func(c *Config) bool { return c.RestartLimit != nil && c.RestartLimit.Intensity != nil }, "safety_policy.intensity"),
+	unverified("pipeline.arbitration", "conservative: later stages run too, a differing conclusion is a report-only conflict", whyBigTest, func(c *Config) bool { return c.Pipeline != nil && c.Pipeline.Arbitration == "conservative" }),
+	unverified("differential", "model-free differential diagnosis trees", whyBigTest, func(c *Config) bool { return c.Differential != nil && c.Differential.Enabled }, "differential.enabled"),
+	unverified("peer_diff", "unhealthy pods vs their healthy peers, model-free", whyBigTest, func(c *Config) bool { return c.PeerDiff != nil && c.PeerDiff.Enabled }, "peer_diff.enabled"),
+	unverified("dep_localization", "dependency-graph localization, model-free", whyBigTest, func(c *Config) bool { return c.DepLocalization != nil }),
+	// unverified: waiting for the closed loop
+	unverified("verify.discriminating", "verify checks that already held at detection are not evidence", whyClosedLoop, func(c *Config) bool { return c.Verify.Discriminating }),
+	unverified("verify.cure", "a resolution records cause_removed vs rollout", whyClosedLoop, func(c *Config) bool { return c.Verify.Cure }),
+	unverified("gate.exclude_rollout_cures", "rollout-only cures not counted accurate in the gate", whyClosedLoop, func(c *Config) bool { return c.Gate.ExcludeRolloutCures }),
+	unverified("verify.trigger", "resolve only after the triggering alert stops firing", whyClosedLoop, func(c *Config) bool { return c.Verify.Trigger }),
+	unverified("action_policy.revert_only_cause", "revert a commit only when it removes just the cause", whyClosedLoop, func(c *Config) bool { return c.ActionPolicy.RevertOnlyCause }, "safety_policy.revert_only_cause"),
+
+	// default: on unless turned off
+	onByDefault("domain.enabled", "triage, then domain experts before the AI diagnosis (with an ai section)"),
+	onByDefault("domain.triage", "false = every expert on every incident (the comparison arm)"),
+	onByDefault("ai.evidence_trace", "record the context documents given / cited in each run"),
+	onByDefault("cascade.hold", "root-first holding of pure service-level incidents"),
+	onByDefault("cascade.correlate", "same-workload SLO alerts share one diagnosis"),
+	onByDefault("propose.issues", "code-level conclusions carry an issue draft in the report"),
+	onByDefault("logs.ai", "the model may query the logs"),
+	onByDefault("traces.ai", "the model may query traces"),
+	onByDefault("regression.gitops", "regression fixtures include the gitops tree"),
+
+	// option: real configuration choices
+	option("ai", "the model stage behind the rules"),
+	option("ai.escalate", "a second, stronger model for unsettled incidents (cost / privacy)"),
+	option("ai.escalate.local", "the escalation command runs a local model"),
+	option("ai.escalate.cloud_ok", "incident data may go to a cloud model (personal environments only)"),
+	option("ai.runs_dir", "keep AI run transcripts"),
+	option("ai.template_fixes", "pr | suggest: model-filled template fixes as PR or in the report only"),
+	option("domain.experts", "which domain experts run"),
+	option("domain.mode", "gate | prompt | both: how the look-alike checklists are given"),
+	option("vocab", "where vocabulary: v1 | v0.2 | v0.3"),
+	option("workload_spec", "give the diagnoser the rendered workload"),
+	option("recent_change.baseline_markers", "commit lines that mark a reset to a known baseline (environment data)"),
+	option("verify.workload_health", "resolve only while the workload has no other symptom (default: with verify.trigger)"),
+	option("verify.regression_watch", "new alerts after a live fix mark it regressed (default: with verify.trigger)"),
+	option("gate.lab_bypass", "LAB ONLY: bypass the accuracy gate"),
+	option("lab", "LAB ONLY: marks a throwaway environment"),
+	option("action_policy.tier", "default | lab (LAB ONLY)", "safety_policy.tier"),
+	option("action_policy.allow", "allow-list of actions", "safety_policy.allow"),
+	option("action_policy.allow.needs_human", "a fix with fields a human must fill is report-only", "safety_policy.allow.needs_human"),
+	option("safety_policy", "the safety rules' parameters in one versioned section"),
+	option("safety_policy.cluster_wide_reads", "kube_state reads outside the namespace (default by data class)"),
+	option("pipeline.diagnose", "order of the diagnosis stages"),
+	option("pipeline.arbitrate_model", "under conservative arbitration the model also runs after a conclusion"),
+	option("dep_localization.where", "suspect | caller: place of the conclusion"),
+	option("trace", "record each diagnosis's inputs / outputs for replay", "trace.enabled"),
+	option("regression", "closed incidents → replay fixtures (data class)"),
+	option("horizontal_scan.open_prs", "LAB ONLY: scan findings become incidents / PRs"),
+	option("observability_gap.open_prs", "definition-side change PRs"),
+	option("db_observe.free_sql", "SYNTHETIC ONLY: the model writes its own read-only SQL"),
+	option("db_observe.raw", "SYNTHETIC ONLY: unmasked literals, higher caps"),
+	option("kube_objects.broad", "SYNTHETIC ONLY: any kind, cluster-wide reads"),
+	option("kube_objects.raw", "SYNTHETIC ONLY: lines not cut"),
+	option("kube_objects.extra_kinds", "more readable kinds, e.g. custom resources"),
+}
+
+// notSwitches: blocks the walk in switches_test.go finds that are not behaviour switches — evidence sources and
+// intake (what the instance can see), parameter groups and containers of registered switches.
+var notSwitches = map[string]string{
+	"intake.alerts":               "symptom source",
+	"intake.review":               "symptom source",
+	"recent_change":               "evidence source",
+	"signals":                     "evidence source",
+	"db_state":                    "evidence source",
+	"activity":                    "evidence source",
+	"siblings":                    "evidence source",
+	"logs":                        "evidence source",
+	"traces":                      "evidence source",
+	"kube_objects":                "evidence source",
+	"db_observe":                  "evidence source",
+	"external_actors":             "evidence source",
+	"kube_state":                  "evidence source",
+	"domain":                      "container of domain.*",
+	"restart_limit":               "container of restart_limit.repeat / intensity",
+	"pipeline":                    "container of pipeline.*",
+	"supervise":                   "parameters: per-kind timeouts",
+	"safety_policy.accuracy_gate": "parameters: window / min_samples / threshold",
+	"observability_gap.callers":   "part of observability_gap",
+}
+
+// unverifiedOn: the unverified switches this config turns on.
+func (c *Config) unverifiedOn() []Switch {
+	var out []Switch
+	for _, s := range Switches {
+		if s.Status == SwitchUnverified && s.On != nil && s.On(c) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// warnUnverified: one WARN line per unverified switch the config turns on (no behaviour change).
+func (c *Config) warnUnverified(log *slog.Logger) {
+	for _, s := range c.unverifiedOn() {
+		log.Warn("unverified switch on: not measured yet, to be decided by its expiry", "switch", s.Key, "expires", s.Expires, "owner", s.Owner)
+	}
+}
+
+// SwitchCounts: entries per status.
+func SwitchCounts() map[SwitchStatus]int {
+	n := map[SwitchStatus]int{}
+	for _, s := range Switches {
+		n[s.Status]++
+	}
+	return n
+}
+
+// ExpiredSwitches: unverified switches whose expiry lies before today (in UTC).
+func ExpiredSwitches(now time.Time) []Switch {
+	today := now.UTC().Format(time.DateOnly)
+	var out []Switch
+	for _, s := range Switches {
+		if s.Status == SwitchUnverified && s.Expires < today {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// SwitchTable: the registry as text, grouped by status, with the counts.
+func SwitchTable() string {
+	n := SwitchCounts()
+	out := fmt.Sprintf("# switches: %d (default %d, option %d, unverified %d)\n", len(Switches), n[SwitchDefault], n[SwitchOption], n[SwitchUnverified])
+	for _, st := range SwitchStatuses {
+		out += fmt.Sprintf("\n## %s (%d)\n", st, n[st])
+		var rows []Switch
+		for _, s := range Switches {
+			if s.Status == st {
+				rows = append(rows, s)
+			}
+		}
+		slices.SortStableFunc(rows, func(a, b Switch) int { return strings.Compare(a.Key, b.Key) })
+		for _, s := range rows {
+			line := s.Key
+			if len(s.Aliases) > 0 {
+				line += fmt.Sprintf(" (also %v)", s.Aliases)
+			}
+			if s.Expires != "" {
+				line += "  expires " + s.Expires
+			}
+			out += fmt.Sprintf("- %s  [%s]  %s\n", line, s.Owner, s.What)
+		}
+	}
+	return out
+}
