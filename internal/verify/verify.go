@@ -464,7 +464,7 @@ func reopen(inc port.Incident, o *contract.Outcome, now time.Time) port.Incident
 func (v *Verifier) outcome(inc port.Incident, state string, now time.Time, observed *float64, note string) *contract.Outcome {
 	o := &contract.Outcome{Schema: contract.SchemaOutcome, Incident: inc.ID, State: state, Observed: observed, Note: note, At: now}
 	if p := inc.Proposal; p != nil {
-		o.Proposal, o.Category, o.Layer, o.By, o.Model = p.ID, p.Category, p.Layer, p.Diagnosis.By, p.Diagnosis.Model
+		o.Proposal, o.Category, o.Layer, o.By, o.Model, o.Entry = p.ID, p.Category, p.Layer, p.Diagnosis.By, p.Diagnosis.Model, p.Diagnosis.Entry
 		o.Track, o.Op = p.Track, p.Change.Plugin+"/"+p.Change.Op
 	}
 	if inc.PR != nil {

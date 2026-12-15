@@ -2,9 +2,12 @@ package server
 
 import (
 	"github.com/MIERAI/remedy-platform/internal/ai"
+	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/diagnose"
 	"github.com/MIERAI/remedy-platform/internal/diffdx"
 	"github.com/MIERAI/remedy-platform/internal/knowledge"
 	"github.com/MIERAI/remedy-platform/internal/rule"
+	"github.com/MIERAI/remedy-platform/internal/trace"
 )
 
 // Knowledge: the knowledge entries this configuration points at (architecture v2 A4, step 1: a read-only view, design
@@ -62,4 +65,31 @@ func LoadKnowledge(ruleDirs []string, trees, checklist string) (*knowledge.Set, 
 	entries = append(entries, knowledge.FromTrees(ts)...)
 	entries = append(entries, knowledge.FromChecklist(chk, src)...)
 	return knowledge.NewSet(entries)
+}
+
+// entrySet: the knowledge entries the engine concludes with — its rules, and the differential trees when that stage is
+// on (the same ids remedy knowledge list prints). nil when they do not form a set (then no diagnosis carries an entry).
+func (c *Config) entrySet(eng *diagnose.Engine) *knowledge.Set {
+	es := knowledge.FromRules(eng.Rules)
+	if c.differentialOn() {
+		if ts, err := c.differentialTrees(); err == nil {
+			es = append(es, knowledge.FromTrees(ts)...)
+		}
+	}
+	set, err := knowledge.NewSet(es)
+	if err != nil {
+		return nil
+	}
+	return set
+}
+
+// stageEntries: a model-free stage whose conclusions carry their entry (so the trace's stage event records it).
+func stageEntries(f trace.StageFunc, set *knowledge.Set) trace.StageFunc {
+	return func(s contract.Symptom) (contract.Diagnosis, bool) {
+		d, ok := f(s)
+		if ok {
+			d.Entry = set.EntryOf(d)
+		}
+		return d, ok
+	}
 }

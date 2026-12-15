@@ -13,8 +13,10 @@ package knowledge
 import (
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/MIERAI/remedy-platform/internal/ai"
+	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/diffdx"
 	"github.com/MIERAI/remedy-platform/internal/rule"
 )
@@ -115,6 +117,29 @@ func (s *Set) Get(id string) (Entry, bool) {
 		}
 	}
 	return Entry{}, false
+}
+
+// Ref: "<id>@<version>", the form outcomes and traces carry (contract 1.3 `entry`).
+func (e Entry) Ref() string { return fmt.Sprintf("%s@%d", e.ID, e.Version) }
+
+// EntryOf: the entry behind a diagnosis's conclusion — the rule it names (diagnosis.rule), or the tree of a
+// differential candidate (diffdx:<tree>/<candidate> → diffdx:<tree>). "" when none applies: no conclusion, not a
+// rule-kind diagnosis (the model, a human, an oracle), a model-free stage that is code (peer-diff, dep-localization), or
+// an id not in the set.
+func (s *Set) EntryOf(d contract.Diagnosis) string {
+	if s == nil || d.Conclusion == nil || d.By != "rule" || d.Rule == "" {
+		return ""
+	}
+	id := d.Rule
+	if rest, ok := strings.CutPrefix(id, PrefixTree); ok {
+		tree, _, _ := strings.Cut(rest, "/")
+		id = PrefixTree + tree
+	}
+	e, ok := s.Get(id)
+	if !ok || e.Kind == KindChecklist {
+		return ""
+	}
+	return e.Ref()
 }
 
 // Counts: the number of entries per kind and status.

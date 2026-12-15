@@ -59,7 +59,10 @@ type Engine struct {
 	Arbitration pipeline.Options
 	// Timeouts: the supervision bounds of the plugin calls (internal/supervise; nil = the defaults).
 	Timeouts supervise.Timeouts
-	Now      func() time.Time
+	// Entry: the knowledge entry behind a diagnosis ("<id>@<version>", contract 1.3; "" = none), written into
+	// Diagnosis.Entry. Informational: nothing decides on it. nil = never filled.
+	Entry func(contract.Diagnosis) string
+	Now   func() time.Time
 }
 
 var _ port.Diagnoser = (*Engine)(nil)
@@ -86,6 +89,9 @@ func (e *Engine) now() time.Time {
 // Diagnose implements port.Diagnoser.
 func (e *Engine) Diagnose(ctx context.Context, s contract.Symptom) (contract.Diagnosis, error) {
 	d, _, err := e.Trace(ctx, s)
+	if err == nil && e.Entry != nil {
+		d.Entry = e.Entry(d)
+	}
 	return d, err
 }
 

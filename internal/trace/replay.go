@@ -310,6 +310,18 @@ func Compare(rec Attempt, rep []Event, misses []string) []Diff {
 	return out
 }
 
+// AddedLater: informational fields added to the recorded outputs after traces were already being written (the last
+// path segment): a replay leaf that the recording lacks is not a difference, so older corpora stay comparable. Once
+// recorded, they compare like any other leaf. entry: the knowledge entry of a verdict (contract 1.3).
+var AddedLater = map[string]bool{"entry": true}
+
+func addedLater(path string) bool {
+	if i := strings.LastIndexByte(path, '.'); i >= 0 {
+		path = path[i+1:]
+	}
+	return AddedLater[path]
+}
+
 // diffJSON: the leaves of a and b (as JSON) that differ, by path.
 func diffJSON(where string, a, b any) []Diff {
 	fa, fb := map[string]string{}, map[string]string{}
@@ -324,6 +336,9 @@ func diffJSON(where string, a, b any) []Diff {
 	}
 	var ks []string
 	for k := range keys {
+		if _, recorded := fa[k]; !recorded && addedLater(k) {
+			continue // a field the recording predates: not a difference (an empty one is omitted, so "both" compare)
+		}
 		if fa[k] != fb[k] {
 			ks = append(ks, k)
 		}

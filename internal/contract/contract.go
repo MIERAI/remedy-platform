@@ -14,10 +14,12 @@ import "time"
 //	1.1  outcome.verified, outcome state "regressed", diagnosis.target, rule.target, annotations remedy.eval_at /
 //	     remedy.eval_pinned
 //	1.2  conclusion.where, conclusion.origin, proposal.where
+//	1.3  diagnosis.entry, proposal.diagnosis.entry, outcome.entry (the knowledge entry "<id>@<version>" behind a
+//	     conclusion; architecture v2 A4). outcome.cure and conclusion.culprit_object came in under 1.2 without a bump.
 //
 // A consumer built against an older minor version ignores unknown fields and treats an unknown outcome state as
 // unresolved: the incident is not closed, the fix is not counted as effective (design §0「版本化契约」).
-const ContractVersion = "1.2"
+const ContractVersion = "1.3"
 
 // Schema identifiers. Every top-level document carries one in its "schema" field.
 const (
@@ -314,6 +316,10 @@ type Diagnosis struct {
 	By      string `json:"by"`      // rule | ai | human
 	Rule    string `json:"rule,omitempty"`
 	Model   string `json:"model,omitempty"`
+	// Entry: the knowledge entry behind the conclusion, "<id>@<version>" (the ids of remedy knowledge list): a rule, a
+	// differential tree. "" = none applies (the model, a stage that is code, no conclusion). Informational: nothing
+	// decides on it (architecture v2 A4, design §7.6).
+	Entry string `json:"entry,omitempty"`
 	// Source: "" = diagnosed by this incident's own run; "correlated:<incident id>" = the diagnosis of the lead incident of
 	// the same workload, copied (no model call, no cost, no fix of its own) — see internal/server/correlate.go.
 	Source     string       `json:"source,omitempty"`
@@ -337,6 +343,7 @@ type Diagnosis struct {
 type DiagnosisRef struct {
 	By         string  `json:"by"`
 	Rule       string  `json:"rule,omitempty"`
+	Entry      string  `json:"entry,omitempty"` // Diagnosis.Entry
 	Model      string  `json:"model,omitempty"`
 	Confidence float64 `json:"confidence,omitempty"`
 }
@@ -384,6 +391,8 @@ type Outcome struct {
 	Category string `json:"category,omitempty"`
 	Layer    Layer  `json:"layer,omitempty"`
 	By       string `json:"by,omitempty"` // rule | ai | human (who diagnosed)
+	// Entry: the knowledge entry behind the diagnosis, "<id>@<version>" (Diagnosis.Entry); "" = none applies.
+	Entry string `json:"entry,omitempty"`
 	// Model: the pinned model id that made the diagnosis (By == ai). The accuracy gate keys AI samples
 	// by it, so an escalation model's diagnoses never count for the primary model and vice versa.
 	Model      string     `json:"model,omitempty"`
