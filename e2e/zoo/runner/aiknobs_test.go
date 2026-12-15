@@ -141,25 +141,16 @@ func TestExternalActorsOn(t *testing.T) {
 	}
 }
 
-func TestAIChallengeOn(t *testing.T) {
-	cfg := "ai:\n  samples: 1\n  max_queries: 16\n  other: 2\n"
-	got, err := aiChallengeOn(cfg, env(map[string]string{"ZOO_AI_CHALLENGE": "block"}))
-	if err != nil || !strings.Contains(got, "  max_queries: 16\n  challenge: block\n  other: 2") {
-		t.Fatalf("%q %v", got, err)
-	}
-	if again, _ := aiChallengeOn(got, env(map[string]string{"ZOO_AI_CHALLENGE": "revise"})); again != got {
-		t.Error("twice must not add it twice")
-	}
+func TestAIChallengeRemoved(t *testing.T) {
 	for _, v := range []string{"", "off"} {
-		if g, err := aiChallengeOn(cfg, env(map[string]string{"ZOO_AI_CHALLENGE": v})); err != nil || g != cfg {
-			t.Errorf("%q leaves the config alone", v)
+		if err := aiChallengeRemoved(env(map[string]string{"ZOO_AI_CHALLENGE": v})); err != nil {
+			t.Errorf("%q: %v", v, err)
 		}
 	}
-	if _, err := aiChallengeOn(cfg, env(map[string]string{"ZOO_AI_CHALLENGE": "maybe"})); err == nil {
-		t.Error("a bad value is an error")
-	}
-	if _, err := aiChallengeOn("ai:\n  samples: 1\n", env(map[string]string{"ZOO_AI_CHALLENGE": "revise"})); err == nil {
-		t.Error("no max_queries line is an error")
+	for _, v := range []string{"revise", "block"} {
+		if err := aiChallengeRemoved(env(map[string]string{"ZOO_AI_CHALLENGE": v})); err == nil || !strings.Contains(err.Error(), "removed") {
+			t.Errorf("%q must be refused as removed: %v", v, err)
+		}
 	}
 }
 

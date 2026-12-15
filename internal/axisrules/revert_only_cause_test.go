@@ -10,14 +10,9 @@ import (
 
 var fxOnlyCause = Fixes{RevertOnlyCause: true}
 
-// causeFacts: a commit changing paths of the target, a rollout after it; configRefs = the referenced-configuration
-// label ("" = the check did not run).
-func causeFacts(paths, configRefs string) Facts {
-	l := map[string]string{contract.LabelChange: "restart", contract.LabelChangeGitops: "1", contract.LabelRepoCommitPaths: paths}
-	if configRefs != "" {
-		l[labelConfigRefsChanged] = configRefs
-	}
-	return FactsOfTarget("worker", l)
+// causeFacts: a commit changing paths of the target, a rollout after it.
+func causeFacts(paths string) Facts {
+	return FactsOfTarget("worker", map[string]string{contract.LabelChange: "restart", contract.LabelChangeGitops: "1", contract.LabelRepoCommitPaths: paths})
 }
 
 // decideFor: the action for the resolved conclusion (the model said gitops_change), and for an origin given as
@@ -34,61 +29,47 @@ func decideFor(t *testing.T, f Facts, w decide.Where) (resolved, forced, templat
 }
 
 // The zoo cases: an unrelated debug sidecar added in the same commit as the worker's env / envFrom. The commit is only
-// part of the cause: report-only (no revert, no template fix), with and without the referenced-configuration fact.
-// Off: reverted, as before.
+// part of the cause: report-only (no revert, no template fix). Off: reverted, as before.
 func TestRevertOnlyCauseMotivating(t *testing.T) {
 	for _, paths := range []string{"containers[debug],containers[worker].env[TX_TIMEOUT],shareProcessNamespace",
 		"containers[debug],containers[worker].envFrom,shareProcessNamespace"} {
-		for _, refs := range []string{"", "0", "1", "unknown"} {
-			off := causeFacts(paths, refs)
-			on := off.WithFixes(fxOnlyCause)
-			for _, w := range []decide.Where{decide.RuntimeConfig, decide.StartupConfig} {
-				res, forced, tpl := decideFor(t, on, w)
-				if res.Kind == decide.Revert || res.Fix != nil {
-					t.Errorf("%s %q %s resolved: %+v", paths, refs, w, res)
-				}
-				if forced.Kind != decide.ReportOnly || tpl.Kind != decide.ReportOnly || forced.Fix != nil || tpl.Fix != nil {
-					t.Errorf("%s %q %s: forced %+v template %+v", paths, refs, w, forced, tpl)
-				}
-				// the origin is not this switch's
-				if a, b := ResolveFull("runtime_config_value", string(w), "gitops_change", off), ResolveFull("runtime_config_value", string(w), "gitops_change", on); !reflect.DeepEqual(a, b) {
-					t.Errorf("origin changed: %+v vs %+v", a, b)
-				}
-				if refs == "" || refs == "0" {
-					if res, _, _ := decideFor(t, off, w); res.Kind != decide.Revert {
-						t.Errorf("%s %q %s off: %+v", paths, refs, w, res)
-					}
-				}
+		off := causeFacts(paths)
+		on := off.WithFixes(fxOnlyCause)
+		for _, w := range []decide.Where{decide.RuntimeConfig, decide.StartupConfig} {
+			res, forced, tpl := decideFor(t, on, w)
+			if res.Kind == decide.Revert || res.Fix != nil {
+				t.Errorf("%s %s resolved: %+v", paths, w, res)
+			}
+			if forced.Kind != decide.ReportOnly || tpl.Kind != decide.ReportOnly || forced.Fix != nil || tpl.Fix != nil {
+				t.Errorf("%s %s: forced %+v template %+v", paths, w, forced, tpl)
+			}
+			// the origin is not this switch's
+			if a, b := ResolveFull("runtime_config_value", string(w), "gitops_change", off), ResolveFull("runtime_config_value", string(w), "gitops_change", on); !reflect.DeepEqual(a, b) {
+				t.Errorf("origin changed: %+v vs %+v", a, b)
+			}
+			if res, _, _ := decideFor(t, off, w); res.Kind != decide.Revert {
+				t.Errorf("%s %s off: %+v", paths, w, res)
 			}
 		}
 	}
 }
 
 // A clean causal commit (the env value is in the repository and nothing else fault-related changed) is reverted; so is
-// one whose other changes are kept by the partial revert. A value from outside the repository (config refs) is not.
+// one whose other changes are kept by the partial revert.
 func TestRevertOnlyCauseClean(t *testing.T) {
 	for _, paths := range []string{"containers[worker].env[TX_TIMEOUT]", "containers[worker].env[TX_TIMEOUT],shareProcessNamespace,strategy,containers[worker].terminationMessagePath"} {
-		for _, refs := range []string{"", "0"} {
-			f := causeFacts(paths, refs).WithFixes(fxOnlyCause)
-			if res, forced, _ := decideFor(t, f, decide.RuntimeConfig); res.Kind != decide.Revert || forced.Kind != decide.Revert {
-				t.Errorf("%s %q: %+v %+v", paths, refs, res, forced)
-			}
-		}
-		for _, refs := range []string{"1", "unknown"} {
-			f := causeFacts(paths, refs).WithFixes(fxOnlyCause)
-			res, forced, tpl := decideFor(t, f, decide.RuntimeConfig)
-			if res.Kind == decide.Revert || forced.Kind != decide.ReportOnly || tpl.Kind != decide.ReportOnly {
-				t.Errorf("%s %q only a condition: %+v %+v %+v", paths, refs, res, forced, tpl)
-			}
+		f := causeFacts(paths).WithFixes(fxOnlyCause)
+		if res, forced, _ := decideFor(t, f, decide.RuntimeConfig); res.Kind != decide.Revert || forced.Kind != decide.Revert {
+			t.Errorf("%s: %+v %+v", paths, res, forced)
 		}
 	}
 	// fault-related extras outside the surface: a probe changed with the env
-	f := causeFacts("containers[worker].env[TX_TIMEOUT],containers[worker].livenessProbe", "").WithFixes(fxOnlyCause)
+	f := causeFacts("containers[worker].env[TX_TIMEOUT],containers[worker].livenessProbe").WithFixes(fxOnlyCause)
 	if _, forced, _ := decideFor(t, f, decide.RuntimeConfig); forced.Kind != decide.ReportOnly {
 		t.Errorf("probe extra: %+v", forced)
 	}
 	// pod-level places keep today's meaning of a whole container (it fits): reverted
-	f = causeFacts("containers[debug],replicas", "").WithFixes(fxOnlyCause)
+	f = causeFacts("containers[debug],replicas").WithFixes(fxOnlyCause)
 	if d := Decide(Input{Category: "scheduling_failure", Axes: decide.Axes{Where: decide.Scheduling, Origin: decide.GitopsChange}, Facts: f}); d.Kind != decide.Revert {
 		t.Errorf("pod level: %+v", d)
 	}
@@ -96,9 +77,9 @@ func TestRevertOnlyCauseClean(t *testing.T) {
 
 // Off: every decision as before; on: a decision changes only to report-only, and only where revertBeyondCause holds.
 func TestRevertOnlyCauseOffUnchanged(t *testing.T) {
-	facts := []Facts{{}, causeFacts("containers[debug],containers[worker].env[TX_TIMEOUT],shareProcessNamespace", ""),
-		causeFacts("containers[debug],containers[worker].envFrom,shareProcessNamespace", "1"), causeFacts("containers[worker].env[X]", ""),
-		causeFacts("containers[worker].env[X]", "1"), causeFacts("containers[debug],replicas", ""), causeFacts("", ""),
+	facts := []Facts{{}, causeFacts("containers[debug],containers[worker].env[TX_TIMEOUT],shareProcessNamespace"),
+		causeFacts("containers[debug],containers[worker].envFrom,shareProcessNamespace"), causeFacts("containers[worker].env[X]"),
+		causeFacts("containers[debug],replicas"), causeFacts(""),
 		{Rollout: true, Repo: RepoYes, CommitPaths: []string{"schedulingGates", "strategy"}}}
 	for c := range Legacy {
 		for _, w := range append(decide.Wheres, "") {
@@ -129,11 +110,11 @@ func TestRevertOnlyCauseOffUnchanged(t *testing.T) {
 // reverted as before (revertable's fallback without paths).
 func TestRevertOnlyCauseUnknownPaths(t *testing.T) {
 	noPaths := FactsOfTarget("worker", map[string]string{contract.LabelChange: "restart", contract.LabelChangeGitops: "1"})
-	cut := causeFacts("containers[worker].env[TX_TIMEOUT],…", "")
+	cut := causeFacts("containers[worker].env[TX_TIMEOUT],…")
 	if cut.CommitPaths != nil {
 		t.Fatalf("cut list read as paths: %v", cut.CommitPaths)
 	}
-	whole := causeFacts("(object)", "")
+	whole := causeFacts("(object)")
 	ellipsis := Facts{Rollout: true, Repo: RepoYes, CommitPaths: []string{"containers[worker].env[TX_TIMEOUT]", "…"}}
 	for name, f := range map[string]Facts{"no paths": noPaths, "cut": cut, "(object)": whole, "…": ellipsis} {
 		for _, w := range []decide.Where{decide.RuntimeConfig, decide.StartupConfig, decide.Scheduling} {

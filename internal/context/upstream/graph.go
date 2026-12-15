@@ -151,11 +151,7 @@ func WorkloadChange(ctx context.Context, changes *recentchange.Provider, repoFac
 		repoFacts = workloadspec.RepoFacts
 	}
 	labels = repoFacts(dir, namespace, workload, startsAt)
-	gf := recentchange.GitopsFact
-	if changes.FactsOnly {
-		gf = recentchange.GitopsFactsOnly
-	}
-	fact, line := gf(labels, c, lookback, sync)
+	fact, line := recentchange.GitopsFact(labels, c, lookback, sync)
 	if line != "" {
 		if text != "" && text[len(text)-1] != '\n' {
 			text += "\n"

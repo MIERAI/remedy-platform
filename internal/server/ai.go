@@ -252,7 +252,7 @@ func (c *Config) BuildAI() (*AIFallback, func() error, error) {
 	}
 	d := &ai.Diagnoser{
 		Model: m, Sources: allowed, Allowed: append([]string(nil), sources...), Docs: AlertDocs,
-		MaxTurns: a.MaxTurns, MaxQueries: a.MaxQueries, MaxExprLen: a.maxQueryLen(), Challenge: a.Challenge,
+		MaxTurns: a.MaxTurns, MaxQueries: a.MaxQueries, MaxExprLen: a.maxQueryLen(),
 		TemplateFixes: axisrules.TemplateMode(a.TemplateFixes), PolicyTier: c.PolicyTier(), NoEvidenceTrace: a.EvidenceTrace != nil && !*a.EvidenceTrace,
 		Allow: c.AllowPolicy(), Vocab: c.VocabOf(), Fixes: c.FixesOf(),
 	}

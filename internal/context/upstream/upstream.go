@@ -56,7 +56,7 @@ const (
 // Provider: see the package doc.
 type Provider struct {
 	Forge   workloadspec.Checkouter
-	Changes *recentchange.Provider // the target's recent-change provider (source, lookback, sync window, facts_only)
+	Changes *recentchange.Provider // the target's recent-change provider (source, lookback, sync window)
 	// Render: the environment's rendered objects of a target (default gitops.RenderAll); RepoFacts: the newest
 	// repository commit of a workload (default workloadspec.RepoFacts). Tests.
 	Render    func(dir, namespace, name string) ([]map[string]any, error)
@@ -112,11 +112,7 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 		fmt.Fprintf(&b, "Upstream %s — the target depends on it (%s):\n", d.Workload, d.Via)
 		b.WriteString(indent(c.Text(t.Namespace, d.Workload, s.StartsAt, lookback)))
 		labels := repoFacts(dir, t.Namespace, d.Workload, s.StartsAt)
-		gf := recentchange.GitopsFact
-		if p.Changes.FactsOnly {
-			gf = recentchange.GitopsFactsOnly
-		}
-		fact, line := gf(labels, c, lookback, sync)
+		fact, line := recentchange.GitopsFact(labels, c, lookback, sync)
 		if line != "" {
 			b.WriteString(indent(line))
 		}

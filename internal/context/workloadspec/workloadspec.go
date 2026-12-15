@@ -45,8 +45,6 @@ type Checkouter interface {
 // Provider: see the package doc.
 type Provider struct {
 	Forge Checkouter
-	// ConfigRefs: also write LabelConfigRefs (recent_change.config_refs; off = the labels as before).
-	ConfigRefs bool
 	// BaselineMarkers: recent_change.baseline_markers (baseline.go); empty = the labels as before.
 	BaselineMarkers []string
 }
@@ -85,10 +83,6 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 					applyBaseline(labels, s.StartsAt, at)
 				}
 			}
-		}
-		if p.ConfigRefs {
-			declared, _ := gitops.RenderAll(dir, t.Namespace, t.Name) // not renderable: nothing is marked as declared
-			labels[LabelConfigRefs] = ConfigRefsLabel(ConfigRefs(r.Object), declared)
 		}
 		s.Target.Labels = labels
 	}
