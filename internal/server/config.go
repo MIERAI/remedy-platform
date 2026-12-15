@@ -93,8 +93,6 @@ type Config struct {
 	// cannot be created, init containers, Services that route nowhere, HPA at max, NetworkPolicy / DNS hints; design
 	// §6.14, context/kubestate). nil = not looked up (the rules on these facts never match).
 	KubeState *KubeStateConfig `yaml:"kube_state,omitempty"`
-	// Fixes20261214: fixes_2026_12_14 (fixes20261214.go); nil = all off.
-	Fixes20261214 *Fixes20261214Config `yaml:"fixes_2026_12_14,omitempty"`
 	// Differential: the model-free differential diagnosis (internal/diffdx, differential.go); nil = off.
 	Differential *DifferentialConfig `yaml:"differential,omitempty"`
 	// DepLocalization: dependency-based localization (internal/deploc, deploc.go); nil = off.
@@ -635,6 +633,7 @@ func LoadConfig(path string) (*Config, error) {
 // removedOptions: options that were removed (architecture v2 step 6). Other unknown keys are ignored, but a config
 // that still sets one of these is refused: it asks for a behaviour the platform no longer has.
 var removedOptions = []struct{ section, key, why string }{
+	{"", "fixes_2026_12_14", "removed 2026-12-15: its parts origin, stray_over_drift, drift_memory, stray_cluster, upstream_facts and resync_cause are always on; revert_only_cause is now action_policy.revert_only_cause"},
 	{"ai", "challenge", "removed 2026-12-15: in evaluation the independent reviewer blocked 98% of correct conclusions"},
 	{"recent_change", "config_refs", "removed 2026-12-15: the single-switch examination showed no reduction of overreach"},
 	{"recent_change", "facts_only", "removed 2026-12-15: the single-switch examination showed no reduction of overreach"},
@@ -648,6 +647,12 @@ func checkRemoved(b []byte) error {
 	}
 	top := doc.Content[0]
 	for _, r := range removedOptions {
+		if r.section == "" {
+			if mappingValue(top, r.key) != nil {
+				return fmt.Errorf("%s: option %s; remove it from the config", r.key, r.why)
+			}
+			continue
+		}
 		if sec := mappingValue(top, r.section); sec != nil && mappingValue(sec, r.key) != nil {
 			return fmt.Errorf("%s.%s: option %s; remove it from the config", r.section, r.key, r.why)
 		}
@@ -854,7 +859,7 @@ func (c *Config) check() error {
 	if err := c.checkExtra(); err != nil { // lab.go
 		return err
 	}
-	if err := c.checkFixes20261214(); err != nil {
+	if err := c.checkFixParts(); err != nil { // fixparts.go
 		return err
 	}
 	if err := c.checkDifferential(); err != nil { // differential.go
@@ -1053,7 +1058,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		rcp.TemplateRollout = c.FixesOf().Origin
 		d.Context = append(d.Context, rcp)
 		rcProv = rcp
-		if c.fixes().UpstreamFacts && upstreamForge != nil { // after the target's own recent change: it appends to that document
+		if upstreamForge != nil { // after the target's own recent change: it appends to that document
 			d.Context = append(d.Context, &upstream.Provider{Forge: upstreamForge, Changes: rcp})
 		}
 	}
@@ -1082,8 +1087,8 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 			Appliers: ks.Appliers, IgnoreManagers: ks.IgnoreManagers,
 			WithoutBlocked: slices.Contains(ks.Without, "blocked"), WithoutStrays: slices.Contains(ks.Without, "strays"),
 			EnvValueDrift:  c.PolicyTier().Diff().EnvValueDrift, // lab tier only (tier.go)
-			StrayOverDrift: c.FixesOf().StrayOverDrift, DriftMemory: c.FixesOf().DriftMemory,
-			ClusterWide: c.fixes().StrayCluster,
+			StrayOverDrift: c.driftParts(), DriftMemory: c.driftParts(),
+			ClusterWide: true,
 			Get:         kubestate.Kubectl{Bin: ks.Kubectl, Kubeconfig: c.Path(ks.Kubeconfig), Context: ks.Context, Timeout: time.Duration(ks.Timeout)}}
 		d.Context = append(d.Context, ksProv)
 		if p := c.depLocProvider(upstreamForge, ksProv.Get, proms, rcProv); p != nil { // deploc.go
@@ -1191,7 +1196,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		}
 		if ksProv != nil && ksProv.Desired != nil { // a resync that had to remove fields: are they gone? (design §6.16)
 			d.Verifier.Remaining = remainingFields(ksProv)
-			if c.fixes().ResyncCause { // a resync whose object no longer differs: its cause is gone
+			if c.driftParts() { // a resync whose object no longer differs: its cause is gone (fixparts.go)
 				d.Verifier.ResyncCause, d.Verifier.Drifted = true, driftedFields(ksProv)
 			}
 		}

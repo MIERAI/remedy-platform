@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// Two facts of fixes_2026_12_14, each written only with its switch (Provider.StrayOverDrift / Provider.DriftMemory);
+// Two facts of the fix parts, each written only with its switch (Provider.StrayOverDrift / Provider.DriftMemory);
 // off, the labels and the text are byte for byte as before.
 //
 // A stray object that drives a drift (StrayOverDrift). The drift check sees that an object differs from the

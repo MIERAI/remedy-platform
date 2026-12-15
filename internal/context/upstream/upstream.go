@@ -1,5 +1,5 @@
 // Package upstream: a port.ContextProvider that gives the diagnoser and the decision the change facts of the
-// workloads the symptom's target depends on (fixes_2026_12_14.upstream_facts, default off; 2026-12-14).
+// workloads the symptom's target depends on (the upstream_facts part, 2026-12-14; always on since 2026-12-15 where recent_change and workload_spec are configured).
 //
 // The recent-change context (recentchange, workloadspec) looks at the target only. When the culprit is a workload the
 // target calls — a commit moved the database to another node, changed its data directory — and that workload raised no
@@ -40,7 +40,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/fixer/gitops"
 )
 
-// Labels (only with fixes_2026_12_14.upstream_facts).
+// Labels (only with the upstream_facts part).
 const (
 	LabelChecked = "remedy_change_upstream_checked" // upstream workloads looked at, "+"-joined ("none")
 	LabelChange  = "remedy_change_upstream"         // of them: a repository commit and its rollout before the symptom ("none")

@@ -2,7 +2,7 @@ package server
 
 // The replay corpus of the refactoring gate (architecture v2, design §6.27): the recorded cases (testdata/cases) and a
 // few synthetic incidents through the loop with trace on, under several configurations — rules in PR mode and in
-// report-only mode, the switches (vocabulary v0.3, fixes_2026_12_14, lab tier, an allow-list), the model-free stages,
+// report-only mode, the switches (vocabulary v0.3, lab tier, an allow-list), the model-free stages,
 // and the AI path with a scripted model. Each variant is a directory with its remedy.yaml, a copy of the rules and the
 // traces, so `remedy replay --trace <v>/traces --config <v>/remedy.yaml` replays it with no cluster, no Prometheus and
 // no model.
@@ -50,7 +50,6 @@ var corpusVariants = []corpusVariant{
 	{name: "rules-report-only", yaml: "mode: report-only\nreports: reports\nrules: [rules]\n", reportOnly: true, cases: true},
 	{name: "switches", cases: true, yaml: "mode: pr\nlab: true\ndata_class: synthetic\nrules: [rules]\n" +
 		"kube_state: {kubeconfig: /k}\nworkload_spec: true\nvocab: v0.3\n" +
-		"fixes_2026_12_14: {origin: true, stray_over_drift: true, drift_memory: true}\n" +
 		"action_policy:\n  tier: lab\n  allow:\n    min_confidence: 0.8\n    needs_human: true\n" +
 		"    rules:\n      - {where: runtime_config, actions: []}\n      - {where: capacity, actions: [gitops/set-replicas]}\n" +
 		"    default: [revert, fix, gitops/resync]\n    mitigations: [gitops/rollback]\n"},

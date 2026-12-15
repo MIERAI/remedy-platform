@@ -16,7 +16,7 @@ import (
 // the workload references was written outside the repository after the repository commit, before the symptom:
 // "1" = one was (a write or its creation after the commit), "0" = none was (every reference checked), "?" = not
 // confirmed (the references are not known, or a reference has no kube-state-metrics series). decide reads it only for
-// fixes_2026_12_14.revert_only_cause: anything but "0" means the commit only set up the condition (report-only).
+// action_policy.revert_only_cause: anything but "0" means the commit only set up the condition (report-only).
 const LabelConfigRefsChanged = "remedy_change_config_refs"
 
 // labelConfigRefs: workloadspec.LabelConfigRefs (not imported: this package does not depend on the workload spec
