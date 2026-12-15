@@ -56,6 +56,7 @@ type Engine struct {
 	Pipeline []string
 	// Arbitration: how the stages' conclusions are arbitrated (pipeline.arbitration; zero = the first conclusion wins).
 	// Conservative: a later stage's differing conclusion makes the diagnosis a report-only conflict (conflictOf).
+	// Its Status (knowledge.shadow): a model-free conclusion of a shadow / demoted entry is an abstention.
 	Arbitration pipeline.Options
 	// Timeouts: the supervision bounds of the plugin calls (internal/supervise; nil = the defaults).
 	Timeouts supervise.Timeouts

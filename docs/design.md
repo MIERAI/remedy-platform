@@ -1122,16 +1122,16 @@ remedy-platform
 |---|---|---|
 | `default` | 默认开，开关留着是为了能关掉（`domain.enabled`、`cascade.hold` 等） | 9 |
 | `option` | 真正的配置选择，保持现状（数据类别、实验室、观测范围、成本、存储） | 32 |
-| `unverified` | 没测过或等着测；**到期日 2027-01-31** | 18 |
+| `unverified` | 没测过或等着测；**到期日 2027-01-31** | 19 |
 
-`unverified` 分三类：① 第一版就有、从没测过：`consistency`、`horizontal_scan`、`observability_gap`、`gate.op_precision`、`ai.samples`、`propose.partial_revert`、`kube_state.without`；② 大测时量：`restart_limit.repeat` / `.intensity`、`pipeline.arbitration: conservative`、`differential`、`peer_diff`、`dep_localization`；③ 闭环阶段量：`verify.discriminating`、`verify.cure`、`gate.exclude_rollout_cures`、`verify.trigger`、`action_policy.revert_only_cause`。到期前要决定：改成默认、留作选项，或者连代码一起删（§6.34 的做法）。
+`unverified` 分三类：① 第一版就有、从没测过：`consistency`、`horizontal_scan`、`observability_gap`、`gate.op_precision`、`ai.samples`、`propose.partial_revert`、`kube_state.without`、`knowledge.shadow`（§7.6 第 5 步）；② 大测时量：`restart_limit.repeat` / `.intensity`、`pipeline.arbitration: conservative`、`differential`、`peer_diff`、`dep_localization`；③ 闭环阶段量：`verify.discriminating`、`verify.cure`、`gate.exclude_rollout_cures`、`verify.trigger`、`action_policy.revert_only_cause`。到期前要决定：改成默认、留作选项，或者连代码一起删（§6.34 的做法）。
 
 - **加载时**：配置打开了 `unverified` 开关，每个开关记一行 WARN（开关名、到期日、负责人）。行为不变，不失败。
 - **自动检查**（`go test ./internal/server -run Switch`，属于常规测试）：① 遍历 `Config` 类型，每个布尔键和每个块（指针节，nil = 关）都必须在登记表里，或者在 `notSwitches`（证据来源、症状来源、参数组、开关的容器，各写理由）里——新开关不登记就过不了测试；登记的键必须真的存在。② 今天（UTC）过了某个 `unverified` 开关的到期日 → 测试失败，直到它被决定。其他测试用固定时钟，不依赖今天的日期。
 - **查看**：`remedy switches` 按状态分组打印登记表和各状态数量。
 - **验证**：重放闸门（f70a357 写的语料，7 个变体共 296 次处理）0 差异；内核行数不变（4146，登记表不在内核里）。
 
-### 7.6 知识库：条目、状态、来源（架构第 2 版 A4，2026-12-15；第 1 步：只读的条目视图）
+### 7.6 知识库：条目、状态、来源（架构第 2 版 A4，2026-12-15；第 1 步：只读的条目视图；第 5 步：影子求值）
 
 **目标**：规则、判断树、相近故障清单、处置手册、案例特征都是**和代码分开的数据条目**，每条带版本、来源（人写 / 模型学来 / 从案例归纳）、状态（影子 / 正式 / 已降级）、负责人；命中和验证统计从修复结果推算，不写进条目。影子 = 照样求值、只记进留痕、永不下结论；正式 = 下结论；已降级 = 不求值、留作历史。正式条目验证失败一次就退回影子；最近 5 次验证有 2 次失败就降级。转正只经合并的 PR（实验环境自动合并并记录，真实环境人审）；降级可以先在运行时生效，再补 PR。分 6 步做，开影子求值之前每一步都是重放闸门 0 差异。
 
@@ -1148,7 +1148,22 @@ remedy-platform
 - **查看**：`remedy knowledge list [--config remedy.yaml]` 列出每个条目（种类、编号、状态、版本、来源、家族、文件）和按种类 × 状态的计数；`--rules 目录,…` 不读配置，用这些规则目录加内置的树和清单。仓库自带的：规则 18、树 9、清单 3，共 30，全部正式。
 - **验证**：重放闸门（024a50d 写的语料，7 个变体共 296 次处理）0 差异；内核行数不变（4146）。
 - **第 2 步（2026-12-15）**：诊断、提案的诊断引用、修复结果都带 `entry: <编号>@<版本>`（§6.3 末尾），事件留痕里环节和决定的结论（`verdict.entry`）也带。诊断引擎有一个可选的 `Entry` 函数（内核 +6 行，`internal/diagnose/diagnose.go`），由服务器按引擎自己的规则和（开着时的）判断树接上（`internal/server/knowledge.go`）；两处结果的构造（`server.go`、`verify.go`）只是照抄。重放比较时，录下的结论里没有、重放时才有的 `entry` 不算差异（`trace.AddedLater`），录下了就照常比较。验证：3379cb2 写的语料（296 次处理）重放 0 差异；不忽略时正好 246 处差异，全是 `verdict.entry`（决定 122、引擎 122、判断树环节 2），别的没有变；新写的语料（带 `entry`）重放也是 0 差异。契约升到 1.3（只加了可选字段；`schema` 的值仍是 `outcome/v1` 等）。
-- **后面几步**：③ 文件加信封（`knowledge/v1`）、两份清单合成一份、树的哈希只钉正文；④ `remedy knowledge stats` / `screen`（统计和胸腺筛选，离线）；⑤ 内核：非正式的结论一律当弃权并记影子留痕（开关默认关）；⑥ `remedy learn` 产出影子条目。
+- **第 5 步（2026-12-15）：影子求值（内核）**。开关 `knowledge.shadow`（默认关，登记为 `unverified`，到期 2027-01-31）：
+  ```yaml
+  knowledge: {shadow: true, overrides: knowledge-overrides.yaml}   # overrides 可不写
+  ```
+  - **关**：和以前逐字节相同（引擎的状态函数是 nil，流水线不看状态）。
+  - **开**：不用模型的环节（规则环节、判断树、好坏副本、依赖定位）得出结论时，流水线（`internal/pipeline` 的 `RunWith`，诊断各环节结果在这里定）按结论背后的条目（`entry`，同第 2 步）查状态：**正式**（或没有条目：代码环节）照旧；**影子** → 这个环节改成弃权，理由写明条目和 shadow，它本会给的结论（条目、环节、结论、修法、目标）写进留痕的新事件 `shadow`（`trace.Shadow`，重放不比较，留给统计）——这一轮不下结论、不提案、不动作（后面的环节照常接手，例如模型）；**已降级** → 同样弃权，理由写明条目，**不记** `shadow` 事件。降级选了"求值后丢弃"而不是"不求值"：只改一处（流水线），不用动规则引擎和各环节；代价是同一环节里优先级更低、也命中的正式规则不会顶上（整个环节弃权）。模型环节（`supervise.AI`）永远不看状态。没开留痕（`trace`）时弃权照样发生，只是没有地方记 `shadow` 事件。
+  - **状态从哪来**：知识集合（第 1 步，今天全是正式；第 3 步加信封后读文件里的 `status`），加上可选的**覆盖文件** `knowledge.overrides`（相对配置文件的路径），让实验环境不改产品文件就能把产品自带的条目调成影子或降级：
+    ```yaml
+    schema: knowledge-overrides/v1
+    overrides:
+      - {id: drift-resync, status: shadow, reason: 实验环境先观察, date: 2026-12-15}
+    ```
+    每行必须有 `id`、`status`（active / shadow / demoted）、`reason`、`date`（YYYY-MM-DD），同一 id 只能出现一次，未知字段拒绝。加载配置时对照这份配置的全部条目（`remedy knowledge list` 的那些）检查：**未知的 id 拒绝**；**只能往下调**（正式 → 影子 → 降级），往上调（降级 → 影子、任何 → 正式）拒绝——转正只经合并的 PR。覆盖文件的加载和检查都在内核外（`internal/knowledge/overrides.go`、`internal/server/knowledge.go`）。
+  - **内核改动**：`internal/pipeline/pipeline.go`（`Options.Status` 钩子、两个状态常量、调用一行、`byStatus` 函数）和 `internal/diagnose/diagnose.go`（一行注释），内核 4152 → 4179 行。
+  - **验证**：b5eb8cd 写的语料（7 个变体共 296 次处理）在开关关着时重放 0 差异；同一份 `rules-pr` 语料加上开关和一行覆盖（`drift-resync` → shadow）重放：57 次里正好 2 次不一致（这条规则的两个事件：结论、修法、目标没了，决定变成只出报告，理由写明影子条目），其余 55 次一致；覆盖写成 `active` → 0 差异；写成未知 id → 配置加载失败。新测试：关 = 照旧开 PR；开但没有覆盖 = 照旧；影子 → 弃权 + 一个 `shadow` 事件（带修法）、没有 PR；降级 → 没有结论、没有事件、没有 PR；未知 id / 往上调 / 缺理由 / 坏日期拒绝；模型环节不受影响。
+- **后面几步**：③ 文件加信封（`knowledge/v1`）、两份清单合成一份、树的哈希只钉正文；④ `remedy knowledge stats` / `screen`（统计和胸腺筛选，离线）；⑥ `remedy learn` 产出影子条目。
 
 ## 8. 错误记录（M3，属于 api-factory 侧）
 

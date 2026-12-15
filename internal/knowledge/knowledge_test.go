@@ -133,3 +133,58 @@ func TestEntryOf(t *testing.T) {
 		t.Fatal("ref")
 	}
 }
+
+func writeOverrides(t *testing.T, body string) string {
+	t.Helper()
+	p := t.TempDir() + "/ovr.yaml"
+	if err := os.WriteFile(p, []byte("schema: knowledge-overrides/v1\noverrides:\n"+body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// Overrides only lower a status; an unknown id (strict) or a raised status is refused and changes nothing; StatusOf
+// reads the result.
+func TestOverrides(t *testing.T) {
+	set := load(t)
+	ovs, err := LoadOverrides(writeOverrides(t, "  - {id: drift-resync, status: demoted, reason: r, date: 2026-12-15}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := set.Apply(ovs, true); err != nil {
+		t.Fatal(err)
+	}
+	d := contract.Diagnosis{By: "rule", Rule: "drift-resync", Conclusion: &contract.Conclusion{}}
+	if ref, st := set.StatusOf(d); ref != "drift-resync@1" || st != StatusDemoted {
+		t.Fatalf("status %s %s", ref, st)
+	}
+	if ref, st := set.StatusOf(contract.Diagnosis{By: "ai", Conclusion: &contract.Conclusion{}}); ref != "" || st != "" {
+		t.Fatalf("model diagnosis: %s %s", ref, st)
+	}
+	promote, _ := LoadOverrides(writeOverrides(t, "  - {id: drift-resync, status: shadow, reason: r, date: 2026-12-15}\n"))
+	if err := set.Apply(promote, true); err == nil || !strings.Contains(err.Error(), "only lower") {
+		t.Fatalf("demoted → shadow: %v", err)
+	}
+	active, _ := LoadOverrides(writeOverrides(t, "  - {id: drift-resync, status: active, reason: r, date: 2026-12-15}\n"))
+	if err := set.Apply(active, false); err == nil {
+		t.Fatal("demoted → active accepted")
+	}
+	unknown, _ := LoadOverrides(writeOverrides(t, "  - {id: nope, status: shadow, reason: r, date: 2026-12-15}\n"))
+	if err := set.Apply(unknown, true); err == nil || set.Apply(unknown, false) != nil {
+		t.Fatalf("unknown id: strict %v", err)
+	}
+	if _, st := set.StatusOf(d); st != StatusDemoted {
+		t.Fatalf("a refused override changed the status: %s", st)
+	}
+	for name, body := range map[string]string{
+		"twice":    "  - {id: a, status: shadow, reason: r, date: 2026-12-15}\n  - {id: a, status: demoted, reason: r, date: 2026-12-15}\n",
+		"no date":  "  - {id: a, status: shadow, reason: r}\n",
+		"bad date": "  - {id: a, status: shadow, reason: r, date: 15.12.2026}\n",
+		"no id":    "  - {status: shadow, reason: r, date: 2026-12-15}\n",
+		"unknown":  "  - {id: a, status: shadow, reason: r, date: 2026-12-15, by: me}\n",
+	} {
+		if _, err := LoadOverrides(writeOverrides(t, body)); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+}

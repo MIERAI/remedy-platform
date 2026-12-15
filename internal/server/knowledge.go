@@ -1,6 +1,9 @@
 package server
 
 import (
+	"fmt"
+	"log/slog"
+
 	"github.com/MIERAI/remedy-platform/internal/ai"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/diagnose"
@@ -92,4 +95,54 @@ func stageEntries(f trace.StageFunc, set *knowledge.Set) trace.StageFunc {
 		}
 		return d, ok
 	}
+}
+
+// KnowledgeConfig: remedy.yaml knowledge — the runtime status of the knowledge entries (architecture v2 A4 step 5,
+// design §7.6). Shadow (switch knowledge.shadow, default off): a model-free conclusion (the rules, the model-free
+// stages) whose entry is shadow becomes an abstention and the conclusion it would have given is traced (event shadow);
+// one whose entry is demoted becomes an abstention, nothing traced. Off: every conclusion stands, as before.
+// Overrides: a file (knowledge.LoadOverrides) that lowers the status of entries without editing their files (a lab
+// shadows or demotes a product rule); an unknown id or a raised status refuses the config.
+//
+//	knowledge: {shadow: true, overrides: knowledge-overrides.yaml}
+type KnowledgeConfig struct {
+	Shadow    bool   `yaml:"shadow"`
+	Overrides string `yaml:"overrides,omitempty"`
+
+	overrides []knowledge.Override // loaded and checked by checkKnowledge
+}
+
+// checkKnowledge: the override file loads and every line names an entry of this configuration (Knowledge) and only
+// lowers its status.
+func (c *Config) checkKnowledge() error {
+	k := c.KnowledgeCfg
+	if k == nil || k.Overrides == "" {
+		return nil
+	}
+	ovs, err := knowledge.LoadOverrides(c.Path(k.Overrides))
+	if err != nil {
+		return fmt.Errorf("knowledge.overrides: %w", err)
+	}
+	set, err := c.Knowledge()
+	if err != nil {
+		return fmt.Errorf("knowledge.overrides: %w", err)
+	}
+	if err := set.Apply(ovs, true); err != nil {
+		return fmt.Errorf("knowledge.overrides: %w", err)
+	}
+	k.overrides = ovs
+	return nil
+}
+
+// entryStatus: the pipeline's status hook (pipeline.Options.Status) over the engine's entries with the overrides
+// applied; nil when knowledge.shadow is off or there are no entries.
+func (c *Config) entryStatus(set *knowledge.Set) func(contract.Diagnosis) (string, string) {
+	k := c.KnowledgeCfg
+	if k == nil || !k.Shadow || set == nil {
+		return nil
+	}
+	if err := set.Apply(k.overrides, false); err != nil { // checked at load against the full set
+		slog.Warn("knowledge.overrides", "err", err)
+	}
+	return set.StatusOf
 }

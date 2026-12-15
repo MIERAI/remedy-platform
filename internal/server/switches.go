@@ -84,6 +84,7 @@ var Switches = []Switch{
 	unverified("differential", "model-free differential diagnosis trees", whyBigTest, func(c *Config) bool { return c.Differential != nil && c.Differential.Enabled }, "differential.enabled"),
 	unverified("peer_diff", "unhealthy pods vs their healthy peers, model-free", whyBigTest, func(c *Config) bool { return c.PeerDiff != nil && c.PeerDiff.Enabled }, "peer_diff.enabled"),
 	unverified("dep_localization", "dependency-graph localization, model-free", whyBigTest, func(c *Config) bool { return c.DepLocalization != nil }),
+	unverified("knowledge.shadow", "a model-free conclusion of a shadow entry is traced, not concluded; demoted entries never conclude", whyFirst, func(c *Config) bool { return c.KnowledgeCfg != nil && c.KnowledgeCfg.Shadow }),
 	// unverified: waiting for the closed loop
 	unverified("verify.discriminating", "verify checks that already held at detection are not evidence", whyClosedLoop, func(c *Config) bool { return c.Verify.Discriminating }),
 	unverified("verify.cure", "a resolution records cause_removed vs rollout", whyClosedLoop, func(c *Config) bool { return c.Verify.Cure }),
@@ -156,6 +157,7 @@ var notSwitches = map[string]string{
 	"domain":                      "container of domain.*",
 	"restart_limit":               "container of restart_limit.repeat / intensity",
 	"pipeline":                    "container of pipeline.*",
+	"knowledge":                   "container of knowledge.shadow (and its overrides file)",
 	"supervise":                   "parameters: per-kind timeouts",
 	"safety_policy.accuracy_gate": "parameters: window / min_samples / threshold",
 	"observability_gap.callers":   "part of observability_gap",

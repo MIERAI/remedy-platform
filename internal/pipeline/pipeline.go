@@ -13,6 +13,7 @@ import (
 	"fmt"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/supervise"
 	"github.com/MIERAI/remedy-platform/internal/trace"
 )
@@ -125,13 +126,22 @@ const (
 	Conservative Mode = "conservative"
 )
 
-// Options: the arbitration (zero = First).
+// Options: the arbitration (zero = First) and the knowledge status of conclusions.
 type Options struct {
 	Mode Mode
 	// ArbitrateModel: under Conservative, a model stage (kind ai) after the first conclusion runs too; off = it is
 	// never called only to arbitrate.
 	ArbitrateModel bool
+	// Status: the knowledge entry behind a model-free conclusion ("<id>@<version>") and its status (EntryShadow,
+	// EntryDemoted; anything else concludes). nil = off (knowledge.shadow): every conclusion stands as before.
+	Status func(contract.Diagnosis) (ref, status string)
 }
+
+// Knowledge statuses that keep a model-free conclusion from concluding (design §7.6).
+const (
+	EntryShadow  = "shadow"
+	EntryDemoted = "demoted"
+)
 
 // Step: what one stage did.
 type Step struct {
@@ -223,6 +233,9 @@ func RunWith(ctx context.Context, stages []Stage, in Input, timeouts supervise.T
 		res, err := supervise.Call(cctx, p.Kind, p.Name, timeouts.Of(p.Kind), func(ctx context.Context) (Result, error) {
 			return st.Run(ctx, stepIn)
 		})
+		if err == nil && res.Concludes() && opt.Status != nil && p.Kind != supervise.AI {
+			res = byStatus(rec, st.Name(), res, opt.Status)
+		}
 		var f *supervise.Fault
 		switch {
 		case err != nil && errors.As(err, &f) && f.Kind == p.Kind && f.Name == p.Name && f.Cause != supervise.Cancelled && !p.FaultEnds:
@@ -264,6 +277,19 @@ func RunWith(ctx context.Context, stages []Stage, in Input, timeouts supervise.T
 		rec.Step(traceStep(arbitration(out)))
 	}
 	return out, nil
+}
+
+// byStatus: a model-free conclusion under its entry's status. Shadow: an abstention, the conclusion it would have
+// given recorded as a shadow event. Demoted: an abstention, nothing recorded. Else (active, no entry): as it is.
+func byStatus(rec *trace.Recorder, stage string, res Result, status func(contract.Diagnosis) (string, string)) Result {
+	switch ref, st := status(*res.Diagnosis); st {
+	case EntryShadow:
+		rec.Shadow(trace.Shadow{Stage: stage, Entry: ref, Verdict: trace.VerdictOf(*res.Diagnosis)})
+		return Abstain(i18n.T("dg.entry-shadow", ref))
+	case EntryDemoted:
+		return Abstain(i18n.T("dg.entry-demoted", ref))
+	}
+	return res
 }
 
 // arbitration: the trace step of the conservative arbitration: its outcome and each later conclusion's comparison.
