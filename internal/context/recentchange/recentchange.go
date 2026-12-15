@@ -56,6 +56,11 @@ type Provider struct {
 	// delay); default DefaultSyncWindow. A rollout of the commit's change that starts later is not taken as its
 	// rollout.
 	SyncWindow time.Duration
+	// ConfigRefs (on with fixes_2026_12_14.revert_only_cause): when the repository finding is "1", also check the
+	// ConfigMaps / Secrets the workload references (workloadspec.LabelConfigRefs) for writes after the commit
+	// (configrefs.go) and write LabelConfigRefsChanged, for revert_only_cause's "only a condition" case. Only the label:
+	// the text and the origin are unchanged. Off = no query, no label.
+	ConfigRefs bool
 	// TemplateRollout (fixes_2026_12_14.origin, rollout.go): a rollout is also seen from the workload's pod template
 	// (a ReplicaSet / StatefulSet revision created in the lookback) when no container of the new template started —
 	// pods that stay Pending, gated or are never created. Off = as before.
@@ -166,6 +171,9 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 	if g, line := GitopsFact(labels, c, lb, p.syncWindow()); g != "" {
 		labels[contract.LabelChangeGitops] = g
 		text += line
+		if p.ConfigRefs && g == "1" {
+			labels[LabelConfigRefsChanged], _ = p.configRefsFact(ctx, ns, labels, s.StartsAt)
+		}
 	}
 	s.Target.Labels = labels
 	ann := make(map[string]string, len(s.Annotations)+1)

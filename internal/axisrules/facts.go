@@ -38,6 +38,11 @@ type Facts struct {
 	// a NetworkPolicy, another workload); empty while CommitPaths is known = a single-workload change. Only meaningful
 	// with CommitPaths.
 	CommitOthers []string
+	// ConfigRefs: whether a ConfigMap / Secret the target references was written outside the repository after the
+	// repository commit (recentchange.LabelConfigRefsChanged, written only with fixes_2026_12_14.revert_only_cause and a
+	// RepoYes finding). Read only by revert_only_cause's "only a condition" case; ConfigRefsUnchecked (no label) = the
+	// check did not run.
+	ConfigRefs ConfigRefFact
 	// DriftRestored: the kube_state context saw a drift in the namespace shortly before (a recent drift finding) on an
 	// object that matches the repository again now (kubestate LabelDriftRestored ≥ 1; written only with
 	// fixes_2026_12_14.drift_memory): a drift fact that existed for this fault even though this snapshot no longer
@@ -86,6 +91,26 @@ func (f Facts) upstreamFits(w decide.Where) bool {
 		}
 	}
 	return false
+}
+
+// ConfigRefFact: the referenced-configuration check (Facts.ConfigRefs).
+type ConfigRefFact int
+
+const (
+	ConfigRefsUnchecked ConfigRefFact = iota // the check did not run (off, or no repository finding)
+	ConfigRefsClean                          // every reference checked: none was written after the commit
+	ConfigRefsChanged                        // one was written (or created) after the commit
+	ConfigRefsUnknown                        // not confirmed: references not known, or one without data
+)
+
+// labelConfigRefsChanged: recentchange.LabelConfigRefsChanged (not imported: decide does not depend on context
+// providers; a test checks the two agree).
+const labelConfigRefsChanged = "remedy_change_config_refs"
+
+// configNotFromRepo: the referenced-configuration check ran and did not confirm that the configuration the target
+// reads is what the repository commit left: the commit only set up the condition.
+func (f Facts) configNotFromRepo() bool {
+	return f.ConfigRefs == ConfigRefsChanged || f.ConfigRefs == ConfigRefsUnknown
 }
 
 // RepoFact: what the repository history says about a gitops change.
@@ -139,6 +164,16 @@ func FactsOfTarget(name string, labels map[string]string) Facts {
 		f.Upstream = true
 		if p := labels[labelUpstreamPaths]; p != "" && !strings.HasSuffix(p, "…") {
 			f.UpstreamPaths = strings.Split(p, ",")
+		}
+	}
+	if v, ok := labels[labelConfigRefsChanged]; ok {
+		switch v {
+		case "0":
+			f.ConfigRefs = ConfigRefsClean
+		case "1":
+			f.ConfigRefs = ConfigRefsChanged
+		default:
+			f.ConfigRefs = ConfigRefsUnknown
 		}
 	}
 	return f

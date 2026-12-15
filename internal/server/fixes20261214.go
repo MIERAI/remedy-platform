@@ -27,7 +27,8 @@ import (
 //	revert_only_cause a revert of the repository commit is the action only when it removes just the cause: a commit
 //	                  with fault-related changes outside the place's fix surface (a whole container for a per-container
 //	                  place) or one that only set up the condition (referenced configuration written outside the
-//	                  repository) is reported (axisrules.Fixes.RevertOnlyCause; the origin is unchanged)
+//	                  repository) is reported (axisrules.Fixes.RevertOnlyCause; the origin is unchanged). On, it also
+//	                  runs the referenced-configuration check for the second case (labels only; needs workload_spec)
 //	resync_cause      a resolved resync whose object no longer differs from the repository records a check of the cause
 //	                  (verified cause; cure cause_removed with verify.cure) (needs kube_state and workload_spec)
 type Fixes20261214Config struct {
@@ -63,6 +64,8 @@ func (c *Config) checkFixes20261214() error {
 			return fmt.Errorf("fixes_2026_12_14.stray_cluster needs kube_state")
 		case x.UpstreamFacts && (c.RecentChange == nil || !c.WorkloadSpec):
 			return fmt.Errorf("fixes_2026_12_14.upstream_facts needs recent_change and workload_spec: true (the dependencies come from the rendered environment)")
+		case x.RevertOnlyCause && !c.WorkloadSpec:
+			return fmt.Errorf("fixes_2026_12_14.revert_only_cause needs workload_spec: true (whether the commit only set up the condition is checked against the ConfigMaps / Secrets the rendered workload references)")
 		case x.ResyncCause && (c.KubeState == nil || !c.WorkloadSpec):
 			return fmt.Errorf("fixes_2026_12_14.resync_cause needs kube_state and workload_spec: true (the drift check compares with the rendered repository)")
 		}

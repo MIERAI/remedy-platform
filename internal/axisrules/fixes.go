@@ -104,7 +104,10 @@ func wholeContainer(path string) bool {
 // revertBeyondCause (RevertOnlyCause; false with it off): reverting the commit for a fault of place w would not remove
 // just the cause —
 //   - extra changes: a change the partial revert would undo (FaultRelated) is outside w's fix surface (for a
-//     per-container place a whole container added or removed counts as outside): the revert undoes more than the cause.
+//     per-container place a whole container added or removed counts as outside): the revert undoes more than the cause;
+//   - only a condition: the configuration the target reads was not confirmed to be the commit's (a referenced
+//     ConfigMap / Secret written outside the repository after it, or not known: configNotFromRepo): the commit set up
+//     the condition, the value came from outside.
 //
 // Not known counts as more than the cause (report-only when unsure): no paths for the commit (not recorded, or the list
 // was cut: FactsOfTarget leaves CommitPaths nil), or a path that does not say what changed ("…", "(object)").
@@ -112,7 +115,7 @@ func (f Facts) revertBeyondCause(w decide.Where) bool {
 	if !f.fx.RevertOnlyCause {
 		return false
 	}
-	if len(f.CommitPaths) == 0 {
+	if f.configNotFromRepo() || len(f.CommitPaths) == 0 {
 		return true
 	}
 	surface, _ := f.surface(w)

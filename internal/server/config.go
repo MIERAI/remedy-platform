@@ -1018,6 +1018,8 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		}
 		upstreamForge = f
 		ws := workloadspec.New(f) // after workload_repos: it reads Target.Repo
+		// revert_only_cause's "only a condition" case reads the references
+		ws.ConfigRefs = c.FixesOf().RevertOnlyCause
 		if c.RecentChange != nil {
 			ws.BaselineMarkers = c.RecentChange.BaselineMarkers
 		}
@@ -1047,6 +1049,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		rcp := recentchange.New(proms[rc.Source], time.Duration(rc.Lookback))
 		rcp.MinHealthy = time.Duration(rc.MinHealthy)
 		rcp.SyncWindow = time.Duration(rc.SyncWindow)
+		rcp.ConfigRefs = c.FixesOf().RevertOnlyCause
 		rcp.TemplateRollout = c.FixesOf().Origin
 		d.Context = append(d.Context, rcp)
 		rcProv = rcp
