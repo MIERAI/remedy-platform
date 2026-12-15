@@ -23,11 +23,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"time"
 
 	"gopkg.in/yaml.v3"
 
 	"github.com/MIERAI/remedy-platform/internal/decide"
+	"github.com/MIERAI/remedy-platform/internal/policy"
 	"github.com/MIERAI/remedy-platform/internal/propose"
 )
 
@@ -53,6 +55,10 @@ type SafetyPolicyConfig struct {
 	PRsPerRepoPerDay *int                `yaml:"prs_per_repo_per_day,omitempty"`
 	AccuracyGate     *AccuracyGateConfig `yaml:"accuracy_gate,omitempty"`
 	OpPrecision      *OpPrecisionConfig  `yaml:"op_precision,omitempty"`
+	// NeedsHumanFields / MitigationOnlyOps: added to the safety gate's op table (policy.DefaultOps); a configuration
+	// can add, never take away.
+	NeedsHumanFields  map[string][]string `yaml:"needs_human_fields,omitempty"`
+	MitigationOnlyOps []string            `yaml:"mitigation_only_ops,omitempty"`
 }
 
 // AccuracyGateConfig: safety_policy.accuracy_gate (gate.Accuracy; 0 = the default).
@@ -127,6 +133,17 @@ func (c *Config) applySafetyPolicy() error {
 			return fmt.Errorf("safety_policy.accuracy_gate: window / min_samples ≥ 0, threshold in [0, 1]")
 		}
 	}
+	known := knownOps()
+	for op := range p.NeedsHumanFields {
+		if !known[op] {
+			return fmt.Errorf("safety_policy.needs_human_fields: %q is not an op of a fixer plugin", op)
+		}
+	}
+	for _, op := range p.MitigationOnlyOps {
+		if !known[op] {
+			return fmt.Errorf("safety_policy.mitigation_only_ops: %q is not an op of a fixer plugin", op)
+		}
+	}
 	if p.OpPrecision != nil {
 		if c.Gate.OpPrecision != nil {
 			return both("op_precision", "gate.op_precision")
@@ -142,6 +159,32 @@ func (c *Config) maxAttempts() int {
 		return *p.MaxAttempts
 	}
 	return 0
+}
+
+// policyOps: the safety gate's op table: policy.DefaultOps plus the section's additions (nil = the defaults).
+func (c *Config) policyOps() *policy.Ops {
+	p := c.SafetyPolicy
+	if p == nil || (len(p.NeedsHumanFields) == 0 && len(p.MitigationOnlyOps) == 0) {
+		return nil
+	}
+	out := &policy.Ops{NeedsHuman: map[string][]string{}}
+	for op, fs := range policy.DefaultOps.NeedsHuman {
+		out.NeedsHuman[op] = append(out.NeedsHuman[op], fs...)
+	}
+	for op, fs := range p.NeedsHumanFields {
+		for _, f := range fs {
+			if !slices.Contains(out.NeedsHuman[op], f) {
+				out.NeedsHuman[op] = append(out.NeedsHuman[op], f)
+			}
+		}
+	}
+	out.MitigationOnly = append(out.MitigationOnly, policy.DefaultOps.MitigationOnly...)
+	for _, op := range p.MitigationOnlyOps {
+		if !slices.Contains(out.MitigationOnly, op) {
+			out.MitigationOnly = append(out.MitigationOnly, op)
+		}
+	}
+	return out
 }
 
 // accuracyGate: the accuracy gate's window, sample minimum and threshold (0 = the gate's default).
@@ -182,18 +225,20 @@ func (c *Config) EffectivePolicy() (string, string, error) {
 		Threshold  float64 `yaml:"threshold"`
 	}
 	type doc struct {
-		Version          string             `yaml:"version"`
-		Tier             string             `yaml:"tier"`
-		Allow            *allow             `yaml:"allow"`
-		RevertOnlyCause  bool               `yaml:"revert_only_cause"`
-		Repeat           *repeat            `yaml:"repeat"`
-		Intensity        *intensity         `yaml:"intensity"`
-		MaxAttempts      int                `yaml:"max_attempts"`
-		MaxMitigations   int                `yaml:"max_mitigations"`
-		PRsPerRepoPerDay int                `yaml:"prs_per_repo_per_day"`
-		AccuracyGate     AccuracyGateConfig `yaml:"accuracy_gate"`
-		OpPrecision      *opPrecision       `yaml:"op_precision"`
-		Fixed            []string           `yaml:"fixed"`
+		Version          string              `yaml:"version"`
+		Tier             string              `yaml:"tier"`
+		Allow            *allow              `yaml:"allow"`
+		RevertOnlyCause  bool                `yaml:"revert_only_cause"`
+		Repeat           *repeat             `yaml:"repeat"`
+		Intensity        *intensity          `yaml:"intensity"`
+		MaxAttempts      int                 `yaml:"max_attempts"`
+		MaxMitigations   int                 `yaml:"max_mitigations"`
+		PRsPerRepoPerDay int                 `yaml:"prs_per_repo_per_day"`
+		AccuracyGate     AccuracyGateConfig  `yaml:"accuracy_gate"`
+		OpPrecision      *opPrecision        `yaml:"op_precision"`
+		NeedsHuman       map[string][]string `yaml:"needs_human_fields"`
+		MitigationOnly   []string            `yaml:"mitigation_only_ops"`
+		Fixed            []string            `yaml:"fixed"`
 	}
 	dur := func(d Duration) string { return time.Duration(d).String() }
 	or := func(v, def int) int {
@@ -232,6 +277,11 @@ func (c *Config) EffectivePolicy() (string, string, error) {
 			d.OpPrecision.Threshold = 0.5
 		}
 	}
+	ops := c.policyOps()
+	if ops == nil {
+		ops = &policy.DefaultOps
+	}
+	d.NeedsHuman, d.MitigationOnly = ops.NeedsHuman, ops.MitigationOnly
 	b, err := yaml.Marshal(map[string]doc{"safety_policy": d})
 	if err != nil {
 		return "", "", err

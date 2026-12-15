@@ -18,6 +18,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/fixer/apifactory"
 	"github.com/MIERAI/remedy-platform/internal/fixer/gitops"
 	"github.com/MIERAI/remedy-platform/internal/fixer/sloplatform"
+	"github.com/MIERAI/remedy-platform/internal/policy"
 )
 
 // ActionPolicyConfig: action_policy.
@@ -78,11 +79,8 @@ func CheckAllow(a *AllowConfig) error {
 	return checkAllowOps(a)
 }
 
-// checkAllowOps: every <plugin>/<op> the allow-list names is an op of a fixer plugin the platform knows.
-func checkAllowOps(a *AllowConfig) error {
-	if a == nil {
-		return nil
-	}
+// knownOps: every <plugin>/<op> of a fixer plugin the platform knows.
+func knownOps() map[string]bool {
 	known := map[string]bool{"issue/open-issue": true}
 	for _, op := range gitops.Ops() {
 		known["gitops/"+op] = true
@@ -93,6 +91,15 @@ func checkAllowOps(a *AllowConfig) error {
 	for _, op := range sloplatform.Ops() {
 		known["slo-platform/"+op] = true
 	}
+	return known
+}
+
+// checkAllowOps: every <plugin>/<op> the allow-list names is an op of a fixer plugin the platform knows.
+func checkAllowOps(a *AllowConfig) error {
+	if a == nil {
+		return nil
+	}
+	known := knownOps()
 	check := func(where string, acts []string) error {
 		for _, x := range acts {
 			if strings.Contains(x, "/") && !known[x] {
@@ -188,18 +195,8 @@ func (c *Config) checkPolicyTier(lab bool) error {
 		return err
 	}
 	if t == decide.TierLab {
-		var missing []string
-		if !lab {
-			missing = append(missing, "lab: true")
-		}
-		if c.dataClass() != DataSynthetic {
-			missing = append(missing, fmt.Sprintf("data_class: synthetic (it is %s)", c.dataClass()))
-		}
-		if c.Mode != ModePR {
-			missing = append(missing, fmt.Sprintf("mode: pr (it is %q)", c.Mode))
-		}
-		if len(missing) > 0 {
-			return fmt.Errorf("action_policy.tier lab is for lab environments with synthetic data only: it also needs %v (never on a real system)", missing)
+		if err := policy.Lab("action_policy.tier lab", lab, c.dataClass(), c.Mode, true); err != nil {
+			return err
 		}
 	}
 	// a component's data class is never wider than the instance's (only compared when data_class is set: configurations

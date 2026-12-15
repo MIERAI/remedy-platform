@@ -25,6 +25,7 @@ var Kernel = []KernelPackage{
 	{Dir: "internal/admission"}, // the intake extension point's admission (§4 进口)
 	{Dir: "internal/pipeline"},  // the chaining of the diagnosis stages (§3 item 1, §4)
 	{Dir: "internal/decide"},
+	{Dir: "internal/policy", Files: []string{"check.go"}},      // the safety gate before every proposal (A3); lab.go: load-time checks
 	{Dir: "internal/diagnose", Files: []string{"diagnose.go"}}, // rules.go, stages.go: the rule / model / function stages; cases.go: the offline case harness
 	{Dir: "internal/verify", Files: []string{"verify.go", "checks.go", "sanity.go"}}, // discriminate.go: the cure / discriminating checks; hold.go: the hold-state stores
 }

@@ -30,6 +30,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/diagnose"
 	"github.com/MIERAI/remedy-platform/internal/fixer/gitops"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
+	"github.com/MIERAI/remedy-platform/internal/policy"
 )
 
 // WorkloadRepo: namespace regexp → forge repo id (absolute path = local git, owner/name = GitHub).
@@ -65,24 +66,15 @@ func (c *Config) checkExtra() error {
 		return err
 	}
 	if c.Gate.LabBypass {
-		if !x.Lab {
-			return fmt.Errorf("gate.lab_bypass is for lab environments only: set lab: true as well (never on a real system)")
-		}
-		if c.Mode != "" && c.Mode != ModePR {
-			return fmt.Errorf("gate.lab_bypass: only with mode pr (mode %q)", c.Mode)
-		}
-		if c.dataClass() != DataSynthetic {
-			return fmt.Errorf("gate.lab_bypass is for lab environments with synthetic data only: needs data_class: synthetic (it is %s; never on a real system)", c.dataClass())
+		if err := policy.Lab("gate.lab_bypass", x.Lab, c.dataClass(), c.Mode, true); err != nil {
+			return err
 		}
 	}
 	if c.Verify.Hold > 0 || c.Verify.Within > 0 {
 		// shortened verify windows (every spec's hold / within) are for test beds: a real system confirms a fix
 		// over the windows its rules and defaults state
-		if !x.Lab {
-			return fmt.Errorf("verify.hold / verify.within override every verify window: lab environments only (set lab: true)")
-		}
-		if c.dataClass() != DataSynthetic {
-			return fmt.Errorf("verify.hold / verify.within override every verify window: lab environments with synthetic data only: needs data_class: synthetic (it is %s)", c.dataClass())
+		if err := policy.Lab("verify.hold / verify.within (they override every verify window)", x.Lab, c.dataClass(), c.Mode, false); err != nil {
+			return err
 		}
 	}
 	if h := c.HorizontalScan; h != nil {

@@ -94,10 +94,28 @@ func TestSafetyPolicyRefusals(t *testing.T) {
 		{v + "  allow: {default: [gitops/no-such-op]}\n", "not an op of a fixer plugin"},
 		{v + "  tier: lab\n", "tier lab"},
 		{v + "  repeat: {limit: 0, window: 30m}\n", "restart_limit.repeat"},
+		{v + "  needs_human_fields: {gitops/no-such-op: [x]}\n", "needs_human_fields"},
+		{v + "  mitigation_only_ops: [nope/x]\n", "mitigation_only_ops"},
 	} {
 		_, err := loadYAML(t, labBase+tc.body)
 		if err == nil || !strings.Contains(err.Error(), tc.err) {
 			t.Errorf("%q: err = %v, want %q", tc.body, err, tc.err)
 		}
+	}
+}
+
+// The op table can only grow: additions join policy.DefaultOps, the defaults stay.
+func TestSafetyPolicyOpsAddOnly(t *testing.T) {
+	c, err := loadYAML(t, labBase+"safety_policy: {version: remedy.policy/v1, needs_human_fields: {gitops/set-replicas: [value]}, mitigation_only_ops: [gitops/set-replicas]}\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops := c.policyOps()
+	if !reflect.DeepEqual(ops.NeedsHuman["api-factory/append-example"], []string{"结果"}) || !reflect.DeepEqual(ops.NeedsHuman["gitops/set-replicas"], []string{"value"}) ||
+		!reflect.DeepEqual(ops.MitigationOnly, []string{"gitops/rollback", "gitops/scale-out", "gitops/set-replicas"}) {
+		t.Fatalf("%+v", ops)
+	}
+	if c, _ := loadYAML(t, labBase); c.policyOps() != nil {
+		t.Fatal("no additions: the defaults (nil)")
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/policy"
 )
 
 // CategoryInfo: one category of the fixed vocabulary and the layer its fix belongs to (design §3).
@@ -124,7 +125,7 @@ var FixOps = map[string]map[string]opSpec{
 	},
 	"api-factory": { // L2, ops of the api-factory fixer
 		"set":              {layer: contract.L2Spec, needsPath: true, needsVal: true},
-		"append-example":   {layer: contract.L2Spec, fields: set("名前", "输入", "前提数据", "说明"), needHuman: []string{"结果"}},
+		"append-example":   {layer: contract.L2Spec, fields: set("名前", "输入", "前提数据", "说明"), needHuman: policy.DefaultOps.NeedsHuman["api-factory/append-example"]}, // the safety gate's table
 		"add-rule":         {layer: contract.L2Spec, fields: set("规则", "说明")},
 		"add-domain-value": {layer: contract.L2Spec, fields: set("映射", "值", "说明")},
 	},
