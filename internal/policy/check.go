@@ -44,9 +44,10 @@ type Tried func(f contract.FixSpec, window time.Duration) int
 // the reason says why); a mitigation it stops is report only. Returns what the repeat limit stopped, for the caller's
 // reason text and trace. A diagnosis that passes is left as it was.
 func (g *Gate) Check(d *contract.Diagnosis, tried Tried) []decide.Escalation {
-	if d == nil || d.Conclusion == nil {
+	if d == nil {
 		return nil
 	}
+	// the op table is about the change, not the conclusion: every fix / mitigation present goes through it
 	ops := g.Ops
 	if ops == nil {
 		ops = &DefaultOps
@@ -63,6 +64,9 @@ func (g *Gate) Check(d *contract.Diagnosis, tried Tried) []decide.Escalation {
 			mm.ReportOnly, mm.Reason = true, i18n.T("policy.op-report", why)
 			d.Mitigation = &mm
 		}
+	}
+	if d.Conclusion == nil { // the allow-list and the repeat limit read the conclusion (as before)
+		return nil
 	}
 	fixWhy, mitWhy := g.Allow.Final(d)
 	if fixWhy != "" {
