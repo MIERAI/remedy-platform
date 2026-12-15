@@ -9,6 +9,8 @@ import (
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/diagnose"
+	"github.com/MIERAI/remedy-platform/internal/diffdx"
+	"github.com/MIERAI/remedy-platform/internal/knowledge"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/source/casesrc"
 	"github.com/MIERAI/remedy-platform/internal/trace"
@@ -153,5 +155,63 @@ func TestTreesByStatus(t *testing.T) {
 				t.Fatalf("%s still active", tr.Name)
 			}
 		}
+	}
+}
+
+// Entries that do not form a set refuse the config at load when the switch is on (with it off, as before).
+func TestKnowledgeRuntimeRefusedAtLoad(t *testing.T) {
+	dir := t.TempDir()
+	copyDir(t, "../../rules", filepath.Join(dir, "rules"))
+	copyDir(t, "../../rules", filepath.Join(dir, "rules2")) // every rule twice
+	if _, err := loadCfg(t, dir, "mode: pr\nrules: [rules, rules2]\nknowledge_runtime: {shadow: true}\n"); err == nil || !strings.Contains(err.Error(), "knowledge_runtime") {
+		t.Fatalf("on: %v", err)
+	}
+	if _, err := loadCfg(t, dir, "mode: pr\nrules: [rules, rules2]\n"); err != nil && strings.Contains(err.Error(), "knowledge_runtime") {
+		t.Fatalf("off: %v", err)
+	}
+}
+
+// At run time, with the switch on, entries that are unavailable fail closed: no entries (the engine's do not form a
+// set) or overrides that do not apply → every rule is demoted, the rule stage abstains; trees that do not form a set →
+// no tree concludes. Off: no hook.
+func TestKnowledgeRuntimeFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	c := corpusConfig(t, dir, "mode: pr\nrules: [rules]\nknowledge_runtime: {shadow: true}\n")
+	cs, err := diagnose.LoadCase("../../testdata/cases/k8s-drift-service-edited.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	demoted := &knowledge.Set{Entries: []knowledge.Entry{{ID: "drift-resync", Kind: knowledge.KindRule, Version: 1, Status: knowledge.StatusDemoted}}}
+	c.KnowledgeRuntime.overrides = []knowledge.Override{{ID: "drift-resync", Status: knowledge.StatusShadow, Reason: "r", Date: "2026-12-15"}}
+	for name, set := range map[string]*knowledge.Set{"no entries": nil, "override does not apply": demoted} {
+		eng, err := ruleEngine(c, casesrc.NewSources(cs))
+		if err != nil {
+			t.Fatal(err)
+		}
+		eng.Arbitration.Status = c.entryStatus(set)
+		d, rs, err := eng.Trace(t.Context(), cs.Symptom)
+		if err != nil || d.Conclusion != nil || len(rs) == 0 {
+			t.Fatalf("%s: %s %v", name, d.Rule, err)
+		}
+		for _, r := range rs { // not evaluated
+			if r.Applicable || !strings.Contains(r.Reason, "entries unavailable") {
+				t.Errorf("%s: %+v", name, r)
+			}
+		}
+	}
+	trees, err := diffdx.LoadBuiltin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	twice := &diffdx.Set{Trees: append(append([]*diffdx.Tree(nil), trees.Trees...), trees.Trees[0])}
+	if a, s, e := c.treesByStatus(twice); a != nil || s != nil || e != nil {
+		t.Fatalf("trees: %v %v %v", a, s, e)
+	}
+	if st := (&diffdx.Stage{}).Func(); func() bool { _, ok := st(cs.Symptom); return ok }() {
+		t.Fatal("a stage without trees concludes")
+	}
+	c.KnowledgeRuntime.Shadow = false
+	if c.entryStatus(nil) != nil {
+		t.Fatal("off: hook")
 	}
 }

@@ -1163,6 +1163,7 @@ remedy-platform
       - {id: drift-resync, status: shadow, reason: 实验环境先观察, date: 2026-12-15}
     ```
     每行必须有 `id`、`status`（active / shadow / demoted）、`reason`、`date`（YYYY-MM-DD），同一 id 只能出现一次，未知字段拒绝。加载配置时对照这份配置的全部条目（`remedy knowledge list` 的那些）检查：**未知的 id 拒绝**；**只能往下调**（正式 → 影子 → 降级），往上调（降级 → 影子、任何 → 正式）拒绝——转正只经合并的 PR。覆盖文件的加载和检查都在内核外（`internal/knowledge/overrides.go`、`internal/server/knowledge.go`）。
+  - **出错时关死（fail closed）**：开关开着时，加载配置就检查这份配置的条目能组成集合（编号不重复）、覆盖能用上，不行就拒绝加载。万一运行时还是失败（条目组不成集合、覆盖用不上）：记一行 WARN，**所有条目当作已降级**——规则一条都不求值，不用模型的环节的结论都当弃权；判断树一棵都不下结论。宁可不下结论，也不让本该是影子或降级的条目下结论。
   - **内核改动**：`internal/pipeline/pipeline.go`（状态钩子、两个状态常量、`Result` / `Outcome` 的 `Shadow`、汇总和留痕、`byStatus`）、`internal/diagnose/diagnose.go`（三种诊断带上 `Shadow`）、`internal/server/server.go`（结果照抄，改一行）、`internal/verify/verify.go`（结果照抄），内核 4152 → 4193 行。
   - **验证**：b5eb8cd 写的语料（7 个变体共 296 次处理）在开关关着时重放 0 差异；同一份 `rules-pr` 语料加上开关和一行覆盖（`drift-resync` → shadow）重放：57 次里正好 2 次不一致，都是这条规则的事件——一个没有别的正式规则命中，变成没有结论、只出报告；另一个（Service 被集群外改了）由同时命中、优先级更低的正式规则 `service-misrouted` 下结论（人工修改、只出报告，不再开 resync 的 PR）；其余 55 次一致。新测试：X、Y 两条正式规则都命中、X 优先级高——关：X；X 降级：Y，X 不求值；X 影子：Y，诊断带 X 的影子记录；Y 影子：X，不记（Y 本来也赢不了）；两条都影子：没有结论、两条都记。端到端：影子 → 诊断和结果都带记录、不开留痕也有，没有 PR；未知 id / 往上调 / 缺理由 / 坏日期拒绝；模型环节不受影响。
 - **后面几步**：③ 文件加信封（`knowledge/v1`）、两份清单合成一份、树的哈希只钉正文；④ `remedy knowledge stats` / `screen`（统计和胸腺筛选，离线）；⑥ `remedy learn` 产出影子条目。

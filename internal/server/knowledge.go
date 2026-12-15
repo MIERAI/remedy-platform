@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -114,18 +115,21 @@ type KnowledgeRuntimeConfig struct {
 	overrides []knowledge.Override // loaded and checked by checkKnowledge
 }
 
-// checkKnowledge: the override file loads and every line names an entry of this configuration (Knowledge) and only
-// lowers its status.
+// checkKnowledge: with the switch on or overrides given, this configuration's entries (Knowledge) form a set; the
+// override file loads and every line names one of them and only lowers its status.
 func (c *Config) checkKnowledge() error {
 	k := c.KnowledgeRuntime
-	if k == nil || k.Overrides == "" {
+	if k == nil || (!k.Shadow && k.Overrides == "") {
+		return nil
+	}
+	set, err := c.Knowledge() // the entries must form a set: refused here rather than failing closed at run time
+	if err != nil {
+		return fmt.Errorf("knowledge_runtime: %w", err)
+	}
+	if k.Overrides == "" {
 		return nil
 	}
 	ovs, err := knowledge.LoadOverrides(c.Path(k.Overrides))
-	if err != nil {
-		return fmt.Errorf("knowledge_runtime.overrides: %w", err)
-	}
-	set, err := c.Knowledge()
 	if err != nil {
 		return fmt.Errorf("knowledge_runtime.overrides: %w", err)
 	}
@@ -138,6 +142,7 @@ func (c *Config) checkKnowledge() error {
 
 // treesByStatus: the differential trees split by their entries' status (overrides applied): the active ones, the
 // shadow ones (nil when none) and the entries. Demoted trees are in neither: as if not loaded. Off: set, nil, nil.
+// Entries that do not form a set, or overrides that do not apply: nil, nil, nil (fail closed: no tree concludes).
 func (c *Config) treesByStatus(set *diffdx.Set) (active, shadow *diffdx.Set, entries *knowledge.Set) {
 	k := c.KnowledgeRuntime
 	if k == nil || !k.Shadow {
@@ -147,9 +152,9 @@ func (c *Config) treesByStatus(set *diffdx.Set) (active, shadow *diffdx.Set, ent
 	if err == nil {
 		err = entries.Apply(k.overrides, false)
 	}
-	if err != nil { // the trees were checked at load
-		slog.Warn("knowledge_runtime: trees", "err", err)
-		return set, nil, nil
+	if err != nil { // checked at load; should it fail now: fail closed, no tree concludes
+		slog.Warn("knowledge_runtime: trees, none concludes", "err", err)
+		return nil, nil, nil
 	}
 	active, shadow = &diffdx.Set{}, &diffdx.Set{}
 	for _, t := range set.Trees {
@@ -169,14 +174,25 @@ func (c *Config) treesByStatus(set *diffdx.Set) (active, shadow *diffdx.Set, ent
 }
 
 // entryStatus: the pipeline's status hook (pipeline.Options.Status) over the engine's entries with the overrides
-// applied; nil when knowledge_runtime.shadow is off or there are no entries.
+// applied; nil when knowledge_runtime.shadow is off; failClosed when the entries are unavailable.
 func (c *Config) entryStatus(set *knowledge.Set) func(contract.Diagnosis) (string, string) {
 	k := c.KnowledgeRuntime
-	if k == nil || !k.Shadow || set == nil {
+	if k == nil || !k.Shadow {
 		return nil
 	}
-	if err := set.Apply(k.overrides, false); err != nil { // checked at load against the full set
-		slog.Warn("knowledge_runtime.overrides", "err", err)
+	err := errors.New("the engine's entries do not form a set")
+	if set != nil {
+		err = set.Apply(k.overrides, false)
+	}
+	if err != nil { // checked at load; should it fail now: fail closed, every model-free conclusion abstains
+		slog.Warn("knowledge_runtime: entries unavailable, model-free stages abstain", "err", err)
+		return failClosed
 	}
 	return set.StatusOf
+}
+
+// failClosed: the status hook when the entries are unavailable: every entry is demoted (no rule is evaluated, every
+// model-free conclusion is an abstention).
+func failClosed(d contract.Diagnosis) (string, string) {
+	return d.Rule + " (knowledge_runtime: entries unavailable)", knowledge.StatusDemoted
 }
