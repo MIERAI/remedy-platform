@@ -1,5 +1,5 @@
 {
-  "$comment": "contract version 1.5 (CHANGELOG.md); unknown fields are ignored, an unknown outcome state means unresolved",
+  "$comment": "contract version 1.6 (CHANGELOG.md); unknown fields are ignored, an unknown outcome state means unresolved",
   "$defs": {
     "AICall": {
       "additionalProperties": false,

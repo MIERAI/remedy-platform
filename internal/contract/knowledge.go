@@ -54,7 +54,7 @@ type KnowledgeEnvelope struct {
 type KnowledgeProvenance struct {
 	By  string `json:"by" yaml:"by"`                       // human | model | cases
 	Ref string `json:"ref,omitempty" yaml:"ref,omitempty"` // a PR, a model id, the cases
-	// Incidents: the source incidents an entry was learned from (contract 1.5); the screen looks their verified outcomes
+	// Incidents: the source incidents an entry was learned from (contract 1.6); the screen looks their verified outcomes
 	// and cases up in the ledger.
 	Incidents []string `json:"incidents,omitempty" yaml:"incidents,omitempty"`
 }
@@ -64,7 +64,7 @@ type KnowledgeScreening struct {
 	Corpus     string `json:"corpus,omitempty" yaml:"corpus,omitempty"` // digest of the screening cases
 	WrongFires int    `json:"wrong_fires,omitempty" yaml:"wrong_fires,omitempty"`
 	Report     string `json:"report,omitempty" yaml:"report,omitempty"`
-	// The rest: contract 1.5 (remedy knowledge screen).
+	// The rest: contract 1.6 (remedy knowledge screen).
 	At            *time.Time `json:"at,omitempty" yaml:"at,omitempty"`
 	Result        string     `json:"result,omitempty" yaml:"result,omitempty"` // pass | fail
 	Reasons       []string   `json:"reasons,omitempty" yaml:"reasons,omitempty"`

@@ -1,5 +1,5 @@
 {
-  "$comment": "contract version 1.5 (CHANGELOG.md); unknown fields are ignored, an unknown outcome state means unresolved",
+  "$comment": "contract version 1.6 (CHANGELOG.md); unknown fields are ignored, an unknown outcome state means unresolved",
   "$defs": {
     "AICall": {
       "additionalProperties": false,
@@ -183,7 +183,7 @@
       "type": "array"
     },
     "shared_from": {
-      "description": "the incident whose diagnosis this one shares (correlated); knowledge statistics skip it (contract 1.5)",
+      "description": "the incident whose diagnosis this one shares (correlated); knowledge statistics skip it (contract 1.6)",
       "type": "string"
     },
     "state": {

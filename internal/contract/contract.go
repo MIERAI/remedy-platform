@@ -17,13 +17,13 @@ import "time"
 //	1.3  diagnosis.entry, proposal.diagnosis.entry, outcome.entry (the knowledge entry "<id>@<version>" behind a
 //	     conclusion; architecture v2 A4). outcome.cure and conclusion.culprit_object came in under 1.2 without a bump.
 //	1.4  rule.knowledge (the knowledge/v1 envelope of a rule file; architecture v2 A4)
-//	1.5  diagnosis.shadow, outcome.shadow (what shadow knowledge entries would have concluded; informational),
-//	     outcome.shared_from (the incident whose diagnosis an incident shares), knowledge provenance.incidents and the
+//	1.5  diagnosis.shadow, outcome.shadow (what shadow knowledge entries would have concluded; informational)
+//	1.6  outcome.shared_from (the incident whose diagnosis an incident shares), knowledge provenance.incidents and the
 //	     screening's result fields (remedy knowledge screen)
 //
 // A consumer built against an older minor version ignores unknown fields and treats an unknown outcome state as
 // unresolved: the incident is not closed, the fix is not counted as effective (design §0「版本化契约」).
-const ContractVersion = "1.5"
+const ContractVersion = "1.6"
 
 // Schema identifiers. Every top-level document carries one in its "schema" field.
 const (
@@ -426,7 +426,7 @@ type Outcome struct {
 	// Entry: the knowledge entry behind the diagnosis, "<id>@<version>" (Diagnosis.Entry); "" = none applies.
 	Entry string `json:"entry,omitempty"`
 	// SharedFrom: the incident whose diagnosis this one shares (a correlated incident of the same workload; contract
-	// 1.5). Its entry and hits belong to that incident: knowledge statistics skip it.
+	// 1.6). Its entry and hits belong to that incident: knowledge statistics skip it.
 	SharedFrom string `json:"shared_from,omitempty"`
 	// Shadow: the diagnosis's shadow conclusions (Diagnosis.Shadow), for the knowledge statistics.
 	Shadow []Shadow `json:"shadow,omitempty"`

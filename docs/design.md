@@ -320,7 +320,7 @@ verify: { query: '...', expect: '< 0.5', within: 7d }
 
 `outcome` 的累计就是「**哪种症状用哪种修法真的有效**」的数据，用于评估规则和 AI 的准确率。
 
-- **结果记下是哪条知识下的结论**（`outcome.entry`，2026-12-15，契约 1.3，§7.6 第 2 步）：`<编号>@<版本>`，编号和 `remedy knowledge list` 打印的相同——规则的结论是规则 id，判断树的候选是 `diffdx:<树名>`。模型、人、评测的标准答案、作为代码的环节（`peer-diff`、`dep-localization`）、没有结论 → 不写这个字段。诊断（`diagnosis.entry`）和提案里的诊断引用（`proposal.diagnosis.entry`）带同一个值，结果从它们抄过来；共用诊断的事件（`source: correlated:…`）带领头事件的值，结果另带 `shared_from: <领头事件>`（契约 1.5），按条目统计时跳过它们（§7.6 第 4 步）。只是记录：没有任何决定读它。
+- **结果记下是哪条知识下的结论**（`outcome.entry`，2026-12-15，契约 1.3，§7.6 第 2 步）：`<编号>@<版本>`，编号和 `remedy knowledge list` 打印的相同——规则的结论是规则 id，判断树的候选是 `diffdx:<树名>`。模型、人、评测的标准答案、作为代码的环节（`peer-diff`、`dep-localization`）、没有结论 → 不写这个字段。诊断（`diagnosis.entry`）和提案里的诊断引用（`proposal.diagnosis.entry`）带同一个值，结果从它们抄过来；共用诊断的事件（`source: correlated:…`）带领头事件的值，结果另带 `shared_from: <领头事件>`（契约 1.6），按条目统计时跳过它们（§7.6 第 4 步）。只是记录：没有任何决定读它。
 
 ### 6.4 事件的状态
 
@@ -1178,7 +1178,7 @@ remedy-platform
   - **两档规则会给的状态**（`RULE`，只是显示，什么都不改）：已降级的不变；最近 5 次验证里失败 2 次 → `demoted`；失败过 1 次 → `shadow`；否则照旧。影子条目看影子判断（见下面第 4 步之二）。阈值来自 `knowledge_policy`（没写就是默认值）。条目的信封历史里有进入当前状态的时间时，失败数、`LAST` 和连续判对只从那时起算。
   - 命中为 0 的条目也列出（相近故障清单从不下结论，永远是 0）；结果里有、条目集里没有的编号或旧版本排在后面，状态写 `not-in-set`。
   - **没有条目编号的结果**（契约 1.3 之前的，或本来就没有条目可写的：模型、人）单列为"未归属"，按诊断者 × 类别计数；`by: rule` 的还列出家族等于该类别的规则条目（可能是哪条）。
-  - **共用的诊断不计**：共用领头事件诊断的事件（`correlated:`）的结果带 `shared_from: <领头事件>`（契约 1.5，只加字段；内核 `server.go` 的结果构造按诊断的 `source` 填，+3 行）。统计跳过它们（命中和影子判断都只在领头事件上算一次），总数里列为 `shared`。
+  - **共用的诊断不计**：共用领头事件诊断的事件（`correlated:`）的结果带 `shared_from: <领头事件>`（契约 1.6，只加字段；内核 `server.go` 的结果构造按诊断的 `source` 填，+3 行）。统计跳过它们（命中和影子判断都只在领头事件上算一次），总数里列为 `shared`。
 - **第 4 步之二：阈值成为数据（`knowledge_policy`，2026-12-15）**。和 `safety_policy` 一样是带版本的一节（`internal/server/knowledgepolicy.go`，类型和默认值在 `internal/knowledge/policy.go`）：
   ```yaml
   knowledge_policy:
@@ -1189,7 +1189,7 @@ remedy-platform
     demote: {shadow_failures: 1, demoted_failures: 2, window: 5}
   ```
   不写的项用默认值（上面就是默认值）；版本不对、取值越界（如 `demoted_failures` 大于 `window`）加载时拒绝。它只是参数，不是行为开关（开关表里列为 parameters）；只有离线命令读它（`knowledge screen` / `stats`、`learn --verified-only`），运行时没有任何东西按它改状态。每次筛选记下 `<版本> sha256:<摘要>`。
-- **第 4 步之三：胸腺筛选**：`remedy knowledge screen (--ledger 仓库 | --dir 目录) [--corpus 目录,…] [--config | --rules] [--dry-run] [--json] 候选.yaml…`（`internal/knowledge/screen.go`）。候选是一个规则文件，带信封（状态 shadow 或 demoted；正式的拒绝），`provenance.incidents` 写来源事件（契约 1.5）。三道关：
+- **第 4 步之三：胸腺筛选**：`remedy knowledge screen (--ledger 仓库 | --dir 目录) [--corpus 目录,…] [--config | --rules] [--dry-run] [--json] 候选.yaml…`（`internal/knowledge/screen.go`）。候选是一个规则文件，带信封（状态 shadow 或 demoted；正式的拒绝），`provenance.incidents` 写来源事件（契约 1.6）。三道关：
   - **已验证的来源案例 ≥ 2**：来源事件里结果是真修好（同上判定），且正确类别（人改过的 `actual` 优先）等于候选的类别。
   - **不同特征签名 ≥ 2**：签名 = 症状的 alertname 和种类、目标（种类、命名空间、名称、API）、录下的每个证据值（3 位有效数字）和文本的哈希。同一个事件抄几份只算一个签名。来源事件优先用候选随附的回放案例（`<规则>-<事件>`，带候选自己的证据）签名，没有就用事件自己的案例。
   - **误报 0 次**：在"自己人"上跑候选：数据仓库里**过去正确诊断的事件**（结果给出可靠的正确类别：验证确认的原因，或人的标注）、数据仓库和 `--corpus`（默认 `testdata/cases`）里的**相近、对照、正常案例**（正确类别 = 期望的类别，或期望规则的类别；`no_match` = 什么都不该下结论）。候选在正确答案不同的案例上下了结论就是误报；自己的来源事件不算；缺候选证据、回放不了的案例单列（不算通过也不算误报）；一个都回放不了 → 不通过（没东西可筛）。
