@@ -32,7 +32,7 @@ func runLearn(args []string) error {
 	model := fs.String("model", "claude-opus-5-5", "起草规则的强模型 id")
 	budget := fs.Float64("budget", 3, "费用上限(USD)")
 	minCases := fs.Int("min-cases", 0, "至少几个确认正确的 AI 案例(0 = 3; 加 --verified-only 时 = knowledge_policy 的 candidate.min_verified_cases)")
-	verifiedOnly := fs.Bool("verified-only", false, "只算修复确实去掉了原因的案例(已修好且原因检查成立; 只是告警消失或换 pod 后好的不算); 产出影子知识条目, 过胸腺筛选才开 PR")
+	verifiedOnly := fs.Bool("verified-only", false, "只算修复确实去掉了原因的案例(已修好且原因检查成立; 只是告警消失或换 pod 后好的不算); 产出影子知识条目, 过胸腺筛选才开 PR; 覆盖检查改为看现有规则是否真的在这些案例上下了同一结论")
 	cfgPath := fs.String("config", "", "配置文件(只读 knowledge_policy 阈值和规则类别; 空 = 默认阈值)")
 	corpus := fs.String("corpus", "testdata/cases", "筛选用的相近、对照和正常案例目录(逗号分隔; 默认目录不存在时跳过)")
 	timeout := fs.Duration("timeout", 15*time.Minute, "每次模型调用的超时")
