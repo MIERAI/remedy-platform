@@ -145,3 +145,37 @@ func TestReplacementsApply(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkloadRestriction(t *testing.T) {
+	for _, f := range []string{"A", "B"} {
+		for _, r := range Roles {
+			m, err := Generate(Options{Family: f, Role: r, Seed: 9, N: 2, Workloads: []string{"api", "web"}})
+			if err != nil {
+				t.Fatalf("%s/%s: %v", f, r, err)
+			}
+			got := map[string]bool{}
+			for _, in := range m.Instances {
+				got[in.Params["workload"]] = true
+			}
+			if len(got) != 2 || !got["api"] || !got["web"] {
+				t.Errorf("%s/%s: workloads %v", f, r, got)
+			}
+		}
+	}
+	// unrestricted: the same bytes as before the option existed (nil = all)
+	a, _ := Generate(Options{Family: "A", Role: RoleLearn, Seed: 101, N: 3})
+	b, _ := Generate(Options{Family: "A", Role: RoleLearn, Seed: 101, N: 3, Workloads: nil})
+	if a.Instances[0].ID != b.Instances[0].ID || a.Workloads != nil {
+		t.Error("nil restriction changed the draw")
+	}
+	for _, bad := range []Options{
+		{Family: "C", Role: RoleLearn, Seed: 1, N: 1, Workloads: []string{"worker"}},
+		{Family: "A", Role: RoleLearn, Seed: 1, N: 1, Workloads: []string{"db"}},
+		{Family: "A", Role: RoleLearn, Seed: 1, N: 1, Workloads: []string{"api", "api"}},
+		{Family: "A", Role: RoleControl, Seed: 1, N: 7, Workloads: []string{"api", "web"}}, // 6 combinations
+	} {
+		if _, err := Generate(bad); err == nil {
+			t.Errorf("%+v accepted", bad)
+		}
+	}
+}
