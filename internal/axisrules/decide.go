@@ -54,7 +54,8 @@ var configWheres = map[decide.Where]bool{decide.StartupConfig: true, decide.Runt
 // (ACTION-POLICY 3): database objects, credentials, network policies, nodes and cluster-level objects are not changed
 // automatically until a plugin has an object-level revert. Admission (an admission webhook / policy, a cluster-level
 // object; vocabulary v0.2 only — without it no conclusion has that place) and NodeComponent (a node / control-plane
-// component; vocabulary v0.3 only) are reported the same way.
+// component; vocabulary v0.3 only) are reported the same way. With action_policy.revert_network_fields one network case
+// is not: a commit that changed only the workload's own pod template network fields (Facts.networkRevert).
 var humanWheres = map[decide.Where]bool{decide.Dependency: true, decide.Network: true, decide.DBInternal: true, decide.StrayObject: true, decide.LoadImbalance: true, decide.Credentials: true, decide.Admission: true, decide.NodeComponent: true}
 
 // revertable: whether undoing the repository commit (revert-change) is the fix for a fault of place w that came in
@@ -93,6 +94,8 @@ func revertable(w decide.Where, f Facts) bool {
 // Decide applies the axis rules in order:
 //  1. manual categories and not_a_fault keep their action (a human action / L0 no fix);
 //  2. a cause a human must fix (dependency, network, database internals, a stray object, load imbalance) → report-only;
+//     with action_policy.revert_network_fields a network fault goes on to 3 when its commit changed only the workload's
+//     own pod template network fields (Facts.networkRevert), and is report-only unless that gives the revert;
 //  3. a configuration fault that came in through the repository → revert that change (from the repository's history),
 //     unless a model-filled template fix is proposed (pr mode): that direct fix stands, the revert is the platform's
 //     own fix for when there is none (the plugin refuses a revert it cannot do cleanly, so a working template fix is
@@ -117,7 +120,10 @@ func decideAxes(in Input) decide.Decision {
 	if decide.For(in.Category).Manual || in.Axes.Where == decide.NotAFault {
 		return decide.Decision{Kind: decide.Keep}
 	}
-	if humanWheres[in.Axes.Where] {
+	// netRevert: action_policy.revert_network_fields — a network fault whose commit changed only the workload's own pod
+	// template network fields goes on to the revert below; anything but that revert stays report-only.
+	netRevert := in.Axes.Where == decide.Network && in.Facts.networkRevert(in.Axes.Origin)
+	if humanWheres[in.Axes.Where] && !netRevert {
 		return decide.Decision{Kind: decide.ReportOnly}
 	}
 	tpl := in.Template && in.Fix != nil
@@ -131,6 +137,9 @@ func decideAxes(in Input) decide.Decision {
 	if suggest {
 		return decide.Decision{Kind: decide.Suggest, Suggest: true}
 	}
+	if netRevert {
+		return decide.Decision{Kind: decide.ReportOnly} // a network fault: the revert or nothing (never the category's fix)
+	}
 	return decide.Decision{Kind: decide.Keep}
 }
 
@@ -140,9 +149,17 @@ func decideAxes(in Input) decide.Decision {
 // t: the action policy tier; the lab tier's difference table changes nothing Expected reads yet (an out-of-band
 // configuration fault already expects pr: the resync).
 func Expected(t decide.Tier, a decide.Axes, templatePR bool) string {
+	return ExpectedIn(Fixes{}, t, a, templatePR)
+}
+
+// ExpectedIn: Expected under the switches x (Fixes{} = Expected). With RevertNetworkFields a network fault from the
+// repository expects pr (revert-change), when the commit changed only the workload's own pod template network fields.
+func ExpectedIn(x Fixes, t decide.Tier, a decide.Axes, templatePR bool) string {
 	switch {
 	case a.Where == decide.NotAFault:
 		return "no-fix"
+	case x.RevertNetworkFields && a.Where == decide.Network && a.Origin == decide.GitopsChange:
+		return "pr" // revert-change: hostAliases / dnsConfig / ports changed in the repository
 	case a.Where == decide.Observability && a.Origin == decide.GitopsChange:
 		return "pr" // revert-change: a port renamed in the repository
 	case humanWheres[a.Where], a.Where == decide.Observability:

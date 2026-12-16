@@ -1021,6 +1021,23 @@ dep_localization: {source: prometheus, max_depth: 4, max_nodes: 12, where: suspe
 - **代码里**：各包的布尔开关（`axisrules.Fixes`、`kubestate.Provider.StrayOverDrift` 等）保留，由服务器总是打开；测试仍用零值比较"以前"。
 - **验证**：重放闸门用 2fd584e 写的两份语料：各部分当时全开（按前提条件）的语料，删掉 `fixes_2026_12_14` 那行后 0 差异；各部分当时关着的语料，同样 0 差异——语料里的案例没有一个用到这些部分（它们读的标签案例里没有，上下文提供者在重放时不重跑），所以闸门看不到这次的行为变化，行为变化由各部分自己的测试覆盖。内核行数不变（3987）。
 
+### 6.36 工作负载自己的网络字段被仓库提交改坏时撤销提交（`action_policy.revert_network_fields`，2026-12-16，默认关，登记未验证到 2027-01-31）
+
+动作策略第 3 条（网络策略、凭据、节点、集群对象不自动改）原来把"网络"位置整个交给人：不管来源是什么都只出报告。证据：一次仓库提交只改了 web 的 pod 模板里的 `hostAliases`（单工作负载提交，有上线），平台卡在两处——"网络"位置的修法面没有 `hostAliases`，提交"不对口"，来源成了未知；位置"网络"在 `humanWheres` 里，直接只出报告。
+
+开关打开时，第 3 条收窄为：**网络策略 / Service / Ingress 等对象和集群对象仍归人；工作负载自己 pod 模板里的网络字段、由仓库提交改的，可以开撤销 PR**（`internal/axisrules`）：
+
+1. "网络"位置的修法面加上 `hostAliases`（和 `dnsConfig` 同类：pod 模板里的名字解析）。开关关时不在面里。
+2. "网络"位置在**同时满足**下列条件时走撤销提交（`revert-change`），其余照旧只出报告（`Facts.networkRevert`）：
+   - 来源 = 仓库提交，且是平台事实判出来的：仓库事实 `RepoYes`、目标有上线、目标上没有漂移、pod 没被就地改、提交对得上"网络"的修法面——和 `ResolveFull` 判出"来源 = 仓库"的条件相同；模型自己说的 `gitops_change`（仓库没看或说没有）、上游工作负载的提交都不算；
+   - 单工作负载提交：提交改了哪些字段已知、没有别的对象（`CommitOthers` 为空，和 `revertable` 用的同一个概念；工作负载引用的 ConfigMap 按原来的规则随撤销一起撤）；
+   - 改动的字段**全部**是工作负载自己 pod 模板的网络字段：`hostAliases`、`dnsPolicy`、`dnsConfig`、`hostNetwork`、容器的 `ports`。不含 `template.metadata`（pod 标签是 Service / NetworkPolicy 选择器匹配的东西，归那些对象）；整个容器的增删、被截断的字段表（`…`）、对象级改动（`(object)`）都不算。
+   提交同时改了 NetworkPolicy、Service、Ingress 或集群对象 → 在 `CommitOthers` 里 → 只出报告。
+3. "网络"位置只有撤销或只出报告两种结果：模型填的模板修法（pr 模式）在这里不成立，只出报告；suggest 模式下撤销是建议，和别的位置一样。部分撤销、`revert_only_cause`、白名单（按操作）照旧，在撤销之后照常过。理由文字用已有的 `ai.axis-revert`。
+4. `Expected` 一致：`axisrules.ExpectedIn(Fixes{RevertNetworkFields: true}, …)` 对 网络 × 仓库提交 给 pr；`Expected`（不带开关）不变。
+
+配置：`action_policy.revert_network_fields: true` 或 `safety_policy.revert_network_fields: true`（同一设置，两处都写 → 加载失败）。关：所有输出逐字节不变（默认档快照、`policy show` 和摘要）。没有 `workload_spec` 时提交的字段表没有，条件不成立，开关什么都不做。已知的边界：`FaultRelated`（部分撤销的保护规则、`revert_only_cause` 的"多余改动"判断）读的是不带开关的修法面，`hostAliases` 在那里仍算"与故障无关"；这次不改（部分撤销、`revert_only_cause` 照旧）。
+
 ## 7. 架构
 
 ```
@@ -1101,6 +1118,7 @@ remedy-platform
 | `tier` | `action_policy.tier` | default |
 | `allow` | `action_policy.allow` | 关 |
 | `revert_only_cause` | `action_policy.revert_only_cause` | false |
+| `revert_network_fields` | `action_policy.revert_network_fields`（§6.36） | false（关时不出现在 `policy show` 里，摘要不变） |
 | `repeat` / `intensity` | `restart_limit.repeat` / `.intensity` | 关 |
 | `max_attempts` | （无，原来只在代码里） | 2（≥ 1） |
 | `prs_per_repo_per_day` | `limits.prs_per_repo_per_day` | 3（≥ 1） |
@@ -1124,7 +1142,7 @@ remedy-platform
 | `option` | 真正的配置选择，保持现状（数据类别、实验室、观测范围、成本、存储） | 32 |
 | `unverified` | 没测过或等着测；**到期日 2027-01-31** | 19 |
 
-`unverified` 分三类：① 第一版就有、从没测过：`consistency`、`horizontal_scan`、`observability_gap`、`gate.op_precision`、`ai.samples`、`propose.partial_revert`、`kube_state.without`、`knowledge_runtime.shadow`（§7.6 第 5 步）；② 大测时量：`restart_limit.repeat` / `.intensity`、`pipeline.arbitration: conservative`、`differential`、`peer_diff`、`dep_localization`；③ 闭环阶段量：`verify.discriminating`、`verify.cure`、`gate.exclude_rollout_cures`、`verify.trigger`、`action_policy.revert_only_cause`。到期前要决定：改成默认、留作选项，或者连代码一起删（§6.34 的做法）。
+`unverified` 分三类：① 第一版就有、从没测过：`consistency`、`horizontal_scan`、`observability_gap`、`gate.op_precision`、`ai.samples`、`propose.partial_revert`、`kube_state.without`、`knowledge_runtime.shadow`（§7.6 第 5 步）、`action_policy.revert_network_fields`（§6.36，2026-12-16 加；和 `action_policy.revert_upstream` 一起共 21 个）；② 大测时量：`restart_limit.repeat` / `.intensity`、`pipeline.arbitration: conservative`、`differential`、`peer_diff`、`dep_localization`；③ 闭环阶段量：`verify.discriminating`、`verify.cure`、`gate.exclude_rollout_cures`、`verify.trigger`、`action_policy.revert_only_cause`。到期前要决定：改成默认、留作选项，或者连代码一起删（§6.34 的做法）。
 
 - **加载时**：配置打开了 `unverified` 开关，每个开关记一行 WARN（开关名、到期日、负责人）。行为不变，不失败。
 - **自动检查**（`go test ./internal/server -run Switch`，属于常规测试）：① 遍历 `Config` 类型，每个布尔键和每个块（指针节，nil = 关）都必须在登记表里，或者在 `notSwitches`（证据来源、症状来源、参数组、开关的容器，各写理由）里——新开关不登记就过不了测试；登记的键必须真的存在。② 今天（UTC）过了某个 `unverified` 开关的到期日 → 测试失败，直到它被决定。其他测试用固定时钟，不依赖今天的日期。

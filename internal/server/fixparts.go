@@ -25,12 +25,13 @@ import (
 //	resync_cause      a resolved resync whose object no longer differs from the repository records a check of the cause
 //	                  (verified cause; cure cause_removed with verify.cure) (with kube_state and workload_spec)
 //
-// revert_only_cause stays opt-in: action_policy.revert_only_cause (tier.go).
+// revert_only_cause stays opt-in: action_policy.revert_only_cause (tier.go); so does revert_network_fields.
 
 // FixesOf: the switches as decide reads them.
 func (c *Config) FixesOf() axisrules.Fixes {
 	return axisrules.Fixes{Origin: true, StrayOverDrift: true, DriftMemory: true, RevertOnlyCause: c.ActionPolicy.RevertOnlyCause,
-		RevertUpstream: c.ActionPolicy.RevertUpstream}
+		RevertNetworkFields: c.ActionPolicy.RevertNetworkFields,
+		RevertUpstream:      c.ActionPolicy.RevertUpstream}
 }
 
 // driftParts: stray_over_drift, drift_memory and resync_cause have the drift check they read (kube_state compares with

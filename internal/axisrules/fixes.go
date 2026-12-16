@@ -28,6 +28,11 @@ type Fixes struct {
 	// removes just the cause (revertBeyondCause); a commit that is only part of the cause or only set up the condition
 	// is reported (report-only, no other fix on that path). The origin is not changed by it.
 	RevertOnlyCause bool
+	// RevertNetworkFields (action_policy.revert_network_fields): the network place's fix surface also has hostAliases
+	// (name resolution in the pod template, like dnsConfig), and a network fault is reverted (revert-change) when the
+	// repository commit behind it is the platform's finding and changed nothing but the workload's own pod template
+	// network fields (networkRevert). Every other network fault stays report-only (ACTION-POLICY 3).
+	RevertNetworkFields bool
 	// RevertUpstream: a revert-change may undo the repository commit of a workload the target depends on (the culprit),
 	// when the platform's facts show that workload's commit and rollout (FactsOfUpstream; action_policy.revert_upstream).
 	// Not part of Any (it changes no fact, only which workload a revert may act on).
@@ -35,7 +40,9 @@ type Fixes struct {
 }
 
 // Any: whether one of the switches is on.
-func (x Fixes) Any() bool { return x.Origin || x.StrayOverDrift || x.DriftMemory || x.RevertOnlyCause }
+func (x Fixes) Any() bool {
+	return x.Origin || x.StrayOverDrift || x.DriftMemory || x.RevertOnlyCause || x.RevertNetworkFields
+}
 
 // WithFixes: the facts read under the switches x.
 func (f Facts) WithFixes(x Fixes) Facts {
@@ -57,10 +64,43 @@ var schedulingSurfaceAll = []string{"nodeSelector", "nodeName", "affinity", "tol
 	"schedulingGates", "priorityClassName", "priority", "preemptionPolicy", "schedulerName", "runtimeClassName", "overhead",
 	"resourceClaims", "resources", "volumes", "replicas"}
 
+// networkSurfaceFields: the network place's fix surface with Fixes.RevertNetworkFields (fixSurface's, plus hostAliases).
+var networkSurfaceFields = append(append([]string(nil), fixSurface[decide.Network]...), "hostAliases")
+
+// networkPodFields: the workload's own pod template network fields — with a container's ports (networkPodField), the
+// only fields a commit reverted for a network fault may have changed (networkRevert). Not template.metadata: pod
+// labels are what Service and NetworkPolicy selectors match, a change that belongs with those objects.
+var networkPodFields = []string{"hostAliases", "dnsPolicy", "dnsConfig", "hostNetwork"}
+
+// networkPodField: path (gitops.FieldPaths) is one of networkPodFields or a container's ports
+// ("containers[web].ports[http]"). Stricter than pathFits: a whole container, a malformed container path or a
+// container field other than ports is not.
+func networkPodField(path string) bool {
+	for _, pre := range []string{"containers[", "initContainers["} {
+		if strings.HasPrefix(path, pre) {
+			i := strings.Index(path, "].")
+			if i < 0 {
+				return false
+			}
+			rest := path[i+2:]
+			return rest == "ports" || strings.HasPrefix(rest, "ports[") || strings.HasPrefix(rest, "ports.")
+		}
+	}
+	for _, h := range networkPodFields {
+		if path == h || strings.HasPrefix(path, h+".") || strings.HasPrefix(path, h+"[") {
+			return true
+		}
+	}
+	return false
+}
+
 // surface: the fix surface of w under the facts' switches.
 func (f Facts) surface(w decide.Where) ([]string, bool) {
 	if f.fx.Origin && w == decide.Scheduling {
 		return schedulingSurfaceAll, true
+	}
+	if f.fx.RevertNetworkFields && w == decide.Network {
+		return networkSurfaceFields, true
 	}
 	s, ok := fixSurface[w]
 	return s, ok
@@ -149,4 +189,34 @@ func (f Facts) revertBeyondCause(w decide.Where) bool {
 		}
 	}
 	return false
+}
+
+// networkRevert (RevertNetworkFields; false with it off): a network fault of origin o is reverted like a configuration
+// fault — the narrowed ACTION-POLICY 3 — only when all of these hold:
+//   - the origin is gitops_change and the platform's facts find it (ResolveFull's repository case: the repository
+//     finding RepoYes, a rollout of the target, no drift on the target, no pods changed in place, and a commit that
+//     fits the network surface), never the model's word alone and never an upstream workload's commit;
+//   - the commit is a single-workload change (its fields known, no other object it changed: CommitOthers empty —
+//     the same notion revertable reads);
+//   - every field it changed is one of the workload's own pod template network fields (networkPodField); a whole
+//     container added or removed, a cut list ("…") or an object-level change ("(object)") is not.
+//
+// A NetworkPolicy, Service, Ingress or cluster-level object changed by the commit is in CommitOthers: refused.
+func (f Facts) networkRevert(o decide.Origin) bool {
+	if !f.fx.RevertNetworkFields || o != decide.GitopsChange {
+		return false
+	}
+	// PodMutated is also in targetRollout; checked here on its own so this exception never rests on that helper
+	if f.Repo != RepoYes || !f.targetRollout() || f.PodMutated || f.DriftOnTarget || !f.commitFits(decide.Network) {
+		return false
+	}
+	if len(f.CommitPaths) == 0 || len(f.CommitOthers) > 0 {
+		return false
+	}
+	for _, p := range f.CommitPaths {
+		if !networkPodField(p) {
+			return false
+		}
+	}
+	return true
 }
