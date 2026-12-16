@@ -29,9 +29,17 @@ import (
 
 // Escalation kinds.
 const (
-	EscalateRepeat    = "repeat"    // repeat-fix limit
-	EscalateIntensity = "intensity" // restart intensity of an incident's steps
+	EscalateRepeat     = "repeat"      // repeat-fix limit
+	EscalateIntensity  = "intensity"   // restart intensity of an incident's steps
+	EscalateDeadLetter = "dead_letter" // an incident's steps failed too often (Deps.DeadLetters)
 )
+
+// DeadLetterPolicy: counts an incident's failed steps (Deps.DeadLetters; nil = off). Given the stored incident and the
+// failure: the incident to write (nil = nothing) and, at its bound, the note it is parked with ("" = not parked; the
+// written incident then carries admission.AnnotationDeadLetter) and how often it failed.
+type DeadLetterPolicy interface {
+	Failed(inc port.Incident, err error, now time.Time) (write *port.Incident, park string, n int)
+}
 
 var allStates = []string{StateOpen, StateDiagnosing, StateDiagnosed, StateProposed, StatePROpen, StateMerged, StateVerifying,
 	StateResolved, StateNotEffective, StateRejected, StateReportOnly, StateNoFix}
@@ -106,7 +114,44 @@ func (s *Server) guard(ctx context.Context, r *Report, inc port.Incident, now ti
 	if s.crashLooping(ctx, r, inc, now) {
 		return
 	}
-	guard(ctx, r, inc.ID, fn)
+	defer supervise.Recover(ctx, supervise.Incident, inc.ID, s.onFault(ctx, r, inc.ID, now))
+	fn()
+}
+
+// onFault: a step's panic → an error of the report, and (dead letters on) a failure of the incident.
+func (s *Server) onFault(ctx context.Context, r *Report, id string, now time.Time) func(error) {
+	return func(f error) { r.fail(f); s.failed(ctx, r, id, f, now) }
+}
+
+// failed: a step of incident id failed (already an error of the report). With dead letters on, the failure is counted
+// on the stored incident; at the policy's bound it is parked: report only for a human, outcome recorded, traced and
+// counted — no longer retried every pass.
+func (s *Server) failed(ctx context.Context, r *Report, id string, err error, now time.Time) {
+	if s.d.DeadLetters == nil {
+		return
+	}
+	ctx = context.WithoutCancel(ctx) // a diagnosis cancelled at pass_max is a failure too
+	cur, gerr := s.d.Store.GetIncident(ctx, id)
+	if gerr != nil || cur == nil {
+		return
+	}
+	inc, park, n := s.d.DeadLetters.Failed(*cur, err, now)
+	if inc == nil || park == "" {
+		if inc != nil {
+			s.put(ctx, r, *inc)
+		}
+		return
+	}
+	inc.State, inc.UpdatedAt = StateReportOnly, now
+	o := outcome(*inc, contract.OutcomeReportOnly, now, park)
+	inc.Outcome = &o
+	if s.put(ctx, r, *inc) {
+		r.Skipped = append(r.Skipped, id+": "+park)
+		s.sink.Lock()
+		s.record(ctx, r, o)
+		s.sink.Unlock()
+	}
+	escalated(ctx, id, trace.Escalation{Kind: EscalateDeadLetter, Count: n, To: decide.RungHuman})
 }
 
 var (

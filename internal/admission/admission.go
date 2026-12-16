@@ -36,6 +36,13 @@ const (
 // it after the hold: a released incident whose fix is the root's own is bound to the root's outcome).
 const AnnotationHeldBy = "remedy.held_by"
 
+// AnnotationDeadLetter: on a parked incident's symptom ("<step>:<cause>"): its steps failed too often (a dead-letter
+// policy, internal/deadletter); report only for a human, never proposed.
+const AnnotationDeadLetter = "remedy.dead_letter"
+
+// DeadLettered: inc was parked as a dead letter.
+func DeadLettered(inc port.Incident) bool { return inc.Symptom.Annotations[AnnotationDeadLetter] != "" }
+
 // SourceCorrelated: the prefix of contract.Diagnosis.Source of a diagnosis shared from another incident
 // ("correlated:<incident id>"): no model call, no fix of its own, never reported on its own.
 const SourceCorrelated = "correlated:"

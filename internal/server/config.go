@@ -29,6 +29,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/context/upstream"
 	"github.com/MIERAI/remedy-platform/internal/context/workloadspec"
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/deadletter"
 	"github.com/MIERAI/remedy-platform/internal/deploc"
 	"github.com/MIERAI/remedy-platform/internal/diagnose"
 	"github.com/MIERAI/remedy-platform/internal/fixer/gitops"
@@ -907,6 +908,9 @@ func (c *Config) check() error {
 	if err := c.checkRestartLimit(); err != nil { // restartcfg.go
 		return err
 	}
+	if err := c.checkDeadLetter(); err != nil { // intakedl.go
+		return err
+	}
 	if err := c.checkDepLoc(); err != nil { // deploc.go
 		return err
 	}
@@ -997,7 +1001,9 @@ type Built struct {
 	Store   port.Store
 	// DeadLetters: the intake's dead letters and unmapped counts (dead_letter; nil = off).
 	DeadLetters *intake.DeadLetters
-	closers     []func() error
+	// Parked: the incidents' dead-letter policy (dead_letter.max_failures; nil = off).
+	Parked  *deadletter.Policy
+	closers []func() error
 }
 
 // Close releases the store and the model's temp directory.
@@ -1171,6 +1177,9 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		}
 	}
 	d.Trace = tr
+	if b.Parked = c.deadLetterPolicy(); b.Parked != nil { // intakedl.go: nil = off (an interface holding a nil pointer would not be)
+		d.DeadLetters = b.Parked
+	}
 	if err != nil {
 		return fail(fmt.Errorf("diagnoser: %w", err))
 	}

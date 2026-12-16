@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/deadletter"
 	"github.com/MIERAI/remedy-platform/internal/intake"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/source/prometheus"
@@ -413,7 +414,8 @@ type stormResult struct {
 	PromQueries      int // queries to the (fake) Prometheus over the whole run
 }
 
-func runStorm(t *testing.T, k int, deadLetter bool) stormResult {
+// runStorm: maxFailures > 0 turns the incidents' dead letters on (dead_letter.max_failures).
+func runStorm(t *testing.T, k int, deadLetter bool, maxFailures ...int) stormResult {
 	t.Helper()
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil))) // the panicking diagnoser logs a stack every pass
@@ -441,6 +443,9 @@ func runStorm(t *testing.T, k int, deadLetter bool) stormResult {
 		Options{Cascade: CascadeConfig{}.options()}) // PR mode, the config's defaults (hold + correlate, one worker)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(maxFailures) > 0 && maxFailures[0] > 0 {
+		s.d.DeadLetters = &deadletter.Policy{MaxFailures: maxFailures[0], Window: 2 * time.Hour}
 	}
 	hook := &intake.Webhook{Mapper: sc.mapper, Sink: s.Accept, DeadLetters: dl}
 
@@ -775,5 +780,34 @@ func TestStormDeadLetters(t *testing.T) {
 	if r.UnmappedMetric != 32 || r.RoundListed != 32 || r.RoundMaxNames > 10 || r.RoundLines == 0 {
 		t.Errorf("unmapped: metric %d, listed %d in %d lines (most names %d); want 32, 32, ≤ 10 names a line",
 			r.UnmappedMetric, r.RoundListed, r.RoundLines, r.RoundMaxNames)
+	}
+}
+
+// Switch dead_letter.max_failures (A5 step 3) on, max 5: the 4 failing batch owners (3 erroring, 1 panicking) are
+// diagnosed 5 times each and parked, instead of in every pass while their alert fires (59). A side effect, pinned:
+// the owners are root candidates (job failed) of ns-c, and while they stayed open / diagnosing they held ns-c's
+// service-level incidents until their alerts cleared (closed without a diagnosis); parked, they hold nothing, so those
+// incidents are admitted and share a lead's diagnosis (correlated, no model call) — 268 → 50 diagnoser calls, report
+// errors 236 → 20 (the 20 failures counted), and 3 fewer re-fires swallowed (the released ones closed when cleared).
+func TestStormParksFailingIncidents(t *testing.T) {
+	r := runStorm(t, 1, true, 5)
+	r.log(t)
+	if len(r.FailingCalls) != 4 {
+		t.Fatalf("failing owners %v, want 4", r.FailingCalls)
+	}
+	for name, n := range r.FailingCalls {
+		if n != 5 {
+			t.Errorf("failing owner %s diagnosed %d times, want 5 (then parked)", name, n)
+		}
+	}
+	got := map[string]int{"lost": r.Fates[fateLost], "calls": r.DiagnoserCalls, "report-errors": r.ReportErrors,
+		"correlated": r.Correlated, "closed-unseen": r.ClosedUnseen, "swallowed": r.Fates[fateSwallowed],
+		"incidents": r.Incidents, "still-open": r.StillOpen, "root-call-index": r.RootCallIndex, "pr-open": r.States[StatePROpen]}
+	want := map[string]int{"lost": 0, "calls": 50, "report-errors": 20, "correlated": 202, "closed-unseen": 50, "swallowed": 13,
+		"incidents": 282, "still-open": 30, "root-call-index": 13, "pr-open": 1}
+	for k, w := range want {
+		if got[k] != w {
+			t.Errorf("%s = %d, want %d", k, got[k], w)
+		}
 	}
 }

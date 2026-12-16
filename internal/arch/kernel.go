@@ -37,6 +37,7 @@ var Plugins = []string{
 	"internal/ai",
 	"internal/axisrules",
 	"internal/cascade",
+	"internal/deadletter",
 	"internal/context",
 	"internal/deploc",
 	"internal/diffdx",

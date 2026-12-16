@@ -104,6 +104,8 @@ type Deps struct {
 	Admission admission.Policy
 	// Trace: optional; every diagnosis's inputs and outputs written for replay (trace.go, design §6.27; nil = off).
 	Trace *trace.Tracer
+	// DeadLetters: optional; an incident whose steps keep failing is parked report-only (restart.go failed; nil = off).
+	DeadLetters DeadLetterPolicy
 	// MaxAttempts: see DefaultMaxAttempts (0 = default, < 0 = no limit).
 	MaxAttempts int
 	Log         *slog.Logger
@@ -316,7 +318,7 @@ func (s *Server) Once(ctx context.Context) (Report, error) {
 			return r, fmt.Errorf("store: %w", err)
 		}
 		for _, inc := range todo {
-			if inc.State == StateReportOnly && !s.o.ReportOnly && !admission.Correlated(inc) {
+			if inc.State == StateReportOnly && !s.o.ReportOnly && !admission.Correlated(inc) && !admission.DeadLettered(inc) {
 				continue
 			}
 			if admission.FromCompleteScanner(inc.Symptom) && !active[inc.Symptom.Fingerprint] {
@@ -383,6 +385,7 @@ func (s *Server) verify(ctx context.Context, r *Report, inc port.Incident, now t
 	d, err := s.d.Verifier.Check(ctx, inc)
 	if err != nil {
 		r.fail(err)
+		s.failed(ctx, r, inc.ID, err, now)
 		return nil
 	}
 	if d.Changed {
@@ -426,8 +429,8 @@ func (s *Server) put(ctx context.Context, r *Report, inc port.Incident) bool {
 func (s *Server) diagnose(ctx context.Context, r *Report, inc port.Incident, now time.Time) {
 	ctx, traceEnd := s.traceBegin(ctx, inc, now) // trace.go: no-op when off
 	defer func() { traceEnd(&inc) }()
-	defer supervise.Recover(ctx, supervise.Incident, inc.ID, r.fail) // before traceEnd: the fault is in the trace
-	if s.crashLooping(ctx, r, inc, now) {                            // restart.go: at its restart intensity: a human's
+	defer supervise.Recover(ctx, supervise.Incident, inc.ID, s.onFault(ctx, r, inc.ID, now)) // before traceEnd: the fault is in the trace
+	if s.crashLooping(ctx, r, inc, now) {                                                    // restart.go: at its restart intensity: a human's
 		return
 	}
 	sy := inc.Symptom
@@ -488,6 +491,7 @@ func (s *Server) diagnose(ctx context.Context, r *Report, inc port.Incident, now
 	d, err := s.d.Diagnoser.Diagnose(ctx, sy)
 	if err != nil {
 		r.fail(fmt.Errorf("diagnose %s: %w", inc.ID, err)) // stays diagnosing: retried next pass
+		s.failed(ctx, r, inc.ID, err, now)                 // dead letters on: counted, parked at the bound
 		return
 	}
 	reconcileDrift(&d, sy)        // ai.go: the drift reconciliation (design §6.16)
@@ -611,6 +615,10 @@ type Reviser interface {
 // a rule's change, or no revision — a refused mitigation stays report-only and the root track goes on, a refused
 // root fix closes the incident report-only for a human. Never retried pass after pass.
 func (s *Server) propose(ctx context.Context, r *Report, inc port.Incident, now time.Time) {
+	if admission.DeadLettered(inc) { // safety: a parked incident is never proposed (no proposal, no PR)
+		r.fail(fmt.Errorf("propose %s: parked as a dead letter: not proposed", inc.ID))
+		return
+	}
 	if s.bindToRoot(ctx, r, &inc, now) {
 		return
 	}
@@ -672,6 +680,7 @@ func (s *Server) propose(ctx context.Context, r *Report, inc port.Incident, now 
 		}
 		if err != nil {
 			r.fail(fmt.Errorf("propose %s: %w", inc.ID, err))
+			s.failed(ctx, r, inc.ID, err, now)
 			return
 		}
 		break
@@ -705,11 +714,13 @@ func (s *Server) propose(ctx context.Context, r *Report, inc port.Incident, now 
 func (s *Server) pollPR(ctx context.Context, r *Report, inc port.Incident, now time.Time) {
 	if inc.PR == nil {
 		r.fail(fmt.Errorf("incident %s is pr-open without a PR", inc.ID))
+		s.failed(ctx, r, inc.ID, errors.New("pr-open without a PR"), now)
 		return
 	}
 	pr, err := s.d.Forge.Get(ctx, inc.PR.Repo, inc.PR.ID)
 	if err != nil {
 		r.fail(fmt.Errorf("forge %s: %w", inc.ID, err))
+		s.failed(ctx, r, inc.ID, err, now)
 		return
 	}
 	switch pr.State {
@@ -759,15 +770,16 @@ func (s *Server) pollPR(ctx context.Context, r *Report, inc port.Incident, now t
 
 // symptomGone: the symptom of an open incident went away. A no-fix incident is resolved (outcome
 // no-fix); in report-only mode a reported incident is closed too — its report-only outcome is already
-// recorded, so nothing more goes to the ledger — and the report gets a closing note.
+// recorded, so nothing more goes to the ledger — and the report gets a closing note. A parked incident (a dead letter)
+// is closed the same way in either mode.
 func (s *Server) symptomGone(ctx context.Context, r *Report, inc port.Incident, now time.Time, note string) {
 	switch {
 	case inc.State == StateNoFix:
 		s.finishNoFix(ctx, r, inc, now, note)
-	case inc.State == StateReportOnly && (s.o.ReportOnly || admission.Correlated(inc)):
+	case inc.State == StateReportOnly && (s.o.ReportOnly || admission.Correlated(inc) || admission.DeadLettered(inc)):
 		inc.State, inc.UpdatedAt = StateResolved, now
 		if s.put(ctx, r, inc) {
-			if admission.Correlated(inc) { // never reported on its own: the lead's report covers it
+			if admission.Correlated(inc) || s.d.Reporter == nil { // never reported on its own: the lead's report covers it (no reporter: a parked one in PR mode)
 				return
 			}
 			if err := s.d.Reporter.Closed(ctx, inc, now, note); err != nil {
