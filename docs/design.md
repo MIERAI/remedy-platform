@@ -699,6 +699,8 @@ set-replicas：「gitops already declares 2 replicas」。需要的修法是**�
 
 **resync 的原因检查（`fixes_2026_12_14.resync_cause`，2026-12-14，默认关）**（**2026-12-15 起默认开**，开关组删除，见 §6.35）：resync 自带原因的定义——对象和仓库声明不一样的字段。修好（resolved）时再按 kube_state 的漂移检查看一次被同步的对象（`kubestate.Provider.DriftOf`，不论何时写的）：已经没有差别 → `verified` 加 `cause`，`verify.cure` 打开时 `cure` 记 `cause_removed`（而不是换了 pod 的 `rollout`）；还有差别或查不了 → 不加，说明里写出，其余照旧。只认漂移检查比较的种类（Deployment / StatefulSet / Service）和仓库声明了的对象，否则当作查不了（永远不把「没比较」当成「没差别」）。需要 `kube_state` 和 `workload_spec`。
 
+**撤销提交的原因检查（`verify.revert_cause`，2026-12-16，默认关，登记为未验证）**：撤销提交（`revert-change`）以前永远没有原因检查——只有 resync 有（看 `Drifted`），所以撤销提交修好时 `verified` 不含 `cause`，`cure` 只能是 `rollout` 或空，学习一个案例都拿不到（2026-12-16 闭环试点：13 次修好，0 次可学）。打开后，撤销提交修好时再核对一次：出事的提交 = 诊断时看到的那个（`remedy_repo_commit`，workload_spec 写）；从仓库（撤销已合并）渲染工作负载在这次提交之前、这次提交时和现在的样子，从集群（kube_state，只读）取线上对象；这次提交改过的每个字段（`gitops.FieldPaths`）：仓库现在必须是提交之前的值（否则撤销的不是这个提交），线上对象里提交之前就有的字段必须回到旧值（允许 API 服务器补的默认字段），提交新加的字段必须不在或已经不是提交写的值（可以是 API 默认值）。全部满足 → `verified` 加 `cause`，`verify.cure` 打开时 `cure` 记 `cause_removed`；有残留或查不了（没有出事提交、撤销的是上游工作负载、这次提交还改了别的对象、字段太多、取不到线上对象）→ 不加，说明里写出，其余照旧。别的修法不受影响。比较在 `internal/fixer/gitops/revertcheck.go`，接线在 `internal/server/revertcause.go`；内核只多了两个字段（`verify.go`）和一行调用改名（`causeGone` 分派 resync / 撤销提交，在 `discriminate.go`）。需要 `kube_state` 和 `workload_spec`。
+
 ### 6.17 日志作为证据（2026-12-03）
 
 有些原因只在日志里写着：密码错了（认证失败）、连不上谁、启动时哪个配置读不了。12-03 的 A/B 里 Sonnet 对错误密码的场景说
@@ -1152,7 +1154,7 @@ remedy-platform
 | `option` | 真正的配置选择，保持现状（数据类别、实验室、观测范围、成本、存储） | 32 |
 | `unverified` | 没测过或等着测；**到期日 2027-01-31** | 20 |
 
-`unverified` 分三类：① 第一版就有、从没测过：`consistency`、`horizontal_scan`、`observability_gap`、`gate.op_precision`、`propose.partial_revert`、`kube_state.without`、`knowledge_runtime.shadow`（§7.6 第 5 步）、`action_policy.revert_network_fields`（§6.36，2026-12-16 加；和 `action_policy.revert_upstream` 一起曾共 22 个，2026-12-16 删掉 `ai.samples`、`peer_diff` 后 20 个，见 §6.34）；② 大测时量：`restart_limit.repeat` / `.intensity`、`pipeline.arbitration: conservative`、`differential`、`dep_localization`；③ 闭环阶段量：`verify.discriminating`、`verify.cure`、`gate.exclude_rollout_cures`、`verify.trigger`、`action_policy.revert_only_cause`。到期前要决定：改成默认、留作选项，或者连代码一起删（§6.34 的做法）。
+`unverified` 分三类：① 第一版就有、从没测过：`consistency`、`horizontal_scan`、`observability_gap`、`gate.op_precision`、`propose.partial_revert`、`kube_state.without`、`knowledge_runtime.shadow`（§7.6 第 5 步）、`action_policy.revert_network_fields`（§6.36，2026-12-16 加；和 `action_policy.revert_upstream` 一起曾共 22 个，2026-12-16 删掉 `ai.samples`、`peer_diff` 后 20 个，见 §6.34）；② 大测时量：`restart_limit.repeat` / `.intensity`、`pipeline.arbitration: conservative`、`differential`、`dep_localization`；③ 闭环阶段量：`verify.discriminating`、`verify.cure`、`gate.exclude_rollout_cures`、`verify.trigger`、`action_policy.revert_only_cause`、`verify.revert_cause`（2026-12-16 加）。到期前要决定：改成默认、留作选项，或者连代码一起删（§6.34 的做法）。
 
 - **加载时**：配置打开了 `unverified` 开关，每个开关记一行 WARN（开关名、到期日、负责人）。行为不变，不失败。
 - **自动检查**（`go test ./internal/server -run Switch`，属于常规测试）：① 遍历 `Config` 类型，每个布尔键和每个块（指针节，nil = 关）都必须在登记表里，或者在 `notSwitches`（证据来源、症状来源、参数组、开关的容器，各写理由）里——新开关不登记就过不了测试；登记的键必须真的存在。② 今天（UTC）过了某个 `unverified` 开关的到期日 → 测试失败，直到它被决定。其他测试用固定时钟，不依赖今天的日期。

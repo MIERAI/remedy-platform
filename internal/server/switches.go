@@ -85,6 +85,7 @@ var Switches = []Switch{
 	unverified("knowledge_runtime.shadow", "model-free stages choose among active entries only; shadow entries are evaluated and recorded, never conclude; demoted ones are not evaluated", whyFirst, func(c *Config) bool { return c.KnowledgeRuntime != nil && c.KnowledgeRuntime.Shadow }),
 	// unverified: waiting for the closed loop
 	unverified("verify.discriminating", "verify checks that already held at detection are not evidence", whyClosedLoop, func(c *Config) bool { return c.Verify.Discriminating }),
+	unverified("verify.revert_cause", "a resolved revert-change records a cause check when the culprit commit's change is gone from the live workload", whyClosedLoop, func(c *Config) bool { return c.Verify.RevertCause }),
 	unverified("verify.cure", "a resolution records cause_removed vs rollout", whyClosedLoop, func(c *Config) bool { return c.Verify.Cure }),
 	unverified("gate.exclude_rollout_cures", "rollout-only cures not counted accurate in the gate", whyClosedLoop, func(c *Config) bool { return c.Gate.ExcludeRolloutCures }),
 	unverified("verify.trigger", "resolve only after the triggering alert stops firing", whyClosedLoop, func(c *Config) bool { return c.Verify.Trigger }),
