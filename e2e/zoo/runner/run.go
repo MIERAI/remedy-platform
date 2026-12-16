@@ -648,6 +648,10 @@ func outcomeOf(inc port.Incident, p IncidentResult) string {
 // the platform has not recorded yet — still verifying, no-fix still open — is recorded by the runner first, marked
 // as such). The labels are zoo/synthetic: they go to the zoo's own ledger only.
 func (r *runner) label(ctx context.Context, s *Scenario, res *Result, incs []port.Incident, cfg string) {
+	defer r.exportLedger(ctx, s, res, incs) // knowledgeknobs.go: after the labels, so an exported outcome carries them
+	if ledgerLabelOff() {
+		return // ZOO_LEDGER_LABEL=off: the ledger holds only what the platform recorded
+	}
 	repo := filepath.Join(r.work, "ledger")
 	l := ledger.New(localgit.New(), repo)
 	entries, err := l.Entries(ctx)

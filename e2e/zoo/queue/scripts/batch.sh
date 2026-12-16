@@ -81,6 +81,11 @@ else
   [ -n "$OPENAI_API_KEY" ] || { log "key variable empty"; finish 9; }
 fi
 if [ -n "${ZQ_ENV_LINES:-}" ]; then printf '%s\n' "$ZQ_ENV_LINES" >> "$B/zoo.env.new"; fi
+# knowledge loop (2026-12-16): a runner of the job's ref that does not know the knobs would ignore them silently
+if [ -n "${ZQ_KNOWLEDGEDIR:-}" ] || printf '%s' "${ZQ_ENV_KEYS:-}" | grep -qE 'ZOO_KNOWLEDGE_|ZOO_LEDGER_(LABEL|EXPORT)'; then
+  [ -f "$REPO/e2e/zoo/runner/knowledgeknobs.go" ] || { log "the runner of this ref has no knowledge knobs (knowledgeknobs.go)"; finish 9; }
+fi
+if [ -n "${ZQ_KNOWLEDGEDIR:-}" ]; then echo "ZOO_KNOWLEDGE_DIR=$(x "$ZQ_KNOWLEDGEDIR")" >> "$B/zoo.env.new"; fi
 cp "$B/zoo.env.new" "$W/zoo.env"
 G=$W/gitops
 git -C "$G" checkout -q -f main && git -C "$G" reset -q --hard "$ZQ_TAG" && git -C "$G" clean -qfd || { log "gitops reset failed"; finish 9; }
