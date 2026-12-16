@@ -44,6 +44,13 @@ type ActionPolicyConfig struct {
 	// the symptom (the dependency localization's suspect, or the upstream facts); the model's culprit only picks which
 	// workload's facts are read (axisrules.Fixes.RevertUpstream). PR only; verified on the alerting symptom. Default off.
 	RevertUpstream bool `yaml:"revert_upstream,omitempty"`
+	// RevertRecentCommit: the model-free stage recent_commit (internal/recentcommit), last of the model-free stages:
+	// when nothing else concluded, the alerting workload's most recent repository commit (rolled out, at most 30m
+	// before the symptom, a single-workload change) whose fault-related fields lie in the fix surfaces of the places
+	// the symptom's family can come from is concluded as the cause; the axis rules decide its action (revert-change, or
+	// report-only under revert_only_cause, the allow-list or a place left to a human). Needs recent_change and
+	// workload_spec. Default off.
+	RevertRecentCommit bool `yaml:"revert_recent_commit,omitempty"`
 }
 
 // AllowConfig: action_policy.allow.

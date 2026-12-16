@@ -19,6 +19,7 @@ Read `docs/design.md` first. It is the spec; this file is how we build it.
 | `internal/deadletter` | the incidents' dead letters: failed steps counted on the incident, parked report-only at a bound (a plugin of `server.DeadLetterPolicy`; glue only in `internal/server/intakedl.go`) | runtime |
 | `internal/verifycheck` | the verifier's workload health check and regression watch (plugins of `verify.HealthChecker` / `RegressionWatcher`) | runtime |
 | `internal/deploc` | dependency localization: graph + health → a document / labels, and a model-free stage (self-contained; glue only in `internal/server/deploc.go`) | runtime |
+| `internal/recentcommit` | model-free revert of the alerting workload's most recent repository commit (`action_policy.revert_recent_commit`; self-contained; glue only in `internal/server/recentcommit.go`) | runtime |
 | `internal/diffdx` | model-free differential diagnosis: YAML trees of candidate causes over normalized facts, a report-only stage (self-contained; glue only in `internal/server/differential.go`) | runtime |
 | `internal/ai`, `internal/source/bundle`, `internal/gate`, `internal/learn`, `eval/` | AI diagnosis, bundle source, accuracy gate, experience migration, evaluation | ai |
 | `internal/source/capture`, capture rules | error-capture source (api-factory side lives in the api-factory repo) | capture |

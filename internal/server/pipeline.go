@@ -8,6 +8,7 @@ import (
 
 	"github.com/MIERAI/remedy-platform/internal/diagnose"
 	"github.com/MIERAI/remedy-platform/internal/pipeline"
+	"github.com/MIERAI/remedy-platform/internal/recentcommit"
 )
 
 // PipelineConfig: remedy.yaml pipeline. Diagnose: the diagnosis stages in order, by name — rules, model, differential,
@@ -57,10 +58,11 @@ func (c *Config) diagnosePipeline() []string {
 // pipelineStageNames: every stage name and whether this configuration has it.
 func (c *Config) pipelineStageNames() map[string]bool {
 	return map[string]bool{
-		diagnose.StageRules: true,
-		diagnose.StageModel: c.AI != nil,
-		"differential":      c.differentialOn(),
-		"dep_localization":  c.DepLocalization != nil,
+		diagnose.StageRules:    true,
+		diagnose.StageModel:    c.AI != nil,
+		"differential":         c.differentialOn(),
+		"dep_localization":     c.DepLocalization != nil,
+		recentcommit.StageName: c.ActionPolicy.RevertRecentCommit,
 	}
 }
 
@@ -90,9 +92,9 @@ func (c *Config) checkPipeline() error {
 		on, ok := known[n]
 		switch {
 		case !ok:
-			return fmt.Errorf("pipeline.diagnose: unknown stage %q (stages: rules, model, differential, dep_localization)", n)
+			return fmt.Errorf("pipeline.diagnose: unknown stage %q (stages: rules, model, differential, dep_localization, recent_commit)", n)
 		case !on:
-			return fmt.Errorf("pipeline.diagnose: stage %q is not configured (model needs ai; the others their own section)", n)
+			return fmt.Errorf("pipeline.diagnose: stage %q is not configured (model needs ai; recent_commit needs action_policy.revert_recent_commit; the others their own section)", n)
 		case seen[n]:
 			return fmt.Errorf("pipeline.diagnose: stage %q twice", n)
 		}
