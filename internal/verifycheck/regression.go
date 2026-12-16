@@ -91,11 +91,25 @@ func firing(ctx context.Context, src vectorSource, q string, t time.Time) (map[s
 	return out, nil
 }
 
-// Regression: the post-merge regression watch of the verifier (verify.RegressionWatcher).
-type Regression struct{}
+// Regression: the post-merge regression watch of the verifier (verify.RegressionWatcher). The zero value is the
+// watch as it always was.
+type Regression struct {
+	// LagAware (verify.regression_lag_aware; default off): tell the original fault's lag from a regression
+	// (regressionlag.go).
+	LagAware bool
+	// Lag: the lag period of SLO burn alerts after the fix went live (LagAware; 0 = DefaultRegressionLag).
+	Lag time.Duration
+}
 
 // Check compares the namespace's alerts now with just before the fix went live.
-func (Regression) Check(ctx context.Context, src port.Source, inc port.Incident, now time.Time) (verify.RegressionResult, error) {
+func (r Regression) Check(ctx context.Context, src port.Source, inc port.Incident, now time.Time) (verify.RegressionResult, error) {
+	if r.LagAware {
+		lag := r.Lag
+		if lag <= 0 {
+			lag = DefaultRegressionLag
+		}
+		return checkRegressionLag(ctx, src, inc, now, lag)
+	}
 	return checkRegression(ctx, src, inc, now)
 }
 

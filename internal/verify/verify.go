@@ -206,7 +206,7 @@ func (v *Verifier) Check(ctx context.Context, inc port.Incident) (Decision, erro
 			}
 		}
 	}
-	regressOK, regressValid := true, true
+	regressOK, regressValid, regressWait := true, true, false
 	if v.Regression != nil {
 		rr, err := supervise.Call(ctx, supervise.Verify, "regression", v.Timeouts.Of(supervise.Verify), func(ctx context.Context) (RegressionResult, error) {
 			return v.Regression.Check(ctx, src, inc, now)
@@ -217,6 +217,10 @@ func (v *Verifier) Check(ctx context.Context, inc port.Incident) (Decision, erro
 			d.Note = joinNote(d.Note, i18n.T("vf.regress.error")+err.Error())
 		case rr.Checked:
 			d.Regression = &rr
+			if len(rr.Waiting) > 0 {
+				regressWait = true
+				d.Note = joinNote(d.Note, i18n.T("vf.regress.waiting", strings.Join(rr.Waiting, ", ")))
+			}
 			if len(rr.New) > 0 {
 				others, err := v.concurrent(ctx, inc, now)
 				switch {
@@ -241,7 +245,7 @@ func (v *Verifier) Check(ctx context.Context, inc port.Incident) (Decision, erro
 			i18n.T("vf.regressed", hold, strings.Join(d.Regression.New, ", "), d.Regression.Before)), nil
 	}
 	// pass: everything resolved needs. symptomOK: the symptom alone (for mitigated).
-	pass := qerr == nil && d.Holds && triggerOK && healthOK && regressOK && (spec.Cause == nil || d.CauseHolds) && !spec.Mitigation
+	pass := qerr == nil && d.Holds && triggerOK && healthOK && regressOK && !regressWait && (spec.Cause == nil || d.CauseHolds) && !spec.Mitigation
 	symptomOK := qerr == nil && d.Holds && triggerOK
 
 	since, held, err := v.track(inc.ID, qerr == nil, pass, now)

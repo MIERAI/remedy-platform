@@ -13,7 +13,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strings"
 )
 
@@ -33,28 +32,7 @@ func gen2FixesRemoved(getenv func(string) string) error {
 // revertOnlyCauseOn: ZOO_REVERT_ONLY_CAUSE=on puts revert_only_cause: true into the config's action_policy (a block
 // or one-line section, e.g. the one ZOO_ACTION_ALLOW writes), or adds a one-line section. "" / off = as rendered.
 func revertOnlyCauseOn(rendered string, getenv func(string) string) (string, error) {
-	switch v := strings.TrimSpace(getenv("ZOO_REVERT_ONLY_CAUSE")); v {
-	case "", "off":
-		return rendered, nil
-	case "on":
-	default:
-		return "", fmt.Errorf("ZOO_REVERT_ONLY_CAUSE=%q: want on or off", v)
-	}
-	head := regexp.MustCompile(`(?m)^action_policy:(.*)$`)
-	m := head.FindStringSubmatch(rendered)
-	if m == nil {
-		return appendTop(rendered, "action_policy: {revert_only_cause: true}"), nil
-	}
-	if strings.Contains(m[1], "revert_only_cause") || regexp.MustCompile(`(?m)^  revert_only_cause:`).MatchString(sectionBody(rendered, "action_policy")) {
-		return "", fmt.Errorf("ZOO_REVERT_ONLY_CAUSE: action_policy already sets revert_only_cause")
-	}
-	switch rest := strings.TrimSpace(stripComment(m[1])); {
-	case rest == "":
-		return strings.Replace(rendered, m[0], m[0]+"\n  revert_only_cause: true", 1), nil
-	case strings.HasPrefix(rest, "{") && strings.HasSuffix(rest, "}"):
-		return strings.Replace(rendered, m[0], "action_policy: {revert_only_cause: true, "+strings.TrimPrefix(rest, "{"), 1), nil
-	}
-	return "", fmt.Errorf("ZOO_REVERT_ONLY_CAUSE: the config's action_policy: section is neither a block nor a one-line {...} section")
+	return sectionKeyOn(rendered, getenv, "ZOO_REVERT_ONLY_CAUSE", "action_policy", "revert_only_cause")
 }
 
 // baselineMessage: the message of the runner's baseline commit for namespace ns.
