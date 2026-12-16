@@ -37,6 +37,11 @@ func repairKnobsOn(rendered string, getenv func(string) string) (string, error) 
 // e.g. the action_policy ZOO_ACTION_ALLOW writes), or adds a one-line section. "" / off = as rendered; a section that
 // already sets the key is an error (the job would not run with what it asked for).
 func sectionKeyOn(rendered string, getenv func(string) string, env, section, key string) (string, error) {
+	return sectionValueOn(rendered, getenv, env, section, key, "true")
+}
+
+// sectionValueOn: sectionKeyOn with `key: value` (value one line, e.g. a {...} map).
+func sectionValueOn(rendered string, getenv func(string) string, env, section, key, value string) (string, error) {
 	switch v := strings.TrimSpace(getenv(env)); v {
 	case "", "off":
 		return rendered, nil
@@ -47,7 +52,7 @@ func sectionKeyOn(rendered string, getenv func(string) string, env, section, key
 	head := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(section) + `:(.*)$`)
 	m := head.FindStringSubmatch(rendered)
 	if m == nil {
-		return appendTop(rendered, section+": {"+key+": true}"), nil
+		return appendTop(rendered, section+": {"+key+": "+value+"}"), nil
 	}
 	if strings.Contains(m[1], key) ||
 		regexp.MustCompile(`(?m)^  `+key+`:`).MatchString(sectionBody(rendered, section)) {
@@ -55,9 +60,9 @@ func sectionKeyOn(rendered string, getenv func(string) string, env, section, key
 	}
 	switch rest := strings.TrimSpace(stripComment(m[1])); {
 	case rest == "":
-		return strings.Replace(rendered, m[0], m[0]+"\n  "+key+": true", 1), nil
+		return strings.Replace(rendered, m[0], m[0]+"\n  "+key+": "+value, 1), nil
 	case strings.HasPrefix(rest, "{") && strings.HasSuffix(rest, "}"):
-		return strings.Replace(rendered, m[0], section+": {"+key+": true, "+strings.TrimPrefix(rest, "{"), 1), nil
+		return strings.Replace(rendered, m[0], section+": {"+key+": "+value+", "+strings.TrimPrefix(rest, "{"), 1), nil
 	}
 	return "", fmt.Errorf("%s: the config's %s: section is neither a block nor a one-line {...} section", env, section)
 }
