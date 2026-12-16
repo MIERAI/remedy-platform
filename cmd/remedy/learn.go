@@ -39,6 +39,7 @@ func runLearn(args []string) error {
 	effort := fs.String("effort", "medium", "模型推理强度(claude --effort; 空 = CLI 默认)")
 	perCat := fs.Float64("category-budget", 1, "每个类别的费用上限(USD)")
 	out := fs.String("out", "", "把 PR 说明和规则另存到这个目录(可选)")
+	noLabel := fs.Bool("without-human-label", false, "(要配 --verified-only) 没有人工标注的案例也算: 只以平台验证的「修好且原因确已去掉」为准; 标成 incorrect 的永远不算")
 	evidence := fs.String("evidence", "", "规则证据的来源: 空 = bundle(在 --dataset 的故障包上求值); symptom = 只用平台写在症状上的事实(remedy_* 标签), 在 ledger 里案例的症状上离线验证, 不读故障包")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -78,7 +79,7 @@ func runLearn(args []string) error {
 	}
 	defer m.Close()
 	lc := learn.Config{
-		Data: data, Rules: set, Dataset: *dataset, Model: m, MinCases: *minCases, VerifiedOnly: *verifiedOnly, CategoryBudget: *perCat, Evidence: *evidence,
+		Data: data, Rules: set, Dataset: *dataset, Model: m, MinCases: *minCases, VerifiedOnly: *verifiedOnly, CategoryBudget: *perCat, Evidence: *evidence, WithoutHumanLabel: *noLabel,
 		Proposer: learn.ForgeProposer{Forge: forge, Repo: repo}, Log: os.Stdout,
 	}
 	if *verifiedOnly {
