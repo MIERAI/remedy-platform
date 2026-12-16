@@ -1041,12 +1041,21 @@ dep_localization: {source: prometheus, max_depth: 4, max_nodes: 12, where: suspe
 2. "网络"位置在**同时满足**下列条件时走撤销提交（`revert-change`），其余照旧只出报告（`Facts.networkRevert`）：
    - 来源 = 仓库提交，且是平台事实判出来的：仓库事实 `RepoYes`、目标有上线、目标上没有漂移、pod 没被就地改、提交对得上"网络"的修法面——和 `ResolveFull` 判出"来源 = 仓库"的条件相同；模型自己说的 `gitops_change`（仓库没看或说没有）、上游工作负载的提交都不算；
    - 单工作负载提交：提交改了哪些字段已知、没有别的对象（`CommitOthers` 为空，和 `revertable` 用的同一个概念；工作负载引用的 ConfigMap 按原来的规则随撤销一起撤）；
-   - 改动的字段**全部**是工作负载自己 pod 模板的网络字段：`hostAliases`、`dnsPolicy`、`dnsConfig`、`hostNetwork`、容器的 `ports`。不含 `template.metadata`（pod 标签是 Service / NetworkPolicy 选择器匹配的东西，归那些对象）；整个容器的增删、被截断的字段表（`…`）、对象级改动（`(object)`）都不算。
+   - 改动的字段**全部**是工作负载自己 pod 模板的网络字段：`hostAliases`、`dnsPolicy`、`dnsConfig`、容器的 `ports`（2026-12-17 起不含 `hostNetwork`，见下面"白名单的拆分"）。不含 `template.metadata`（pod 标签是 Service / NetworkPolicy 选择器匹配的东西，归那些对象）；整个容器的增删、被截断的字段表（`…`）、对象级改动（`(object)`）都不算。
    提交同时改了 NetworkPolicy、Service、Ingress 或集群对象 → 在 `CommitOthers` 里 → 只出报告。
 3. "网络"位置只有撤销或只出报告两种结果：模型填的模板修法（pr 模式）在这里不成立，只出报告；suggest 模式下撤销是建议，和别的位置一样。部分撤销、`revert_only_cause`、白名单（按操作）照旧，在撤销之后照常过。理由文字用已有的 `ai.axis-revert`。
 4. `Expected` 一致：`axisrules.ExpectedIn(Fixes{RevertNetworkFields: true}, …)` 对 网络 × 仓库提交 给 pr；`Expected`（不带开关）不变。
 
 配置：`action_policy.revert_network_fields: true` 或 `safety_policy.revert_network_fields: true`（同一设置，两处都写 → 加载失败）。关：所有输出逐字节不变（默认档快照、`policy show` 和摘要）。没有 `workload_spec` 时提交的字段表没有，条件不成立，开关什么都不做。已知的边界：`FaultRelated`（部分撤销的保护规则、`revert_only_cause` 的"多余改动"判断）读的是不带开关的修法面，`hostAliases` 在那里仍算"与故障无关"；这次不改（部分撤销、`revert_only_cause` 照旧）。
+
+**白名单的拆分（2026-12-17，用户决定）**：动作策略第 3 条说的是"网络策略"不自动改，可 zoo 的白名单写的是整个位置 `{where: network, actions: []}`，连工作负载自己 pod 模板里的网络字段也挡了。拆成两类：
+
+- **工作负载 pod 模板里的网络字段**（`hostAliases`、`dnsPolicy`、`dnsConfig`、容器的 `ports`）：撤销引起故障的那次提交，可以自动（第 1 条本来就允许撤销）。
+- **网络策略类对象**（NetworkPolicy、Service、Ingress 和集群级的网络对象）：永远不自动，不变。
+
+白名单不用加新键，现有写法就分得开：`{where: network, actions: [revert]}`。理由：`revert-change` 只撤销目标工作负载的提交（外加它引用的 ConfigMap），提交里还改了别的对象（NetworkPolicy、Service、Ingress、Secret、别的工作负载）插件就拒绝（`TestRevertChangeRefusesNetworkObject`）；能单独动到这类对象的只有漂移的重新同步（`gitops/resync`），它不写进网络这条，照旧挡住；模型填的模板修法在网络位置本来就不成立。"只改了网络字段"由本节开关的条件判（白名单看不到提交改了哪些字段）；开关关时网络位置照旧只出报告，白名单这条什么都不放开。`TestNetworkAllowListSplit` 把旧写法（挡住）和新写法（放行 pod 模板网络字段的撤销、挡住带网络对象的提交和网络对象的重新同步）都钉住。
+
+同日收紧：`hostNetwork` 从可撤销字段里去掉——它让 pod 进节点的网络命名空间，属于第 3 条的"节点"一类，而且撤销既可能关掉它也可能打开它。只改 `hostNetwork` 的提交照旧只出报告（它仍在"网络"的修法面里，来源判断不变）。已知边界：容器 `ports` 按整条比较，`hostPort` 的改动藏在里面看不出来；撤销只会回到仓库里上一次审过的状态。另：同时打开 `revert_upstream` 时，上游工作负载的提交若只改了它自己 pod 模板的网络字段，也会被撤销（`DecideUpstream` 用的是同一个条件），仍然只动那个工作负载。
 
 ## 7. 架构
 
