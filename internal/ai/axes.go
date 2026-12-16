@@ -39,6 +39,10 @@ func (d *Diagnoser) applyAxes(diag *contract.Diagnosis, s contract.Symptom) {
 		diag.Reason = joinReason(diag.Reason, i18n.T("ai.origin-from-drift", c.Origin))
 	case res.Unverified:
 		diag.Reason = joinReason(diag.Reason, i18n.T("ai.origin-unverified", c.Origin))
+	case res.Source != axisrules.SourceFacts:
+		// kept (the model's or the category's) with a note: the only such case is gitops_change resting on an upstream
+		// workload's commit and rollout (ResolveFullIn), which the facts support — not "unsupported, taken as unknown"
+		diag.Reason = joinReason(diag.Reason, i18n.T("ai.origin-upstream-kept", string(a.Origin)))
 	default:
 		diag.Reason = joinReason(diag.Reason, i18n.T("ai.origin-unsupported", c.Origin))
 	}
