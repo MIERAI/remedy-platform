@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -276,13 +277,41 @@ func (sc *stormScript) firingAt(d time.Duration) []stormSeries {
 	return out
 }
 
-// stormProm: ALERTS / ALERTS_FOR_STATE of the script at the queried time.
-type stormProm struct{ sc *stormScript }
+// firingWithin: the series firing at some time in (from, to].
+func (sc *stormScript) firingWithin(from, to time.Duration) []stormSeries {
+	var out []stormSeries
+	for _, s := range sc.series {
+		for _, sp := range s.on {
+			if sp.from <= to && sp.to > from {
+				out = append(out, stormSeries{labels: s.labels, on: []span{sp}})
+				break
+			}
+		}
+	}
+	return out
+}
 
-func (p stormProm) Vector(_ context.Context, expr string, at time.Time) ([]prometheus.Sample, error) {
+// stormProm: ALERTS / ALERTS_FOR_STATE of the script at the queried time, and max_over_time(ALERTS{…}[<n>ms]) (the
+// alerts firing at any time in the window; dead_letter's unseen count). Counts the queries.
+type stormProm struct {
+	sc      *stormScript
+	mu      sync.Mutex
+	queries int
+}
+
+func (p *stormProm) Vector(_ context.Context, expr string, at time.Time) ([]prometheus.Sample, error) {
+	p.mu.Lock()
+	p.queries++
+	p.mu.Unlock()
 	forState := strings.HasPrefix(expr, "ALERTS_FOR_STATE")
+	series := p.sc.firingAt(at.Sub(t0))
+	if strings.HasPrefix(expr, "max_over_time(") {
+		var ms int64
+		fmt.Sscanf(expr[strings.LastIndexByte(expr, '[')+1:], "%dms", &ms)
+		series = p.sc.firingWithin(at.Sub(t0)-time.Duration(ms)*time.Millisecond, at.Sub(t0))
+	}
 	var out []prometheus.Sample
-	for _, s := range p.sc.firingAt(at.Sub(t0)) {
+	for _, s := range series {
 		ls := map[string]string{"__name__": "ALERTS", "alertstate": "firing"}
 		v := 1.0
 		if forState {
@@ -344,7 +373,11 @@ const (
 	fateUnmapped    = "dropped: no rule maps it"
 	fateUnparseable = "dropped: push not parseable (400)"
 	fateUnseen      = "never seen: fired and cleared between two scans"
-	fateLost        = "lost: unaccounted"
+	// switch dead_letter on
+	fateDeadLetter = "dead letter: push not parseable (400), written to the dead-letter file"
+	fateCounted    = "counted: no rule maps it (metric + the round's top 10)"
+	fateIgnored    = "dropped: an ignore rule (configured)"
+	fateLost       = "lost: unaccounted"
 )
 
 // stormResult: the numbers the storm is measured by.
@@ -368,9 +401,19 @@ type stormResult struct {
 	Rounds                 int
 	RoundMax, RoundMean    time.Duration
 	HeapPeak               uint64
+	// dead_letter on
+	Letters          []intake.DeadLetter // the dead-letter file
+	UnmappedMetric   int                 // sum of remedy_intake_unmapped_total
+	RoundListed      int                 // sum of the counts the rounds' top-10 lines listed
+	RoundLines       int                 // passes with a line of unmapped names
+	RoundMaxNames    int                 // the most names one line listed
+	LettersFileBytes int
+	UnseenMetric     int // sum of remedy_intake_unseen_total
+	UnseenListed     int // sum of the counts the rounds' unseen lines listed
+	PromQueries      int // queries to the (fake) Prometheus over the whole run
 }
 
-func runStorm(t *testing.T, k int) stormResult {
+func runStorm(t *testing.T, k int, deadLetter bool) stormResult {
 	t.Helper()
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil))) // the panicking diagnoser logs a stack every pass
@@ -386,14 +429,20 @@ func runStorm(t *testing.T, k int) stormResult {
 	st.Now = clk.now
 	diag := &stormDiag{clock: clk, sc: sc, byOwner: map[string]int{}}
 	forge := &fakeForge{prs: map[string]port.PR{}}
-	s, err := New(Deps{Scanners: []intake.Scanner{&intake.Alerts{Q: stormProm{sc}, Mapper: sc.mapper}}, Diagnoser: diag,
+	var dl *intake.DeadLetters // switch dead_letter (intakedl.go)
+	dlFile := filepath.Join(t.TempDir(), "dead-letters.jsonl")
+	if deadLetter {
+		dl = &intake.DeadLetters{File: dlFile, Now: clk.now}
+	}
+	prom := &stormProm{sc: sc}
+	s, err := New(Deps{Scanners: []intake.Scanner{&intake.Alerts{Q: prom, Mapper: sc.mapper, DeadLetters: dl}}, Diagnoser: diag,
 		Store: st, Ledger: &unsafeLedger{}, Reporter: &nopReporter{}, Proposer: &fakeProposer{forge: forge}, Forge: forge,
 		Verifier: verifierStub(), Now: clk.now, Log: slog.New(slog.NewTextHandler(io.Discard, nil))},
 		Options{Cascade: CascadeConfig{}.options()}) // PR mode, the config's defaults (hold + correlate, one worker)
 	if err != nil {
 		t.Fatal(err)
 	}
-	hook := &intake.Webhook{Mapper: sc.mapper, Sink: s.Accept}
+	hook := &intake.Webhook{Mapper: sc.mapper, Sink: s.Accept, DeadLetters: dl}
 
 	ctx := context.Background()
 	res := stormResult{Fates: map[string]int{}, FatesInWindow: map[string]int{}, States: map[string]int{}, FailingCalls: map[string]int{}}
@@ -411,6 +460,9 @@ func runStorm(t *testing.T, k int) stormResult {
 			if rec.Code == http.StatusBadRequest {
 				for _, i := range p.inputs {
 					sc.inputs[i].fate = fateUnparseable
+					if deadLetter {
+						sc.inputs[i].fate = fateDeadLetter
+					}
 				}
 			} else if rec.Code != http.StatusOK {
 				t.Fatalf("push at %s: %d %s", at, rec.Code, rec.Body)
@@ -427,8 +479,16 @@ func runStorm(t *testing.T, k int) stormResult {
 			if in.arrive != at || in.fate != "" {
 				continue
 			}
-			if !in.mapped {
+			switch {
+			case in.mapped:
+			case !deadLetter:
 				in.fate = fateUnmapped
+				continue
+			case sc.mapper.Unmapped(in.labels):
+				in.fate = fateCounted
+				continue
+			default:
+				in.fate = fateIgnored
 				continue
 			}
 			arriving = append(arriving, i)
@@ -440,6 +500,19 @@ func runStorm(t *testing.T, k int) stormResult {
 		r, err := s.Once(ctx)
 		if err != nil {
 			t.Fatalf("pass at %s: %v", at, err)
+		}
+		for _, nc := range dl.RoundUnseen() {
+			res.UnseenListed += nc.Count
+		}
+		if top := dl.Round(); len(top) > 0 {
+			res.RoundLines++
+			res.RoundMaxNames = max(res.RoundMaxNames, len(top))
+			for _, nc := range top {
+				res.RoundListed += nc.Count
+			}
+			if UnmappedLine(top) == "" {
+				t.Fatal("no line for a round with unmapped alerts")
+			}
 		}
 		el := time.Since(began)
 		total += el
@@ -525,6 +598,35 @@ func runStorm(t *testing.T, k int) stormResult {
 			res.DupIncidents += n - 1
 		}
 	}
+	if deadLetter {
+		var m strings.Builder
+		if err := dl.WriteMetrics(&m); err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(m.String(), "\n") {
+			var n int
+			fmt.Sscan(line[strings.LastIndexByte(line, ' ')+1:], &n)
+			switch {
+			case strings.HasPrefix(line, "remedy_intake_unmapped_total{"):
+				res.UnmappedMetric += n
+			case strings.HasPrefix(line, "remedy_intake_unseen_total{"):
+				res.UnseenMetric += n
+			}
+		}
+		raw, err := os.ReadFile(dlFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.LettersFileBytes = len(raw)
+		for _, line := range bytes.Split(bytes.TrimSpace(raw), []byte("\n")) {
+			var l intake.DeadLetter
+			if err := json.Unmarshal(line, &l); err != nil {
+				t.Fatal(err)
+			}
+			res.Letters = append(res.Letters, l)
+		}
+	}
+	res.PromQueries = prom.queries
 	res.DiagnoserCalls = diag.calls
 	if !diag.rootAt.IsZero() {
 		res.RootFirstAt, res.RootCallIndex = diag.rootAt.Sub(t0), diag.rootIndex
@@ -545,7 +647,7 @@ func (r stormResult) log(t *testing.T) {
 	t.Helper()
 	var b strings.Builder
 	fmt.Fprintf(&b, "inputs %d (storm window %d)\n", r.Inputs, r.InputsInWindow)
-	for _, f := range []string{fateOpened, fateMergedOpen, fateMergedRound, fateSwallowed, fateUnmapped, fateUnparseable, fateUnseen, fateLost} {
+	for _, f := range []string{fateOpened, fateMergedOpen, fateMergedRound, fateSwallowed, fateUnmapped, fateUnparseable, fateUnseen, fateDeadLetter, fateCounted, fateIgnored, fateLost} {
 		fmt.Fprintf(&b, "  %-75s all %4d  window %4d\n", f, r.Fates[f], r.FatesInWindow[f])
 	}
 	fmt.Fprintf(&b, "incidents %d; fingerprints with >1 incident %d (extra incidents %d); states %v\n", r.Incidents, r.DupFingerprints, r.DupIncidents, r.States)
@@ -553,6 +655,11 @@ func (r stormResult) log(t *testing.T) {
 	fmt.Fprintf(&b, "still open after every alert cleared %d\n", r.StillOpen)
 	fmt.Fprintf(&b, "root first diagnosed at +%s, diagnoser call #%d\n", r.RootFirstAt, r.RootCallIndex)
 	fmt.Fprintf(&b, "failing owners' calls %v; report errors %d\n", r.FailingCalls, r.ReportErrors)
+	if r.Letters != nil || r.UnmappedMetric > 0 {
+		fmt.Fprintf(&b, "dead letters %d (file %d bytes); unmapped metric %d; round lines %d listing %d (most names %d); unseen metric %d (listed %d)\n",
+			len(r.Letters), r.LettersFileBytes, r.UnmappedMetric, r.RoundLines, r.RoundListed, r.RoundMaxNames, r.UnseenMetric, r.UnseenListed)
+	}
+	fmt.Fprintf(&b, "prometheus queries %d (%.2f a pass)\n", r.PromQueries, float64(r.PromQueries)/float64(r.Rounds))
 	fmt.Fprintf(&b, "passes %d; pass wall time max %s mean %s; heap peak %.1f MB", r.Rounds, r.RoundMax, r.RoundMean, float64(r.HeapPeak)/(1<<20))
 	t.Log("\n" + b.String())
 }
@@ -560,7 +667,7 @@ func (r stormResult) log(t *testing.T) {
 // The default storm: today's baseline, pinned. A change of any number here is a change of intake behaviour: on
 // purpose (a later step, behind its switch, with this test updated in the same PR) or a regression.
 func TestStormBaseline(t *testing.T) {
-	r := runStorm(t, 1)
+	r := runStorm(t, 1, false)
 	r.log(t)
 	if r.InputsInWindow != 200 {
 		t.Fatalf("the default storm has %d inputs within 60 s, want 200", r.InputsInWindow)
@@ -577,9 +684,14 @@ func TestStormBaseline(t *testing.T) {
 	//   - gap 3 (silent drops): 33 unmapped alerts and 2 unparseable pushes leave no record
 	//   - gap 5 (flapping): every re-fire of a flapping alert is a new incident (34 fingerprints with more than one)
 	//   - order: the root fired at 15 s; 12 caller diagnoses ran before it (passes at 0 s and 10 s)
+	checkBaseline(t, r, map[string]int{"unmapped": 33, "unparseable": 2})
+}
+
+// checkBaseline: the numbers that are the same with every switch of this suite; extra: the ones that are not.
+func checkBaseline(t *testing.T, r stormResult, extra map[string]int) {
+	t.Helper()
 	want := map[string]int{
-		"inputs": 370, "opened": 279, "merged-open": 23, "merged-round": 17, "swallowed": 16, "unmapped": 33,
-		"unparseable": 2, "unseen": 0, "window-opened": 125,
+		"inputs": 370, "opened": 279, "merged-open": 23, "merged-round": 17, "swallowed": 16, "unseen": 0, "window-opened": 125,
 		"incidents": 279, "dup-fingerprints": 34, "dup-incidents": 164,
 		"report-only": 36, "pr-open": 1, "resolved": 242, "still-open": 37,
 		"diagnoser-calls": 268, "calls-others": 32, "correlated": 140, "closed-unseen": 107,
@@ -594,6 +706,10 @@ func TestStormBaseline(t *testing.T) {
 		"still-open": r.StillOpen, "diagnoser-calls": r.DiagnoserCalls, "calls-others": r.CallsOthers,
 		"correlated": r.Correlated, "closed-unseen": r.ClosedUnseen, "root-first-at-s": int(r.RootFirstAt / time.Second),
 		"root-call-index": r.RootCallIndex, "report-errors": r.ReportErrors,
+		"counted": r.Fates[fateCounted], "dead-letter": r.Fates[fateDeadLetter], "ignored": r.Fates[fateIgnored],
+	}
+	for _, k := range []string{"unmapped", "unparseable", "counted", "dead-letter", "ignored"} {
+		want[k] = extra[k]
 	}
 	for k, w := range want {
 		if got[k] != w {
@@ -616,9 +732,48 @@ func TestStormLarge(t *testing.T) {
 	if testing.Short() {
 		t.Skip("large storm: -short")
 	}
-	r := runStorm(t, 10)
+	off := runStorm(t, 10, false)
+	off.log(t)
+	r := runStorm(t, 10, true)
 	r.log(t)
-	if r.Fates[fateLost] != 0 {
-		t.Errorf("%d inputs unaccounted", r.Fates[fateLost])
+	if r.Fates[fateLost] != 0 || off.Fates[fateLost] != 0 {
+		t.Errorf("inputs unaccounted: off %d, on %d", off.Fates[fateLost], r.Fates[fateLost])
+	}
+	// dead_letter on: the flaps that fired and cleared between two scans (6 at this scale) are counted now — exactly
+	// those, none of the flaps a scan did see
+	if r.Fates[fateUnseen] != 6 || r.UnseenMetric != 6 || r.UnseenListed != 6 {
+		t.Errorf("unseen: fates %d, metric %d, listed %d; want 6", r.Fates[fateUnseen], r.UnseenMetric, r.UnseenListed)
+	}
+	// the cost: one more query per scan (the first scan has nothing to look back over)
+	if extra := r.PromQueries - off.PromQueries; extra != off.Rounds-1 {
+		t.Errorf("prometheus queries off %d, on %d: %d more, want one per scan after the first (%d)", off.PromQueries, r.PromQueries, extra, off.Rounds-1)
+	}
+	if r.Incidents != off.Incidents || r.DiagnoserCalls != off.DiagnoserCalls {
+		t.Errorf("on changed the loop: incidents %d vs %d, diagnoser calls %d vs %d", r.Incidents, off.Incidents, r.DiagnoserCalls, off.DiagnoserCalls)
+	}
+}
+
+// Switch dead_letter on (A5 step 2): the 2 unparseable pushes are in the dead-letter file (metadata and a redacted
+// excerpt, not the body), the 32 unmapped alerts are counted and listed (the Watchdog is dropped by its ignore rule, on
+// purpose); nothing else changes — every other number is the baseline. What still leaves no record: the 16 swallowed
+// re-fires (gap 2, a later step).
+func TestStormDeadLetters(t *testing.T) {
+	r := runStorm(t, 1, true)
+	r.log(t)
+	checkBaseline(t, r, map[string]int{"counted": 32, "dead-letter": 2, "ignored": 1})
+	if len(r.Letters) != 2 {
+		t.Fatalf("dead letters %+v, want 2", r.Letters)
+	}
+	for _, l := range r.Letters {
+		if l.Reason != intake.ReasonUnparseable || l.Length == 0 || len(l.Excerpt) > intake.ExcerptMax || l.At.IsZero() {
+			t.Errorf("dead letter %+v", l)
+		}
+	}
+	if r.UnseenMetric != 0 || r.UnseenListed != 0 {
+		t.Errorf("unseen counted %d (listed %d): every flap of the default storm is seen by a scan, want 0", r.UnseenMetric, r.UnseenListed)
+	}
+	if r.UnmappedMetric != 32 || r.RoundListed != 32 || r.RoundMaxNames > 10 || r.RoundLines == 0 {
+		t.Errorf("unmapped: metric %d, listed %d in %d lines (most names %d); want 32, 32, ≤ 10 names a line",
+			r.UnmappedMetric, r.RoundListed, r.RoundLines, r.RoundMaxNames)
 	}
 }

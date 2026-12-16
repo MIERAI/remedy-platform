@@ -17,6 +17,8 @@ type Webhook struct {
 	Mapper *Mapper
 	Sink   func(ctx context.Context, ss []contract.Symptom) error
 	Log    *slog.Logger
+	// DeadLetters: optional (switch dead_letter; nil = off): unparseable / too-large pushes and unmapped alerts.
+	DeadLetters *DeadLetters
 }
 
 // AlertmanagerPayload: the fields of the webhook body this handler uses.
@@ -55,6 +57,8 @@ func (w *Webhook) Symptoms(p AlertmanagerPayload) []contract.Symptom {
 		s, ok := w.Mapper.Symptom("alertmanager", a.Labels, a.Annotations, start, ends)
 		if ok {
 			out = append(out, s)
+		} else if w.DeadLetters != nil && ends == nil && w.Mapper.Unmapped(a.Labels) {
+			w.DeadLetters.Unmapped("alertmanager", a.Labels, start)
 		}
 	}
 	return out
@@ -68,11 +72,13 @@ func (w *Webhook) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxWebhookBody+1))
 	if err != nil || len(body) > maxWebhookBody {
+		w.DeadLetters.Dropped(ReasonTooLarge, body, err) // nil-safe
 		http.Error(rw, "body too large or unreadable", http.StatusRequestEntityTooLarge)
 		return
 	}
 	var p AlertmanagerPayload
 	if err := json.Unmarshal(body, &p); err != nil {
+		w.DeadLetters.Dropped(ReasonUnparseable, body, err) // nil-safe
 		http.Error(rw, "not an Alertmanager webhook payload", http.StatusBadRequest)
 		return
 	}

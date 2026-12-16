@@ -91,6 +91,7 @@ var Switches = []Switch{
 	unverified("action_policy.revert_only_cause", "revert a commit only when it removes just the cause", whyClosedLoop, func(c *Config) bool { return c.ActionPolicy.RevertOnlyCause }, "safety_policy.revert_only_cause"),
 	unverified("action_policy.revert_network_fields", "revert a commit that changed only the workload's own pod template network fields (hostAliases, dnsPolicy, dnsConfig, hostNetwork, ports)", whyFirst, func(c *Config) bool { return c.ActionPolicy.RevertNetworkFields }, "safety_policy.revert_network_fields"),
 	unverified("verify.regression_lag_aware", "the regression watch waits out the original fault's lag (SLO burn alerts, alerts pending since the symptom, the upstream workload of a revert)", whyFirst, func(c *Config) bool { return c.Verify.RegressionLagAware }),
+	unverified("dead_letter", "intake: unparseable pushes to a dead-letter file (redacted excerpt), unmapped alerts counted and listed per round", whyFirst, func(c *Config) bool { return c.DeadLetter != nil }),
 	unverified("action_policy.revert_upstream", "revert-change may undo the commit of the upstream workload the platform's facts name (same namespace and repository)", whyFirst, func(c *Config) bool { return c.ActionPolicy.RevertUpstream }),
 
 	// default: on unless turned off

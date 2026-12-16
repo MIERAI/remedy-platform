@@ -73,6 +73,7 @@ func runServe(args []string) error {
 		mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
 			_ = supervise.WriteMetrics(w)     // supervision faults
 			_ = server.WriteRestartMetrics(w) // escalations (restart limits)
+			_ = b.DeadLetters.WriteMetrics(w) // intake dead letters, unmapped alerts (dead_letter; nil = nothing)
 		})
 		if b.Webhook != nil {
 			mux.Handle("/alertmanager", b.Webhook)
@@ -90,6 +91,24 @@ func runServe(args []string) error {
 			_ = srv.Shutdown(sctx)
 		}()
 		log.Info("listening", "addr", addr)
+	}
+	if b.DeadLetters != nil { // the unmapped alert names, once per pass interval (the loop's report is the kernel's)
+		go func() {
+			iv := time.Duration(c.Interval)
+			if iv <= 0 {
+				iv = time.Minute
+			}
+			t := time.NewTicker(iv)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					b.LogIntakeRound(log)
+				}
+			}
+		}()
 	}
 	err = b.Server.Run(ctx)
 	if errors.Is(err, context.Canceled) {
@@ -112,7 +131,7 @@ func runOnce(args []string) error {
 			return err
 		}
 	}
-	b, _, err := build(*cfg)
+	b, log, err := build(*cfg)
 	if err != nil {
 		return err
 	}
@@ -123,6 +142,7 @@ func runOnce(args []string) error {
 		}
 	}
 	r, err := b.Server.Once(context.Background())
+	b.LogIntakeRound(log) // dead_letter: the pass's unmapped alert names (nothing when off)
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	enc.SetEscapeHTML(false)
