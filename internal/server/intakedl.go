@@ -32,22 +32,32 @@ func (c *Config) deadLetters() *intake.DeadLetters {
 
 // UnmappedLine: the round's unmapped alert names (most frequent first, at most 10) as one line for the operator; ""
 // when there were none.
-func UnmappedLine(top []intake.NameCount) string { return roundLine("intake.unmapped-top", top) }
-
-// UnseenLine: the round's alerts that fired and cleared between two scans, as one line; "" when there were none.
-func UnseenLine(top []intake.NameCount) string { return roundLine("intake.unseen-top", top) }
-
-func roundLine(key string, top []intake.NameCount) string {
+func UnmappedLine(top []intake.NameCount) string {
 	if len(top) == 0 {
 		return ""
 	}
+	total, names := roundNames(top)
+	return i18n.T("intake.unmapped-top", total, names)
+}
+
+// UnseenLine: the round's alerts that fired and cleared between two scans, as one line; "" when there were none.
+func UnseenLine(top []intake.NameCount) string {
+	if len(top) == 0 {
+		return ""
+	}
+	total, names := roundNames(top)
+	return i18n.T("intake.unseen-top", total, names)
+}
+
+// roundNames: the total and "name×count, …".
+func roundNames(top []intake.NameCount) (int, string) {
 	parts := make([]string, len(top))
 	total := 0
 	for i, nc := range top {
 		parts[i] = fmt.Sprintf("%s×%d", nc.Name, nc.Count)
 		total += nc.Count
 	}
-	return i18n.T(key, total, strings.Join(parts, ", "))
+	return total, strings.Join(parts, ", ")
 }
 
 // LogIntakeRound: the unmapped alert names and the alerts never seen by a scan since the last call, logged (nothing
