@@ -216,11 +216,12 @@ func (m *Mapper) target(r *compiledRule, labels map[string]string) contract.Targ
 
 // Symptom builds a symptom from an alert. ok=false when no rule maps the alert.
 func (m *Mapper) Symptom(source string, labels, annotations map[string]string, startsAt time.Time, endsAt *time.Time) (contract.Symptom, bool) {
+	labels = externalLabels(labels) // internalkeys.go: the platform's facts never come from an alert (rules match on them)
 	kind, rule := m.kind(labels)
 	if kind == "" {
 		return contract.Symptom{}, false
 	}
-	annotations = external(annotations) // internalkeys.go: the platform's own marks never come from an alert
+	annotations = external(annotations) // nor its marks
 	t := m.target(rule, labels)
 	key := labels["alertname"]
 	if m.cfg.Dedupe == DedupeKind {
