@@ -34,4 +34,7 @@ func TestDeadLetterConfig(t *testing.T) {
 	if !strings.Contains(line, "4") || !strings.Contains(line, "AppQueueSlow×3, DiskSlow×1") {
 		t.Fatalf("line %q", line)
 	}
+	if UnseenLine(nil) != "" || !strings.Contains(UnseenLine([]intake.NameCount{{Name: "KubePodCrashLooping", Count: 2}}), "KubePodCrashLooping×2") {
+		t.Fatal("unseen line")
+	}
 }

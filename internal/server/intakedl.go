@@ -32,7 +32,12 @@ func (c *Config) deadLetters() *intake.DeadLetters {
 
 // UnmappedLine: the round's unmapped alert names (most frequent first, at most 10) as one line for the operator; ""
 // when there were none.
-func UnmappedLine(top []intake.NameCount) string {
+func UnmappedLine(top []intake.NameCount) string { return roundLine("intake.unmapped-top", top) }
+
+// UnseenLine: the round's alerts that fired and cleared between two scans, as one line; "" when there were none.
+func UnseenLine(top []intake.NameCount) string { return roundLine("intake.unseen-top", top) }
+
+func roundLine(key string, top []intake.NameCount) string {
 	if len(top) == 0 {
 		return ""
 	}
@@ -42,15 +47,18 @@ func UnmappedLine(top []intake.NameCount) string {
 		parts[i] = fmt.Sprintf("%s×%d", nc.Name, nc.Count)
 		total += nc.Count
 	}
-	return i18n.T("intake.unmapped-top", total, strings.Join(parts, ", "))
+	return i18n.T(key, total, strings.Join(parts, ", "))
 }
 
-// LogIntakeRound: the unmapped alert names since the last call, logged (nothing when off or none).
+// LogIntakeRound: the unmapped alert names and the alerts never seen by a scan since the last call, logged (nothing
+// when off or none).
 func (b *Built) LogIntakeRound(log *slog.Logger) {
 	if b == nil || b.DeadLetters == nil {
 		return
 	}
-	if line := UnmappedLine(b.DeadLetters.Round()); line != "" {
-		log.Info(line)
+	for _, line := range []string{UnmappedLine(b.DeadLetters.Round()), UnseenLine(b.DeadLetters.RoundUnseen())} {
+		if line != "" {
+			log.Info(line)
+		}
 	}
 }

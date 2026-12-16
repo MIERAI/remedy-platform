@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -197,5 +198,117 @@ func TestUnmappedRoundTopAndBound(t *testing.T) {
 	nilDL.Dropped(ReasonUnparseable, []byte("x"), nil)
 	if nilDL.Round() != nil || nilDL.WriteMetrics(&m) != nil {
 		t.Fatal("nil DeadLetters is not a no-op")
+	}
+}
+
+// windowProm: a fake Prometheus over a timeline of firing alerts: instant ALERTS / ALERTS_FOR_STATE at the query time,
+// max_over_time(ALERTS{…}[<n>ms]) over the window before it. Records every query.
+type windowProm struct {
+	on      map[string][2]time.Time // alertname → firing [from, to)
+	queries []string
+	fail    bool // the window query fails
+}
+
+func (p *windowProm) Vector(_ context.Context, expr string, at time.Time) ([]prometheus.Sample, error) {
+	p.queries = append(p.queries, expr)
+	from, to := at, at
+	if strings.HasPrefix(expr, "max_over_time(") {
+		if p.fail {
+			return nil, fmt.Errorf("prometheus down")
+		}
+		var ms int64
+		fmt.Sscanf(expr[strings.LastIndexByte(expr, '[')+1:], "%dms", &ms)
+		from = at.Add(-time.Duration(ms) * time.Millisecond)
+	}
+	var out []prometheus.Sample
+	for _, name := range sortedNames(p.on) {
+		sp := p.on[name]
+		inWindow := from.Before(to) && !sp[0].After(to) && sp[1].After(from)
+		instant := !sp[0].After(at) && sp[1].After(at)
+		if !inWindow && !instant {
+			continue
+		}
+		l := map[string]string{"alertname": name, "namespace": "n", "pod": name + "-7c9d8f6b5d-x2k4p"}
+		v := 1.0
+		if strings.HasPrefix(expr, "ALERTS_FOR_STATE") {
+			v = float64(sp[0].Unix())
+		}
+		out = append(out, prometheus.Sample{Labels: l, Value: v})
+	}
+	return out, nil
+}
+
+func sortedNames(m map[string][2]time.Time) []string {
+	var out []string
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// dead_letter on: an alert that fired and cleared between two scans is counted (once), with one more query per scan;
+// alerts a scan saw, alerts still firing, and alerts no rule maps are not. Off: the scanner's queries as before.
+func TestUnseenBetweenScans(t *testing.T) {
+	t0 := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
+	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
+	timeline := func() map[string][2]time.Time {
+		return map[string][2]time.Time{
+			"KubePodCrashLooping":  {at(12), at(18)}, // between the scans at 10 and 20: never seen
+			"KubePodNotReady":      {at(5), at(15)},  // seen at 10, cleared before 20: seen
+			"KubeContainerWaiting": {at(15), at(40)}, // still firing at 20: seen
+			"AppQueueSlow":         {at(11), at(12)}, // between, but no rule maps it: not an incident anyway
+		}
+	}
+	scans := []int{0, 10, 20, 30}
+	for _, on := range []bool{false, true} {
+		p := &windowProm{on: timeline()}
+		var dl *DeadLetters
+		if on {
+			dl = &DeadLetters{}
+		}
+		a := &Alerts{Q: p, Mapper: dlMapper(t), DeadLetters: dl}
+		perScan := make([]int, len(scans))
+		for i, s := range scans {
+			before := len(p.queries)
+			if _, err := a.Scan(context.Background(), at(s)); err != nil {
+				t.Fatal(err)
+			}
+			perScan[i] = len(p.queries) - before
+		}
+		windows := 0
+		for _, q := range p.queries {
+			if strings.HasPrefix(q, "max_over_time(") {
+				windows++
+				if q != `max_over_time(ALERTS{alertstate="firing"}[10000ms])` {
+					t.Errorf("window query %q", q)
+				}
+			}
+		}
+		if !on {
+			if windows != 0 || fmt.Sprint(perScan) != "[1 2 2 2]" {
+				t.Fatalf("off: queries per scan %v, window queries %d; want [1 2 2 2] and none", perScan, windows)
+			}
+			continue
+		}
+		if windows != 3 || fmt.Sprint(perScan) != "[1 3 3 3]" { // the first scan has nothing to look back over
+			t.Fatalf("on: queries per scan %v, window queries %d; want [1 3 3 3] and 3", perScan, windows)
+		}
+		if got := dl.RoundUnseen(); fmt.Sprint(got) != "[{KubePodCrashLooping 1}]" {
+			t.Fatalf("unseen %v, want KubePodCrashLooping once", got)
+		}
+		var m strings.Builder
+		_ = dl.WriteMetrics(&m)
+		if !strings.Contains(m.String(), `remedy_intake_unseen_total{alertname="KubePodCrashLooping"} 1`) || strings.Contains(m.String(), `unseen_total{alertname="AppQueueSlow"}`) {
+			t.Errorf("metrics:\n%s", m.String())
+		}
+	}
+	// a failed window query only skips the count: the scan itself succeeds
+	p := &windowProm{on: timeline(), fail: true}
+	a := &Alerts{Q: p, Mapper: dlMapper(t), DeadLetters: &DeadLetters{}}
+	for _, s := range scans {
+		if _, err := a.Scan(context.Background(), at(s)); err != nil {
+			t.Fatalf("scan with a failing window query: %v", err)
+		}
 	}
 }

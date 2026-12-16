@@ -34,6 +34,8 @@ type DeadLetters struct {
 	mu          sync.Mutex
 	unmapped    map[string]int64 // alertname → occurrences (metric)
 	round       map[string]int   // alertname → occurrences since the last Round
+	unseen      map[string]int64 // alertname → alerts that fired and cleared between two scans (metric)
+	roundUnseen map[string]int   // … since the last RoundUnseen
 	letters     map[string]int64 // reason → dead letters (metric)
 	writeErrors int64
 	seen        map[string]time.Time // occurrence key → last seen
@@ -181,6 +183,35 @@ func (d *DeadLetters) prune(now time.Time) {
 	}
 }
 
+// Unseen counts a mapped alert that fired and cleared between two scans of the alert scanner (Alerts.unseen: once per
+// occurrence).
+func (d *DeadLetters) Unseen(labels map[string]string) {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.unseen == nil {
+		d.unseen, d.roundUnseen = map[string]int64{}, map[string]int{}
+	}
+	name := labels["alertname"]
+	if _, known := d.unseen[name]; !known && len(d.unseen) >= maxNames {
+		name = otherName
+	}
+	d.unseen[name]++
+	d.roundUnseen[name]++
+}
+
+// RoundUnseen: like Round, for the alerts never seen by a scan.
+func (d *DeadLetters) RoundUnseen() []NameCount {
+	if d == nil {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return top(d.roundUnseen)
+}
+
 // Round: the unmapped alert names since the last call, most frequent first (ties by name), at most 10; resets them.
 func (d *DeadLetters) Round() []NameCount {
 	if d == nil {
@@ -188,12 +219,17 @@ func (d *DeadLetters) Round() []NameCount {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	out := make([]NameCount, 0, len(d.round))
-	for n, c := range d.round {
+	d.prune(d.now())
+	return top(d.round)
+}
+
+// top: the most frequent names (ties by name), at most roundTopN; clears m. Under mu.
+func top(m map[string]int) []NameCount {
+	out := make([]NameCount, 0, len(m))
+	for n, c := range m {
 		out = append(out, NameCount{n, c})
 	}
-	clear(d.round)
-	d.prune(d.now())
+	clear(m)
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Count != out[j].Count {
 			return out[i].Count > out[j].Count
@@ -220,6 +256,10 @@ func (d *DeadLetters) WriteMetrics(w io.Writer) error {
 	b.WriteString("# HELP remedy_intake_dead_letters_total Pushes intake could not take, written to the dead-letter file.\n# TYPE remedy_intake_dead_letters_total counter\n")
 	for _, r := range sortedKeys(d.letters) {
 		fmt.Fprintf(&b, "remedy_intake_dead_letters_total{reason=%q} %d\n", r, d.letters[r])
+	}
+	b.WriteString("# HELP remedy_intake_unseen_total Mapped alerts that fired and cleared between two scans (no incident).\n# TYPE remedy_intake_unseen_total counter\n")
+	for _, n := range sortedKeys(d.unseen) {
+		fmt.Fprintf(&b, "remedy_intake_unseen_total{alertname=%q} %d\n", n, d.unseen[n])
 	}
 	fmt.Fprintf(&b, "# HELP remedy_intake_dead_letter_write_errors_total Dead letters counted but not written to the file.\n# TYPE remedy_intake_dead_letter_write_errors_total counter\nremedy_intake_dead_letter_write_errors_total %d\n", d.writeErrors)
 	d.mu.Unlock()
