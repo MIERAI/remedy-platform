@@ -39,6 +39,11 @@ type ActionPolicyConfig struct {
 	// joins the network place's fix surface (axisrules.Fixes.RevertNetworkFields). NetworkPolicy, Service, Ingress
 	// and cluster-level objects stay a human's. Default off.
 	RevertNetworkFields bool `yaml:"revert_network_fields,omitempty"`
+	// RevertUpstream: a revert-change may undo the repository commit of a workload the alerting one depends on (same
+	// namespace and repository), when the platform's facts show that workload's commit followed by its rollout before
+	// the symptom (the dependency localization's suspect, or the upstream facts); the model's culprit only picks which
+	// workload's facts are read (axisrules.Fixes.RevertUpstream). PR only; verified on the alerting symptom. Default off.
+	RevertUpstream bool `yaml:"revert_upstream,omitempty"`
 }
 
 // AllowConfig: action_policy.allow.

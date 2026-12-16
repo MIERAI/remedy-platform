@@ -92,6 +92,7 @@ var Switches = []Switch{
 	unverified("verify.trigger", "resolve only after the triggering alert stops firing", whyClosedLoop, func(c *Config) bool { return c.Verify.Trigger }),
 	unverified("action_policy.revert_only_cause", "revert a commit only when it removes just the cause", whyClosedLoop, func(c *Config) bool { return c.ActionPolicy.RevertOnlyCause }, "safety_policy.revert_only_cause"),
 	unverified("action_policy.revert_network_fields", "revert a commit that changed only the workload's own pod template network fields (hostAliases, dnsPolicy, dnsConfig, hostNetwork, ports)", whyFirst, func(c *Config) bool { return c.ActionPolicy.RevertNetworkFields }, "safety_policy.revert_network_fields"),
+	unverified("action_policy.revert_upstream", "revert-change may undo the commit of the upstream workload the platform's facts name (same namespace and repository)", whyFirst, func(c *Config) bool { return c.ActionPolicy.RevertUpstream }),
 
 	// default: on unless turned off
 	onByDefault("domain.enabled", "triage, then domain experts before the AI diagnosis (with an ai section)"),

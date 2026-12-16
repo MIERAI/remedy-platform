@@ -33,6 +33,10 @@ type Fixes struct {
 	// repository commit behind it is the platform's finding and changed nothing but the workload's own pod template
 	// network fields (networkRevert). Every other network fault stays report-only (ACTION-POLICY 3).
 	RevertNetworkFields bool
+	// RevertUpstream: a revert-change may undo the repository commit of a workload the target depends on (the culprit),
+	// when the platform's facts show that workload's commit and rollout (FactsOfUpstream; action_policy.revert_upstream).
+	// Not part of Any (it changes no fact, only which workload a revert may act on).
+	RevertUpstream bool
 }
 
 // Any: whether one of the switches is on.
