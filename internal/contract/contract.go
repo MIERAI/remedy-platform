@@ -20,10 +20,12 @@ import "time"
 //	1.5  diagnosis.shadow, outcome.shadow (what shadow knowledge entries would have concluded; informational)
 //	1.6  outcome.shared_from (the incident whose diagnosis an incident shares), knowledge provenance.incidents and the
 //	     screening's result fields (remedy knowledge screen)
+//	1.7  diagnosis.gate_tier, outcome.data_class / gate_bypassed / label_source / merge_verdict (the accuracy gate's
+//	     cold start, design §5)
 //
 // A consumer built against an older minor version ignores unknown fields and treats an unknown outcome state as
 // unresolved: the incident is not closed, the fix is not counted as effective (design §0「版本化契约」).
-const ContractVersion = "1.6"
+const ContractVersion = "1.7"
 
 // Schema identifiers. Every top-level document carries one in its "schema" field.
 const (
@@ -344,7 +346,17 @@ type Diagnosis struct {
 	Reason     string    `json:"reason,omitempty"`      // why report-only / why no conclusion
 	Cost       *Cost     `json:"cost,omitempty"`        // AI: the model calls of this diagnosis
 	At         time.Time `json:"at"`
+	// GateTier: how the accuracy gate let this diagnosis through, when not by its record (contract 1.7):
+	// GateTierLabBypass (gate.lab_bypass turned its report-only answer into a PR) or GateTierColdStart (a low-trust
+	// draft PR because the category has too few samples, gate.cold_start). "" = the gate's own answer (or not gated).
+	GateTier string `json:"gate_tier,omitempty"`
 }
+
+// Diagnosis.GateTier values.
+const (
+	GateTierLabBypass = "lab_bypass"
+	GateTierColdStart = "cold_start"
+)
 
 // Shadow: the conclusion a shadow knowledge entry would have given, in summary (contract 1.5).
 type Shadow struct {
@@ -455,7 +467,29 @@ type Outcome struct {
 	// itself held: VerifiedCause) or CureRollout (the fix replaced the target's pods / changed their template, and no
 	// check of the cause held: the symptom may have gone with the old pods, whatever the cause was).
 	Cure string `json:"cure,omitempty"`
+
+	// The accuracy gate's cold start (gate.cold_start, design §5; contract 1.7). Written only by an instance with
+	// gate.cold_start or gate.lab_bypass on; absent otherwise.
+	// DataClass: the data class of the instance that recorded the outcome (synthetic | personal | production). With
+	// cold start on, the gate counts only outcomes of its own class.
+	DataClass string `json:"data_class,omitempty"`
+	// GateBypassed: the diagnosis passed the gate by gate.lab_bypass (Diagnosis.GateTier). Never a gate sample.
+	GateBypassed bool `json:"gate_bypassed,omitempty"`
+	// LabelSource: where Human came from when not typed by a labeler: LabelMerge (a human merged the cold-start PR and
+	// the platform verified the cause gone; or a merged one that did not resolve), LabelReject (a human closed it as a
+	// wrong diagnosis / wrong fix), LabelAudit (a spot check: the platform did not fill Human, the human must choose).
+	LabelSource string `json:"label_source,omitempty"`
+	// MergeVerdict: what the merge alone said (correct | incorrect) — kept on audited outcomes to compare with the
+	// human's answer (more than 10% disagreement voids the category's merge labels).
+	MergeVerdict string `json:"merge_verdict,omitempty"`
 }
+
+// Outcome.LabelSource values.
+const (
+	LabelMerge  = "merge"
+	LabelReject = "reject"
+	LabelAudit  = "audit"
+)
 
 // Outcome.Verified checks.
 const (

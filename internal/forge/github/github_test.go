@@ -77,6 +77,19 @@ func TestOpen(t *testing.T) {
 	f.has(t, "git -c core.hooksPath=/dev/null -c commit.gpgsign=false push --quiet --force origin HEAD:refs/heads/remedy/x")
 }
 
+// OpenDraft: the same call with --draft (the accuracy gate's cold-start PRs).
+func TestOpenDraft(t *testing.T) {
+	f := &fake{answers: map[string]string{
+		"gh repo view o/r": "main\n",
+		"gh pr create":     "https://github.com/o/r/pull/43\n",
+	}}
+	pr, err := newForge(f).OpenDraft(context.Background(), "o/r", "remedy/x", "标题", "正文", "/wd")
+	if err != nil || pr.ID != "43" {
+		t.Fatalf("pr = %+v %v", pr, err)
+	}
+	f.has(t, "gh pr create --repo o/r --base main --head remedy/x --title 标题 --body-file - --draft")
+}
+
 func TestOpenFailureDeletesBranch(t *testing.T) {
 	f := &fake{answers: map[string]string{"gh repo view": "main"}, fail: map[string]bool{"gh pr create": true}}
 	if _, err := newForge(f).Open(context.Background(), "o/r", "remedy/x", "t", "b", "/wd"); err == nil {

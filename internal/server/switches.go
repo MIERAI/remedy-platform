@@ -87,6 +87,7 @@ var Switches = []Switch{
 	unverified("verify.discriminating", "verify checks that already held at detection are not evidence", whyClosedLoop, func(c *Config) bool { return c.Verify.Discriminating }),
 	unverified("verify.revert_cause", "a resolved revert-change records a cause check when the culprit commit's change is gone from the live workload", whyClosedLoop, func(c *Config) bool { return c.Verify.RevertCause }),
 	unverified("verify.cure", "a resolution records cause_removed vs rollout", whyClosedLoop, func(c *Config) bool { return c.Verify.Cure }),
+	unverified("gate.cold_start", "a model conclusion stopped only for too few samples whose fix reverts the platform-found commit becomes a low-trust draft PR; merges become labels (1 in 5 audited)", whyClosedLoop, func(c *Config) bool { return c.Gate.ColdStart }, "safety_policy.accuracy_gate.cold_start"),
 	unverified("gate.exclude_rollout_cures", "rollout-only cures not counted accurate in the gate", whyClosedLoop, func(c *Config) bool { return c.Gate.ExcludeRolloutCures }),
 	unverified("verify.trigger", "resolve only after the triggering alert stops firing", whyClosedLoop, func(c *Config) bool { return c.Verify.Trigger }),
 	unverified("action_policy.revert_only_cause", "revert a commit only when it removes just the cause", whyClosedLoop, func(c *Config) bool { return c.ActionPolicy.RevertOnlyCause }, "safety_policy.revert_only_cause"),
