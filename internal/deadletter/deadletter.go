@@ -1,7 +1,7 @@
 // Package deadletter: the incidents' dead letters (A5 intake design v0.1 §2.3, step 3; switch dead_letter.max_failures).
-// A plugin of the loop's server.DeadLetterPolicy: every failed step of an incident (an ordinary error of the
-// diagnoser, the proposer, the forge or the verifier; a panic or a timeout; a diagnosis cancelled at pass_max) is
-// counted on the incident itself — the annotation AnnotationFailures of its symptom, so a restart loses nothing — and
+// A plugin of the loop's server.DeadLetterPolicy: every failed step of an incident not yet handed to a forge (open,
+// diagnosing, diagnosed, proposed: an ordinary error of the diagnoser or the proposer, a panic or a timeout, a
+// diagnosis cancelled at pass_max) is counted on the incident itself — the annotation AnnotationFailures of its symptom, so a restart loses nothing — and
 // at MaxFailures within Window the incident is parked: the loop ends it report only for a human with the note this
 // policy writes, and the annotation admission.AnnotationDeadLetter keeps it from ever being proposed. Nothing is
 // deleted. Memory: one counter per step and cause; disk: one bounded annotation per incident.
@@ -41,8 +41,6 @@ const (
 const (
 	StepDiagnose = "diagnose"
 	StepPropose  = "propose"
-	StepForge    = "forge"
-	StepVerify   = "verify"
 )
 
 // Causes.
@@ -86,17 +84,15 @@ type Policy struct {
 	parked map[[2]string]int64 // step, cause → incidents parked
 }
 
-// stepOf: the step a failure of an incident in this state is of ("" = not a step that is retried: not counted).
+// stepOf: the step a failure of an incident in this state is of ("" = not counted). An incident with an open PR or an
+// applied fix (pr-open, merged, verifying) is never parked: report only would drop the tracking of a real PR or of a
+// fix already live (and a forge outage would park every open PR); its failures stay errors of the pass, as before.
 func stepOf(state string) string {
 	switch state {
 	case admission.StateOpen, admission.StateDiagnosing:
 		return StepDiagnose
 	case admission.StateDiagnosed, admission.StateProposed:
 		return StepPropose
-	case admission.StatePROpen:
-		return StepForge
-	case admission.StateMerged, admission.StateVerifying:
-		return StepVerify
 	}
 	return ""
 }

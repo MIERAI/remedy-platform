@@ -69,7 +69,7 @@ func TestFailedRuns(t *testing.T) {
 	}
 	// defaults
 	d := &Policy{}
-	in = inc(admission.StateVerifying)
+	in = inc(admission.StateDiagnosed)
 	for i := range DefaultMaxFailures {
 		var park string
 		var wp *port.Incident
@@ -83,8 +83,8 @@ func TestFailedRuns(t *testing.T) {
 
 func TestStepsAndCauses(t *testing.T) {
 	for state, step := range map[string]string{admission.StateOpen: StepDiagnose, admission.StateDiagnosing: StepDiagnose,
-		admission.StateDiagnosed: StepPropose, admission.StateProposed: StepPropose, admission.StatePROpen: StepForge,
-		admission.StateMerged: StepVerify, admission.StateVerifying: StepVerify, admission.StateReportOnly: "",
+		admission.StateDiagnosed: StepPropose, admission.StateProposed: StepPropose, admission.StatePROpen: "",
+		admission.StateMerged: "", admission.StateVerifying: "", admission.StateReportOnly: "",
 		admission.StateResolved: "", admission.StateNoFix: "", admission.StateRejected: ""} {
 		if got := stepOf(state); got != step {
 			t.Errorf("%s: step %q, want %q", state, got, step)
@@ -122,12 +122,12 @@ func TestSummaryBoundedAndRedacted(t *testing.T) {
 func TestList(t *testing.T) {
 	p := &Policy{MaxFailures: 1}
 	a, _, _ := p.Failed(inc(admission.StateDiagnosing), errors.New("a"), t0)
-	b := inc(admission.StatePROpen)
+	b := inc(admission.StateProposed)
 	b.ID = "inc-2"
 	bw, _, _ := p.Failed(b, errors.New("b"), t0.Add(time.Hour))
 	bw.State = admission.StateResolved // closed when its alert cleared: still listed
 	es := List([]port.Incident{*a, inc(admission.StateReportOnly), *bw})
-	if len(es) != 2 || es[0].Incident != "inc-2" || es[0].Parked != "forge:error" || es[1].Failures.Count != 1 || es[0].Alert != "A" {
+	if len(es) != 2 || es[0].Incident != "inc-2" || es[0].Parked != "propose:error" || es[1].Failures.Count != 1 || es[0].Alert != "A" {
 		t.Errorf("list %+v", es)
 	}
 	var nilP *Policy

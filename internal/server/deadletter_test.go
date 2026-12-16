@@ -290,3 +290,53 @@ func TestDeadLetterPolicyConfig(t *testing.T) {
 		}
 	}
 }
+
+// badForge: Get errors (a code host outage) or panics; the rest as fakeForge.
+type badForge struct {
+	*fakeForge
+	panics bool
+	gets   int
+}
+
+func (f *badForge) Get(context.Context, string, string) (port.PR, error) {
+	f.gets++
+	if f.panics {
+		panic("forge plugin bug")
+	}
+	return port.PR{}, errors.New("forge: 503")
+}
+
+// An incident with an open PR (or a fix already applied) is never parked: a forge that errors 10 times, or a PR poll
+// that panics, leaves it pr-open — its PR stays tracked, its outcome is still the verifier's — and nothing is counted.
+func TestDeadLetterNeverParksOpenPR(t *testing.T) {
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	for _, panics := range []bool{false, true} {
+		g, d, p := dlRig(t, Options{}, 2)
+		d.set(false, false)
+		a := occurrence(0)
+		g.alert.set(a)
+		g.once(t) // diagnosed with a fix → proposed → pr-open
+		inc := incidentsOf(t, g, a.Fingerprint)[0]
+		if inc.State != StatePROpen {
+			t.Fatalf("setup: %s, want pr-open", inc.State)
+		}
+		bf := &badForge{fakeForge: g.prop.forge, panics: panics}
+		g.s.d.Forge = bf
+		errs := 0
+		for range 10 {
+			g.clock.add(time.Minute)
+			errs += len(g.once(t).Errors)
+		}
+		inc = incidentsOf(t, g, a.Fingerprint)[0]
+		if bf.gets != 10 || errs < 10 || inc.State != StatePROpen || inc.PR == nil || admission.DeadLettered(inc) || deadletter.Of(inc) != nil {
+			t.Fatalf("panics %v: gets %d, errors %d, state %s, failures %+v; want still pr-open, nothing counted", panics, bf.gets, errs, inc.State, deadletter.Of(inc))
+		}
+		var m strings.Builder
+		_ = p.WriteMetrics(&m)
+		if strings.Contains(m.String(), "remedy_dead_letters_total{") {
+			t.Errorf("panics %v: parked something:\n%s", panics, m.String())
+		}
+	}
+}

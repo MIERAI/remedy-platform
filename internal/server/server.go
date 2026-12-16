@@ -385,7 +385,6 @@ func (s *Server) verify(ctx context.Context, r *Report, inc port.Incident, now t
 	d, err := s.d.Verifier.Check(ctx, inc)
 	if err != nil {
 		r.fail(err)
-		s.failed(ctx, r, inc.ID, err, now)
 		return nil
 	}
 	if d.Changed {
@@ -714,13 +713,11 @@ func (s *Server) propose(ctx context.Context, r *Report, inc port.Incident, now 
 func (s *Server) pollPR(ctx context.Context, r *Report, inc port.Incident, now time.Time) {
 	if inc.PR == nil {
 		r.fail(fmt.Errorf("incident %s is pr-open without a PR", inc.ID))
-		s.failed(ctx, r, inc.ID, errors.New("pr-open without a PR"), now)
 		return
 	}
 	pr, err := s.d.Forge.Get(ctx, inc.PR.Repo, inc.PR.ID)
 	if err != nil {
 		r.fail(fmt.Errorf("forge %s: %w", inc.ID, err))
-		s.failed(ctx, r, inc.ID, err, now)
 		return
 	}
 	switch pr.State {
