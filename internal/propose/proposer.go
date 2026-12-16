@@ -67,6 +67,8 @@ type Proposer struct {
 	// MitigationDefaults: verify templates for mitigations by op ("*" = any op), user config
 	// verify.mitigation. Rule mitigations bring their own.
 	MitigationDefaults map[string]contract.VerifySpec
+	// Consistency: optional; the target must show the signal the change acts on (consistency.go).
+	Consistency *Consistency
 	// OpGate: optional; per-op precision (gate.OpPrecision): a demoted op is reported, not proposed.
 	OpGate interface {
 		AllowOp(ctx context.Context, op, track string) (bool, string, error)
@@ -122,6 +124,14 @@ func (p *Proposer) Handle(ctx context.Context, in Input) (Result, error) {
 			return Result{Action: ActionNone, Proposal: &prop,
 				Reason: i18n.T("prop.tried", prop.ID)}, nil
 		}
+	}
+	if why := p.Consistency.CheckCategory(in.Symptom, prop.Category); why != "" {
+		return Result{Action: ActionNone, Proposal: &prop, Reason: why}, nil
+	}
+	if why, err := p.Consistency.Check(ctx, in.Symptom, prop.Change); err != nil {
+		return Result{}, err
+	} else if why != "" {
+		return Result{Action: ActionNone, Proposal: &prop, Reason: why}, nil
 	}
 	if p.OpGate != nil {
 		ok, why, err := p.OpGate.AllowOp(ctx, prop.Change.Plugin+"/"+prop.Change.Op, prop.Track)

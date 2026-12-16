@@ -70,6 +70,7 @@ func onByDefault(key, what string, aliases ...string) Switch {
 // Switches: the registry.
 var Switches = []Switch{
 	// unverified: first-version features never measured
+	unverified("consistency", "symptom / action consistency check before a PR", whyFirst, func(c *Config) bool { return c.Consistency != nil }),
 	unverified("horizontal_scan", "after a verified fix, scan other workloads for the same defect", whyFirst, func(c *Config) bool { return c.HorizontalScan != nil }),
 	unverified("observability_gap", "which side an absent SLI is wrong on; definition-side changes", whyFirst, func(c *Config) bool { return c.ObsGap != nil }),
 	unverified("gate.op_precision", "per-op precision gate over a recent window", whyFirst, func(c *Config) bool { return c.Gate.OpPrecision != nil }, "safety_policy.op_precision"),

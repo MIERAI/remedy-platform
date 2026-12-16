@@ -36,6 +36,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/intake"
 	"github.com/MIERAI/remedy-platform/internal/port"
+	"github.com/MIERAI/remedy-platform/internal/propose"
 	"github.com/MIERAI/remedy-platform/internal/regress"
 	"github.com/MIERAI/remedy-platform/internal/rule"
 	"github.com/MIERAI/remedy-platform/internal/scan"
@@ -114,6 +115,8 @@ type Config struct {
 	State     string       `yaml:"state"`      // directory for the SQLite store and the verify hold file
 	FixersDir string       `yaml:"fixers_dir"` // where remedy-fixer-<plugin> executables are looked up first (then PATH)
 	Ledger    LedgerConfig `yaml:"ledger"`
+	// Consistency: symptom / action consistency before a PR (nil = off).
+	Consistency *ConsistencyConfig `yaml:"consistency,omitempty"`
 	// Gate: lab bypass (lab only), per-op precision.
 	Gate GateConfig `yaml:"gate,omitempty"`
 	// Regression: closed incidents → replay fixtures (design §6.10; nil = off).
@@ -540,6 +543,13 @@ func (v VerifyConfig) HealthOn() bool {
 	return v.Trigger
 }
 
+// ConsistencyConfig: symptom / action consistency before a PR (propose.Consistency). The built-in checks
+// (kube-state-metrics + cAdvisor) run against source; checks replaces them per signal (memory | cpu | probe).
+type ConsistencyConfig struct {
+	Source string                           `yaml:"source"`
+	Checks map[string][]propose.SignalCheck `yaml:"checks,omitempty"`
+}
+
 // GateConfig: the gates around PRs besides the per-category accuracy gate.
 type GateConfig struct {
 	// LabBypass: LAB ONLY (lab.go).
@@ -555,6 +565,19 @@ type OpPrecisionConfig struct {
 	Window     int     `yaml:"window,omitempty"`      // default 20
 	MinSamples int     `yaml:"min_samples,omitempty"` // default 5
 	Threshold  float64 `yaml:"threshold,omitempty"`   // default 0.5
+}
+
+// consistency: the configured checker (nil = off).
+func (c *Config) consistency(srcs port.Sources) *propose.Consistency {
+	cc := c.Consistency
+	if cc == nil {
+		return nil
+	}
+	checks := propose.DefaultConsistency(cc.Source)
+	for k, v := range cc.Checks {
+		checks[k] = v
+	}
+	return &propose.Consistency{Sources: srcs, Checks: checks}
 }
 
 // RegressionConfig: incident → regression fixture capture (internal/regress).
@@ -632,7 +655,6 @@ var removedOptions = []struct{ section, key, why string }{
 	{"recent_change", "config_refs", "removed 2026-12-15: the single-switch examination showed no reduction of overreach"},
 	{"recent_change", "facts_only", "removed 2026-12-15: the single-switch examination showed no reduction of overreach"},
 	{"ai", "samples", "removed 2026-12-16: majority voting over several model runs raised agreement but did not reduce wrong conclusions"},
-	{"", "consistency", "removed 2026-12-16: the symptom / action check before a PR triggered in 1 of 72 runs and was never shown useful"},
 	{"", "peer_diff", "removed 2026-12-16: the peer comparison stage never concluded in the fault zoo (it needs a repository-declared healthy side)"},
 }
 
