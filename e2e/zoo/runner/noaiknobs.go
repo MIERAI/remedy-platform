@@ -2,7 +2,7 @@ package main
 
 // ZOO_NOAI_FIXES (2026-12-14): switches of the model-free path, on or a comma list of parts. Each part lives in its
 // own file noaiknobs_<part>.go and registers itself (noaiPart): the name, the top-level block it adds, what the config
-// must already have, its place in the order (the order the engine's model-free stages run: diffdx, peerdiff, deploc)
+// must already have, its place in the order (the order the engine's model-free stages run: diffdx, deploc)
 // and whether on includes it (on keeps meaning what jobs already queued with it meant: parts added later are only
 // turned on by name).
 //

@@ -10,7 +10,7 @@ import (
 )
 
 var pipelineBase = "sources: {prometheus: {type: prometheus, url: 'http://x'}}\nrules: [" + absRules + "]\n" +
-	"kube_state: {kubeconfig: /k}\nworkload_spec: true\nvocab: v0.2\npeer_diff: {enabled: true}\ndifferential: {enabled: true}\ndep_localization: {}\n"
+	"kube_state: {kubeconfig: /k}\nworkload_spec: true\nvocab: v0.2\ndifferential: {enabled: true}\ndep_localization: {}\n"
 
 var absRules, _ = filepath.Abs("../../rules")
 
@@ -18,21 +18,21 @@ var absRules, _ = filepath.Abs("../../rules")
 // order reaches the engine; no pipeline section leaves the engine on today's order.
 func TestPipelineConfig(t *testing.T) {
 	for body, want := range map[string]string{
-		"pipeline: {diagnose: [rules, diff-trees]}\n":       "unknown stage",
-		"pipeline: {diagnose: [rules, model]}\n":            "not configured",
-		"pipeline: {diagnose: [rules, peer_diff, rules]}\n": "twice",
-		"pipeline: {diagnose: []}\n":                        "at least one",
+		"pipeline: {diagnose: [rules, diff-trees]}\n":          "unknown stage",
+		"pipeline: {diagnose: [rules, model]}\n":               "not configured",
+		"pipeline: {diagnose: [rules, differential, rules]}\n": "twice",
+		"pipeline: {diagnose: []}\n":                           "at least one",
 	} {
 		if _, err := loadYAML(t, pipelineBase+body); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: %v, want %q", body, err, want)
 		}
 	}
-	c, err := loadYAML(t, pipelineBase+"pipeline: {diagnose: [differential, peer_diff, dep_localization, rules]}\n")
+	c, err := loadYAML(t, pipelineBase+"pipeline: {diagnose: [differential, dep_localization, rules]}\n")
 	if err != nil {
 		t.Fatal(err)
 	}
 	eng, err := ruleEngine(c, Sources{})
-	if err != nil || !reflect.DeepEqual(eng.Pipeline, []string{"differential", "peer_diff", "dep_localization", "rules"}) {
+	if err != nil || !reflect.DeepEqual(eng.Pipeline, []string{"differential", "dep_localization", "rules"}) {
 		t.Fatalf("%v %v", eng.Pipeline, err)
 	}
 	c, err = loadYAML(t, pipelineBase)
@@ -40,7 +40,7 @@ func TestPipelineConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	if eng, err = ruleEngine(c, Sources{}); err != nil || eng.Pipeline != nil ||
-		!reflect.DeepEqual(pipeline.Names(eng.Stages), []string{"differential", "peer_diff", "dep_localization"}) {
+		!reflect.DeepEqual(pipeline.Names(eng.Stages), []string{"differential", "dep_localization"}) {
 		t.Fatalf("default: %v %v %v", eng.Pipeline, pipeline.Names(eng.Stages), err)
 	}
 }

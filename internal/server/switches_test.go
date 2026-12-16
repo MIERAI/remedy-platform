@@ -152,7 +152,7 @@ func TestUnverifiedSwitchWarning(t *testing.T) {
 		t.Fatalf("default config warns:\n%s", buf.String())
 	}
 	c, err = loadYAML(t, labBase+"verify: {cure: true, trigger: true}\npipeline: {arbitration: conservative}\n"+
-		"safety_policy: {version: remedy.policy/v1, repeat: {limit: 2, window: 30m}}\nai: {model: m, sources: [prometheus], samples: 1}\n")
+		"safety_policy: {version: remedy.policy/v1, repeat: {limit: 2, window: 30m}}\nai: {model: m, sources: [prometheus]}\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestSwitchTable(t *testing.T) {
 	if n[SwitchDefault]+n[SwitchOption]+n[SwitchUnverified] != len(Switches) {
 		t.Fatalf("counts %v", n)
 	}
-	for _, w := range []string{"# switches: ", "## unverified (23)", "verify.cure  expires 2027-01-31", "gate.op_precision (also [safety_policy.op_precision])"} {
+	for _, w := range []string{"# switches: ", "## unverified (21)", "verify.cure  expires 2027-01-31", "gate.op_precision (also [safety_policy.op_precision])"} {
 		if !strings.Contains(out, w) {
 			t.Errorf("no %q in\n%s", w, out)
 		}

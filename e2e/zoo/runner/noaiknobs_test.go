@@ -49,7 +49,7 @@ func TestNoAIKnobs(t *testing.T) {
 		}
 	}
 	for v, want := range map[string]string{
-		"nope":    "want on, off or a comma list of diffdx, peerdiff, deploc",
+		"nope":    "want on, off or a comma list of diffdx, deploc",
 		"deploc,": "want on, off",
 	} {
 		if _, err := noaiFixesOn(cfg, env(map[string]string{"ZOO_NOAI_FIXES": v})); err == nil || !strings.Contains(err.Error(), want) {
@@ -65,35 +65,12 @@ func TestNoAIKnobs(t *testing.T) {
 	}
 }
 
-// peerdiff: only by name (on keeps meaning deploc only), its block loads, and with deploc the blocks follow the
-// stages' order (peerdiff before deploc).
-func TestNoAIKnobsPeerDiff(t *testing.T) {
-	dir := t.TempDir()
-	cfg := zooTemplate(t, dir)
-	got, err := noaiFixesOn(cfg, env(map[string]string{"ZOO_NOAI_FIXES": "peerdiff"}))
-	if err != nil || got != cfg+"peer_diff: {enabled: true}\n" {
-		t.Fatalf("%v\n%s", err, got)
-	}
-	p := filepath.Join(dir, "remedy.yaml")
-	if err := os.WriteFile(p, []byte(got), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	c, err := server.LoadConfig(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c.PeerDiff == nil || !c.PeerDiff.Enabled || c.DepLocalization != nil {
-		t.Fatalf("%+v %+v", c.PeerDiff, c.DepLocalization)
-	}
-	both, err := noaiFixesOn(cfg, env(map[string]string{"ZOO_NOAI_FIXES": "deploc,peerdiff"}))
-	if err != nil || both != cfg+"peer_diff: {enabled: true}\ndep_localization: {source: prometheus}\n" {
-		t.Fatalf("%v\n%s", err, both)
-	}
-	if _, err := noaiFixesOn(got, env(map[string]string{"ZOO_NOAI_FIXES": "peerdiff"})); err == nil {
-		t.Error("a second peer_diff block")
-	}
-	noKS := regexp.MustCompile(`(?m)^kube_state:.*\n`).ReplaceAllString(cfg, "")
-	if _, err := noaiFixesOn(noKS, env(map[string]string{"ZOO_NOAI_FIXES": "peerdiff"})); err == nil {
-		t.Error("accepted without kube_state")
+// peerdiff was removed with peer_diff (2026-12-16): the name is refused, it does not run silently without the part.
+func TestNoAIKnobsPeerDiffRemoved(t *testing.T) {
+	cfg := zooTemplate(t, t.TempDir())
+	for _, v := range []string{"peerdiff", "deploc,peerdiff"} {
+		if _, err := noaiFixesOn(cfg, env(map[string]string{"ZOO_NOAI_FIXES": v})); err == nil || !strings.Contains(err.Error(), "want on, off") {
+			t.Errorf("%q: %v", v, err)
+		}
 	}
 }

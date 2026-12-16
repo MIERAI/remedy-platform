@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/MIERAI/remedy-platform/internal/context/peerdiff"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/deploc"
 	"github.com/MIERAI/remedy-platform/internal/diagnose"
@@ -187,17 +186,17 @@ func (l labelsBy) Enrich(_ context.Context, s *contract.Symptom) error {
 	return nil
 }
 
-// The model-free stages (differential trees, peer diff, dependency localization), each concluding on its own incident;
+// The model-free stages (differential trees, dependency localization), each concluding on its own incident;
 // a stage that abstains is recorded as such. Record → replay is identical; turning a stage off is a difference.
 func TestTraceReplayModelFreeStages(t *testing.T) {
 	rules, _ := filepath.Abs("../../rules")
 	body := "sources: {prometheus: {type: prometheus, url: 'http://x'}}\nrules: [" + rules + "]\n" +
-		"kube_state: {kubeconfig: /k}\nworkload_spec: true\nvocab: v0.2\npeer_diff: {enabled: true}\ndifferential: {enabled: true}\ndep_localization: {}\n"
+		"kube_state: {kubeconfig: /k}\nworkload_spec: true\nvocab: v0.2\ndifferential: {enabled: true}\ndep_localization: {}\n"
 	c, err := loadYAML(t, body)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := len(c.modelFreeStages()); n != 3 || len(c.modelFreeStageNames()) != 3 {
+	if n := len(c.modelFreeStages()); n != 2 || len(c.modelFreeStageNames()) != 2 {
 		t.Fatalf("%d stages", n)
 	}
 	at := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
@@ -208,9 +207,6 @@ func TestTraceReplayModelFreeStages(t *testing.T) {
 	ctxs := labelsBy{
 		"dx": {Target: contract.Target{Kind: "Node", Labels: map[string]string{}}, Annotations: map[string]string{
 			diffdx.NodeComponentsAnnotation: "NOT RUNNING: kubelet on node w2 — Active: inactive (dead)"}},
-		"peer": {Target: contract.Target{Labels: map[string]string{peerdiff.LabelResult: "decisive", peerdiff.LabelKind: "env",
-			peerdiff.LabelObject: "Deployment/api", peerdiff.LabelDeclared: "good", peerdiff.LabelAction: "resync",
-			peerdiff.LabelWhere: "startup_config", peerdiff.LabelBad: "1", peerdiff.LabelGood: "1"}}},
 		"dep": {Target: contract.Target{Labels: map[string]string{deploc.LabelVerdict: deploc.VerdictSuspect, deploc.LabelSuspect: "StatefulSet/postgres",
 			deploc.LabelSignals: "image_pull", deploc.LabelPath: "api>postgres"}}},
 	}
@@ -229,7 +225,7 @@ func TestTraceReplayModelFreeStages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := srv.Accept(context.Background(), []contract.Symptom{sym("dx"), sym("peer"), sym("dep")}); err != nil {
+	if err := srv.Accept(context.Background(), []contract.Symptom{sym("dx"), sym("dep")}); err != nil {
 		t.Fatal(err)
 	}
 	r, err := srv.Once(context.Background())
@@ -240,7 +236,7 @@ func TestTraceReplayModelFreeStages(t *testing.T) {
 		t.Fatalf("errors %v", r.Errors)
 	}
 	attempts, err := trace.Load(dir)
-	if err != nil || len(attempts) != 3 {
+	if err != nil || len(attempts) != 2 {
 		t.Fatalf("%d attempts, %v", len(attempts), err)
 	}
 	concluded := map[string]bool{}
@@ -251,15 +247,15 @@ func TestTraceReplayModelFreeStages(t *testing.T) {
 			}
 		}
 	}
-	for _, n := range []string{"differential", "peer_diff", "dep_localization"} {
+	for _, n := range []string{"differential", "dep_localization"} {
 		if !concluded[n] {
 			t.Errorf("stage %s concluded nowhere: %+v", n, concluded)
 		}
 	}
-	replayClean(t, c, dir, 3)
+	replayClean(t, c, dir, 2)
 
-	// a behaviour change: peer diff off
-	off, err := loadYAML(t, strings.Replace(body, "peer_diff: {enabled: true}", "peer_diff: {enabled: false}", 1))
+	// a behaviour change: dependency localization off
+	off, err := loadYAML(t, strings.Replace(body, "dep_localization: {}\n", "", 1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +264,7 @@ func TestTraceReplayModelFreeStages(t *testing.T) {
 		t.Fatal(err)
 	}
 	if ReplayClean(rs) {
-		t.Fatal("turning peer diff off replayed without a difference")
+		t.Fatal("turning dependency localization off replayed without a difference")
 	}
 }
 

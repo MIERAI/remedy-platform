@@ -40,7 +40,6 @@ func runEval(args []string) error {
 	hide := fs.Bool("hide-symptoms", false, "消融: 不给模型症状文字")
 	modelCmd := fs.String("model-cmd", "", "改用自定义模型命令(按空白切分; 追加 --model ID, 系统提示用 --system; stdout 是纯文本回答, 不计费), 例: eval/ollama-model.py")
 	triedFile := fs.String("tried", "", "第二轮模拟: YAML, 事件 id → 已经试过的修法列表(contract.PreviousFix)")
-	samples := fs.Int("samples", 1, "每道题最多独立诊断几次, 多数一致才下结论(ai.Vote); 1 = 不投票")
 	timeout := fs.Duration("timeout", 5*time.Minute, "每次模型调用的超时")
 	compare := fs.Bool("compare", false, "对比模式: 参数是若干个结果 JSON")
 	if err := fs.Parse(args); err != nil {
@@ -94,7 +93,7 @@ func runEval(args []string) error {
 	ts := time.Now().UTC()
 	res, err := eval.Run(context.Background(), eval.Config{
 		Dataset: *dataset, Model: m, Rules: set, Limit: *limit, Only: ids, Budget: *budget, Parallel: *parallel,
-		Tried: tried, Samples: *samples, LedgerDir: *ledger, MaxTurns: *maxTurns, MaxQueries: *maxQueries, HideSymptoms: *hide, Progress: os.Stderr,
+		Tried: tried, LedgerDir: *ledger, MaxTurns: *maxTurns, MaxQueries: *maxQueries, HideSymptoms: *hide, Progress: os.Stderr,
 	})
 	if err != nil {
 		return err

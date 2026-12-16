@@ -45,7 +45,7 @@ func TestDifferentialConfig(t *testing.T) {
 }
 
 func TestDifferentialFirst(t *testing.T) {
-	c, err := loadYAML(t, labBase+"kube_state: {kubeconfig: /k}\npeer_diff: {enabled: true}\ndifferential: {enabled: true}\n")
+	c, err := loadYAML(t, labBase+"kube_state: {kubeconfig: /k}\nworkload_spec: true\ndifferential: {enabled: true}\ndep_localization: {}\n")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -23,7 +23,6 @@ ai:
   model: qwen3:8b                     # pinned id: any Ollama model you have pulled (larger = better diagnoses)
   command: [python3, /app/eval/ollama-model.py]   # plain-text model command (OLLAMA_URL from the environment); omit for the claude CLI
   timeout: 15m                        # per model call
-  samples: 1                          # > 1: majority vote over that many runs
   max_turns: 10
   max_queries: 16                     # per diagnosis (re-checks not counted)
   max_per_day: 20                     # AI diagnoses per UTC day; the rest wait

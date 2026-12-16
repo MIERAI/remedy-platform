@@ -9,28 +9,27 @@ const aiCfg = `model: x
 ai:
   model: "m"
   timeout: 15m
-  samples: 1
   max_turns: 10   # a comment stays
   max_queries: 16
   sources: [prometheus]
 other:
-  samples: 7
+  max_queries: 7
   max_turns: 99
 `
 
 func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
 
 func TestAIKnobsApplyOnlyInsideAI(t *testing.T) {
-	got, err := aiKnobsApply(aiCfg, env(map[string]string{"ZOO_AI_SAMPLES": "3", "ZOO_AI_MAX_QUERIES": " 32 "}))
+	got, err := aiKnobsApply(aiCfg, env(map[string]string{"ZOO_AI_MAX_QUERIES": " 32 "}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"  samples: 3\n", "  max_queries: 32\n", "  max_turns: 10   # a comment stays\n", "other:\n  samples: 7\n  max_turns: 99\n"} {
+	for _, want := range []string{"  max_queries: 32\n", "  max_turns: 10   # a comment stays\n", "other:\n  max_queries: 7\n  max_turns: 99\n"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in:\n%s", want, got)
 		}
 	}
-	if strings.Count(got, "samples: 3") != 1 {
+	if strings.Count(got, "max_queries: 32") != 1 {
 		t.Error("only the ai section may change")
 	}
 }
@@ -44,30 +43,39 @@ func TestAIKnobsUnsetChangesNothing(t *testing.T) {
 
 func TestAIKnobsRefuseWhatCannotBeApplied(t *testing.T) {
 	for name, m := range map[string]map[string]string{
-		"not a number": {"ZOO_AI_SAMPLES": "three"}, "too many samples": {"ZOO_AI_SAMPLES": "10"}, "zero": {"ZOO_AI_MAX_TURNS": "0"},
-		"too many queries": {"ZOO_AI_MAX_QUERIES": "101"}, "negative": {"ZOO_AI_SAMPLES": "-1"}} {
+		"not a number": {"ZOO_AI_MAX_TURNS": "three"}, "too many turns": {"ZOO_AI_MAX_TURNS": "41"}, "zero": {"ZOO_AI_MAX_TURNS": "0"},
+		"too many queries": {"ZOO_AI_MAX_QUERIES": "101"}, "negative": {"ZOO_AI_MAX_QUERIES": "-1"}} {
 		if _, err := aiKnobsApply(aiCfg, env(m)); err == nil {
 			t.Errorf("%s must be refused", name)
 		}
 	}
 	// a key the config does not have: a comparison that ran with the default would compare nothing
-	if _, err := aiKnobsApply("ai:\n  model: m\n", env(map[string]string{"ZOO_AI_SAMPLES": "3"})); err == nil {
+	if _, err := aiKnobsApply("ai:\n  model: m\n", env(map[string]string{"ZOO_AI_MAX_TURNS": "3"})); err == nil {
 		t.Error("a missing key must be an error")
 	}
 	// a key that exists only outside the ai section does not count
-	if _, err := aiKnobsApply("ai:\n  model: m\nother:\n  samples: 1\n", env(map[string]string{"ZOO_AI_SAMPLES": "3"})); err == nil {
+	if _, err := aiKnobsApply("ai:\n  model: m\nother:\n  max_turns: 1\n", env(map[string]string{"ZOO_AI_MAX_TURNS": "3"})); err == nil {
 		t.Error("a key outside the ai section must not be used")
 	}
 }
 
+// ZOO_AI_SAMPLES was removed with ai.samples: any value is refused, naming the removal.
+func TestAISamplesKnobRemoved(t *testing.T) {
+	for _, v := range []string{"1", "3"} {
+		if _, err := aiKnobsApply(aiCfg, env(map[string]string{"ZOO_AI_SAMPLES": v})); err == nil || !strings.Contains(err.Error(), "removed") {
+			t.Errorf("%q must be refused as removed: %v", v, err)
+		}
+	}
+}
+
 func TestAIEnvSummary(t *testing.T) {
-	if got := aiEnvSummary(env(map[string]string{"ZOO_AI_SAMPLES": "3", "ZOO_AI_MAX_TURNS": "12"})); got != "samples=3 max_turns=12" {
+	if got := aiEnvSummary(env(map[string]string{"ZOO_AI_MAX_QUERIES": "3", "ZOO_AI_MAX_TURNS": "12"})); got != "max_turns=12 max_queries=3" {
 		t.Errorf("summary %q", got)
 	}
 }
 
 func TestKubeObjectsOn(t *testing.T) {
-	cfg := "ai: {samples: 1}\nlogs: {kubeconfig: \"/w/kubeconfig\"}\nother: 1\n"
+	cfg := "ai: {max_turns: 1}\nlogs: {kubeconfig: \"/w/kubeconfig\"}\nother: 1\n"
 	got, err := kubeObjectsOn(cfg, env(map[string]string{"ZOO_KUBE_OBJECTS": "on"}))
 	if err != nil || !strings.Contains(got, "logs: {kubeconfig: \"/w/kubeconfig\"}\nkube_objects: {kubeconfig: \"/w/kubeconfig\"}\nother: 1") {
 		t.Fatalf("%q %v", got, err)

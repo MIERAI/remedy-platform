@@ -24,7 +24,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/MIERAI/remedy-platform/internal/context/peerdiff"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/deploc"
 	"github.com/MIERAI/remedy-platform/internal/diagnose"
@@ -41,7 +40,7 @@ type corpusVariant struct {
 	yaml       string // remedy.yaml (rules: [rules] is the copy next to it)
 	reportOnly bool
 	cases      bool // every recorded case
-	stages     bool // the synthetic stage incidents (differential, peer diff, dependency localization)
+	stages     bool // the synthetic stage incidents (differential, dependency localization)
 	conflict   bool // and the one two stages conclude differently on (the conservative arbitration's conflict)
 }
 
@@ -58,7 +57,7 @@ var corpusVariants = []corpusVariant{
 }
 
 const corpusStagesYAML = "mode: pr\nsources: {prometheus: {type: prometheus, url: 'http://x'}}\nrules: [rules]\n" +
-	"kube_state: {kubeconfig: /k}\nworkload_spec: true\nvocab: v0.2\npeer_diff: {enabled: true}\ndifferential: {enabled: true}\ndep_localization: {}\n"
+	"kube_state: {kubeconfig: /k}\nworkload_spec: true\nvocab: v0.2\ndifferential: {enabled: true}\ndep_localization: {}\n"
 
 // corpusAIReplies: the AI variants (report-only mode, the alert of fakePromHTTP): what the scripted model answers.
 var corpusAIReplies = map[string][]string{
@@ -227,7 +226,7 @@ func corpusAI(t *testing.T, dir string, replies []string) int {
 // corpusStageSymptoms: one incident per model-free stage (and one none of them concludes on).
 func corpusStageSymptoms(at time.Time, conflict bool) []contract.Symptom {
 	var out []contract.Symptom
-	ids := []string{"stage-dx", "stage-peer", "stage-dep", "stage-none"}
+	ids := []string{"stage-dx", "stage-dep", "stage-none"}
 	if conflict {
 		ids = append(ids, "stage-conflict")
 	}
@@ -241,15 +240,11 @@ func corpusStageSymptoms(at time.Time, conflict bool) []contract.Symptom {
 var corpusStageContexts = labelsBy{
 	"stage-dx": {Target: contract.Target{Kind: "Node", Labels: map[string]string{}}, Annotations: map[string]string{
 		diffdx.NodeComponentsAnnotation: "NOT RUNNING: kubelet on node w2 — Active: inactive (dead)"}},
-	"stage-peer": {Target: contract.Target{Labels: map[string]string{peerdiff.LabelResult: "decisive", peerdiff.LabelKind: "env",
-		peerdiff.LabelObject: "Deployment/api", peerdiff.LabelDeclared: "good", peerdiff.LabelAction: "resync",
-		peerdiff.LabelWhere: "startup_config", peerdiff.LabelBad: "1", peerdiff.LabelGood: "1"}}},
 	"stage-dep": {Target: contract.Target{Labels: map[string]string{deploc.LabelVerdict: deploc.VerdictSuspect, deploc.LabelSuspect: "StatefulSet/postgres",
 		deploc.LabelSignals: "image_pull", deploc.LabelPath: "api>postgres"}}},
-	// peer diff blames the workload's own startup config, dependency localization its upstream: a conflict
-	"stage-conflict": {Target: contract.Target{Labels: map[string]string{peerdiff.LabelResult: "decisive", peerdiff.LabelKind: "env",
-		peerdiff.LabelObject: "Deployment/api", peerdiff.LabelDeclared: "good", peerdiff.LabelAction: "resync",
-		peerdiff.LabelWhere: "startup_config", peerdiff.LabelBad: "1", peerdiff.LabelGood: "1",
+	// the differential trees blame the node, dependency localization the upstream: a conflict
+	"stage-conflict": {Target: contract.Target{Kind: "Node", Labels: map[string]string{
 		deploc.LabelVerdict: deploc.VerdictSuspect, deploc.LabelSuspect: "StatefulSet/postgres",
-		deploc.LabelSignals: "image_pull", deploc.LabelPath: "api>postgres"}}},
+		deploc.LabelSignals: "image_pull", deploc.LabelPath: "api>postgres"}}, Annotations: map[string]string{
+		diffdx.NodeComponentsAnnotation: "NOT RUNNING: kubelet on node w2 — Active: inactive (dead)"}},
 }

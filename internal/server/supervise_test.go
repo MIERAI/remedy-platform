@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/ai"
-	"github.com/MIERAI/remedy-platform/internal/context/peerdiff"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/deploc"
 	"github.com/MIERAI/remedy-platform/internal/diagnose"
@@ -41,14 +40,14 @@ func (h hangModel) Complete(context.Context, string) (string, error) {
 	return "", nil
 }
 
-// supervisedServer: the three model-free stages' incidents (dx, peer, dep) of TestTraceReplayModelFreeStages, traced,
+// supervisedServer: the model-free stages' incidents (dx, dep) of TestTraceReplayModelFreeStages, traced,
 // with extra providers and stages in front.
 func supervisedServer(t *testing.T, extra []port.ContextProvider, stage func(contract.Symptom) (contract.Diagnosis, bool),
 	fallback port.Diagnoser, opts Options, ids ...string) (Report, []trace.Attempt, *memStore) {
 	t.Helper()
 	rules, _ := filepath.Abs("../../rules")
 	c, err := loadYAML(t, "sources: {prometheus: {type: prometheus, url: 'http://x'}}\nrules: ["+rules+"]\n"+
-		"kube_state: {kubeconfig: /k}\nworkload_spec: true\nvocab: v0.2\npeer_diff: {enabled: true}\ndifferential: {enabled: true}\ndep_localization: {}\n")
+		"kube_state: {kubeconfig: /k}\nworkload_spec: true\nvocab: v0.2\ndifferential: {enabled: true}\ndep_localization: {}\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,9 +55,6 @@ func supervisedServer(t *testing.T, extra []port.ContextProvider, stage func(con
 	ctxs := labelsBy{
 		"dx": {Target: contract.Target{Kind: "Node", Labels: map[string]string{}}, Annotations: map[string]string{
 			diffdx.NodeComponentsAnnotation: "NOT RUNNING: kubelet on node w2 — Active: inactive (dead)"}},
-		"peer": {Target: contract.Target{Labels: map[string]string{peerdiff.LabelResult: "decisive", peerdiff.LabelKind: "env",
-			peerdiff.LabelObject: "Deployment/api", peerdiff.LabelDeclared: "good", peerdiff.LabelAction: "resync",
-			peerdiff.LabelWhere: "startup_config", peerdiff.LabelBad: "1", peerdiff.LabelGood: "1"}}},
 		"dep": {Target: contract.Target{Labels: map[string]string{deploc.LabelVerdict: deploc.VerdictSuspect, deploc.LabelSuspect: "StatefulSet/postgres",
 			deploc.LabelSignals: "image_pull", deploc.LabelPath: "api>postgres"}}},
 	}
@@ -139,20 +135,20 @@ func TestSupervisePanickingProviderHangingProviderPanickingStage(t *testing.T) {
 	t.Cleanup(func() { close(release) })
 	before := supervise.Count(supervise.Context, supervise.Timeout)
 	boom := func(contract.Symptom) (contract.Diagnosis, bool) { panic("stage bug") }
-	ids := []string{"dx", "peer", "dep"}
+	ids := []string{"dx", "dep"}
 	r, attempts, store := supervisedServer(t, []port.ContextProvider{panicProvider{}, hangProvider{release}}, boom, nil,
 		Options{Timeouts: supervise.Timeouts{supervise.Context: 50 * time.Millisecond}}, ids...)
 	concludedAll(t, store, ids...)
 	f := faults(attempts)
 	for _, k := range []string{"context/server.panicProvider/panic", "context/server.hangProvider/timeout", "stage/boom/panic"} {
-		if f[k] != 3 {
-			t.Errorf("fault %s recorded %d times, want 3: %v", k, f[k], f)
+		if f[k] != 2 {
+			t.Errorf("fault %s recorded %d times, want 2: %v", k, f[k], f)
 		}
 	}
-	if n := len(r.Errors); n != 6 { // per incident: the two providers
+	if n := len(r.Errors); n != 4 { // per incident: the two providers
 		t.Errorf("%d errors: %v", n, r.Errors)
 	}
-	if got := supervise.Count(supervise.Context, supervise.Timeout) - before; got != 3 {
+	if got := supervise.Count(supervise.Context, supervise.Timeout) - before; got != 2 {
 		t.Errorf("context timeouts counted %d", got)
 	}
 	for _, inc := range store.inc {

@@ -114,7 +114,7 @@ type Escalation struct {
 	CostUSD float64 `json:"cost_usd"`
 }
 
-// Runner: one diagnosis run (Diagnoser, Vote).
+// Runner: one diagnosis run (Diagnoser).
 type Runner interface {
 	Run(ctx context.Context, s contract.Symptom) (*Run, error)
 }

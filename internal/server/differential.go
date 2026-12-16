@@ -11,7 +11,7 @@ import (
 // DifferentialConfig: remedy.yaml differential — the model-free differential diagnosis stage (internal/diffdx): when
 // no rule matched and no model is configured, trees of candidate causes are evaluated over the symptom's facts and a
 // conclusion is named only when exactly one candidate stays in. Its conclusions are report-only. The first of the
-// model-free stages (differential, peer_diff, dep_localization). Off by default (section absent or enabled false):
+// model-free stages (differential, dep_localization). Off by default (section absent or enabled false):
 // nothing is wired and everything is byte for byte as before.
 //
 //	differential: {enabled: true}                 # the trees shipped with the platform

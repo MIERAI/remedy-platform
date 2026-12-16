@@ -3,13 +3,12 @@ package main
 // Switches for the AI's investigation budget, so a comparison can change one thing and leave the rest of the config
 // as it is (2026-12-11):
 //
-//	ZOO_AI_SAMPLES      ai.samples      independent diagnoses of the same symptom; more than 1 = ai.Vote: a conclusion only
-//	                                    when most of them agree, otherwise "no conclusion" (default of the config: 1)
 //	ZOO_AI_MAX_TURNS    ai.max_turns    how many times the model may ask for more evidence before it must conclude
 //	ZOO_AI_MAX_QUERIES  ai.max_queries  how many evidence queries it may make in all
 //
 // Unset = the config as rendered. A value out of range, or a key the config does not have, is an error: a comparison
-// that silently ran with the default would be a comparison of nothing.
+// that silently ran with the default would be a comparison of nothing. ZOO_AI_SAMPLES was removed with ai.samples
+// (2026-12-16): setting it is an error.
 
 import (
 	"fmt"
@@ -23,7 +22,6 @@ var aiKnobs = []struct {
 	env, key string
 	lo, hi   int
 }{
-	{"ZOO_AI_SAMPLES", "samples", 1, 9},
 	{"ZOO_AI_MAX_TURNS", "max_turns", 1, 40},
 	{"ZOO_AI_MAX_QUERIES", "max_queries", 1, 100},
 }
@@ -32,6 +30,9 @@ var aiKeyRE = regexp.MustCompile(`^(\s+)([a-z_]+):\s*(\S+)(.*)$`)
 
 // aiKnobsApply sets the keys named by the environment inside the top level `ai:` section of the rendered config.
 func aiKnobsApply(rendered string, getenv func(string) string) (string, error) {
+	if v := strings.TrimSpace(getenv("ZOO_AI_SAMPLES")); v != "" {
+		return "", fmt.Errorf("ZOO_AI_SAMPLES=%q: removed with ai.samples (2026-12-16: voting raised agreement but did not reduce wrong conclusions)", v)
+	}
 	want := map[string]string{}
 	for _, k := range aiKnobs {
 		v := strings.TrimSpace(getenv(k.env))

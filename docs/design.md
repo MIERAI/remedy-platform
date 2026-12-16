@@ -841,7 +841,9 @@ dep_localization: {source: prometheus, max_depth: 4, max_nodes: 12, where: suspe
 
 **局限**：图只来自仓库里写成主机名的 Service（代码里写死的地址、服务网格、DNS 以外的发现方式看不到；同名 Service 跨 namespace 不跟）；健康是诊断时刻的快照，回放不跑它（和 kube_state 一样）；单故障假设——两个独立故障同时发生时是平局或误指，靠弃权和级联等待超时兜底；外部依赖只在有 Endpoints 时可见。
 
-### 6.26 健康的同伴和不健康的 pod 比较（peer diff，2026-12-14，默认关）
+### 6.26 健康的同伴和不健康的 pod 比较（peer diff，2026-12-14，默认关；2026-12-16 已删除）
+
+**2026-12-16 连代码一起删除**（见 §6.34）：在故障动物园里从来没有下过结论——它要求仓库声明健康的一边，动物园的故障没有这样的一边。下面是历史。
 
 **问题**：漂移检查只比较仓库写了的字段的值、加上集群外加上的字段；环境变量的值在集群里被改（默认档只当证据，§6.22）、ConfigMap / Secret 的内容被改（漂移检查不比较它们）、tag 不变而镜像被换、某个节点坏了，这几类在 gen2 考试里是主要的失分。共同点：**同一个 workload 有的 pod 坏、有的好**（新 ReplicaSet 起不来、旧的还在服务；重启过的 pod 读到了新值、没重启的还是旧值），或者同一个 workload 在另一个 namespace 里是好的。人在这时做的事是把坏的和好的摆在一起找不同。
 
@@ -921,9 +923,9 @@ dep_localization: {source: prometheus, max_depth: 4, max_nodes: 12, where: suspe
 - **一个接口**（内核包 `internal/pipeline`）：`Stage{Name() string; Run(ctx, Input) (Result, error)}`。`Input` = 症状（证据在它的标签/annotations 里）+ 前面各环节的结果；`Result{Diagnosis *contract.Diagnosis; Confidence float64; Reasons []string}`：`Diagnosis` 为空 = 弃权，否则下结论（模型说"找不到可验证的结论"也是下结论：它回答了，后面不再跑，和以前一样）；`Confidence` 给 A2 的仲裁用，链本身不看；`Reasons` 是弃权理由，全部弃权时写进"没有结论"的诊断。错误 ≠ 弃权：错误让整次诊断中止、下一轮重试（数据源出错时规则不能"不成立"）。
 - **监督方式由环节声明**（可选接口 `Supervised` → `Policy`）：监督种类（超时和计数）、监督调用的名字、是否不受这一轮取消的影响、崩溃/超时是弃权还是中止、弃权理由、中止时的错误文字、结论是否过准确率闸门。没有声明 = 种类 `stage`、崩溃时静默弃权。
 - **链的规则在内核**（`pipeline.Run`）：按顺序逐个用 `supervise.Call` 调用；第一个下结论的为准；弃权 → 下一个；自己的崩溃/超时 → 弃权（声明了 `FaultEnds` 的除外）；这一轮被取消、或环节返回错误 → 中止。每一步写进留痕（新事件 `step`：环节名、concluded / abstained / fault / error、理由；重放比较时不看——各环节的输出已经由 `stage` / `diagnoser` 事件比较）。
-- **三种环节**（`internal/diagnose/stages.go`，不属于内核）：`rules`（全部规则，最高优先级的命中下结论；崩溃/超时 = 中止，和数据源出错一样；新监督种类 `rules`，默认不另设上限）、`model`（模型兜底；只在崩溃/超时时弃权；结论过准确率闸门）、`diagnose.FuncStage`（不用模型的环节的函数 → 环节：`differential`、`peer_diff`、`dep_localization`；种类 `stage`，不受取消影响，崩溃/超时弃权并以故障为理由，结论的 resync 和规则的一样做 stray-over-drift 检查）。
-- **弃权必须说明理由**（2026-12-15，A2 前置）：每个不用模型的环节弃权时都给出简短具体的理由（`differential`：没有事实 / 进入几棵树、剩几个候选；`peer_diff`：没有不健康的 pod / 没有健康的同伴 / 没有决定性的不同 / 有决定性的不同但仓库没声明健康的一边；`dep_localization`：没有定位结果 / 结论不是唯一的上游嫌疑；函数环节的弃权只读返回诊断的 `Reason`，没给理由时写"弃权(没有给出理由)"）。全部弃权时，"没有结论"诊断的理由按流水线顺序列出每个环节的全部理由，除规则外都以环节名开头（`differential: …; peer_diff: …`；规则的理由本身以"没有规则命中"开头）。只改理由文字，结论和动作不变。
-- **配置**：`pipeline: {diagnose: [rules, differential, peer_diff, dep_localization, model]}`。没有这一节 = 今天的顺序（`diagnose.DefaultPipeline`）：`rules` →（配置了模型时）`model` → 已配置的不用模型的环节（differential → peer_diff → dep_localization）。模型只在崩溃/超时时弃权，所以默认顺序下不用模型的环节只在没有模型、或模型出故障时运行——就是以前的条件，现在由顺序表达，不再写在引擎里。写了这一节，可以把不用模型的环节放到模型前面（"快系统先、慢系统处理剩下的"），环节下结论时省掉一次模型调用；默认不这样。名字不认识、没配置（`model` 要 `ai`，其他要各自的一节）、重复、或列表为空 → 配置错误。
+- **三种环节**（`internal/diagnose/stages.go`，不属于内核）：`rules`（全部规则，最高优先级的命中下结论；崩溃/超时 = 中止，和数据源出错一样；新监督种类 `rules`，默认不另设上限）、`model`（模型兜底；只在崩溃/超时时弃权；结论过准确率闸门）、`diagnose.FuncStage`（不用模型的环节的函数 → 环节：`differential`、`dep_localization`（`peer_diff` 2026-12-16 删除）；种类 `stage`，不受取消影响，崩溃/超时弃权并以故障为理由，结论的 resync 和规则的一样做 stray-over-drift 检查）。
+- **弃权必须说明理由**（2026-12-15，A2 前置）：每个不用模型的环节弃权时都给出简短具体的理由（`differential`：没有事实 / 进入几棵树、剩几个候选；`dep_localization`：没有定位结果 / 结论不是唯一的上游嫌疑；函数环节的弃权只读返回诊断的 `Reason`，没给理由时写"弃权(没有给出理由)"）。全部弃权时，"没有结论"诊断的理由按流水线顺序列出每个环节的全部理由，除规则外都以环节名开头（`differential: …; dep_localization: …`；规则的理由本身以"没有规则命中"开头）。只改理由文字，结论和动作不变。
+- **配置**：`pipeline: {diagnose: [rules, differential, dep_localization, model]}`。没有这一节 = 今天的顺序（`diagnose.DefaultPipeline`）：`rules` →（配置了模型时）`model` → 已配置的不用模型的环节（differential → dep_localization）。模型只在崩溃/超时时弃权，所以默认顺序下不用模型的环节只在没有模型、或模型出故障时运行——就是以前的条件，现在由顺序表达，不再写在引擎里。写了这一节，可以把不用模型的环节放到模型前面（"快系统先、慢系统处理剩下的"），环节下结论时省掉一次模型调用；默认不这样。名字不认识、没配置（`model` 要 `ai`，其他要各自的一节）、重复、或列表为空 → 配置错误。
 - **验证**：重放闸门（a11a79f 和 df7e2f2 写的两份语料，各 234 次处理）0 差异；把默认顺序故意改成不用模型的环节在前，闸门报 24 处不一致（证明闸门能发现顺序变化）。新测试：显式顺序改变谁下结论；模型前的环节下结论时模型调用次数为 0；未知环节名是配置错误；默认顺序和显式写出今天的顺序在全部案例上结果相同。
 - **不在这一步**：仲裁（多个结论按把握合并，A2，见 §6.33）；把 `stop_when` 做成配置（现在固定为"第一个结论就停"）；领域专家、质疑者等新环节（A2 搬成插件）。
 
@@ -1001,6 +1003,13 @@ dep_localization: {source: prometheus, max_depth: 4, max_nodes: 12, where: suspe
 - **`ai.challenge`（质疑者，#128，第二版设计 #129；`revise` / `block`）**：结论之后再调一次模型找反证。用户 2026-12-14 决定去掉：评测里它挡掉了 98% 的正确结论。动物园的 `ZOO_AI_CHALLENGE` 一起删除（设成 `off` 以外的值报错）；快照的可见性记录不再记 `challenge`。
 - **`recent_change.config_refs` 和 `recent_change.facts_only`（#155）**：前者在仓库提交之后检查目标引用的 ConfigMap / Secret 有没有在仓库外被写过（被写过或确认不了 → 来源 unknown，§6.24 第 1 条第 3 点、`revert_only_cause` 的 (b)）；后者让给模型的最近变更材料只写事实、不写平台的结论。单独打开的考试显示越位没有减少。删除的是来源那一步（引用配置被改过 → 来源 unknown，`Resolution.ConfigRefs`）和给模型的那行文字；**检查本身保留给 `revert_only_cause` 的 (b)**（用户 12-14 的决定：提交只造了条件 → 只出报告）：`fixes_2026_12_14.revert_only_cause` 打开时 workload_spec 写 `remedy_repo_config_refs`、最近变更写 `remedy_change_config_refs`，`decide` 只在 (b) 读它（`Facts.ConfigRefs`），来源和给模型的文字不变；所以 `revert_only_cause` 现在要 `workload_spec: true`，没有就加载失败。关着时什么都不变。动物园 `ZOO_GEN1_FIXES` 的部分 `config_refs` / `facts_only` 删除（点名报错），`resolved` 打开 `verify.discriminating` / `cure` 与 `gate.exclude_rollout_cures`，`on` 是这些加 `workload_spec: true`（和以前一样）。
 - **验证**：重放闸门（3092237 写的语料，没有用到这些选项，也没有 `revert_only_cause`）0 差异；内核行数不变（这些代码都不在内核里）。
+
+**2026-12-16（开关清理之四）**：用户决定再删两个 `unverified` 开关，同样连代码一起删，配置里还写着时加载失败（错误写明「removed 2026-12-16」和原因）：
+
+- **`ai.samples`（投票，`ai.Vote`）**：同一事件独立诊断几次，多数一致才下结论。早先的对照测量里，各次诊断的一致程度上去了，但错误结论没有减少；用户撤回投票。`remedy eval --samples`、报告里「多次诊断的类别」一行、动物园的 `ZOO_AI_SAMPLES`（设了就报错）一起删除。`ai.samples: 1` 这种不起作用的值也要从配置里删掉（动物园的两份配置模板已删）。
+- **`peer_diff`（健康的同伴比较，§6.26）**：在动物园里从来没有下过结论（它要求仓库声明健康的一边）。包 `internal/context/peerdiff`、流水线环节名 `peer_diff`、给模型的上下文文档 `peer_diff`、动物园 `ZOO_NOAI_FIXES` 的 `peerdiff` 部分（点名会报错；`diffdx` / `deploc` 照旧）一起删除。
+- 同时考虑过删除的 `consistency`（修法 / 症状一致性，§6.8）**保留**：动物园的配置模板一直打开着它。
+- **验证**：见 CHANGELOG 同日条目（重放闸门的差异只出现在打开了 `peer_diff` 的变体上：配置加载失败）。
 
 ### 6.35 2026-12-14 的修复部分改为默认（2026-12-15，架构第 2 版第 6 步：开关清理之二）
 
@@ -1140,9 +1149,9 @@ remedy-platform
 |---|---|---|
 | `default` | 默认开，开关留着是为了能关掉（`domain.enabled`、`cascade.hold` 等） | 9 |
 | `option` | 真正的配置选择，保持现状（数据类别、实验室、观测范围、成本、存储） | 32 |
-| `unverified` | 没测过或等着测；**到期日 2027-01-31** | 19 |
+| `unverified` | 没测过或等着测；**到期日 2027-01-31** | 20 |
 
-`unverified` 分三类：① 第一版就有、从没测过：`consistency`、`horizontal_scan`、`observability_gap`、`gate.op_precision`、`ai.samples`、`propose.partial_revert`、`kube_state.without`、`knowledge_runtime.shadow`（§7.6 第 5 步）、`action_policy.revert_network_fields`（§6.36，2026-12-16 加；和 `action_policy.revert_upstream` 一起共 21 个）；② 大测时量：`restart_limit.repeat` / `.intensity`、`pipeline.arbitration: conservative`、`differential`、`peer_diff`、`dep_localization`；③ 闭环阶段量：`verify.discriminating`、`verify.cure`、`gate.exclude_rollout_cures`、`verify.trigger`、`action_policy.revert_only_cause`。到期前要决定：改成默认、留作选项，或者连代码一起删（§6.34 的做法）。
+`unverified` 分三类：① 第一版就有、从没测过：`consistency`、`horizontal_scan`、`observability_gap`、`gate.op_precision`、`propose.partial_revert`、`kube_state.without`、`knowledge_runtime.shadow`（§7.6 第 5 步）、`action_policy.revert_network_fields`（§6.36，2026-12-16 加；和 `action_policy.revert_upstream` 一起曾共 22 个，2026-12-16 删掉 `ai.samples`、`peer_diff` 后 20 个，见 §6.34）；② 大测时量：`restart_limit.repeat` / `.intensity`、`pipeline.arbitration: conservative`、`differential`、`dep_localization`；③ 闭环阶段量：`verify.discriminating`、`verify.cure`、`gate.exclude_rollout_cures`、`verify.trigger`、`action_policy.revert_only_cause`。到期前要决定：改成默认、留作选项，或者连代码一起删（§6.34 的做法）。
 
 - **加载时**：配置打开了 `unverified` 开关，每个开关记一行 WARN（开关名、到期日、负责人）。行为不变，不失败。
 - **自动检查**（`go test ./internal/server -run Switch`，属于常规测试）：① 遍历 `Config` 类型，每个布尔键和每个块（指针节，nil = 关）都必须在登记表里，或者在 `notSwitches`（证据来源、症状来源、参数组、开关的容器，各写理由）里——新开关不登记就过不了测试；登记的键必须真的存在。② 今天（UTC）过了某个 `unverified` 开关的到期日 → 测试失败，直到它被决定。其他测试用固定时钟，不依赖今天的日期。

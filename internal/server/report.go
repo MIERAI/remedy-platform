@@ -251,9 +251,6 @@ func RenderReport(inc port.Incident, run *ai.Run) string {
 		}
 		b.WriteString(i18n.T("rep.ai.stats",
 			orDash(d.Model), run.Turns, run.Queries, run.Attempts, run.ProtocolErrors, run.Duration.Round(time.Second), costText(run.CostUSD)))
-		if len(run.Votes) > 0 {
-			b.WriteString(i18n.T("rep.ai.votes", strings.Join(run.Votes, i18n.T("sep.enum"))))
-		}
 		if len(run.RecheckFailures) > 0 {
 			b.WriteString(i18n.T("rep.ai.recheck-failed"))
 			for _, f := range run.RecheckFailures {

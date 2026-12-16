@@ -157,7 +157,6 @@ type Run struct {
 	CostUSD     float64       `json:"cost_usd"`
 	Transcript  []Turn        `json:"transcript,omitempty"`
 	Duration    time.Duration `json:"duration"`
-	Votes       []string      `json:"votes,omitempty"` // Vote: each run's category ("-" = no conclusion)
 	// Escalation: set by Escalator when the primary model's outcome matched the escalation policy (this
 	// run is then the escalation model's, with the primary run inside, or the primary's when skipped).
 	Escalation *Escalation `json:"escalation,omitempty"`

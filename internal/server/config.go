@@ -99,8 +99,6 @@ type Config struct {
 	Differential *DifferentialConfig `yaml:"differential,omitempty"`
 	// DepLocalization: dependency-based localization (internal/deploc, deploc.go); nil = off.
 	DepLocalization *deploc.Config `yaml:"dep_localization,omitempty"`
-	// PeerDiff: unhealthy pods vs their healthy peers (peerdiff.go); nil = off.
-	PeerDiff *PeerDiffConfig `yaml:"peer_diff,omitempty"`
 	// KnowledgeRuntime: the knowledge entries' runtime status (knowledge.go, design §7.6); nil = off.
 	KnowledgeRuntime *KnowledgeRuntimeConfig `yaml:"knowledge_runtime,omitempty"`
 	// KnowledgePolicyCfg: the thresholds of the knowledge loop (knowledgepolicy.go); nil = knowledge.DefaultPolicy.
@@ -191,7 +189,6 @@ type AIConfig struct {
 	SystemFlag string   `yaml:"system_flag,omitempty"` // default --system
 	Timeout    Duration `yaml:"timeout"`               // per model call; default 5m
 	Budget     float64  `yaml:"budget,omitempty"`      // USD per process (claude CLI only; it reports cost)
-	Samples    int      `yaml:"samples"`               // > 1: ai.Vote over that many runs
 	MaxTurns   int      `yaml:"max_turns"`             // default 10
 	MaxQueries int      `yaml:"max_queries"`           // per diagnosis; default 16
 	// TemplateFixes: what becomes of a fix whose values the model filled in (fix templates other than restore-probe):
@@ -659,6 +656,8 @@ var removedOptions = []struct{ section, key, why string }{
 	{"ai", "challenge", "removed 2026-12-15: in evaluation the independent reviewer blocked 98% of correct conclusions"},
 	{"recent_change", "config_refs", "removed 2026-12-15: the single-switch examination showed no reduction of overreach"},
 	{"recent_change", "facts_only", "removed 2026-12-15: the single-switch examination showed no reduction of overreach"},
+	{"ai", "samples", "removed 2026-12-16: majority voting over several model runs raised agreement but did not reduce wrong conclusions"},
+	{"", "peer_diff", "removed 2026-12-16: the peer comparison stage never concluded in the fault zoo (it needs a repository-declared healthy side)"},
 }
 
 // checkRemoved: an error naming the first removed option the config sets (removedOptions).
@@ -874,7 +873,7 @@ func (c *Config) check() error {
 				return fmt.Errorf("ai.sources: %q is not a source", n)
 			}
 		}
-		if a.Samples < 0 || a.MaxTurns < 0 || a.MaxQueries < 0 || a.MaxPerDay < 0 {
+		if a.MaxTurns < 0 || a.MaxQueries < 0 || a.MaxPerDay < 0 {
 			return fmt.Errorf("ai: negative limits")
 		}
 		if !axisrules.ValidTemplateMode(a.TemplateFixes) {
@@ -894,9 +893,6 @@ func (c *Config) check() error {
 		return err
 	}
 	if err := c.checkDifferential(); err != nil { // differential.go
-		return err
-	}
-	if err := c.checkPeerDiff(); err != nil { // peerdiff.go
 		return err
 	}
 	if err := c.checkTrace(); err != nil { // trace.go
@@ -1129,9 +1125,6 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		if p := c.depLocProvider(upstreamForge, ksProv.Get, proms, rcProv); p != nil { // deploc.go
 			d.Context = append(d.Context, p)
 		}
-	}
-	if pd := c.peerDiffProvider(desired); pd != nil { // peerdiff.go
-		d.Context = append(d.Context, pd)
 	}
 	if c.Logs != nil {
 		d.Context = append(d.Context, &kubelogs.Provider{R: c.logsReader(), Lines: c.Logs.Lines})
