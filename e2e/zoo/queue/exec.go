@@ -91,6 +91,8 @@ type Plan struct {
 	IDs     []string
 	Lanes   int
 	SetDir  string // local dir shipped to the machine ("" = built-in set)
+	// KnowledgeDir: the job's knowledge directory on the controller ("" = none), shipped to <work>/queue-knowledge/<job>
+	KnowledgeDir string
 
 	FeedIdleSec int // ZOO_FEED_IDLE_TIMEOUT of a feed batch (seconds)
 }
@@ -106,6 +108,9 @@ func (p Plan) BatchEnv() (map[string]string, error) {
 	}
 	if p.SetDir != "" {
 		e["ZQ_SETDIR"] = p.Cluster.WorkDir + "/queue-sets/" + j.Set
+	}
+	if p.KnowledgeDir != "" {
+		e["ZQ_KNOWLEDGEDIR"] = p.Cluster.WorkDir + "/queue-knowledge/" + batchSafe.ReplaceAllString(j.ID, "_")
 	}
 	var lines, keys []string
 	for _, k := range sortedKeys(j.Env) {
@@ -156,6 +161,14 @@ func (p Plan) LaunchScript() (string, error) {
 		fmt.Fprintf(&b, "S=$(x %s)/queue-sets/%s; rm -rf \"$S\"; mkdir -p \"$S\"\nbase64 -d <<'ZQ_EOF_SET' | tar -xz -C \"$S\"\n%s\nZQ_EOF_SET\n",
 			shq(p.Cluster.WorkDir), p.Job.Set, tgz)
 	}
+	if p.KnowledgeDir != "" {
+		tgz, err := tarGzKnowledge(p.KnowledgeDir)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&b, "K=$(x %s)/queue-knowledge/%s; rm -rf \"$K\"; mkdir -p \"$K\"\nbase64 -d <<'ZQ_EOF_KNOW' | tar -xz -C \"$K\"\n%s\nZQ_EOF_KNOW\n",
+			shq(p.Cluster.WorkDir), batchSafe.ReplaceAllString(p.Job.ID, "_"), tgz)
+	}
 	b.WriteString(`if command -v setsid >/dev/null 2>&1; then setsid -f bash "$B/run.sh" "$B" >/dev/null 2>&1 </dev/null; else nohup bash "$B/run.sh" "$B" >/dev/null 2>&1 </dev/null & fi
 sleep 1; echo started
 `)
@@ -169,15 +182,42 @@ func tarGz(dir string) (string, error) {
 		return "", fmt.Errorf("no *.yaml in %s", dir)
 	}
 	sort.Strings(files)
+	names := make([]string, len(files))
+	for i, f := range files {
+		names[i] = filepath.Base(f)
+	}
+	return tarGzFiles(files, names)
+}
+
+// tarGzKnowledge packs a knowledge directory: rules/*.yaml (at least one) and overrides.yaml when present.
+func tarGzKnowledge(dir string) (string, error) {
+	files, err := filepath.Glob(filepath.Join(dir, "rules", "*.yaml"))
+	if err != nil || len(files) == 0 {
+		return "", fmt.Errorf("no rules/*.yaml in %s", dir)
+	}
+	sort.Strings(files)
+	names := make([]string, len(files))
+	for i, f := range files {
+		names[i] = "rules/" + filepath.Base(f)
+	}
+	ov := filepath.Join(dir, "overrides.yaml")
+	if _, err := os.Stat(ov); err == nil {
+		files, names = append(files, ov), append(names, "overrides.yaml")
+	}
+	return tarGzFiles(files, names)
+}
+
+// tarGzFiles packs files under the given names, base64 (wrapped).
+func tarGzFiles(files, names []string) (string, error) {
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
-	for _, f := range files {
+	for i, f := range files {
 		data, err := os.ReadFile(f)
 		if err != nil {
 			return "", err
 		}
-		if err := tw.WriteHeader(&tar.Header{Name: filepath.Base(f), Mode: 0o644, Size: int64(len(data))}); err != nil {
+		if err := tw.WriteHeader(&tar.Header{Name: names[i], Mode: 0o644, Size: int64(len(data))}); err != nil {
 			return "", err
 		}
 		if _, err := tw.Write(data); err != nil {

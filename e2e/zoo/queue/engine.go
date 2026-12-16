@@ -378,6 +378,9 @@ func (e *Engine) start(ctx context.Context, js *JobState, t *Task, m *Machine, c
 	if d, ok := e.cfg.Sets[js.Job.Set]; ok && d.Src != "" {
 		p.SetDir = expandHome(d.Src)
 	}
+	if js.Job.Knowledge != "" {
+		p.KnowledgeDir = expandHome(js.Job.Knowledge)
+	}
 	sc, err := p.LaunchScript()
 	if err != nil {
 		e.logf("task %s: %v", t.ID, err)
