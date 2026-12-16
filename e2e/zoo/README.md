@@ -206,6 +206,27 @@ ZOO_EVIDENCE=off ZOO_SET=evidence ZOO_OUT=$W/results/evidence-off e2e/zoo/zoo.sh
 
 (日志重复错误摘要不能单独关。exporter 用应用自己的角色连库，占 1 个连接：`db-connection-exhaustion`(max_connections=2)的故障因此更重，题意不变。)
 
+## 按家族生成场景实例（`e2e/zoo/scengen`，学习闭环第 0 轮，2026-12-16）
+
+同一个故障家族（同一种机制）按参数生成多个实例，给学习闭环用：换目标工作负载（api / web / worker）、换取值、换提交说明、
+同一提交里夹带的无害改动、remedy 第一次看的时间（`remedy_after`）。命名空间不换（商店系统只有这几个服务）。
+
+```sh
+go run ./e2e/zoo/scengen/cmd/scengen -family A -role learn -seed 101 -n 3 -out <数据仓库里的目录>
+go run ./e2e/zoo/scengen/cmd/scengen -family A -role heldout -seed <另一个种子> -n 3 -out <封存目录> -avoid <学习实例的 manifest> -q
+```
+
+- 家族：`A` 提交把镜像拉取策略改成 Always（镜像只在节点上）；`B` 提交留下没有放行方的调度门（带 Recreate）；`C` 反例：worker 实际生效的
+  `TX_TIMEOUT` 过短，有一次提交参与但不是病根（只报告）。角色：`learn` / `shadow` / `heldout` 是本家族的故障；`near` 相近题（A：镜像 tag
+  真的不存在，集群外改动；B：别的命名空间的作业占满节点 pod 数）、`control` 对照题（同类提交但没坏），只有 A、B 有。
+- 同样的（家族、角色、种子、个数）逐字节得到同样的文件；编号只由参数决定（`l0<家族>-<角色>-<6 位哈希>`），不含工作负载等参数。
+  `-avoid` 读别的生成的 manifest，不再抽到同样的参数组合（留出实例避开学习实例）。已有文件一律不覆盖。
+- 输出：每个实例一个 `<编号>.yaml`；`manifest-<家族>-<角色>-<种子>.json`（参数、每个文件的 sha256、生成器版本）；
+  `ids-<家族>-<角色>-<种子>.txt`（只有编号：排作业时不用看参数）。队列只把 `*.yaml` 发到机器上。
+- 生成的文件是环境数据，放使用方的数据仓库，不进本仓库。模板只引用本仓库的 storefront 清单；测试检查每个 git 替换在
+  `gitops/storefront/base` 里恰好出现一次、反事实步骤能接着应用，以及运行器自己的加载检查（`TestGeneratedScenariosLoad`）。
+- **还没在集群上验证**：新家族实例先用 `ZOO_VALIDATE=on` 跑一遍（见证 + 反事实），再进正式测量。
+
 ## 清理
 
 平时 `zoo.sh stop` 就够了（容器停着，只占磁盘）。`zoo.sh down`：删集群（连同节点里拉的所有镜像），删本次 `up` 加的 docker 镜像（`remedy-zoo/*`；`rancher/k3s`、
