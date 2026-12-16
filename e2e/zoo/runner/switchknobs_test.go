@@ -35,15 +35,16 @@ func loadRendered(t *testing.T, dir, s string) *server.Config {
 	return c
 }
 
-// Every knob of the switch measurement (the 7 of switchknobs.go and the 5 older ones): on the zoo template, the knob
+// Every knob of the switch measurement (the 6 of switchknobs.go and the older ones for differential, dep_localization
+// and arbitration): on the zoo template, the knob
 // turns its registry switch on (as `remedy switches` decides it) and no other unverified switch changes; unset leaves
-// the template byte for byte; the three switches the template already has go off with off.
+// the template byte for byte; the two switches the template already has go off with off.
 func TestSwitchKnobsRender(t *testing.T) {
 	dir := t.TempDir()
 	cfg := zooTemplate(t, dir)
 	apply := func(s string, e func(string) string) (string, error) {
 		var err error
-		for _, f := range []func(string, func(string) string) (string, error){aiKnobsApply, noaiFixesOn, switchKnobsOn, arbitrationOn} {
+		for _, f := range []func(string, func(string) string) (string, error){noaiFixesOn, switchKnobsOn, arbitrationOn} {
 			if s, err = f(s, e); err != nil {
 				return "", err
 			}
@@ -66,7 +67,7 @@ func TestSwitchKnobsRender(t *testing.T) {
 			baseOn[s.Key] = s.On(base)
 		}
 	}
-	for _, k := range []string{"consistency", "gate.op_precision", "horizontal_scan"} {
+	for _, k := range []string{"gate.op_precision", "horizontal_scan"} {
 		if !baseOn[k] {
 			t.Errorf("the zoo template no longer turns %s on: its knob's off arm compares nothing", k)
 		}
@@ -78,17 +79,13 @@ func TestSwitchKnobsRender(t *testing.T) {
 		{"ZOO_RESTART_INTENSITY", "on", "restart_limit.intensity"},
 		{"ZOO_PARTIAL_REVERT", "on", "propose.partial_revert"},
 		{"ZOO_OBS_GAP", "on", "observability_gap"},
-		{"ZOO_CONSISTENCY", "on", "consistency"},
 		{"ZOO_OP_PRECISION", "on", "gate.op_precision"},
 		{"ZOO_HORIZONTAL_SCAN", "on", "horizontal_scan"},
-		{"ZOO_CONSISTENCY", "off", "consistency"},
 		{"ZOO_OP_PRECISION", "off", "gate.op_precision"},
 		{"ZOO_HORIZONTAL_SCAN", "off", "horizontal_scan"},
 		{"ZOO_NOAI_FIXES", "diffdx", "differential"},
-		{"ZOO_NOAI_FIXES", "peerdiff", "peer_diff"},
 		{"ZOO_NOAI_FIXES", "deploc", "dep_localization"},
 		{"ZOO_ARBITRATION", "conservative", "pipeline.arbitration"},
-		{"ZOO_AI_SAMPLES", "3", "ai.samples"},
 	} {
 		got, err := apply(cfg, env(map[string]string{tc.env: tc.val}))
 		if err != nil {
@@ -129,7 +126,7 @@ func TestSwitchKnobsOffRemovesOnlyTheSwitch(t *testing.T) {
 			t.Fatal(err)
 		}
 		cfg := string(b)
-		got, err := switchKnobsOn(cfg, env(map[string]string{"ZOO_CONSISTENCY": "off", "ZOO_OP_PRECISION": "off", "ZOO_HORIZONTAL_SCAN": "off"}))
+		got, err := switchKnobsOn(cfg, env(map[string]string{"ZOO_OP_PRECISION": "off", "ZOO_HORIZONTAL_SCAN": "off"}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -143,8 +140,8 @@ func TestSwitchKnobsOffRemovesOnlyTheSwitch(t *testing.T) {
 			}
 			removed = append(removed, strings.TrimSpace(l))
 		}
-		if i != len(gl) || len(removed) != 3 || !strings.HasPrefix(removed[0], "op_precision:") ||
-			!strings.HasPrefix(removed[1], "consistency:") || !strings.HasPrefix(removed[2], "horizontal_scan:") {
+		if i != len(gl) || len(removed) != 2 || !strings.HasPrefix(removed[0], "op_precision:") ||
+			!strings.HasPrefix(removed[1], "horizontal_scan:") {
 			t.Errorf("%s: removed %q", tpl, removed)
 		}
 		if !strings.Contains(got, "gate:\n  lab_bypass: true\n") {
@@ -159,7 +156,7 @@ func TestSwitchKnobsErrors(t *testing.T) {
 	cfg := zooTemplate(t, dir)
 	for name, m := range map[string]map[string]string{
 		"value":       {"ZOO_RESTART_REPEAT": "yes"},
-		"value 2":     {"ZOO_CONSISTENCY": "true"},
+		"value 2":     {"ZOO_HORIZONTAL_SCAN": "true"},
 		"value 3":     {"ZOO_OBS_GAP": "1"},
 		"twice obs":   {"ZOO_OBS_GAP": "on"},
 		"twice limit": {"ZOO_RESTART_REPEAT": "on"},
@@ -176,13 +173,13 @@ func TestSwitchKnobsErrors(t *testing.T) {
 	if _, err := switchKnobsOn(noProm, env(map[string]string{"ZOO_OBS_GAP": "on"})); err == nil {
 		t.Error("obs gap without a prometheus source accepted")
 	}
-	bare := removeKey(removeKey(removeKey(cfg, "consistency", ""), "horizontal_scan", ""), "gate", "op_precision")
-	got, err := switchKnobsOn(bare, env(map[string]string{"ZOO_CONSISTENCY": "on", "ZOO_OP_PRECISION": "on", "ZOO_HORIZONTAL_SCAN": "on", "ZOO_RESTART_REPEAT": "on", "ZOO_RESTART_INTENSITY": "on"}))
+	bare := removeKey(removeKey(cfg, "horizontal_scan", ""), "gate", "op_precision")
+	got, err := switchKnobsOn(bare, env(map[string]string{"ZOO_OP_PRECISION": "on", "ZOO_HORIZONTAL_SCAN": "on", "ZOO_RESTART_REPEAT": "on", "ZOO_RESTART_INTENSITY": "on"}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	c := loadRendered(t, dir, got)
-	for _, k := range []string{"consistency", "gate.op_precision", "horizontal_scan", "restart_limit.repeat", "restart_limit.intensity"} {
+	for _, k := range []string{"gate.op_precision", "horizontal_scan", "restart_limit.repeat", "restart_limit.intensity"} {
 		if !switchOn(t, c, k) {
 			t.Errorf("%s not on\n%s", k, got[len(bare)-40:])
 		}

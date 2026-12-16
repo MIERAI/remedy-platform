@@ -12,10 +12,9 @@ package main
 //	                          the check reads the selector from the alerting rule's absent() expression and is report
 //	                          only (no open_prs)
 //
-// The zoo templates (remedy.zoo.yaml, remedy.zoo.escalate.yaml) already turn three switches on, so for them the
+// The zoo templates (remedy.zoo.yaml, remedy.zoo.escalate.yaml) already turn two switches on, so for them the
 // measurable arm is off:
 //
-//	ZOO_CONSISTENCY=off|on      consistency (off: the section removed; on: as rendered, or {source: prometheus})
 //	ZOO_OP_PRECISION=off|on     gate.op_precision (off: the key removed from gate; on: as rendered, or
 //	                            {window: 20, min_samples: 5, threshold: 0.5})
 //	ZOO_HORIZONTAL_SCAN=off|on  horizontal_scan (off: the section removed; on: as rendered, or
@@ -38,7 +37,6 @@ var switchKnobs = []struct{ env, section, key, value string }{
 
 // presentKnobs: switches the zoo templates already turn on. key "" = the whole top-level section is the switch.
 var presentKnobs = []struct{ env, section, key, value string }{
-	{"ZOO_CONSISTENCY", "consistency", "", "{source: prometheus}"},
 	{"ZOO_OP_PRECISION", "gate", "op_precision", "{window: 20, min_samples: 5, threshold: 0.5}"},
 	{"ZOO_HORIZONTAL_SCAN", "horizontal_scan", "", "{source: prometheus, scope: namespace}"},
 }
