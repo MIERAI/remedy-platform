@@ -53,9 +53,7 @@ type Config struct {
 	HideSymptoms bool
 	// Tried: incident id → fixes "already tried" (a simulated second round: the model sees them the way a
 	// re-diagnosis after a not-effective / mitigated fix would).
-	Tried map[string][]contract.PreviousFix
-	// Samples > 1: diagnose each incident up to Samples times, conclude only on a majority (ai.Vote).
-	Samples  int
+	Tried    map[string][]contract.PreviousFix
 	Progress io.Writer
 	Now      func() time.Time
 }
@@ -67,7 +65,6 @@ type Item struct {
 	Predicted       string                `json:"predicted,omitempty"`
 	Layer           contract.Layer        `json:"layer,omitempty"`
 	Concluded       bool                  `json:"concluded"`
-	Votes           []string              `json:"votes,omitempty"`
 	Correct         bool                  `json:"correct"`
 	Confidence      float64               `json:"confidence,omitempty"`
 	Cause           string                `json:"cause,omitempty"`
@@ -100,7 +97,6 @@ type Result struct {
 	LedgerDir    string    `json:"ledger_dir,omitempty"`
 	Gate         []GateRow `json:"gate,omitempty"`
 	HideSymptoms bool      `json:"hide_symptoms,omitempty"`
-	Samples      int       `json:"samples,omitempty"`
 	Round2       []string  `json:"round2,omitempty"` // incidents run with simulated earlier fixes (Config.Tried)
 }
 
@@ -149,7 +145,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	res := &Result{Model: cfg.Model.ID(), StartedAt: now().UTC(), Dataset: cfg.Dataset, LedgerDir: cfg.LedgerDir, HideSymptoms: cfg.HideSymptoms, Samples: cfg.Samples}
+	res := &Result{Model: cfg.Model.ID(), StartedAt: now().UTC(), Dataset: cfg.Dataset, LedgerDir: cfg.LedgerDir, HideSymptoms: cfg.HideSymptoms}
 	for id := range cfg.Tried {
 		res.Round2 = append(res.Round2, id)
 	}
@@ -295,9 +291,6 @@ func one(ctx context.Context, cfg Config, set *rule.Set, b *bundle.Bundle, now f
 		MaxQueries: cfg.MaxQueries,
 	}
 	cp := &capture{d: d}
-	if cfg.Samples > 1 {
-		cp.d = &ai.Vote{D: d, K: cfg.Samples}
-	}
 	// The engine gates fallback conclusions; in eval nothing is ever opened, so no gate here: the
 	// gate's verdict over the exported ledger is reported separately (Result.Gate).
 	eng := &diagnose.Engine{Rules: set, Sources: ai.SourceMap{bundle.SourceName: b.Source()}, Fallback: cp}
@@ -307,7 +300,6 @@ func one(ctx context.Context, cfg Config, set *rule.Set, b *bundle.Bundle, now f
 	if r := cp.last; r != nil {
 		it.Turns, it.Queries, it.ProtocolErrors, it.Attempts = r.Turns, r.Queries, r.ProtocolErrors, r.Attempts
 		it.RecheckFailures, it.Removed, it.CostUSD = r.RecheckFailures, len(r.Removed), r.CostUSD
-		it.Votes = r.Votes
 	}
 	it.Seconds = time.Since(t0).Seconds()
 	if err != nil {

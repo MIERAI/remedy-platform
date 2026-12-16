@@ -20,7 +20,6 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/context/dbstate"
 	"github.com/MIERAI/remedy-platform/internal/context/externalactors"
 	"github.com/MIERAI/remedy-platform/internal/context/kubestate"
-	"github.com/MIERAI/remedy-platform/internal/context/peerdiff"
 	"github.com/MIERAI/remedy-platform/internal/context/siblings"
 	"github.com/MIERAI/remedy-platform/internal/context/signals"
 	"github.com/MIERAI/remedy-platform/internal/context/workloadspec"
@@ -39,10 +38,9 @@ import (
 var ErrAIQuota = errors.New("AI 诊断今日额度已用完, 之后的轮次再试")
 
 // AIFallback: the AI diagnoser as the rule engine's fallback. It keeps the last run per symptom so the
-// report can show what the model queried, enforces the daily quota, and votes when Samples > 1.
+// report can show what the model queried and enforces the daily quota.
 type AIFallback struct {
 	D         *ai.Diagnoser
-	Samples   int
 	MaxPerDay int
 	// BudgetPerDay: USD of all models per UTC day (0 = none).
 	BudgetPerDay float64
@@ -137,9 +135,6 @@ func (f *AIFallback) Diagnose(ctx context.Context, s contract.Symptom) (contract
 
 	ctx, recorded := ai.WithCallRecord(ctx) // this diagnosis's calls only (diagnoses may run concurrently)
 	var primary ai.Runner = f.D
-	if f.Samples > 1 {
-		primary = &ai.Vote{D: f.D, K: f.Samples}
-	}
 	if f.Escalate != nil {
 		primary = &ai.Escalator{Primary: primary, PrimaryModel: f.D.Model.ID(), Escalate: f.Escalate,
 			Policy: f.EscalatePolicy, Admit: f.admitEscalation}
@@ -264,7 +259,7 @@ func (c *Config) BuildAI() (*AIFallback, func() error, error) {
 	if de != nil {
 		d.Domain, d.DiscriminateMode = de, deMode
 	}
-	fb := &AIFallback{D: d, Samples: a.Samples, MaxPerDay: a.MaxPerDay, BudgetPerDay: a.BudgetPerDay, RunsDir: c.Path(a.RunsDir)}
+	fb := &AIFallback{D: d, MaxPerDay: a.MaxPerDay, BudgetPerDay: a.BudgetPerDay, RunsDir: c.Path(a.RunsDir)}
 	if a.RunsDir == "" {
 		fb.RunsDir = ""
 	}
@@ -376,9 +371,6 @@ func AlertDocs(s contract.Symptom) map[string]string {
 	}
 	if r := s.Annotations[traces.Annotation]; r != "" {
 		docs["traces"] = r
-	}
-	if r := s.Annotations[peerdiff.Annotation]; r != "" { // only with peer_diff.enabled
-		docs["peer_diff"] = r
 	}
 	return docs
 }

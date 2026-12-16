@@ -144,9 +144,6 @@ func Markdown(r *Result) string {
 		fmt.Fprintf(&b, "- **提前停止**：%s\n", r.Stopped)
 	}
 	b.WriteString("- 判定：结论的 category 与 ground_truth.root_cause_category 完全一致才算对（词表同源，恒等映射）；无结论不算对。\n")
-	if r.Samples > 1 {
-		fmt.Fprintf(&b, "- **投票**：每道题最多独立诊断 %d 次，多数类别一致才下结论。\n", r.Samples)
-	}
 	if len(r.Round2) > 0 {
 		b.WriteString("- **第二轮（模拟）**：这些题给模型看了「已经试过、没有修好」的修法（模拟的效果确认记录）：" + strings.Join(r.Round2, ", ") + "\n")
 	}

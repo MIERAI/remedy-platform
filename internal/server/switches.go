@@ -70,11 +70,9 @@ func onByDefault(key, what string, aliases ...string) Switch {
 // Switches: the registry.
 var Switches = []Switch{
 	// unverified: first-version features never measured
-	unverified("consistency", "symptom / action consistency check before a PR", whyFirst, func(c *Config) bool { return c.Consistency != nil }),
 	unverified("horizontal_scan", "after a verified fix, scan other workloads for the same defect", whyFirst, func(c *Config) bool { return c.HorizontalScan != nil }),
 	unverified("observability_gap", "which side an absent SLI is wrong on; definition-side changes", whyFirst, func(c *Config) bool { return c.ObsGap != nil }),
 	unverified("gate.op_precision", "per-op precision gate over a recent window", whyFirst, func(c *Config) bool { return c.Gate.OpPrecision != nil }, "safety_policy.op_precision"),
-	unverified("ai.samples", "> 1: several model runs, conclude only on a majority", whyFirst, func(c *Config) bool { return c.AI != nil && c.AI.Samples > 1 }),
 	unverified("propose.partial_revert", "revert only the commit's changes inside the fix surface", whyFirst, func(c *Config) bool { return c.Propose.PartialRevert }),
 	unverified("kube_state.without", "leave evidence parts out (blocked / strays), for ablation", whyFirst, func(c *Config) bool { return c.KubeState != nil && len(c.KubeState.Without) > 0 }),
 	// unverified: waiting for the big test
@@ -82,7 +80,6 @@ var Switches = []Switch{
 	unverified("restart_limit.intensity", "back off plugin calls that crash / time out repeatedly", whyBigTest, func(c *Config) bool { return c.RestartLimit != nil && c.RestartLimit.Intensity != nil }, "safety_policy.intensity"),
 	unverified("pipeline.arbitration", "conservative: later stages run too, a differing conclusion is a report-only conflict", whyBigTest, func(c *Config) bool { return c.Pipeline != nil && c.Pipeline.Arbitration == "conservative" }),
 	unverified("differential", "model-free differential diagnosis trees", whyBigTest, func(c *Config) bool { return c.Differential != nil && c.Differential.Enabled }, "differential.enabled"),
-	unverified("peer_diff", "unhealthy pods vs their healthy peers, model-free", whyBigTest, func(c *Config) bool { return c.PeerDiff != nil && c.PeerDiff.Enabled }, "peer_diff.enabled"),
 	unverified("dep_localization", "dependency-graph localization, model-free", whyBigTest, func(c *Config) bool { return c.DepLocalization != nil }),
 	unverified("knowledge_runtime.shadow", "model-free stages choose among active entries only; shadow entries are evaluated and recorded, never conclude; demoted ones are not evaluated", whyFirst, func(c *Config) bool { return c.KnowledgeRuntime != nil && c.KnowledgeRuntime.Shadow }),
 	// unverified: waiting for the closed loop

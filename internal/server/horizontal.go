@@ -7,7 +7,7 @@ package server
 //   - horizontal scan: when a root fix is verified (resolved), the other workloads in its scope are checked for the
 //     same latent defect (internal/scan). Report-only by default; in a lab (lab: true, mode pr) a finding with a
 //     mechanical fix may become an incident of its own, diagnosed by the scan's rule, and go through the normal
-//     propose path (L-level scope, fix templates, consistency, op precision, the PR budget, rejection memory).
+//     propose path (L-level scope, fix templates, op precision, the PR budget, rejection memory).
 
 import (
 	"context"

@@ -71,9 +71,6 @@ func (c *Config) modelFreeStageNames() []string {
 	if c.differentialOn() {
 		out = append(out, "differential")
 	}
-	if c.peerDiffOn() {
-		out = append(out, "peer_diff")
-	}
 	if c.DepLocalization != nil {
 		out = append(out, "dep_localization")
 	}

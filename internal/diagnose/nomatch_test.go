@@ -102,7 +102,7 @@ func TestNoConclusionReasonsEveryStage(t *testing.T) {
 	boom := func(contract.Symptom) (contract.Diagnosis, bool) { panic("stage bug") }
 	e := &Engine{Rules: shipped(t), Sources: casesrc.NewSources(miss), Now: fixedNow, Stages: []pipeline.Stage{
 		FuncStage{N: "differential", F: why("no facts")},
-		FuncStage{N: "peer_diff", F: why("no healthy peer")},
+		FuncStage{N: "second", F: why("no match")},
 		FuncStage{N: "silent", F: why("")},
 		FuncStage{N: "crash", F: boom},
 		FuncStage{N: "dep_localization", F: why("verdict tie")},
@@ -117,7 +117,7 @@ func TestNoConclusionReasonsEveryStage(t *testing.T) {
 		}
 		parts := strings.Split(d.Reason, "; ")
 		tail := parts[len(parts)-5:]
-		if !strings.HasPrefix(d.Reason, "没有规则命中") || tail[0] != "differential: no facts" || tail[1] != "peer_diff: no healthy peer" ||
+		if !strings.HasPrefix(d.Reason, "没有规则命中") || tail[0] != "differential: no facts" || tail[1] != "second: no match" ||
 			tail[2] != "silent: 弃权(没有给出理由)" || !strings.HasPrefix(tail[3], "crash: 崩溃或超时, 弃权: ") || tail[4] != "dep_localization: verdict tie" {
 			t.Fatalf("reason: %q", d.Reason)
 		}

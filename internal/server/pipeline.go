@@ -11,11 +11,11 @@ import (
 )
 
 // PipelineConfig: remedy.yaml pipeline. Diagnose: the diagnosis stages in order, by name — rules, model, differential,
-// peer_diff, dep_localization; each named stage must be configured (model: ai; the others: their own section). nil =
+// dep_localization; each named stage must be configured (model: ai; the others: their own section). nil =
 // today's order: rules, then the model when ai is configured, then the configured model-free stages (differential,
-// peer_diff, dep_localization) — behind the model they run only when it crashed or hung.
+// dep_localization) — behind the model they run only when it crashed or hung.
 //
-//	pipeline: {diagnose: [rules, differential, peer_diff, dep_localization, model]}   # fast stages first, the model for what is left
+//	pipeline: {diagnose: [rules, differential, dep_localization, model]}   # fast stages first, the model for what is left
 //
 // Arbitration (step A2): first (or unset) = the first conclusion wins, as before; conservative = the stages after the
 // first conclusion run too and a differing conclusion makes the diagnosis a report-only conflict (a rules conclusion
@@ -60,7 +60,6 @@ func (c *Config) pipelineStageNames() map[string]bool {
 		diagnose.StageRules: true,
 		diagnose.StageModel: c.AI != nil,
 		"differential":      c.differentialOn(),
-		"peer_diff":         c.peerDiffOn(),
 		"dep_localization":  c.DepLocalization != nil,
 	}
 }
@@ -91,7 +90,7 @@ func (c *Config) checkPipeline() error {
 		on, ok := known[n]
 		switch {
 		case !ok:
-			return fmt.Errorf("pipeline.diagnose: unknown stage %q (stages: rules, model, differential, peer_diff, dep_localization)", n)
+			return fmt.Errorf("pipeline.diagnose: unknown stage %q (stages: rules, model, differential, dep_localization)", n)
 		case !on:
 			return fmt.Errorf("pipeline.diagnose: stage %q is not configured (model needs ai; the others their own section)", n)
 		case seen[n]:

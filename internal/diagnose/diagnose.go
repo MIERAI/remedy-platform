@@ -48,7 +48,7 @@ type Engine struct {
 	// Fixes: the switches of the fix parts the rule conclusions' facts are read under (axisrules.Facts.WithFixes; zero =
 	// as before).
 	Fixes axisrules.Fixes
-	// Stages: the plugin stages of the pipeline (the model-free ones: differential, peer_diff, dep_localization; e.g.
+	// Stages: the plugin stages of the pipeline (the model-free ones: differential, dep_localization; e.g.
 	// FuncStage), in their default order behind the rules and the model. nil / empty = none.
 	Stages []pipeline.Stage
 	// Pipeline: the order of the diagnosis stages by name (pipeline.diagnose: rules, model, the names of Stages); nil

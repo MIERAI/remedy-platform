@@ -337,57 +337,6 @@ func TestDefaultTwoRevisionsAndNotationRepair(t *testing.T) {
 	}
 }
 
-// flipModel: concludes with a different category each run (heap claims hold for both).
-type countingModel struct {
-	runs    int
-	replies func(run int) string
-	prompts int
-}
-
-func (c *countingModel) ID() string { return "fake-vote" }
-func (c *countingModel) Complete(_ context.Context, p string) (string, error) {
-	if !strings.Contains(p, "[turn") { // first turn of a new run: nothing investigated yet
-		c.runs++
-	}
-	c.prompts++
-	return c.replies(c.runs), nil
-}
-
-func TestVoteAgreementAndDisagreement(t *testing.T) {
-	leak := concludeLeak
-	limit := strings.Replace(concludeLeak, `"category":"memory_leak"`, `"category":"resource_limit_misconfiguration"`, 1)
-	for _, c := range []struct {
-		name  string
-		seq   []string
-		want  string // "" = no conclusion
-		runs  int
-		votes string
-	}{
-		{"agree early", []string{leak, leak, limit}, "memory_leak", 2, "memory_leak,memory_leak"},
-		{"2 of 3", []string{leak, limit, leak}, "memory_leak", 3, "memory_leak,resource_limit_misconfiguration,memory_leak"},
-		{"no majority", []string{leak, limit, `{"action":"give_up","reason":"x"}`}, "", 3, "memory_leak,resource_limit_misconfiguration,-"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			m := &countingModel{replies: func(run int) string { return c.seq[run-1] }}
-			d, s := newDiag(t, "INC-1999.json", m)
-			r, err := (&Vote{D: d, K: 3}).Run(context.Background(), s)
-			if err != nil {
-				t.Fatal(err)
-			}
-			got := ""
-			if r.Diagnosis.Conclusion != nil {
-				got = r.Diagnosis.Conclusion.Category
-			}
-			if got != c.want || m.runs != c.runs || strings.Join(r.Votes, ",") != c.votes {
-				t.Fatalf("got %q runs %d votes %v reason %s", got, m.runs, r.Votes, r.Diagnosis.Reason)
-			}
-			if c.want == "" && (!r.Diagnosis.ReportOnly || r.Diagnosis.Fix != nil || !strings.Contains(r.Diagnosis.Reason, "不一致")) {
-				t.Fatalf("disagreement not report-only: %+v", r.Diagnosis)
-			}
-		})
-	}
-}
-
 // A where value written into the category field is repaired to the category it stands for (protocol repair, kept
 // in the run); a where field the model also gave wins; other invalid values and valid categories are untouched.
 func TestCategoryFromWhereRepair(t *testing.T) {

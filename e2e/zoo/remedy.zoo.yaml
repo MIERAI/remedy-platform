@@ -11,8 +11,6 @@ gate:
   lab_bypass: true
   # 按操作的精度(design §5): 某个操作最近上线 ≥5 次、见效 < 50% → 自动降为只出报告(不受 lab_bypass 影响)
   op_precision: {window: 20, min_samples: 5, threshold: 0.5}
-# 修法和症状对得上(design §6.6): 加内存要有 OOM / 接近上限, 加 CPU / 副本要有 CPU 饱和, 改探针要有重启 / 没就绪
-consistency: {source: prometheus}
 mode: pr
 # output language of reports / PRs / reasons (ZOO_LANGUAGE: zh default, ja, en; the runner renders @LANG@)
 language: "@LANG@"
@@ -39,7 +37,6 @@ ai:
   model: "@MODEL@"   # ZOO_MODEL (the runner renders it; default qwen3:8b)
   command: [python3, "@REPO@/eval/@ADAPTER@"]   # ZOO_MODEL_BACKEND: ollama (default, eval/ollama-model.py, OLLAMA_URL) | openai (eval/openai-model.py, OPENAI_URL); from the runner's environment
   timeout: 15m
-  samples: 1
   max_turns: 10
   max_queries: 16
   runs_dir: "@STATE@/ai-runs"   # every AI run (turns, queries, claims, re-checks), kept with the results

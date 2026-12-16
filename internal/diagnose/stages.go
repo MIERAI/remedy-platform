@@ -160,7 +160,7 @@ func (m modelStage) Run(ctx context.Context, in pipeline.Input) (pipeline.Result
 	return pipeline.Conclude(d), nil
 }
 
-// StageFunc: a model-free stage as a function: ok = a conclusion, otherwise it abstains (diffdx, peerdiff, deploc). On
+// StageFunc: a model-free stage as a function: ok = a conclusion, otherwise it abstains (diffdx, deploc). On
 // an abstention only the returned diagnosis's Reason is read: why the stage abstained (it ends up in the "no
 // conclusion" diagnosis, prefixed by the stage's name).
 type StageFunc = func(contract.Symptom) (contract.Diagnosis, bool)
