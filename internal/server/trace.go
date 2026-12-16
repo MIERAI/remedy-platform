@@ -16,6 +16,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/diagnose"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/store"
@@ -196,6 +197,20 @@ func Replay(ctx context.Context, c *Config, attempts []trace.Attempt) ([]ReplayR
 
 // ReplayAttempt replays one attempt.
 func ReplayAttempt(ctx context.Context, c *Config, a trace.Attempt) (ReplayResult, error) {
+	return replayAttempt(ctx, c, a, nil)
+}
+
+// liveRun: what a replay with the configured model (live != nil, replay_live.go) collects besides the comparison.
+type liveRun struct {
+	replayed []trace.Event // the replay's own events (model calls with their prompt hashes, the decision)
+	misses   []string      // inputs the trace does not hold (queries the model asked that the recording did not)
+	calls    []contract.AICall
+}
+
+// replayAttempt replays one attempt. live nil: every model answers from the trace (remedy replay). live non-nil:
+// the configured model(s) of c answer, the prompts built by today's code from the recorded evidence; the calls and the
+// replay's events are left in live.
+func replayAttempt(ctx context.Context, c *Config, a trace.Attempt, live *liveRun) (ReplayResult, error) {
 	res := ReplayResult{Incident: a.Incident, Attempt: a.N}
 	for _, e := range a.Of(trace.KindPropose) {
 		p := e.Propose
@@ -228,9 +243,23 @@ func ReplayAttempt(ctx context.Context, c *Config, a trace.Attempt) (ReplayResul
 			return res, err
 		}
 		defer func() { _ = closeModel() }()
-		aiFB.D.Model, aiFB.D.Sources = player.Model(aiFB.D.Model.ID()), player.Sources(aiFB.D.Sources)
-		if aiFB.Escalate != nil {
-			aiFB.Escalate.Model, aiFB.Escalate.Sources = player.Model(aiFB.Escalate.Model.ID()), player.Sources(aiFB.Escalate.Sources)
+		if live == nil {
+			aiFB.D.Model, aiFB.D.Sources = player.Model(aiFB.D.Model.ID()), player.Sources(aiFB.D.Sources)
+			if aiFB.Escalate != nil {
+				aiFB.Escalate.Model, aiFB.Escalate.Sources = player.Model(aiFB.Escalate.Model.ID()), player.Sources(aiFB.Escalate.Sources)
+			}
+		} else { // the configured models answer; the evidence still comes from the trace
+			models := []port.Model{aiFB.D.Model}
+			aiFB.D.Sources = player.Sources(aiFB.D.Sources)
+			if aiFB.Escalate != nil {
+				models = append(models, aiFB.Escalate.Model)
+				aiFB.Escalate.Sources = player.Sources(aiFB.Escalate.Sources)
+			}
+			defer func() {
+				for _, m := range models {
+					live.calls = append(live.calls, callsSince(m, 0, "")...)
+				}
+			}()
 		}
 		aiFB.RunsDir, aiFB.MaxPerDay, aiFB.BudgetPerDay, aiFB.Usage = "", 0, 0, nil
 		aiFB.Now = func() time.Time { return b.Now }
@@ -257,6 +286,9 @@ func ReplayAttempt(ctx context.Context, c *Config, a trace.Attempt) (ReplayResul
 	var r Report
 	srv.diagnose(ctx, &r, b.Incident, b.Now)
 	res.Diffs = trace.Compare(a, replayed, player.Misses())
+	if live != nil {
+		live.replayed, live.misses = replayed, player.Misses()
+	}
 	return res, nil
 }
 
