@@ -117,7 +117,7 @@ func main() {
 	integBase := flag.Bool("integrity-baseline", false, "write the cluster integrity baseline from the cluster as it is now (it must be clean), then exit")
 	integCheck := flag.Bool("integrity-check", false, "print what differs from the cluster integrity baseline (exit 1 when something does), then exit")
 	checkOnly := flag.Bool("check", false, "only run the clean gate on lane zoo as it is (no reset; exit 1 when not clean), then exit")
-	collect := flag.String("collect-outcomes", "", "merge the outcomes exported by ZOO_LEDGER_EXPORT=on under the run directories given as arguments into this experiment ledger directory (<dir>/outcomes/…), then exit")
+	collect := flag.String("collect-outcomes", "", "merge the outcomes (and, with ZOO_LEDGER_CASES=on, the cases) exported by ZOO_LEDGER_EXPORT=on under the run directories given as arguments into this experiment ledger directory (<dir>/outcomes/…, <dir>/cases/…), then exit")
 	cmp := flag.String("compare", "", "write a stability table of the run directories given as arguments to this file, then exit")
 	mkFix := flag.String("make-fixtures", "", "replay: make fixtures from this live run directory (into -fixtures), then exit")
 	replay := flag.Bool("replay", false, "replay: re-run the post-alert pipeline from the fixtures in -fixtures (scenario ids as arguments filter), then exit")
