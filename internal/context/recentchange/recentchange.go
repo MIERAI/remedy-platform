@@ -65,6 +65,9 @@ type Provider struct {
 	// (a ReplicaSet / StatefulSet revision created in the lookback) when no container of the new template started —
 	// pods that stay Pending, gated or are never created. Off = as before.
 	TemplateRollout bool
+	// RevivedReplicaSets (recent_change.revived_replicasets, revived.go): a ReplicaSet scaled up again (a rollout to a
+	// pod template the workload ran before) is also a rollout. Off = no query, as before.
+	RevivedReplicaSets bool
 }
 
 // DefaultSyncWindow: how long after a commit the first ReplicaSet of its change may be created.
@@ -402,7 +405,7 @@ func (p *Provider) find(ctx context.Context, ns, name string, at time.Time, lb t
 		return Change{}, err
 	}
 	best.RolloutLeads, best.RolloutsSeen = rolloutLeads(rs, at, lb)
-	return *best, nil
+	return p.withRevived(ctx, ns, name, at, lb, *best)
 }
 
 // Normalize: one spelling per image — kube-state-metrics reports the same image as "remedy-zoo/web:1" for one

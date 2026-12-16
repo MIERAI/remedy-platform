@@ -78,6 +78,9 @@ func (p *Provider) templateRollout(ctx context.Context, ns, name string, at time
 		c.RolloutLeads = append(c.RolloutLeads, leads...)
 		sort.Slice(c.RolloutLeads, func(i, j int) bool { return c.RolloutLeads[i] < c.RolloutLeads[j] })
 	}
+	if c, err = p.withRevived(ctx, ns, name, at, lb, c); err != nil {
+		return Change{}, err
+	}
 	if c.Kind == "none" && len(c.RolloutLeads) > 0 {
 		lead := c.RolloutLeads[0]
 		c.Kind, c.At, c.Lead = "rollout", at.Add(-lead), lead

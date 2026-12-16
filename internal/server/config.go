@@ -276,6 +276,10 @@ type RecentChangeConfig struct {
 	// the target's namespace): the newest such commit before the symptom cuts the repository history and the lookback
 	// (context/workloadspec/baseline.go). Needs workload_spec. Empty = off.
 	BaselineMarkers []string `yaml:"baseline_markers,omitempty"`
+	// RevivedReplicaSets: a ReplicaSet scaled up again (a rollout to a pod template the workload ran before reuses its
+	// old ReplicaSet, whose creation time is old) is also a rollout of the commit before it (recentchange/revived.go;
+	// two more read-only queries per workload looked at). Default off.
+	RevivedReplicaSets bool `yaml:"revived_replicasets,omitempty"`
 }
 
 // SignalsConfig: where the signals context reads the request rate and the kubelet probe results.
@@ -1087,6 +1091,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		rcp.SyncWindow = time.Duration(rc.SyncWindow)
 		rcp.ConfigRefs = c.FixesOf().RevertOnlyCause
 		rcp.TemplateRollout = c.FixesOf().Origin
+		rcp.RevivedReplicaSets = rc.RevivedReplicaSets
 		d.Context = append(d.Context, rcp)
 		rcProv = rcp
 		if upstreamForge != nil { // after the target's own recent change: it appends to that document

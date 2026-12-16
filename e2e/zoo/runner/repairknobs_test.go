@@ -9,7 +9,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/server"
 )
 
-// ZOO_REVERT_UPSTREAM / ZOO_REVERT_NETWORK_FIELDS / ZOO_REGRESSION_LAG: unset / off = as rendered; on puts each key
+// ZOO_REVERT_UPSTREAM / ZOO_REVERT_NETWORK_FIELDS / ZOO_REGRESSION_LAG / ZOO_REVIVED_RS: unset / off = as rendered; on puts each key
 // into its section (verify: the zoo config's block; action_policy: joined with the allow-list and revert_only_cause);
 // a second setting or an unknown value is refused.
 func TestRepairKnobs(t *testing.T) {
@@ -28,7 +28,7 @@ func TestRepairKnobs(t *testing.T) {
 		return c
 	}
 	for _, v := range []string{"", "off"} {
-		e := env(map[string]string{"ZOO_REVERT_UPSTREAM": v, "ZOO_REVERT_NETWORK_FIELDS": v, "ZOO_REGRESSION_LAG": v})
+		e := env(map[string]string{"ZOO_REVERT_UPSTREAM": v, "ZOO_REVERT_NETWORK_FIELDS": v, "ZOO_REGRESSION_LAG": v, "ZOO_REVIVED_RS": v})
 		if got, err := repairKnobsOn(cfg, e); err != nil || got != cfg {
 			t.Fatalf("%q: as rendered (err %v)", v, err)
 		}
@@ -42,6 +42,12 @@ func TestRepairKnobs(t *testing.T) {
 	}
 	if c := load(must2(repairKnobsOn(cfg, one("ZOO_REVERT_NETWORK_FIELDS")))); !c.ActionPolicy.RevertNetworkFields || c.ActionPolicy.RevertUpstream {
 		t.Errorf("network: %+v", c.ActionPolicy)
+	}
+	if c := load(must2(repairKnobsOn(cfg, one("ZOO_REVIVED_RS")))); c.RecentChange == nil || !c.RecentChange.RevivedReplicaSets || c.RecentChange.Source == "" || c.ActionPolicy.RevertUpstream {
+		t.Errorf("revived: %+v", c.RecentChange)
+	}
+	if _, err := repairKnobsOn(strings.Replace(cfg, "recent_change: {", "recent_change: {revived_replicasets: false, ", 1), one("ZOO_REVIVED_RS")); err == nil {
+		t.Error("twice (recent_change) accepted")
 	}
 	all := env(map[string]string{"ZOO_REVERT_ONLY_CAUSE": "on", "ZOO_REVERT_UPSTREAM": "on", "ZOO_REVERT_NETWORK_FIELDS": "on", "ZOO_REGRESSION_LAG": "on"})
 	read := func(string) ([]byte, error) { return []byte(allowFile), nil }

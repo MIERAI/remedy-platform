@@ -8,6 +8,7 @@ package main
 //	                              workload's own network fields, R2)
 //	ZOO_REGRESSION_LAG=on         verify.regression_lag_aware: true (the regression watch waits out the original
 //	                              fault's lag, R3)
+//	ZOO_REVIVED_RS=on             recent_change.revived_replicasets: true (a ReplicaSet scaled up again is a rollout)
 
 import (
 	"fmt"
@@ -20,6 +21,7 @@ var repairKnobs = []struct{ env, section, key string }{
 	{"ZOO_REVERT_UPSTREAM", "action_policy", "revert_upstream"},
 	{"ZOO_REVERT_NETWORK_FIELDS", "action_policy", "revert_network_fields"},
 	{"ZOO_REGRESSION_LAG", "verify", "regression_lag_aware"},
+	{"ZOO_REVIVED_RS", "recent_change", "revived_replicasets"},
 }
 
 // repairKnobsOn applies every knob of repairKnobs.
