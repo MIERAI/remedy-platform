@@ -31,6 +31,8 @@ type Alerts struct {
 	Mapper *Mapper
 	// Selector narrows the query, e.g. `alertname=~"FactoryHotKey.*|ErrorBudgetBurn"` (optional).
 	Selector string
+	// DeadLetters: optional (switch dead_letter; nil = off): unmapped alerts are counted.
+	DeadLetters *DeadLetters
 }
 
 func (a *Alerts) Name() string   { return "alerts" }
@@ -69,6 +71,9 @@ func (a *Alerts) Scan(ctx context.Context, now time.Time) ([]contract.Symptom, e
 		}
 		sym, ok := a.Mapper.Symptom("prometheus-alerts", s.Labels, nil, start, nil)
 		if !ok {
+			if a.DeadLetters != nil && a.Mapper.Unmapped(s.Labels) {
+				a.DeadLetters.Unmapped("prometheus-alerts", s.Labels, start)
+			}
 			continue
 		}
 		if prev, dup := byFP[sym.Fingerprint]; dup && !sym.StartsAt.Before(prev.StartsAt) {

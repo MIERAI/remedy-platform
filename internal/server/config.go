@@ -52,10 +52,12 @@ import (
 // Config: remedy.yaml. Sections other workstreams need (repos, fixers, store, ledger) are kept for their
 // wiring functions; unknown top-level keys are kept in Extra.
 type Config struct {
-	Sources   map[string]SourceConfig  `yaml:"sources"`
-	Rules     []string                 `yaml:"rules"` // rule directories
-	Intake    IntakeConfig             `yaml:"intake"`
-	Manifests []factorymanifest.Config `yaml:"manifests"`
+	Sources map[string]SourceConfig `yaml:"sources"`
+	Rules   []string                `yaml:"rules"` // rule directories
+	Intake  IntakeConfig            `yaml:"intake"`
+	// DeadLetter: what intake drops is made visible (intakedl.go; A5 step 2; nil = off).
+	DeadLetter *DeadLetterConfig        `yaml:"dead_letter,omitempty"`
+	Manifests  []factorymanifest.Config `yaml:"manifests"`
 	// RecentChange: the recent-change context (design §6.7): did the target roll out shortly before
 	// the symptom? nil = not looked up (rollback rules then never match).
 	RecentChange *RecentChangeConfig `yaml:"recent_change,omitempty"`
@@ -997,7 +999,9 @@ type Built struct {
 	Server  *Server
 	Webhook *intake.Webhook
 	Store   port.Store
-	closers []func() error
+	// DeadLetters: the intake's dead letters and unmapped counts (dead_letter; nil = off).
+	DeadLetters *intake.DeadLetters
+	closers     []func() error
 }
 
 // Close releases the store and the model's temp directory.
@@ -1029,11 +1033,12 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	tr := c.tracer()                // trace.go: nil = off
 	c.logPolicyTier(log)            // tier.go: LAB ONLY, loudly
 	var mapper *intake.Mapper
+	b.DeadLetters = c.deadLetters() // intakedl.go: nil = off
 	if a := c.Intake.Alerts; a != nil {
 		if mapper, err = intake.NewMapper(a.MappingConfig); err != nil {
 			return nil, err
 		}
-		d.Scanners = append(d.Scanners, &intake.Alerts{Q: proms[a.Source], Mapper: mapper, Selector: a.Selector})
+		d.Scanners = append(d.Scanners, &intake.Alerts{Q: proms[a.Source], Mapper: mapper, Selector: a.Selector, DeadLetters: b.DeadLetters})
 		// what each alert means: its rule expression, for the diagnoser (read-only, cached)
 		d.Context = append(d.Context, alertrule.New(proms[a.Source]))
 	}
@@ -1278,7 +1283,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	}
 	b.Server = s
 	if mapper != nil {
-		b.Webhook = &intake.Webhook{Mapper: mapper, Sink: s.Accept, Log: log}
+		b.Webhook = &intake.Webhook{Mapper: mapper, Sink: s.Accept, Log: log, DeadLetters: b.DeadLetters}
 	}
 	return b, nil
 }

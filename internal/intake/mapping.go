@@ -175,6 +175,12 @@ func (m *Mapper) kind(labels map[string]string) (string, *compiledRule) {
 	return r.Kind, r
 }
 
+// Unmapped: no rule matches the alert and there is no default kind (an alert an ignore rule drops is mapped: to
+// nothing, on purpose).
+func (m *Mapper) Unmapped(labels map[string]string) bool {
+	return m.match(labels) == nil && m.cfg.Default == ""
+}
+
 // Target derives the target from alert labels. Kind: factory-api when an API label is present, else
 // k8s-workload when a namespace is, else generic (context providers may refine it).
 func (m *Mapper) Target(labels map[string]string) contract.Target {
