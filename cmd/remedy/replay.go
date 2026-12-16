@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/server"
 	"github.com/MIERAI/remedy-platform/internal/trace"
@@ -26,7 +27,12 @@ const replayUsage = `usage:
   remedy replay --trace FILE|DIR [--config remedy.yaml] [-v]
       FILE: 一个事件的 <incident>.jsonl; DIR: 目录里所有 *.jsonl
       用 remedy.yaml 里现在的规则 / 判断树 / 模型以外的设置重跑诊断和决定; 证据、模型回答、准确率闸门的回答都来自留痕
-      有任何差异 → 退出码 1`
+      有任何差异 → 退出码 1
+  remedy replay --live-model (--trace FILE|DIR [--config remedy.yaml] [--scenario NAME] | --corpus DIR)
+                [--model-config FILE] [--concurrency N] [--timeout 20m] [--out FILE]
+      证据来自留痕, 提示词由现在的代码重新生成, 由配置的模型实时回答; 每次处理输出一行 JSON, 最后一行汇总写到 stderr
+      --corpus DIR: DIR/<场景>/{traces|state/traces} + DIR/<场景>/remedy.yaml, 场景名 = 子目录名
+      --model-config: 一个 remedy.yaml 形式的文件, 它的 ai 一节(model/command/system_flag/timeout/escalate)覆盖各场景的`
 
 // errReplayDiff: the replay found differences (exit 1 without another message).
 var errReplayDiff = errors.New("重放结果和记录不一致")
@@ -36,8 +42,20 @@ func runReplay(ctx context.Context, out io.Writer, args []string) error {
 	tr := fs.String("trace", "", "留痕文件或目录")
 	cfg := fs.String("config", "remedy.yaml", "remedy.yaml")
 	verbose := fs.Bool("v", false, "也列出一致的事件")
+	var lo liveOptions
+	fs.BoolVar(&lo.on, "live-model", false, "用配置的模型实时回答(提示词由现在的代码从留痕的证据重新生成)")
+	fs.StringVar(&lo.corpus, "corpus", "", "--live-model: 场景目录(每个子目录一个场景)")
+	fs.StringVar(&lo.scenario, "scenario", "", "--live-model: 写进每行的场景名(--trace 时)")
+	fs.StringVar(&lo.modelConfig, "model-config", "", "--live-model: 覆盖模型设置的 remedy.yaml(只读 ai 一节)")
+	fs.IntVar(&lo.concurrency, "concurrency", 4, "--live-model: 同时重放的处理数")
+	fs.DurationVar(&lo.timeout, "timeout", 20*time.Minute, "--live-model: 每次处理的上限")
+	fs.StringVar(&lo.out, "out", "", "--live-model: JSONL 写到这个文件(默认 stdout)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if lo.on {
+		lo.trace, lo.config = *tr, *cfg
+		return runReplayLive(ctx, out, os.Stderr, lo)
 	}
 	if *tr == "" {
 		return errors.New(replayUsage)
