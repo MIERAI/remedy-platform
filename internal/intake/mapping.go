@@ -220,6 +220,7 @@ func (m *Mapper) Symptom(source string, labels, annotations map[string]string, s
 	if kind == "" {
 		return contract.Symptom{}, false
 	}
+	annotations = external(annotations) // internalkeys.go: the platform's own marks never come from an alert
 	t := m.target(rule, labels)
 	key := labels["alertname"]
 	if m.cfg.Dedupe == DedupeKind {
