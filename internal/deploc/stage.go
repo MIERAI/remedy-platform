@@ -19,6 +19,9 @@ type Stage struct {
 	Vocab decide.Vocab // culprit_object only with vocabulary v0.2 or later
 	Where string       // Config.Where
 	Now   func() time.Time
+	// Fixes: the decision switches; with RevertUpstream a suspect workload whose own repository commit and rollout the
+	// Provider found gets the revert of that commit (revert-change with kind / name) when Decide reverts for its place.
+	Fixes axisrules.Fixes
 }
 
 // whereOfSignal: the suspect's own place, from signals that name it (the first in this order); nothing else does.
@@ -88,8 +91,17 @@ func (st Stage) Conclude(s contract.Symptom) (contract.Diagnosis, bool) {
 		c.CulpritObject = kind + "/" + s.Target.Namespace + "/" + name
 	}
 	reason := i18n.T("dl.reason", s.Target.Name, kind, name, confidence)
+	var fix *contract.FixSpec
 	if origin == decide.GitopsChange {
-		reason += "; " + i18n.T("dl.revert-gap", l[LabelCommit], name)
+		fix = st.upstreamRevert(category, where, kind, name, paths)
+		switch {
+		case fix != nil: // not report-only: the reason says what the PR does instead
+			reason = i18n.T("dl.revert-upstream", s.Target.Name, kind, name, confidence, l[LabelCommit])
+		case st.Fixes.RevertUpstream:
+			reason += "; " + i18n.T("dl.revert-upstream-no", l[LabelCommit], name, string(where))
+		default:
+			reason += "; " + i18n.T("dl.revert-gap", l[LabelCommit], name)
+		}
 	}
 	now := time.Now().UTC()
 	if st.Now != nil {
@@ -118,10 +130,27 @@ func (st Stage) Conclude(s contract.Symptom) (contract.Diagnosis, bool) {
 		Hypotheses: []contract.Hypothesis{{Statement: cause, Claims: claims, Accepted: true}},
 		Conclusion: c,
 		Target:     &contract.Target{Kind: targetKind, Name: name, Namespace: s.Target.Namespace, Repo: s.Target.Repo},
-		ReportOnly: true,
+		Fix:        fix,
+		ReportOnly: fix == nil,
 		Reason:     reason,
 		At:         now,
 	}, true
+}
+
+// upstreamRevert (Fixes.RevertUpstream): the revert of the suspect workload's own commit when Decide, over the facts a
+// workload with that commit and rollout has, reverts for the place; nil otherwise (and always with the switch off, or
+// for a suspect that is not a workload).
+func (st Stage) upstreamRevert(category string, where decide.Where, kind, name string, paths []string) *contract.FixSpec {
+	if !st.Fixes.RevertUpstream || !axisrules.UpstreamKind(kind) {
+		return nil
+	}
+	f := axisrules.Facts{Rollout: true, Repo: axisrules.RepoYes, CommitPaths: paths}.WithFixes(st.Fixes)
+	in := axisrules.Input{Category: category, Axes: decide.Axes{Where: where, Origin: decide.GitopsChange}, Facts: f}
+	dec, ok := axisrules.DecideUpstream(in, kind, name)
+	if !ok {
+		return nil
+	}
+	return dec.Fix
 }
 
 // commitFits: the suspect's commit changed something its place can come from (decide's fix surface; without paths, or

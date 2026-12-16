@@ -28,6 +28,10 @@ type Fixes struct {
 	// removes just the cause (revertBeyondCause); a commit that is only part of the cause or only set up the condition
 	// is reported (report-only, no other fix on that path). The origin is not changed by it.
 	RevertOnlyCause bool
+	// RevertUpstream: a revert-change may undo the repository commit of a workload the target depends on (the culprit),
+	// when the platform's facts show that workload's commit and rollout (FactsOfUpstream; action_policy.revert_upstream).
+	// Not part of Any (it changes no fact, only which workload a revert may act on).
+	RevertUpstream bool
 }
 
 // Any: whether one of the switches is on.

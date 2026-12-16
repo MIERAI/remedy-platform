@@ -21,6 +21,9 @@ func (d *Diagnoser) applyAxes(diag *contract.Diagnosis, s contract.Symptom) {
 	if c == nil {
 		return
 	}
+	if d.Fixes.RevertUpstream && d.revertUpstream(diag, s) {
+		return
+	}
 	facts := axisrules.FactsOfTarget(s.Target.Name, s.Target.Labels).WithFixes(d.Fixes)
 	res := axisrules.ResolveFullIn(d.Vocab, c.Category, c.Where, c.Origin, facts)
 	a := res.Axes
@@ -71,6 +74,48 @@ func (d *Diagnoser) applyAxes(diag *contract.Diagnosis, s contract.Symptom) {
 	case decide.Suggest:
 		diag.Fix = nil
 	}
+}
+
+// revertUpstream (action_policy.revert_upstream): the model names as culprit another workload of the target's namespace
+// and the platform's facts show that workload's own repository commit and rollout (axisrules.FactsOfUpstream): the
+// origin is resolved and Decide runs over that workload's facts, and a revert becomes the revert of its commit (fields
+// kind / name; the proposal targets it). Applied only when that ends in a revert from the repository's facts; false =
+// nothing was changed and the axes are applied on the target's own facts, as without the switch.
+func (d *Diagnoser) revertUpstream(diag *contract.Diagnosis, s contract.Symptom) bool {
+	c := diag.Conclusion
+	facts, kind, name, ok := axisrules.FactsOfUpstream(s.Target, c.CulpritObject)
+	if !ok {
+		return false
+	}
+	facts = facts.WithFixes(d.Fixes)
+	res := axisrules.ResolveFullIn(d.Vocab, c.Category, c.Where, c.Origin, facts)
+	if res.Origin != decide.GitopsChange || res.Source != axisrules.SourceRepo {
+		return false
+	}
+	tpl := diag.Fix != nil && diag.Fix.Plugin == "gitops" && templateOp(diag.Fix.Op) && diag.Fix.Op != "restore-probe"
+	in := axisrules.Input{Category: c.Category, Axes: res.Axes, Fix: diag.Fix, Template: tpl, Mode: d.TemplateFixes, Facts: facts, Tier: d.PolicyTier}
+	if d.Allow != nil {
+		conf := c.Confidence
+		in.Allow, in.Confidence = d.Allow, &conf
+	}
+	dec, ok := axisrules.DecideUpstream(in, kind, name)
+	if !ok {
+		return false
+	}
+	cc := *c
+	cc.Where, cc.Origin = string(res.Where), string(res.Origin)
+	cc.OriginModel, cc.OriginSource = c.Origin, res.Source
+	if cc.Layer == contract.L0NoFix {
+		cc.Layer = contract.L1Config
+	}
+	diag.Conclusion = &cc
+	if dec.Suggest && diag.Fix != nil {
+		diag.Reason = joinReason(diag.Reason, i18n.T("ai.template-suggest", fixText(*diag.Fix)))
+	}
+	diag.Fix = dec.Fix
+	diag.Target = &contract.Target{Kind: "k8s-workload", Name: name, Namespace: s.Target.Namespace, Repo: s.Target.Repo}
+	diag.Reason = joinReason(diag.Reason, i18n.T("ai.upstream-revert", kind, name, s.Target.Name))
+	return true
 }
 
 // fixText: a fix as one line for a report (op and its values).

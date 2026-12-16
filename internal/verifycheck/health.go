@@ -61,6 +61,38 @@ func (h *Health) Check(ctx context.Context, src port.Source, inc port.Incident, 
 	if t.Namespace == "" || t.Name == "" || (t.Kind != "k8s-workload" && t.Kind != "factory-api") {
 		return verify.HealthResult{OK: true}, nil
 	}
+	r, err := h.check(ctx, src, inc, t.Namespace, t.Name, now)
+	if err != nil {
+		return r, err
+	}
+	// a revert of an upstream workload's commit (action_policy.revert_upstream): the reverted workload must be healthy
+	// too (a revert that breaks it is not a resolution of the symptom it was for)
+	if up, ok := upstreamOf(inc); ok {
+		u, err := h.check(ctx, src, inc, t.Namespace, up, now)
+		if err != nil {
+			return r, err
+		}
+		for _, f := range u.Findings {
+			r.Findings = append(r.Findings, i18n.T("vf.health.upstream", up, f))
+		}
+		r.OK = len(r.Findings) == 0
+	}
+	return r, nil
+}
+
+// upstreamOf: the workload a revert-change was redirected to (the proposal's target, another workload of the
+// symptom's namespace); false for every other proposal.
+func upstreamOf(inc port.Incident) (string, bool) {
+	p, t := inc.Proposal, inc.Symptom.Target
+	if p == nil || p.Change.Op != "revert-change" || p.Target.Kind != "k8s-workload" || p.Target.Name == "" ||
+		p.Target.Name == t.Name || p.Target.Namespace != t.Namespace {
+		return "", false
+	}
+	return p.Target.Name, true
+}
+
+// check: the health checks of one workload of the symptom's namespace.
+func (h *Health) check(ctx context.Context, src port.Source, inc port.Incident, ns, workload string, now time.Time) (verify.HealthResult, error) {
 	window := h.Window
 	if window <= 0 {
 		window = DefaultHealthWindow
@@ -68,7 +100,7 @@ func (h *Health) Check(ctx context.Context, src port.Source, inc port.Incident, 
 	if inc.LiveAt != nil { // restarts before the fix went live are the symptom it fixed, not a new one
 		window = min(window, max(now.Sub(*inc.LiveAt), time.Minute))
 	}
-	q := HealthQueries(t.Namespace, t.Name, fmt.Sprintf("%ds", int(window.Seconds())), inc.Symptom.Labels["alertname"])
+	q := HealthQueries(ns, workload, fmt.Sprintf("%ds", int(window.Seconds())), inc.Symptom.Labels["alertname"])
 	r := verify.HealthResult{Checked: true, OK: true}
 	val := func(name string) (float64, error) {
 		res, err := src.Query(ctx, port.Query{Source: src.Name(), Expr: q[name], At: now, Name: "verify-health-" + name})

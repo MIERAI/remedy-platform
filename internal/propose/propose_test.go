@@ -405,6 +405,9 @@ func TestChangedTarget(t *testing.T) {
 	resync := func(kind, name string) contract.FixSpec {
 		return contract.FixSpec{Plugin: "gitops", Op: "resync", Fields: map[string]any{"kind": kind, "name": name}}
 	}
+	revertChange := func(kind, name string) contract.FixSpec {
+		return contract.FixSpec{Plugin: "gitops", Op: "revert-change", Fields: map[string]any{"kind": kind, "name": name}}
+	}
 	for _, tc := range []struct {
 		c    contract.FixSpec
 		want contract.Target
@@ -413,6 +416,12 @@ func TestChangedTarget(t *testing.T) {
 		{resync("Deployment", "users"), contract.Target{Kind: "k8s-workload", Name: "users", Namespace: "shop-prod", Repo: "r"}},
 		{resync("Deployment", "frontend"), s.Target},
 		{contract.FixSpec{Plugin: "gitops", Op: "rollback", Fields: map[string]any{"name": "users"}}, s.Target},
+		// revert-change of an upstream workload's commit (action_policy.revert_upstream): workloads only
+		{revertChange("StatefulSet", "postgres"), contract.Target{Kind: "k8s-workload", Name: "postgres", Namespace: "shop-prod", Repo: "r"}},
+		{revertChange("Deployment", "frontend"), s.Target},
+		{revertChange("Service", "users"), s.Target},
+		{revertChange("", "users"), s.Target},
+		{contract.FixSpec{Plugin: "gitops", Op: "revert-change", Fields: map[string]any{}}, s.Target},
 	} {
 		if got := ChangedTarget(s, tc.c); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%v: %+v, want %+v", tc.c.Fields, got, tc.want)

@@ -209,3 +209,48 @@ func TestRecentChangeOthers(t *testing.T) {
 		t.Fatalf("api + web: %+v %v %v", rc, ok, err)
 	}
 }
+
+// An upstream workload's commit (action_policy.revert_upstream): the proposal's target is the upstream workload
+// (propose.ChangedTarget) and the fields name it; the commit is found in that workload's history (a later commit to
+// another workload is skipped) and undone. Fields that do not name the target this call was handed are refused.
+func TestRevertChangeUpstreamWorkload(t *testing.T) {
+	if kustomizeBin() == nil {
+		t.Skip("no kustomize / kubectl: revert-change renders the history")
+	}
+	webFile := "storefront/base/web.yaml"
+	webGood := `{ name: API_URL, value: "http://api:8080" }`
+	wd := gitRepo(t,
+		[3]string{webFile, webGood, `{ name: API_URL, value: "http://api:9999" }`},
+		[3]string{apiFile, apiEnvGood, "env: [{ name: FAULTS_DIR, value: /etc/faults }, { name: TX_TIMEOUT, value: \"1s\" }]"},
+	)
+	web := target("storefront-prod", "web")
+	for _, c := range []struct {
+		name string
+		tgt  contract.Target
+		spec contract.FixSpec
+	}{
+		{"kind without name", web, revertChangeSpec("kind", "Deployment")},
+		{"name without kind", web, revertChangeSpec("name", "web")},
+		{"not a workload kind", web, revertChangeSpec("kind", "Service", "name", "web")},
+		{"another workload than the target", target("storefront-prod", "api"), revertChangeSpec("kind", "Deployment", "name", "web")},
+		{"the rendered kind differs", web, revertChangeSpec("kind", "StatefulSet", "name", "web")},
+	} {
+		if _, _, err := Apply(wd, c.tgt, c.spec); err == nil {
+			t.Errorf("%s: accepted", c.name)
+		}
+	}
+	files, sum, err := Apply(wd, web, revertChangeSpec("kind", "Deployment", "name", "web"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(files, ",") != webFile || !strings.Contains(sum, "release a") {
+		t.Fatalf("%v %s", files, sum)
+	}
+	b, _ := os.ReadFile(filepath.Join(wd, webFile))
+	if !strings.Contains(string(b), webGood) {
+		t.Fatalf("web not reverted:\n%s", b)
+	}
+	if a, _ := os.ReadFile(filepath.Join(wd, apiFile)); !strings.Contains(string(a), "TX_TIMEOUT") {
+		t.Fatalf("api touched:\n%s", a)
+	}
+}

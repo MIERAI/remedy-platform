@@ -197,10 +197,24 @@ func RecentChange(workdir, namespace, name string, until time.Time) (RepoChange,
 	return rc, true, nil
 }
 
+// upstreamKinds: the workload kinds fields.kind of a revert-change may name (action_policy.revert_upstream).
+var upstreamKinds = map[string]bool{"Deployment": true, "StatefulSet": true, "DaemonSet": true}
+
 func revertChange(workdir string, target contract.Target, c contract.FixSpec) ([]string, string, error) {
 	for k := range c.Fields {
-		if k != ProposalField && k != TrackField && k != SurfaceField {
+		if k != ProposalField && k != TrackField && k != SurfaceField && k != "kind" && k != "name" {
 			return nil, "", refuse("revert-change 不接受字段 %s(平台从仓库历史里找要撤销的提交)", k)
+		}
+	}
+	// fields kind / name (an upstream workload's commit, action_policy.revert_upstream): only together, a workload kind,
+	// and naming the target this call was handed (the proposal's target, already redirected to it) — never another one
+	kind, hasKind := c.Fields["kind"]
+	name, hasName := c.Fields["name"]
+	if hasKind || hasName {
+		k, _ := kind.(string)
+		n, _ := name.(string)
+		if !upstreamKinds[k] || n == "" || n != target.Name {
+			return nil, "", refuse("revert-change 的 fields.kind / name(%v / %v)必须一起给, 是 Deployment / StatefulSet / DaemonSet, 并且就是这次的目标 %s", kind, name, target.Name)
 		}
 	}
 	if c.Value != nil || c.Path != "" {
@@ -221,6 +235,9 @@ func revertChange(workdir string, target contract.Target, c contract.FixSpec) ([
 	cur := pick(now, loc)
 	if cur == nil {
 		return nil, "", refuse("渲染结果里没有 workload %s", target.Name)
+	}
+	if k, _ := kind.(string); hasKind && cur["kind"] != k {
+		return nil, "", refuse("渲染结果里的 %s 是 %v, 不是 fields.kind %s", target.Name, cur["kind"], k)
 	}
 	commits, _, err := h.commits(maxChangeRevisions + 1)
 	if err != nil {
