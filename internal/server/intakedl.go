@@ -1,14 +1,17 @@
 package server
 
-// Glue of the intake's dead letters (A5 intake design v0.1 §2.3, the intake part; switch dead_letter): the config →
-// intake.DeadLetters, and the round's line of unmapped alert names. Not the kernel: the loop does not see it.
+// Glue of the dead letters (A5 intake design v0.1 §2.3): the intake part (switch dead_letter: the config →
+// intake.DeadLetters, and the round's line of unmapped alert names; the loop does not see it) and the incidents' part
+// (switch dead_letter.max_failures: the config → deadletter.Policy, the loop's Deps.DeadLetters). Not the kernel.
 
 import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/MIERAI/remedy-platform/internal/deadletter"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/intake"
 )
@@ -17,6 +20,26 @@ import (
 type DeadLetterConfig struct {
 	// File: the dead-letter file (JSON lines; default <state>/dead-letters.jsonl).
 	File string `yaml:"file,omitempty"`
+	// MaxFailures: an incident whose steps failed this often within Window is parked report-only for a human
+	// (internal/deadletter; 0 = off: failures are retried every pass, as before).
+	MaxFailures int `yaml:"max_failures,omitempty"`
+	// Window: the failures counted (default 2h).
+	Window Duration `yaml:"window,omitempty"`
+}
+
+func (c *Config) checkDeadLetter() error {
+	if d := c.DeadLetter; d != nil && (d.MaxFailures < 0 || d.Window < 0 || (d.Window > 0 && d.MaxFailures == 0)) {
+		return fmt.Errorf("dead_letter: max_failures ≥ 1 (and window ≥ 0) to park failing incidents")
+	}
+	return nil
+}
+
+// deadLetterPolicy: the incidents' dead letters (nil = off).
+func (c *Config) deadLetterPolicy() *deadletter.Policy {
+	if c.DeadLetter == nil || c.DeadLetter.MaxFailures <= 0 {
+		return nil
+	}
+	return &deadletter.Policy{MaxFailures: c.DeadLetter.MaxFailures, Window: time.Duration(c.DeadLetter.Window)}
 }
 
 func (c *Config) deadLetters() *intake.DeadLetters {
