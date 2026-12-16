@@ -38,6 +38,9 @@ type RegressionResult struct {
 	New     []string // alert identities firing now that did not before (after the exclusions)
 	// Concurrent: other changes that went live in the namespace meanwhile: New is then not attributed to this fix.
 	Concurrent []string
+	// Waiting: new alerts still inside their lag period (verifycheck, verify.regression_lag_aware): no regression yet,
+	// but the fix is not resolved while any waits, so waiting never hides one.
+	Waiting []string
 }
 
 // PodRegex: the pods of a workload named name — Deployment (<name>-<rs hash>-<5>), DaemonSet / ReplicaSet / Job

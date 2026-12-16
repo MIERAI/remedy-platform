@@ -930,6 +930,9 @@ func (r *runner) renderConfig(state string) (string, error) {
 	if s, err = revertOnlyCauseOn(s, os.Getenv); err != nil { // after the allow-list: it joins its action_policy
 		return "", err
 	}
+	if s, err = repairKnobsOn(s, os.Getenv); err != nil { // after it: they join the same action_policy
+		return "", err
+	}
 	if s, err = traceOn(s, os.Getenv, filepath.Clean(filepath.Join(state, ".."))); err != nil {
 		return "", err
 	}

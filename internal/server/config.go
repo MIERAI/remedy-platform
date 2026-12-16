@@ -507,6 +507,13 @@ type VerifyConfig struct {
 	// RegressionWatch: new alerts in the namespace after a fix went live, held for the hold window → regressed, and
 	// a revert of the fix is proposed through the normal gates (design §6.3). Default: on when trigger is on.
 	RegressionWatch *bool `yaml:"regression_watch,omitempty"`
+	// RegressionLagAware: the regression watch tells the original fault's lag from a regression (verifycheck
+	// regressionlag.go): pre-existing = pending or firing up to the merge, a revert-change's upstream workload is
+	// own too, and a new SLO burn alert waits out RegressionLag after the fix went live (not resolved meanwhile)
+	// before it counts. Default off.
+	RegressionLagAware bool `yaml:"regression_lag_aware,omitempty"`
+	// RegressionLag: that lag period (default 6m; only with regression_lag_aware).
+	RegressionLag Duration `yaml:"regression_lag,omitempty"`
 	// Discriminating: a verify query that already held at detection (before the fix went live) is not counted as
 	// evidence: left out of the outcome's verified checks, said in its note. And a runtime_config proposal whose verify
 	// default would be borrowed from another category (crash_loop_bad_config: restarts == 0, true for a fault that
@@ -524,6 +531,11 @@ func (v VerifyConfig) RegressionOn() bool {
 		return *v.RegressionWatch
 	}
 	return v.Trigger
+}
+
+// regressionWatch: the regression watch as configured (off: the zero value, the watch as it always was).
+func (v VerifyConfig) regressionWatch() verifycheck.Regression {
+	return verifycheck.Regression{LagAware: v.RegressionLagAware, Lag: time.Duration(v.RegressionLag)}
 }
 
 // HealthOn: the workload health check is on (explicit, else with the trigger check).
@@ -704,6 +716,9 @@ func (c *Config) check() error {
 	}
 	if err := c.checkCascade(); err != nil {
 		return err
+	}
+	if c.Verify.RegressionLag < 0 || (c.Verify.RegressionLag != 0 && !c.Verify.RegressionLagAware) {
+		return fmt.Errorf("verify.regression_lag: %s: needs regression_lag_aware: true and a positive duration", time.Duration(c.Verify.RegressionLag))
 	}
 	if err := c.checkDomain(); err != nil {
 		return err
@@ -1208,7 +1223,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		d.Verifier = &verify.Verifier{Sources: srcs, Hold: hold, HoldOverride: time.Duration(c.Verify.Hold), WithinOverride: time.Duration(c.Verify.Within),
 			Trigger: c.Verify.Trigger, Discriminating: c.Verify.Discriminating, Cure: c.Verify.Cure, Timeouts: c.timeouts()}
 		if c.Verify.RegressionOn() {
-			d.Verifier.Regression = verifycheck.Regression{}
+			d.Verifier.Regression = c.Verify.regressionWatch()
 		}
 		if ksProv != nil && ksProv.Desired != nil { // a resync that had to remove fields: are they gone? (design §6.16)
 			d.Verifier.Remaining = remainingFields(ksProv)
