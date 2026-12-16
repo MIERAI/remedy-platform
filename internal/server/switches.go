@@ -86,6 +86,7 @@ var Switches = []Switch{
 	// unverified: waiting for the closed loop
 	unverified("verify.discriminating", "verify checks that already held at detection are not evidence", whyClosedLoop, func(c *Config) bool { return c.Verify.Discriminating }),
 	unverified("ledger.cases", "every outcome is recorded with its case (the symptom with the platform's facts, marked with data_class) for learning from symptom facts", whyClosedLoop, func(c *Config) bool { return c.Ledger.Cases }),
+	unverified("verify.revert_cause", "a resolved revert-change records a cause check when the culprit commit's change is gone from the live workload", whyClosedLoop, func(c *Config) bool { return c.Verify.RevertCause }),
 	unverified("verify.cure", "a resolution records cause_removed vs rollout", whyClosedLoop, func(c *Config) bool { return c.Verify.Cure }),
 	unverified("gate.exclude_rollout_cures", "rollout-only cures not counted accurate in the gate", whyClosedLoop, func(c *Config) bool { return c.Gate.ExcludeRolloutCures }),
 	unverified("verify.trigger", "resolve only after the triggering alert stops firing", whyClosedLoop, func(c *Config) bool { return c.Verify.Trigger }),

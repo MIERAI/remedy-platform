@@ -14,7 +14,7 @@ package ai
 //	prompt  every group is appended to the system prompt
 //	gate    the first conclusion the platform would accept goes back once with a group's checklist (one extra turn,
 //	        only when a turn is left) when all of these hold:
-//	          - no "never" pattern matches the conclusion's answer fields (category and where);
+//	          - no "never" pattern matches the conclusion's answer fields (category, where and the extra fields);
 //	          - the group's "family" matches those answer fields (the conclusion names a fault of the group);
 //	          - the group's "signals" match the evidence (the investigation so far and the stated cause): the group's
 //	            own events and errors were seen.
@@ -27,8 +27,10 @@ package ai
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -58,7 +60,7 @@ type Discrimination struct {
 // DiscGroup: one group of look-alike faults.
 type DiscGroup struct {
 	Name string `yaml:"name"`
-	// Family: patterns against the answer fields (category and where; not the free-text cause): the
+	// Family: patterns against the answer fields (category, where, extra fields; not the free-text cause): the
 	// conclusion names a fault of this group. Signals: patterns against the evidence (investigation log and cause):
 	// the events / errors of this group were seen. The gate needs one of each.
 	Family  []string `yaml:"family"`
@@ -84,7 +86,7 @@ type DiscGateRecord struct {
 	Turn    int      `json:"turn"`
 	Groups  []string `json:"groups"`
 	Outcome string   `json:"outcome,omitempty"`
-	// Original: the answer that was sent back (category / where / culprit object).
+	// Original: the answer that was sent back (category / where / culprit object / extra fields).
 	Original string `json:"original,omitempty"`
 }
 
@@ -93,6 +95,8 @@ type discHeld struct {
 	rep    reply
 	hyps   []contract.Hypothesis
 	conc   *contract.Conclusion
+	extra  map[string]string // Run.Extra when it was held (Diagnoser.ExtraFields)
+	text   string            // its reply
 	answer string
 }
 
@@ -230,16 +234,22 @@ func anyMatch(res []*regexp.Regexp, text string) bool {
 	return false
 }
 
-// answerFields: the conclusion's answer as text — category and where (not the free-text cause).
-func answerFields(category, where string) string { return category + "\n" + where }
+// answerFields: the conclusion's answer as text — category, where and the extra fields (not the free-text cause).
+func answerFields(category, where string, extra map[string]string) string {
+	parts := []string{category, where}
+	for _, k := range slices.Sorted(maps.Keys(extra)) {
+		parts = append(parts, extra[k])
+	}
+	return strings.Join(parts, "\n")
+}
 
 // discSelect: the groups the gate sends back for an accepted conclusion (in file order; none when a never pattern
 // matches the answer fields).
-func discSelect(d *Discrimination, c *contract.Conclusion, evidence string) []DiscGroup {
+func discSelect(d *Discrimination, c *contract.Conclusion, extra map[string]string, evidence string) []DiscGroup {
 	if d == nil || c == nil {
 		return nil
 	}
-	ans := answerFields(c.Category, c.Where)
+	ans := answerFields(c.Category, c.Where, extra)
 	if anyMatch(d.never, ans) {
 		return nil
 	}
@@ -253,18 +263,31 @@ func discSelect(d *Discrimination, c *contract.Conclusion, evidence string) []Di
 	return out
 }
 
-// discAnswer: what "the same answer" means after the checklist: category, where and culprit object.
-func discAnswer(c *concReq) string {
+// discAnswer: what "the same answer" means after the checklist: category, where, culprit object and the extra fields.
+func discAnswer(c *concReq, extra map[string]string, fields []ExtraField) string {
 	if c == nil {
 		return ""
 	}
-	return strings.Join([]string{norm1(c.Category), norm1(c.Where), norm1(c.CulpritObject)}, "|")
+	parts := []string{norm1(c.Category), norm1(c.Where), norm1(c.CulpritObject)}
+	for _, f := range fields {
+		parts = append(parts, norm1(extra[f.Name]))
+	}
+	return strings.Join(parts, "|")
 }
 
 func norm1(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
 
 // evidenceText: the investigation so far as the model saw it.
 func (st *runState) evidenceText() string { return strings.Join(st.log, "\n") }
+
+// discRestore: the held conclusion stands; its extra fields and reply become the run's again.
+func (st *runState) discRestore(h *discHeld, outcome string) {
+	st.run.Extra = maps.Clone(h.extra)
+	if len(st.d.ExtraFields) > 0 {
+		st.run.ExtraReply = h.text
+	}
+	st.discOutcome(outcome)
+}
 
 func (st *runState) discOutcome(outcome string) {
 	if n := len(st.run.DiscGates); n > 0 {
