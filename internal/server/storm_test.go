@@ -109,8 +109,6 @@ func roundUp(d time.Duration) time.Duration {
 	return d
 }
 
-func sec(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
-
 // newStormScript: the storm at scale k (1 = 200 alerts).
 func newStormScript(t testing.TB, k int) *stormScript {
 	sc := &stormScript{errs: map[string]bool{}, panics: map[string]bool{}, mapper: stormMapper(t)}
