@@ -88,6 +88,7 @@ func TestDomainDefaultOn(t *testing.T) {
 	for vocab, want := range map[string]string{
 		"":              "network,image-pull,scheduling,admission-quota",
 		"vocab: v0.3\n": "network,image-pull,scheduling,admission-quota,node",
+		"vocab: v0.4\n": "network,image-pull,scheduling,admission-quota,node",
 	} {
 		c, err := loadCfg(t, dir, vocab+base)
 		if err != nil {
@@ -103,6 +104,12 @@ func TestDomainDefaultOn(t *testing.T) {
 		}
 		if got := expertNames(de); got != want {
 			t.Errorf("%q: experts %s, want %s", vocab, got, want)
+		}
+		// the node expert keeps the configured vocabulary when it has node_component (v0.4 must not fall back to v0.3)
+		for _, e := range de.Experts {
+			if e.Name == ExpertNode && e.Vocab != c.VocabOf() {
+				t.Errorf("%q: node expert vocab %q, configured %q", vocab, e.Vocab, c.VocabOf())
+			}
 		}
 		_ = closeFn()
 	}

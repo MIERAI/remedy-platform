@@ -4,12 +4,12 @@ package main
 // Domain diagnosis is ON by default on the platform (any config with an ai section), so:
 //
 //	unset            the config as rendered, byte for byte: the platform's default (network, the look-alike
-//	                 checklists, and node with vocab v0.3; triage on)
+//	                 checklists, and node with vocab v0.3 / v0.4; triage on)
 //	ZOO_DOMAIN=off   domain: {enabled: false} — the AI diagnosis as it was before domain diagnosis
-//	ZOO_DOMAIN=on    explicit: triage + network, the look-alike checklists and node (needs ZOO_VOCAB=v0.3)
-//	ZOO_DOMAIN=all   the same experts on every incident, no triage (the comparison arm; needs ZOO_VOCAB=v0.3)
+//	ZOO_DOMAIN=on    explicit: triage + network, the look-alike checklists and node (needs ZOO_VOCAB=v0.3 or v0.4)
+//	ZOO_DOMAIN=all   the same experts on every incident, no triage (the comparison arm; needs ZOO_VOCAB=v0.3 or v0.4)
 //
-// on / all name the node expert, which names faults with the place node_component, so the config must use vocab v0.3.
+// on / all name the node expert, which names faults with the place node_component, so the config must use vocab v0.3 or v0.4.
 // The checklist is the repository's eval/discriminate/k8s-lookalike.yaml. The code expert is left out: the live
 // platform has no code source. Another value, or a config that already has a domain: section, is an error.
 
@@ -37,8 +37,8 @@ func domainOn(rendered string, getenv func(string) string, repo string) (string,
 	default:
 		return "", fmt.Errorf("ZOO_DOMAIN=%q: want on, all or off", v)
 	}
-	if !regexp.MustCompile(`(?m)^vocab: v0\.3\s*$`).MatchString(rendered) {
-		return "", fmt.Errorf("ZOO_DOMAIN: the node expert needs vocab v0.3 (set ZOO_VOCAB=v0.3)")
+	if !regexp.MustCompile(`(?m)^vocab: v0\.[34]\s*$`).MatchString(rendered) {
+		return "", fmt.Errorf("ZOO_DOMAIN: the node expert needs vocab v0.3 or v0.4 (set ZOO_VOCAB=v0.3 or v0.4)")
 	}
 	if regexp.MustCompile(`(?m)^domain:`).MatchString(rendered) {
 		return "", fmt.Errorf("ZOO_DOMAIN: the config already has a domain: section")

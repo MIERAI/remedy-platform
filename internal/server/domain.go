@@ -19,7 +19,7 @@ import (
 //	domain:
 //	  enabled: true                # false = off
 //	  triage: true                 # default true; false = every listed expert on every incident (the comparison arm)
-//	  experts: [network, lookalike, node]   # default: network, lookalike, and node when vocab is v0.3
+//	  experts: [network, lookalike, node]   # default: network, lookalike, and node when vocab is v0.3 or v0.4
 //	  checklist: eval/discriminate/k8s-lookalike.yaml   # the look-alike checklists (default: the built-in copy)
 //	  mode: gate                   # how the checklists are given: gate (default) | prompt | both
 type DomainConfig struct {
@@ -32,7 +32,7 @@ type DomainConfig struct {
 
 // Domain experts the live platform knows.
 const (
-	ExpertNode      = "node"      // the node / control-plane section (needs vocab v0.3 for its naming)
+	ExpertNode      = "node"      // the node / control-plane section (needs vocab v0.3 or v0.4 for its naming)
 	ExpertLookalike = "lookalike" // one expert per checklist group: image-pull, scheduling, admission-quota
 	ExpertNetwork   = "network"   // connection errors between services: the caller's address before the path
 	ExpertCode      = "code"      // code reading: the live platform has no code source, so a no-op (logged)
@@ -48,13 +48,13 @@ func (c *Config) domainOn() bool {
 	return c.AI != nil && (d == nil || d.Enabled == nil || *d.Enabled)
 }
 
-// domainExpertNames: the configured experts, or the defaults (network, lookalike, and node with vocab v0.3).
+// domainExpertNames: the configured experts, or the defaults (network, lookalike, and node with vocab v0.3 / v0.4).
 func (c *Config) domainExpertNames() []string {
 	if d := c.Domain; d != nil && len(d.Experts) > 0 {
 		return d.Experts
 	}
 	out := []string{ExpertNetwork, ExpertLookalike}
-	if c.VocabOf() == decide.VocabV03 {
+	if c.VocabOf().ValidWhere(string(decide.NodeComponent)) {
 		out = append(out, ExpertNode)
 	}
 	return out
@@ -86,8 +86,8 @@ func (c *Config) checkDomain() error {
 	for _, e := range d.Experts {
 		switch e {
 		case ExpertNode:
-			if c.VocabOf() != decide.VocabV03 {
-				return fmt.Errorf("domain.experts node: names faults with the place node_component, which needs vocab: v0.3")
+			if !c.VocabOf().ValidWhere(string(decide.NodeComponent)) {
+				return fmt.Errorf("domain.experts node: names faults with the place node_component, which needs vocab: v0.3 or v0.4")
 			}
 		case ExpertLookalike, ExpertNetwork, ExpertCode:
 		default:
@@ -130,8 +130,12 @@ func (c *Config) domainExperts() (*ai.DomainExperts, string, error) {
 		case ExpertNode:
 			// The live platform has no reader of node component states (nodecomponents.Reader is implemented by the
 			// replay only), so this expert is the section and the vocabulary; its document appears only when a provider
-			// puts it on the symptom.
-			de.Experts = append(de.Experts, ai.Expert{Name: e, Domains: []string{domain.Node}, Prompt: ai.NodeExpertPrompt(), Vocab: decide.VocabV03})
+			// puts it on the symptom. Its vocabulary is the configured one when that has node_component (v0.3, v0.4).
+			v := c.VocabOf()
+			if !v.ValidWhere(string(decide.NodeComponent)) {
+				v = decide.VocabV03
+			}
+			de.Experts = append(de.Experts, ai.Expert{Name: e, Domains: []string{domain.Node}, Prompt: ai.NodeExpertPrompt(), Vocab: v})
 		case ExpertNetwork:
 			de.Experts = append(de.Experts, ai.Expert{Name: e, Domains: []string{domain.Network}, Prompt: ai.NetworkExpertPrompt()})
 		case ExpertLookalike:

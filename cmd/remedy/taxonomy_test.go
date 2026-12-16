@@ -68,10 +68,13 @@ func TestTaxonomyExpectVocabV03(t *testing.T) {
 		}
 	}
 	out.Reset()
-	if err := runTaxonomy(strings.NewReader(in+"S2\tadmission\tout_of_band\n"), &out, []string{"expect", "-vocab", "v0.3"}); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out.String(), "S1\treport-only\treport-only\n") || !strings.Contains(out.String(), "S2\treport-only\treport-only\n") {
-		t.Errorf("%q", out.String())
+	for _, v := range []string{"v0.3", "v0.4"} {
+		out.Reset()
+		if err := runTaxonomy(strings.NewReader(in+"S2\tadmission\tout_of_band\n"), &out, []string{"expect", "-vocab", v}); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), "S1\treport-only\treport-only\n") || !strings.Contains(out.String(), "S2\treport-only\treport-only\n") {
+			t.Errorf("%s: %q", v, out.String())
+		}
 	}
 }

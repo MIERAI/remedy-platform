@@ -5,6 +5,7 @@ package main
 //	ZOO_VOCAB=v0.2           vocab: v0.2 — the where vocabulary of the taxonomy contract v0.2 (the place admission, the
 //	                         conclusion field culprit_object, constraint objects never stray_object, one drift table)
 //	ZOO_VOCAB=v0.3           vocab: v0.3 — v0.2 plus the place node_component (a node / control-plane system component)
+//	ZOO_VOCAB=v0.4           vocab: v0.4 — v0.3 plus the startup_config / runtime_config boundary in the prompt
 //	ZOO_GEN1_FIXES=on        workload_spec: true and the platform switches of #156 that remain: verify.discriminating,
 //	                         verify.cure, gate.exclude_rollout_cures; or the part name resolved (those three only).
 //	                         config_refs and facts_only were removed (2026-12-15) and are an error
@@ -27,15 +28,15 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/server"
 )
 
-// vocabOn: ZOO_VOCAB=v0.2 / v0.3 adds `vocab: v0.2` / `vocab: v0.3`. "" / off = the config as rendered.
+// vocabOn: ZOO_VOCAB=v0.2 / v0.3 / v0.4 adds `vocab: v0.2` / `vocab: v0.3` / `vocab: v0.4`. "" / off = the config as rendered.
 func vocabOn(rendered string, getenv func(string) string) (string, error) {
 	v := strings.TrimSpace(getenv("ZOO_VOCAB"))
 	switch v {
 	case "", "off":
 		return rendered, nil
-	case string(decide.VocabV02), string(decide.VocabV03):
+	case string(decide.VocabV02), string(decide.VocabV03), string(decide.VocabV04):
 	default:
-		return "", fmt.Errorf("ZOO_VOCAB=%q: want v0.2, v0.3 or off", v)
+		return "", fmt.Errorf("ZOO_VOCAB=%q: want v0.2, v0.3, v0.4 or off", v)
 	}
 	if regexp.MustCompile(`(?m)^vocab:`).MatchString(rendered) {
 		return "", fmt.Errorf("ZOO_VOCAB: the config already has a vocab: line")

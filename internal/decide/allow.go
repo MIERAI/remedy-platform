@@ -92,7 +92,7 @@ func (p *AllowPolicy) Validate() error {
 	for i, r := range p.Rules {
 		// a where of the newest vocabulary: the same allow-list works with the vocabulary switch on or off (a rule for
 		// a place the vocabulary in use does not have never matches)
-		if r.Where != "" && !VocabV03.ValidWhere(r.Where) {
+		if r.Where != "" && !VocabV04.ValidWhere(r.Where) {
 			return fmt.Errorf("action_policy.allow.rules[%d]: unknown where %q", i, r.Where)
 		}
 		if r.Category == "" && r.Where == "" {

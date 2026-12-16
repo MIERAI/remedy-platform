@@ -55,6 +55,14 @@ func TestDomainKnob(t *testing.T) {
 			t.Fatalf("%s load: %v %+v", v, err, c)
 		}
 	}
+	// v0.4 has node_component too
+	v04, err := vocabOn(cfg, env(map[string]string{"ZOO_VOCAB": "v0.4"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := domainOn(v04, env(map[string]string{"ZOO_DOMAIN": "on"}), repo); err != nil || !strings.Contains(got[len(v04):], "experts: [network, lookalike, node]") {
+		t.Fatalf("v0.4 on: %v", err)
+	}
 	for name, c := range map[string]struct {
 		cfg string
 		v   string

@@ -79,7 +79,7 @@ func runTaxonomy(in io.Reader, out io.Writer, args []string) error {
 		vocab, args = v, args[:1]
 	}
 	if len(args) != 1 || args[0] != "expect" {
-		return errors.New("usage: remedy taxonomy expect [-vocab v0.2|v0.3] < labels.tsv   (columns id, W, O[, W_alt, O_alt]; prints id, expected_pr, expected_suggest; -vocab v0.2 accepts W admission, -vocab v0.3 also node_component)\n" +
+		return errors.New("usage: remedy taxonomy expect [-vocab v0.2|v0.3|v0.4] < labels.tsv   (columns id, W, O[, W_alt, O_alt]; prints id, expected_pr, expected_suggest; -vocab v0.2 accepts W admission, -vocab v0.3 / v0.4 also node_component)\n" +
 			"       remedy taxonomy names                (new category names and the 1.1 category each is scored as)\n" +
 			"       remedy taxonomy axes                 (the axes every category implies; empty = not implied)\n" +
 			"       remedy taxonomy legacy               (new category × where whose 1.1 category differs from names)")

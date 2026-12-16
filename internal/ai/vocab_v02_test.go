@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -168,5 +169,41 @@ func TestVocabV03Conclusion(t *testing.T) {
 	b, _ := json.Marshal(base.Diagnosis.Conclusion)
 	if c := v2.Diagnosis.Conclusion; c == nil || c.Where != "code" || string(a) != string(b) {
 		t.Errorf("v0.2 kept node_component:\n%s\n%s", a, b)
+	}
+}
+
+// v0.4 = the v0.3 prompt plus the startup_config / runtime_config boundary: its two place lines and its rule; v1, v0.2
+// and v0.3 do not have them.
+func TestPromptVocabV04(t *testing.T) {
+	off := systemPrompt(10, 16, []string{"bundle"}, nil)
+	v2 := systemPromptIn(decide.VocabV02, 10, 16, []string{"bundle"}, nil)
+	v3 := systemPromptIn(decide.VocabV03, 10, 16, []string{"bundle"}, nil)
+	v4 := systemPromptIn(decide.VocabV04, 10, 16, []string{"bundle"}, nil)
+	for _, p := range []string{off, v2, v3} {
+		if strings.Contains(p, "startup_config vs runtime_config") || strings.Contains(p, "a new pod with this configuration") {
+			t.Error("v1 / v0.2 / v0.3 prompt has the v0.4 boundary")
+		}
+	}
+	line := func(v decide.Vocab, w decide.Where) string { return fmt.Sprintf("    %-15s %s\n", w, v.Desc(w)) }
+	for _, s := range []string{vocabV04Rules, vocabV03Rules, line(decide.VocabV04, decide.StartupConfig), line(decide.VocabV04, decide.RuntimeConfig),
+		"→ startup_config", "→ runtime_config", "node_component"} {
+		if !strings.Contains(v4, s) {
+			t.Errorf("v0.4 prompt lacks %q", s)
+		}
+	}
+	back := strings.Replace(v4, vocabV04Rules, "", 1)
+	for _, w := range []decide.Where{decide.StartupConfig, decide.RuntimeConfig} {
+		back = strings.Replace(back, line(decide.VocabV04, w), line(decide.VocabV03, w), 1)
+	}
+	if back != v3 {
+		t.Error("v0.4 prompt is not the v0.3 prompt plus the startup_config / runtime_config boundary")
+	}
+	for _, w := range decide.VocabV03.Wheres() {
+		if !decide.VocabV04.ValidWhere(string(w)) {
+			t.Errorf("v0.4 lacks the place %s", w)
+		}
+	}
+	if len(decide.VocabV04.Wheres()) != len(decide.VocabV03.Wheres()) {
+		t.Error("v0.4 changes the places")
 	}
 }

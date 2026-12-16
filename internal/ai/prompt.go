@@ -257,6 +257,9 @@ func axesPrompt(v decide.Vocab) string {
 	if v.ValidWhere(string(decide.NodeComponent)) {
 		b.WriteString(vocabV03Rules)
 	}
+	if v.ConfigBoundary() {
+		b.WriteString(vocabV04Rules)
+	}
 	b.WriteString("\n")
 	return b.String()
 }
@@ -287,6 +290,17 @@ const vocabV03Rules = `  node_component vs its neighbours: a Kubernetes system c
     node and fails on its own configuration → startup_config. Its culprit_object is Node/-/<node>, or the component's
     own object when it is a pod / static pod (Pod/kube-system/kube-proxy-x7k2p). A component stopped or changed by
     hand is out_of_band and needs no Drift line.
+`
+
+// vocabV04Rules: what the where vocabulary v0.4 adds after v0.3's rules: the boundary between startup_config and
+// runtime_config (taxonomy contract §3.2), decided by what the new pod does, not by which value changed.
+const vocabV04Rules = `  startup_config vs runtime_config — one question: does a new pod with this configuration get to running and keep
+    running without exiting on its own? No (stuck creating on its configuration or a volume, CreateContainerConfigError,
+    an init container fails, the container exits or crash-loops at start) → startup_config. Yes (Running, not
+    restarting because it exits; Ready or not), but it behaves wrongly → runtime_config. Decide by the observed
+    behaviour of the new pod, not by which setting changed: the same setting can be either. A process that started
+    and keeps running against the wrong thing (a wrong address, path, data location or input) is runtime_config,
+    even when the change is to what it reads at start.
 `
 
 func templateOp(op string) bool {

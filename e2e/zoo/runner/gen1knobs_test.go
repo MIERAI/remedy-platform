@@ -117,6 +117,17 @@ func TestGen1KnobsOnLoad(t *testing.T) {
 	if c3, err := server.LoadConfig(p3); err != nil || c3.VocabOf() != decide.VocabV03 {
 		t.Errorf("v0.3 load: %v", err)
 	}
+	only4, err := applyGen1(cfg, env(map[string]string{"ZOO_VOCAB": "v0.4"}), noFile)
+	if err != nil || only4 != cfg+"vocab: v0.4\n" {
+		t.Errorf("vocab v0.4 alone: %v\n%s", err, only4[len(cfg)-20:])
+	}
+	p4 := filepath.Join(dir, "remedy-v04.yaml")
+	if err := os.WriteFile(p4, []byte(only4), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if c4, err := server.LoadConfig(p4); err != nil || c4.VocabOf() != decide.VocabV04 {
+		t.Errorf("v0.4 load: %v", err)
+	}
 	if s := gen1EnvSummary(env(map[string]string{"ZOO_GEN1_FIXES": "on"})); s != "ZOO_GEN1_FIXES=on" {
 		t.Errorf("summary %q", s)
 	}
@@ -135,7 +146,7 @@ func TestGen1KnobsRefuse(t *testing.T) {
 		"unknown vocab":           {cfg, map[string]string{"ZOO_VOCAB": "v3"}, noFile},
 		"vocab twice":             {cfg + "vocab: v0.2\n", map[string]string{"ZOO_VOCAB": "v0.2"}, noFile},
 		"vocab v0.3 twice":        {cfg + "vocab: v0.3\n", map[string]string{"ZOO_VOCAB": "v0.3"}, noFile},
-		"unknown vocab v0.4":      {cfg, map[string]string{"ZOO_VOCAB": "v0.4"}, noFile},
+		"unknown vocab v0.5":      {cfg, map[string]string{"ZOO_VOCAB": "v0.5"}, noFile},
 		"unknown fixes value":     {cfg, map[string]string{"ZOO_GEN1_FIXES": "yes"}, noFile},
 		"removed config_refs":     {cfg, map[string]string{"ZOO_GEN1_FIXES": "config_refs"}, noFile},
 		"removed facts_only":      {cfg, map[string]string{"ZOO_GEN1_FIXES": "resolved,facts_only"}, noFile},

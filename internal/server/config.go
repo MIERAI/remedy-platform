@@ -156,7 +156,8 @@ type Config struct {
 	SafetyPolicy *SafetyPolicyConfig `yaml:"safety_policy,omitempty"`
 	// Vocab: the where vocabulary — "" / v1 (the default: as it has been) or v0.2 (the taxonomy contract v0.2: the
 	// place admission, the conclusion field culprit_object, constraint objects never stray_object, one drift table) or
-	// v0.3 (v0.2 plus the place node_component: a node / control-plane system component, reported).
+	// v0.3 (v0.2 plus the place node_component: a node / control-plane system component, reported) or v0.4 (v0.3 plus
+	// the startup_config / runtime_config boundary spelled out in the prompt; places and decisions as v0.3).
 	// Off, the prompt, the parsing and every decision are byte for byte as before.
 	Vocab string `yaml:"vocab,omitempty"`
 	// Domain: domain diagnosis (domain.go): a triage before the AI diagnosis and the experts of the triaged domains;

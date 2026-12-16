@@ -115,7 +115,7 @@ var Switches = []Switch{
 	option("ai.template_fixes", "pr | suggest: model-filled template fixes as PR or in the report only"),
 	option("domain.experts", "which domain experts run"),
 	option("domain.mode", "gate | prompt | both: how the look-alike checklists are given"),
-	option("vocab", "where vocabulary: v1 | v0.2 | v0.3"),
+	option("vocab", "where vocabulary: v1 | v0.2 | v0.3 | v0.4"),
 	option("workload_spec", "give the diagnoser the rendered workload"),
 	option("recent_change.baseline_markers", "commit lines that mark a reset to a known baseline (environment data)"),
 	option("verify.workload_health", "resolve only while the workload has no other symptom (default: with verify.trigger)"),

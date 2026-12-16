@@ -9,7 +9,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/policy"
 )
 
-// vocab: off unless set; v0.2 / v0.3 reach the diagnoser and the rule engine; anything else is refused.
+// vocab: off unless set; v0.2 / v0.3 / v0.4 reach the diagnoser and the rule engine; anything else is refused.
 func TestVocabConfig(t *testing.T) {
 	for _, tc := range []struct {
 		body string
@@ -20,7 +20,8 @@ func TestVocabConfig(t *testing.T) {
 		{"vocab: v1\n", decide.VocabV1, ""},
 		{"vocab: v0.2\n", decide.VocabV02, ""},
 		{"vocab: v0.3\n", decide.VocabV03, ""},
-		{"vocab: v0.4\n", "", "vocab"},
+		{"vocab: v0.4\n", decide.VocabV04, ""},
+		{"vocab: v0.5\n", "", "vocab"},
 		{"vocab: v9\n", "", "vocab"},
 	} {
 		c, err := loadYAML(t, labBase+tc.body)
