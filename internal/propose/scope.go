@@ -38,6 +38,17 @@ func DefaultVerify(p *contract.Proposal, s contract.Symptom, defaults map[string
 // working fix from none), with the borrowed default's source, within and hold. A default configured for the category
 // itself still wins; a symptom that is not alert-born keeps the borrowed default.
 func DefaultVerifyOpts(p *contract.Proposal, s contract.Symptom, defaults map[string]contract.VerifySpec, discriminating bool) error {
+	return DefaultVerifyFallback(p, s, defaults, discriminating, nil)
+}
+
+// DefaultVerifyFallback: DefaultVerifyOpts; with fallback (verify.fallback, nil = off) a proposal for which no default
+// is found gets the generic check: the alert that triggered it stops firing (verify.TriggerQuery == 0, firing at
+// detection, so it tells a working fix from none), with the fallback's source, within and hold. The rest of resolved
+// comes from the verifier as for any root fix: the workload is healthy (verify.workload_health, required by the
+// configuration check), no new alert in the namespace (regression watch), and the cause checks the fix has of its own
+// (revert_cause for a revert-change, the drift check for a resync). Only for an alert-born symptom of a Kubernetes
+// workload (the health check needs one: healthChecked); otherwise no verify, as before.
+func DefaultVerifyFallback(p *contract.Proposal, s contract.Symptom, defaults map[string]contract.VerifySpec, discriminating bool, fallback *contract.VerifySpec) error {
 	if p.Verify != nil {
 		return nil
 	}
@@ -50,6 +61,10 @@ func DefaultVerifyOpts(p *contract.Proposal, s contract.Symptom, defaults map[st
 		}
 	}
 	if !ok {
+		if tq := verify.TriggerQuery(s); fallback != nil && tq != "" && healthChecked(s.Target) {
+			p.Verify = verifySpec(p.Category, p.Change, &contract.VerifySpec{Source: fallback.Source, Query: tq, Expect: "== 0",
+				Within: fallback.Within, Hold: fallback.Hold})
+		}
 		return nil
 	}
 	if discriminating && borrowed && configValue(p) {
@@ -64,6 +79,12 @@ func DefaultVerifyOpts(p *contract.Proposal, s contract.Symptom, defaults map[st
 	}
 	p.Verify = verifySpec(p.Category, p.Change, &v)
 	return nil
+}
+
+// healthChecked: the workload health check (verifycheck.Health) looks at this target — a Kubernetes workload, also when
+// it serves factory APIs.
+func healthChecked(t contract.Target) bool {
+	return t.Namespace != "" && t.Name != "" && (t.Kind == "k8s-workload" || t.Kind == "factory-api")
 }
 
 // configValue: a proposal of a configuration value the process reads while it runs (where runtime_config, or a category
@@ -91,7 +112,7 @@ func (p *Proposer) scope(prop *contract.Proposal, s contract.Symptom) (ok, keep 
 		}
 		return false, true, why
 	}
-	if err := DefaultVerifyOpts(prop, s, p.VerifyDefaults, p.DiscriminatingVerify); err != nil {
+	if err := DefaultVerifyFallback(prop, s, p.VerifyDefaults, p.DiscriminatingVerify, p.FallbackVerify); err != nil {
 		return false, true, i18n.T("scope.verify-expand", prop.Category, err, NoVerifyNote())
 	}
 	if prop.Verify == nil {

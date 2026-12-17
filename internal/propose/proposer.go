@@ -61,6 +61,9 @@ type Proposer struct {
 	// DiscriminatingVerify (verify.discriminating): a runtime_config proposal whose default would be borrowed from
 	// another category gets the triggering alert's recovery instead (DefaultVerifyOpts). Off = as before.
 	DiscriminatingVerify bool
+	// FallbackVerify (verify.fallback): source / within / hold of the generic check a proposal gets when neither its
+	// diagnosis nor any default of its categories brings one (DefaultVerifyFallback). nil = off: no PR, as before.
+	FallbackVerify *contract.VerifySpec
 	// NoIssues: code-level (L3 / L4) conclusions are reported without an issue draft (propose.issues:
 	// false). They never become PRs either way.
 	NoIssues bool

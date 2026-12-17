@@ -94,6 +94,7 @@ var Switches = []Switch{
 	unverified("verify.regression_lag_aware", "the regression watch waits out the original fault's lag (SLO burn alerts, alerts pending since the symptom, the upstream workload of a revert)", whyFirst, func(c *Config) bool { return c.Verify.RegressionLagAware }),
 	unverified("dead_letter", "intake: unparseable pushes to a dead-letter file (redacted excerpt), unmapped alerts counted and listed per round", whyFirst, func(c *Config) bool { return c.DeadLetter != nil }),
 	unverified("dead_letter.max_failures", "incidents: a step that keeps failing (error, panic, timeout, pass_max) is counted on the incident; at max_failures within window it is parked report-only for a human and never proposed", whyFirst, func(c *Config) bool { return c.DeadLetter != nil && c.DeadLetter.MaxFailures > 0 }),
+	unverified("verify.fallback", "a proposal with no verify spec from its diagnosis or verify.defaults is checked by its triggering alert stopping plus workload health instead of being report-only", whyFirst, func(c *Config) bool { return c.Verify.Fallback != nil }),
 	unverified("action_policy.revert_upstream", "revert-change may undo the commit of the upstream workload the platform's facts name (same namespace and repository)", whyFirst, func(c *Config) bool { return c.ActionPolicy.RevertUpstream }),
 
 	// default: on unless turned off

@@ -375,7 +375,7 @@ open → diagnosing → diagnosed ─┬→ proposed → pr-open ─┬→ merge
 
 **PR 的范围：只在平台能修、也能确认的地方开 PR**（propose 的 scope 检查，在去重之前）：
 - 修复层 L3 / L4，或修法是 issue → 永远不开 PR，只出报告（`propose.issues: true`（默认）时报告里附 issue 草稿的标题；`false` 时连草稿也不附）。issue 插件还没有实现，所以目前没有任何东西会真的开 issue。
-- 提案没有确认条件（诊断没有、`verify.defaults` 也没有这个类别，或模板对这个症状展不开）→ 只出报告：「没有确认条件, 合并后无法判断是否修好, 只出报告」。否则合并后 Verifier 报 "no verify spec"，事件永远停在 merged。
+- 提案没有确认条件（诊断没有、`verify.defaults` 也没有这个类别，或模板对这个症状展不开）→ 只出报告：「没有确认条件, 合并后无法判断是否修好, 只出报告」。否则合并后 Verifier 报 "no verify spec"，事件永远停在 merged。打开 `verify.fallback`（§6.39，默认关）时，「没有这个类别」的情况改用通用确认（触发告警停了 + workload 健康）；模板展不开的照旧只出报告。
 - 两种情况事件都是 `report-only`，提案（会提什么）留在事件上供报告使用。
 
 ### 6.7 止血轨道：先止血，后根治（2026-12-01）
@@ -1099,6 +1099,29 @@ dep_localization: {source: prometheus, max_depth: 4, max_nodes: 12, where: suspe
 
 **影响**：动物园的配置（`remedy.zoo.yaml`、`remedy.zoo.escalate.yaml`）三种事实都有，所以从这一版起动物园的基线就带着这三个开关；`ZOO_REVERT_ONLY_CAUSE` / `ZOO_REVERT_RECENT_COMMIT` / `ZOO_REVERT_CAUSE` 不设或 `off` 是"按渲染的配置"，也就是平台默认（开）。要量"关"的一臂，在配置里写 `false`。重放闸门（`scripts/replay-gate.sh`，用改之前的 main 写的语料）0 差异：语料里带 `workload_spec` 的变体（`switches`、`stages`、`stages-conservative`）确实打开了 `revert_only_cause`（`policy show` 可见），但仓库自带的案例里没有"提交里有原因以外的改动"的撤销，所以结论不变；没有变体配置 `recent_change`，`recent_commit` 阶段不出现；原因检查属于验证器，不在重放里（由单元测试把关）。
 
+### 6.39 补齐确认条件；没有确认条件时的通用确认（`verify.fallback`，2026-12-17，默认关）
+
+**起因**：hosts 文件题（2026-12-16 的 netsplit-model-hosts 第 2、3 次）平台已经决定撤销提交（类别 `config_regression` / `network_issue`，位置 network，`revert_network_fields` 打开），却卡在「没有确认条件」（§6.4 PR 的范围）：确认条件按 类别 → 1.1 类别 → 位置的类别 查 `verify.defaults`（`axisrules.VerifyCategories`），network 这个位置没有对应的类别，三份自带配置里也都没有 `network_issue`。
+
+**盘点**（平台能提出修法的地方 × 自带配置）：撤销提交能到的位置是 startup_config、runtime_config、resources、probe、scheduling、image（提交已知且不是改镜像）、capacity、observability、network（开关）；重新同步还能到 code 和「没有位置」；模型填的模板修法只属于 probe_misconfiguration、resource_limit_misconfiguration、cpu_saturation、traffic_spike。补之前缺的：
+
+| 位置 / 类别 | 动物园两份模板 | `deploy/remedy.pr.example.yaml` |
+|---|---|---|
+| network（任何类别，如 `config_regression`、`network_issue`） | 缺 | 缺 |
+| startup_config / runtime_config（借 `crash_loop_bad_config`） | 有 | 缺 |
+| capacity、`traffic_spike` 的模板修法 | 有 | 缺 |
+| 重新同步到 code / 没有位置（`config_drift`，模型的结论；规则 `drift-resync` 自带确认） | 缺 | 缺 |
+| spec（api-factory 设计书；规则自带确认） | 不适用 | 不适用 |
+
+**补法**（只用真实集群都有的信号，不用任何题目特有的名字）：
+- `verifyByWhere` 加 network → `network_issue`（`internal/axisrules/legacy.go`）。network 的修法只有撤销「只改了 workload 自己 pod 模板网络字段」的提交，网络故障没有 workload 自己的指标，所以**症状本身就是确认**：`network_issue` 的默认值 = 同名告警在这个 namespace 里不再响（`ALERTS{alertname="$label_alertname",alertstate="firing",namespace="$namespace"} == 0`，和规则 `drift-resync`、止血的 `"*"` 同一写法）；`verify.trigger` 再把范围收窄到触发告警自己，`workload_health`、回退监视和撤销自己的原因检查（`verify.revert_cause`，§6.38 起默认开）补上其余。三份自带配置都加。
+- `deploy/remedy.pr.example.yaml` 另加 `crash_loop_bad_config`（重启次数 == 0，和动物园同一查询、生产窗口）和 `traffic_spike`（告警不再响）。
+- 重新同步到 code / 没有位置：不加配置。加 `config_drift` 的默认值会排在位置的默认值之前，改掉已有的「带位置的 config_drift」的确认（不是这次要改的）；由下面的通用确认覆盖。
+
+**通用确认 `verify.fallback`**（默认关，登记 `unverified` 到 2027-01-31）：`verify: {fallback: {source, within, hold}}`。诊断没有确认条件、类别链上也没有默认值时，不再只出报告，而是用**触发事件的那条告警停了**（`verify.TriggerQuery == 0`，检测时在响，所以分得出修了和没修）；`resolved` 另外照常要求 workload 健康、没有新告警（回退监视）和修法自己的原因检查。只给告警来的、目标是 Kubernetes workload（含 factory-api）的症状；模板展不开的照旧只出报告；`memory_leak` 的止血标记照样套用。加载检查：`source` 存在、`within` 必填且大于 `hold`，并且必须 `verify.trigger: true` 且 `workload_health` 开着——只看告警时，一个消掉次生告警的错修法也会被判成修好（§6.3，12-03 run-1）。为什么默认关：它会让所有缺默认值的类别都能开 PR，影响面大，要先量。
+
+**验证**：重放闸门（改之前的 main 写的语料，294 次处理）0 差异（确认条件属于提案，不在重放里）。另外在数据仓库已有的 8105 次运行记录（1455 个提案，不含考试 / 盲测目录）上，用改前和改后的动物园默认值重算每个提案的确认条件：只有 2 处不同，正是 hosts 题的两个撤销（`config_regression`/network、`network_issue`/network：无 → 有）；再打开 `verify.fallback`，多 2 处（两个没有位置的 `config_drift` 重新同步：无 → 有）；剩下没有确认条件的 2 个是模板展不开，不变。新测试：`TestShippedConfigsVerifyEveryFixPlace`（每个能提出修法的位置在三份自带配置里都查得到默认值）、`TestZooVerifiesNetworkRevert`、`TestVerifyFallbackConfig`、`TestDefaultVerifyFallback`、`TestFallbackOpensPR`、`TestVerifyCategoriesNetwork`。内核没有改动。
+
 ## 7. 架构
 
 ```
@@ -1203,7 +1226,7 @@ remedy-platform
 | `option` | 真正的配置选择，保持现状（数据类别、实验室、观测范围、成本、存储） | 32 |
 | `unverified` | 没测过或等着测；**到期日 2027-01-31** | 23 |
 
-`unverified` 分三类：① 第一版就有、从没测过：`consistency`、`horizontal_scan`、`observability_gap`、`gate.op_precision`、`propose.partial_revert`、`kube_state.without`、`knowledge_runtime.shadow`（§7.6 第 5 步）、`action_policy.revert_network_fields`（§6.36，2026-12-16 加；`action_policy.revert_recent_commit`（§6.37）2026-12-16 加、2026-12-17 改为默认，见 §6.38）；和 `action_policy.revert_upstream` 一起曾共 22 个，2026-12-16 删掉 `ai.samples`、`peer_diff` 后 20 个，见 §6.34）；② 大测时量：`restart_limit.repeat` / `.intensity`、`pipeline.arbitration: conservative`、`differential`、`dep_localization`；③ 闭环阶段量：`verify.discriminating`、`verify.cure`、`gate.exclude_rollout_cures`、`verify.trigger`、`ledger.cases`（2026-12-16 加）；`action_policy.revert_only_cause`、`verify.revert_cause` 2026-12-17 改为默认（§6.38）。到期前要决定：改成默认、留作选项，或者连代码一起删（§6.34 的做法）。
+`unverified` 分三类：① 第一版就有、从没测过：`consistency`、`horizontal_scan`、`observability_gap`、`gate.op_precision`、`propose.partial_revert`、`kube_state.without`、`knowledge_runtime.shadow`（§7.6 第 5 步）、`verify.fallback`（§6.39，2026-12-17 加）、`action_policy.revert_network_fields`（§6.36，2026-12-16 加；`action_policy.revert_recent_commit`（§6.37）2026-12-16 加、2026-12-17 改为默认，见 §6.38）；和 `action_policy.revert_upstream` 一起曾共 22 个，2026-12-16 删掉 `ai.samples`、`peer_diff` 后 20 个，见 §6.34）；② 大测时量：`restart_limit.repeat` / `.intensity`、`pipeline.arbitration: conservative`、`differential`、`dep_localization`；③ 闭环阶段量：`verify.discriminating`、`verify.cure`、`gate.exclude_rollout_cures`、`verify.trigger`、`ledger.cases`（2026-12-16 加）；`action_policy.revert_only_cause`、`verify.revert_cause` 2026-12-17 改为默认（§6.38）。到期前要决定：改成默认、留作选项，或者连代码一起删（§6.34 的做法）。
 
 - **加载时**：配置打开了 `unverified` 开关，每个开关记一行 WARN（开关名、到期日、负责人）。行为不变，不失败。
 - **自动检查**（`go test ./internal/server -run Switch`，属于常规测试）：① 遍历 `Config` 类型，每个布尔键和每个块（指针节，nil = 关）都必须在登记表里，或者在 `notSwitches`（证据来源、症状来源、参数组、开关的容器，各写理由）里——新开关不登记就过不了测试；登记的键必须真的存在。② 今天（UTC）过了某个 `unverified` 开关的到期日 → 测试失败，直到它被决定。其他测试用固定时钟，不依赖今天的日期。

@@ -494,6 +494,9 @@ type VerifyConfig struct {
 
 	// Defaults: per-category verify spec templates for proposals whose diagnosis has none (scope.go).
 	Defaults map[string]contract.VerifySpec `yaml:"defaults,omitempty"`
+	// Fallback: the generic check for a proposal that has no verify spec from its diagnosis or Defaults — the
+	// triggering alert stops firing, plus the workload health check (scope.go). nil = off: no PR, as before.
+	Fallback *VerifyFallback `yaml:"fallback,omitempty"`
 	// Mitigation: verify spec templates for mitigations whose diagnosis has none (AI), keyed by op
 	// (rollback, scale-out, set-resources) or "*" for any op (design §6.7). Always Mitigation: true;
 	// within / hold default to the short mitigation window.
