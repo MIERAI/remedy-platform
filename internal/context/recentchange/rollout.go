@@ -64,12 +64,12 @@ const revisionGrace = 2 * time.Minute
 // templateRollout: c with the rollout facts read from the pod template (ReplicaSets and StatefulSet revisions); a
 // change of kind none with a template change in the lookback becomes kind rollout.
 func (p *Provider) templateRollout(ctx context.Context, ns, name string, at time.Time, lb time.Duration, c Change) (Change, error) {
-	rs, err := p.Src.Vector(ctx, RolloutQuery(ns, name), at)
+	rs, err := p.rolloutSamples(ctx, RolloutQuery(ns, name), "replicaset", at)
 	if err != nil {
 		return Change{}, err
 	}
 	c.RolloutLeads, c.RolloutsSeen = rolloutLeads(rs, at, lb)
-	revs, err := p.Src.Vector(ctx, RevisionQuery(ns, name, lb), at)
+	revs, err := p.rolloutSamples(ctx, RevisionQuery(ns, name, lb), "revision", at)
 	if err != nil {
 		return Change{}, err
 	}

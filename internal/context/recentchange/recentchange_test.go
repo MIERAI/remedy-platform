@@ -94,8 +94,9 @@ func TestImageChange(t *testing.T) {
 	if !strings.Contains(txt, "ghcr.io/x/api:1111111 -> ghcr.io/x/api:8583a3a") || !strings.Contains(txt, "4m0s before") {
 		t.Fatal(txt)
 	}
-	// queries: evaluated at the symptom start; the pod selector keeps api-worker out
-	if len(f.asked) != 5 || !f.at[0].Equal(start) || !strings.Contains(f.asked[0], `pod=~"api-([a-z0-9]+-[a-z0-9]+|[0-9]+)"`) ||
+	// queries: evaluated at the symptom start (the ReplicaSet query also DefaultSettle after it, rolloutSamples); the
+	// pod selector keeps api-worker out
+	if len(f.asked) != 6 || !f.at[4].Equal(start) || !f.at[5].Equal(start.Add(DefaultSettle)) || !f.at[0].Equal(start) || !strings.Contains(f.asked[0], `pod=~"api-([a-z0-9]+-[a-z0-9]+|[0-9]+)"`) ||
 		!strings.Contains(f.asked[1], "[2h]") {
 		t.Fatalf("%v %v", f.asked, f.at)
 	}
