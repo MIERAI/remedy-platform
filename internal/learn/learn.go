@@ -122,7 +122,11 @@ type Config struct {
 	MinCases int // default 3
 	// VerifiedOnly: count only cases whose fix verifiably removed the cause (see the package comment).
 	VerifiedOnly bool
-	MaxAttempts  int // drafts per category, default 3
+	// WithoutHumanLabel (needs VerifiedOnly; off by default): a case without a human label counts too — the platform's
+	// verification that the fix removed the cause is then the only referee (a lab without labelers; the answer key
+	// stays outside). A case labeled "incorrect" never counts.
+	WithoutHumanLabel bool
+	MaxAttempts       int // drafts per category, default 3
 	// CategoryBudget: stop drafting a category once its calls cost this many USD (0 = no cap).
 	CategoryBudget float64
 	Log            io.Writer
@@ -170,12 +174,16 @@ type Proposal struct {
 	// Screen: the thymus screen's result (VerifiedOnly); Rejected: it failed, nothing was proposed.
 	Screen   *knowledge.ScreenResult
 	Rejected bool
+	// Unlabeled: source cases without a human label (Config.WithoutHumanLabel).
+	Unlabeled []string
 }
 
 // Candidate: a category eligible for migration.
 type Candidate struct {
 	Category string
 	Cases    []string // incident ids with correct AI outcomes
+	// Unlabeled: the cases among Cases that count without a human label (Config.WithoutHumanLabel).
+	Unlabeled []string
 }
 
 // Candidates: categories with ≥ min correct AI outcomes that no rule covers.
@@ -198,6 +206,11 @@ func causeRemoved(o contract.Outcome) bool {
 
 // CandidatesOf: Candidates, with verifiedOnly counting only the cases whose fix verifiably removed the cause.
 func CandidatesOf(d *Data, set *rule.Set, minCases int, verifiedOnly bool) ([]Candidate, []string) {
+	return candidates(d, set, minCases, verifiedOnly, false)
+}
+
+// candidates: CandidatesOf; withoutLabel (with verifiedOnly) also counts the verified cases nobody labeled.
+func candidates(d *Data, set *rule.Set, minCases int, verifiedOnly, withoutLabel bool) ([]Candidate, []string) {
 	covered := map[string]string{}
 	if set != nil {
 		for _, r := range set.Rules {
@@ -206,8 +219,10 @@ func CandidatesOf(d *Data, set *rule.Set, minCases int, verifiedOnly bool) ([]Ca
 	}
 	by := map[string][]string{}
 	unverified := map[string]int{}
+	unlabeled := map[string]bool{}
 	for _, o := range d.Outcomes {
-		if o.By != "ai" || o.Human != "correct" || o.Category == "" || o.Track == contract.TrackMitigation {
+		label := o.Human == "correct" || (withoutLabel && verifiedOnly && o.Human == "")
+		if o.By != "ai" || !label || o.Category == "" || o.Track == contract.TrackMitigation {
 			continue // a mitigation's label judges the mitigation, not the category
 		}
 		if _, ok := d.Cases[o.Incident]; !ok {
@@ -218,6 +233,9 @@ func CandidatesOf(d *Data, set *rule.Set, minCases int, verifiedOnly bool) ([]Ca
 			continue
 		}
 		by[o.Category] = append(by[o.Category], o.Incident)
+		if o.Human == "" {
+			unlabeled[o.Incident] = true
+		}
 	}
 	var out []Candidate
 	var notes []string
@@ -242,7 +260,13 @@ func CandidatesOf(d *Data, set *rule.Set, minCases int, verifiedOnly bool) ([]Ca
 		case len(ids) < minCases:
 			notes = append(notes, fmt.Sprintf("%s: 只有 %d 个确认正确的 AI 案例（需要 %d），跳过", c, len(ids), minCases))
 		default:
-			out = append(out, Candidate{Category: c, Cases: ids})
+			cand := Candidate{Category: c, Cases: ids}
+			for _, id := range ids {
+				if unlabeled[id] {
+					cand.Unlabeled = append(cand.Unlabeled, id)
+				}
+			}
+			out = append(out, cand)
 		}
 	}
 	return out, notes
@@ -261,6 +285,9 @@ func Run(ctx context.Context, cfg Config) ([]Proposal, []string, error) {
 	}
 	if cfg.MaxAttempts == 0 {
 		cfg.MaxAttempts = 3
+	}
+	if cfg.WithoutHumanLabel && !cfg.VerifiedOnly {
+		return nil, nil, errors.New("learn: without a human label needs VerifiedOnly (the platform's cause check is then the referee)")
 	}
 	if cfg.Log == nil {
 		cfg.Log = io.Discard
@@ -288,7 +315,7 @@ func Run(ctx context.Context, cfg Config) ([]Proposal, []string, error) {
 	default:
 		return nil, nil, fmt.Errorf("learn: evidence %q: want %q (bundle) or %q", cfg.Evidence, EvidenceBundle, EvidenceSymptom)
 	}
-	cands, notes := CandidatesOf(cfg.Data, cfg.Rules, cfg.MinCases, cfg.VerifiedOnly)
+	cands, notes := candidates(cfg.Data, cfg.Rules, cfg.MinCases, cfg.VerifiedOnly, cfg.WithoutHumanLabel)
 	var out []Proposal
 	for _, c := range cands {
 		fmt.Fprintf(cfg.Log, "== %s: %d 个案例 %v\n", c.Category, len(c.Cases), c.Cases)
@@ -309,7 +336,7 @@ func spent(m port.Model) float64 {
 }
 
 func draft(ctx context.Context, cfg Config, c Candidate, pl pool) (Proposal, error) {
-	p := Proposal{Category: c.Category, Cases: c.Cases}
+	p := Proposal{Category: c.Category, Cases: c.Cases, Unlabeled: c.Unlabeled}
 	before := spent(cfg.Model)
 	defer func() { p.CostUSD = spent(cfg.Model) - before }()
 	layer, _ := ai.LayerOf(c.Category)
@@ -410,7 +437,7 @@ func draftPrompt(cfg Config, c Candidate, layer contract.Layer, total int) strin
 	var sb strings.Builder
 	fmt.Fprintf(&sb, `You turn repeated AI diagnoses into a deterministic diagnosis rule (rule/v1) for remedy-platform.
 
-The AI diagnosed category %q correctly in the %d incidents below (a human confirmed each). No existing rule covers it.
+The AI diagnosed category %q correctly in the %d incidents below (%s). No existing rule covers it.
 Draft ONE rule that matches all of these incidents and none of the other %d incidents in the case set (other categories).
 The platform evaluates your rule's evidence queries itself on every incident and rejects the draft otherwise.
 
@@ -433,7 +460,7 @@ Constraints:
   require a discriminating metric:, k8s: or events: condition (a vacuous one like "x >= 0" does not count).
 - If no rule can meet these constraints with the available evidence (e.g. the only separating signal is log text), do not
   force one: reply {"give_up":"<why, one or two sentences>"} instead. A human then keeps this category on the AI path.
-- layer must be %s. `, c.Category, len(c.Cases), total-len(c.Cases), c.Category, layer, layer)
+- layer must be %s. `, c.Category, len(c.Cases), confirmedBy(c, "a human confirmed each"), total-len(c.Cases), c.Category, layer, layer)
 	if layer == contract.L0NoFix {
 		sb.WriteString(`L0 means no fix: "fix": null.`)
 	} else {
@@ -697,10 +724,31 @@ func (s subject) replayCase(r contract.Rule, c Candidate, at time.Time) *contrac
 	return &contract.Case{
 		Schema:   contract.SchemaCase,
 		ID:       r.ID + "-" + strings.ToLower(s.id),
-		Note:     fmt.Sprintf("经验迁移：%s 的来源案例（AI 诊断、人确认为 %s），%s 录制", s.id, c.Category, at.Format("2006-01-02")),
+		Note:     replayNote(s.id, c, at),
 		Symptom:  s.symptom,
 		Recorded: rec,
 		Expect:   contract.CaseExpect{Rule: r.ID, Category: r.Category, Layer: r.Layer},
+	}
+}
+
+func replayNote(id string, c Candidate, at time.Time) string {
+	for _, u := range c.Unlabeled {
+		if u == id {
+			return fmt.Sprintf("经验迁移：%s 的来源案例（AI 诊断为 %s，已修好且原因检查成立，没有人工标注），%s 录制", id, c.Category, at.Format("2006-01-02"))
+		}
+	}
+	return fmt.Sprintf("经验迁移：%s 的来源案例（AI 诊断、人确认为 %s），%s 录制", id, c.Category, at.Format("2006-01-02"))
+}
+
+// confirmedBy: how the source cases were confirmed, for the prompt; labeled = the text when every one has a label.
+func confirmedBy(c Candidate, labeled string) string {
+	switch n := len(c.Unlabeled); {
+	case n == 0:
+		return labeled
+	case n == len(c.Cases):
+		return "nobody labeled them; the platform verified for each that the fix removed the cause"
+	default:
+		return fmt.Sprintf("%d confirmed by a human, %d unlabeled with the fix verified to have removed the cause", len(c.Cases)-n, n)
 	}
 }
 
@@ -710,6 +758,9 @@ func PRBody(p Proposal, model string) string {
 	fmt.Fprintf(&sb, "## 经验迁移：类别 `%s` 的新规则 `%s`\n\n", p.Category, p.Rule.ID)
 	fmt.Fprintf(&sb, "AI 已把 %d 个事件诊断为 `%s`，并且都被确认正确（%s）。这个类别还没有规则，所以由强模型（`%s`）起草了下面这条规则，以后同样的症状走规则，不再走 AI。\n\n",
 		len(p.Cases), p.Category, strings.Join(p.Cases, "、"), model)
+	if len(p.Unlabeled) > 0 {
+		fmt.Fprintf(&sb, "其中 %d 个没有人工标注（%s）：只以平台验证的「修好且原因确已去掉」为准（--without-human-label）。\n\n", len(p.Unlabeled), strings.Join(p.Unlabeled, "、"))
+	}
 	fmt.Fprintf(&sb, "- 原因：%s\n- 修复层：%s\n", p.Rule.Cause, p.Rule.Layer)
 	fmt.Fprintf(&sb, "- 条件：`%s`\n", p.Rule.Match)
 	for _, e := range p.Rule.Evidence {

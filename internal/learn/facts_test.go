@@ -141,3 +141,63 @@ func TestUnknownEvidenceKind(t *testing.T) {
 		t.Fatal("no error")
 	}
 }
+
+// Without a human label: only with VerifiedOnly, only verified cases, never one labeled incorrect; the PR says so.
+func TestLearnWithoutHumanLabel(t *testing.T) {
+	ctx := context.Background()
+	repo := t.TempDir()
+	gitRun(t, repo, "init", "-q", "-b", "main")
+	l := DirLedger{Dir: repo}
+	at := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	gated := map[string]string{"remedy_k8s_pending": "1", "remedy_k8s_blocked_reason": "scheduling_gated"}
+	add := func(id, human string, fixed bool, name string) {
+		o := contract.Outcome{Schema: contract.SchemaOutcome, Incident: id, Category: "scheduling_failure", Layer: contract.L1Config, By: "ai", State: "report-only", Human: human, At: at}
+		if fixed {
+			o.State, o.Verified = contract.OutcomeResolved, []string{contract.VerifiedSymptom, contract.VerifiedCause}
+		}
+		if _, err := l.RecordOutcome(ctx, o, &contract.Case{Schema: contract.SchemaCase, ID: id, Symptom: factSymptom(name, gated)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("INC-1301", "", true, "api")
+	add("INC-1302", "", true, "web")
+	add("INC-1303", "incorrect", true, "worker") // a label says wrong: never counts
+	add("INC-1304", "", false, "api")            // not verified
+	o := contract.Outcome{Schema: contract.SchemaOutcome, Incident: "INC-1305", Category: "cpu_saturation", Layer: contract.L1Config, By: "rule", State: contract.OutcomeResolved,
+		Verified: []string{contract.VerifiedSymptom, contract.VerifiedCause}, At: at}
+	if _, err := l.RecordOutcome(ctx, o, &contract.Case{Schema: contract.SchemaCase, ID: "INC-1305", Symptom: factSymptom("web", nil)}); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, repo, "add", "-A")
+	gitRun(t, repo, "commit", "-q", "-m", "outcomes")
+	forge := localgit.New()
+	set, _ := rule.NewSet(nil)
+	run := func(verified, noLabel bool) ([]Proposal, error) {
+		data, err := LoadFromForge(ctx, forge, repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		props, _, err := Run(ctx, Config{Data: data, Rules: set, Model: &fakeModel{replies: []string{gatedRule}}, Evidence: EvidenceSymptom,
+			VerifiedOnly: verified, WithoutHumanLabel: noLabel, MinCases: 2, Proposer: ForgeProposer{forge, repo}})
+		return props, err
+	}
+	if props, err := run(true, false); err != nil || len(props) != 0 {
+		t.Fatalf("off: %+v %v", props, err)
+	}
+	if _, err := run(false, true); err == nil {
+		t.Fatal("without VerifiedOnly: no error")
+	}
+	props, err := run(true, true)
+	if err != nil || len(props) != 1 || !props[0].Valid || props[0].PR == nil {
+		t.Fatalf("on: %+v %v", props, err)
+	}
+	p := props[0]
+	if strings.Join(p.Cases, ",") != "INC-1301,INC-1302" || strings.Join(p.Unlabeled, ",") != "INC-1301,INC-1302" ||
+		!strings.Contains(p.PRBody, "没有人工标注") {
+		t.Fatalf("%+v\n%s", p, p.PRBody)
+	}
+	out, _ := exec.Command("git", "-C", repo, "show", p.Branch+":cases/scheduling_failure/pod-scheduling-gated-inc-1301.json").CombinedOutput()
+	if !strings.Contains(string(out), "没有人工标注") {
+		t.Errorf("replay case note: %s", out)
+	}
+}

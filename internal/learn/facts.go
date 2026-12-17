@@ -88,7 +88,7 @@ func (pl pool) notJudged(id, category string) string {
 	case t == category:
 		return "不计：真实类别就是 " + category
 	case t == "" && pl.named[id] == category:
-		return "不计：真实类别未知（原因未验证、无人工标注），诊断也是 " + category
+		return "不计：真实类别未知，诊断也是 " + category
 	}
 	return ""
 }
@@ -157,9 +157,9 @@ func facts(s contract.Symptom) []string {
 }
 
 // confirmed: how the source cases were confirmed, for the prompt.
-func confirmed(cfg Config) string {
+func confirmed(cfg Config, c Candidate) string {
 	if cfg.VerifiedOnly {
-		return "a human confirmed each, and the fix verifiably removed the cause"
+		return confirmedBy(c, "a human confirmed each, and the fix verifiably removed the cause")
 	}
 	return "a human confirmed each"
 }
@@ -188,7 +188,7 @@ Constraints:
 - Prefer few, robust conditions that still separate this category; do not key on incident-specific values (names, ids).
 - If no rule can separate this category with these facts, do not force one: reply {"give_up":"<why, one or two sentences>"}.
   A human then keeps this category on the AI path.
-- layer must be %s. `, c.Category, len(c.Cases), confirmed(cfg), FactPrefix, c.Category, layer, FactPrefix, layer)
+- layer must be %s. `, c.Category, len(c.Cases), confirmed(cfg, c), FactPrefix, c.Category, layer, FactPrefix, layer)
 	if layer == contract.L0NoFix {
 		sb.WriteString(`L0 means no fix: "fix": null.`)
 	} else {
