@@ -1,13 +1,17 @@
 package main
 
 import (
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/forge/localgit"
+	"github.com/MIERAI/remedy-platform/internal/ledger"
 )
 
 // learnedDir: a knowledge directory with one learned shadow rule (a copy of a product rule under another id).
@@ -123,5 +127,56 @@ func TestCollectOutcomes(t *testing.T) {
 	}
 	if _, err := collectOutcomes(into, []string{filepath.Join(runs, "r4")}); err == nil {
 		t.Error("a conflicting outcome accepted")
+	}
+}
+
+func TestLedgerGit(t *testing.T) {
+	into := filepath.Join(t.TempDir(), "exp")
+	at := time.Date(2026, 12, 16, 1, 0, 0, 0, time.UTC)
+	o := contract.Outcome{Schema: contract.SchemaOutcome, Incident: "inc-1", By: "ai", State: contract.OutcomeResolved, At: at}
+	if err := writeOutcome(into, o); err != nil {
+		t.Fatal(err)
+	}
+	h1, err := ledgerGit(into, "first")
+	if err != nil || h1 == "" {
+		t.Fatalf("%q %v", h1, err)
+	}
+	if h, err := ledgerGit(into, "again"); err != nil || h != "" {
+		t.Fatalf("nothing new committed %q %v", h, err)
+	}
+	o.Incident = "inc-2"
+	if err := writeOutcome(into, o); err != nil {
+		t.Fatal(err)
+	}
+	h2, err := ledgerGit(into, "second")
+	if err != nil || h2 == "" || h2 == h1 {
+		t.Fatalf("%q %v", h2, err)
+	}
+	// the ledger reads it as a local repository
+	outs, err := ledger.New(localgit.New(), into).Outcomes(context.Background(), "", "", 0)
+	if err != nil || len(outs) != 2 {
+		t.Fatalf("%d %v", len(outs), err)
+	}
+	// a collected cases/ directory is committed too
+	cdir := filepath.Join(into, "cases", "scheduling_failure")
+	if err := os.MkdirAll(cdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cdir, "inc-1.json"), []byte(`{"schema":"case/v1","id":"inc-1"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if h3, err := ledgerGit(into, "cases"); err != nil || h3 == "" || h3 == h2 {
+		t.Fatalf("cases: %q %v", h3, err)
+	}
+	if out, err := exec.Command("git", "-C", into, "ls-tree", "-r", "--name-only", "main", "--", "cases").Output(); err != nil || !strings.Contains(string(out), "cases/scheduling_failure/inc-1.json") {
+		t.Fatalf("cases not on main: %s %v", out, err)
+	}
+	cmd := exec.Command("git", "checkout", "-q", "-b", "other")
+	cmd.Dir = into
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	if _, err := ledgerGit(into, "x"); err == nil {
+		t.Error("a repository on another branch accepted")
 	}
 }
