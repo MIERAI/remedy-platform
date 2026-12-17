@@ -288,6 +288,15 @@ e2e/zoo/zoo.sh score -key KEY.tsv -md score.md -json score.json \
   闸门 / 插件 / 终态、是否符合期望、平均用时、AI 调用次数 / tokens / 费用）、`replay.json`、每个事件的 remedy 日志。
 - **测不了**：合并之后的事（上线、确认、重新诊断、`resolved` / `mitigated`）、告警的时机、事件之间的去重。「开 PR」是回放里
   最好的结果；期望 resolved / mitigated 的场景在回放里算「对」= 诊断对 + 开出了期望的那个修法的 PR。
+- **TSDB 跟着结果走（`ZOO_FIXTURE_TSDB=on`）**：TSDB 副本留在机器上、7 份之后被删，fixture 只能在那台机器上、一段时间内回放。
+  开了这个开关，live 运行结束时 runner 把副本里覆盖本次事件的部分（与 [最早症状 − 3h, 最晚诊断 + 30m] 重叠的 2h 块，窗口超过
+  最后一块时再加 head）打成 `<run>/fixtures/<id>.tsdb.tar.xz`（没有 xz 用 gzip），一次运行一份，覆盖这次运行的全部场景（几十 MB）。
+  队列的归档带上 fixture（每场景几十 KB），这个包单独流式拉回控制端、按大小核对后从机器上删掉（控制端剩余空间不足 20 GB 时留在机器上）。
+  回放时把它解到 `<replay>/tsdb-keep/<id>`（不会被清理）。
+- **带模型的留痕回放答新查询**：`remedy replay --live-model --answer-unrecorded prometheus,kube,logs,pg`：模型问了留痕里没有的查询时，
+  由场景 remedy.yaml 里配置的数据源回答，配置要指向证据的副本（上面这个包上的 Prometheus、`fakekubectl` / `fakepsql` 读
+  `ZOO_SNAPSHOT=on` 的冻结快照），**不要指向活的集群**；没带时间的查询钉在当时的诊断时刻。每行 `unrecorded_by_source` /
+  `answered_by_source` 按数据源计数。
 
 ## 定期评测（2026-12-03 起：空闲时，不再固定 01:45）
 
