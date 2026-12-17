@@ -124,6 +124,8 @@ type IncidentResult struct {
 	// the runner as merger did with its cold-start PR (ZOO_COLDSTART_MERGER: merged / closed: <reason>).
 	ColdStart bool   `json:"cold_start,omitempty"`
 	Merger    string `json:"merger,omitempty"`
+	// MergerNote: the evidence merger's reason for a merge, or the error-rate flip (evidencemerger.go; "" otherwise).
+	MergerNote string `json:"merger_note,omitempty"`
 }
 
 func sec(t, t0 time.Time) *float64 {
@@ -445,6 +447,7 @@ loop:
 	r.score(ctx, s, &res, incs, seen, t0, cfg)
 	for i := range res.Incidents {
 		res.Incidents[i].Merger = mergerDid[res.Incidents[i].ID]
+		res.Incidents[i].MergerNote = mergerNote(res.Incidents[i].ID)
 	}
 	for e := range errs {
 		res.Errors = append(res.Errors, e)
