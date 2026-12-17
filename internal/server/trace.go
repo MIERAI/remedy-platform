@@ -205,6 +205,9 @@ type liveRun struct {
 	replayed []trace.Event // the replay's own events (model calls with their prompt hashes, the decision)
 	misses   []string      // inputs the trace does not hold (queries the model asked that the recording did not)
 	calls    []contract.AICall
+
+	answer               []string       // sources whose unrecorded queries the configured source answers
+	unrecorded, answered map[string]int // per source (trace.Player.Unrecorded / Answered)
 }
 
 // replayAttempt replays one attempt. live nil: every model answers from the trace (remedy replay). live non-nil:
@@ -225,6 +228,9 @@ func replayAttempt(ctx context.Context, c *Config, a trace.Attempt, live *liveRu
 		res.Config = b.Config
 	}
 	player := trace.NewPlayer(a)
+	if live != nil && len(live.answer) > 0 {
+		player.AnswerUnrecorded(live.answer, b.Now)
+	}
 	var replayed []trace.Event
 	tr := &trace.Tracer{Sink: func(e trace.Event) { replayed = append(replayed, e) }, Now: func() time.Time { return b.Now }}
 
@@ -288,6 +294,7 @@ func replayAttempt(ctx context.Context, c *Config, a trace.Attempt, live *liveRu
 	res.Diffs = trace.Compare(a, replayed, player.Misses())
 	if live != nil {
 		live.replayed, live.misses = replayed, player.Misses()
+		live.unrecorded, live.answered = player.Unrecorded(), player.Answered()
 	}
 	return res, nil
 }

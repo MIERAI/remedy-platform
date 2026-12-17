@@ -7,7 +7,9 @@ package server
 // other model-side change on recorded incidents, without a cluster.
 //
 // Limits: a query the model asks that the recorded run did not ask has no answer (the model gets an error, the line
-// counts it as unrecorded_queries); an accuracy-gate question the recorded run did not ask (another category) is a gate
+// counts it as unrecorded_queries, per source in unrecorded_by_source) — unless LiveOptions.Answer names its source:
+// then the replayed configuration's own source answers it (pointed at a copy of the evidence: a Prometheus on the
+// run's TSDB copy, a kubectl / psql reading the frozen snapshot), counted in answered_by_source; an accuracy-gate question the recorded run did not ask (another category) is a gate
 // error, which makes the decision report-only (gate_misses). The conclusion fields are not affected by either.
 
 import (
@@ -59,20 +61,31 @@ type LiveResult struct {
 	Changed bool `json:"changed"`
 	// FirstPromptSame: the first model prompt hashes like the recorded one (nonce ignored); nil = one side had no model
 	// call. Unchanged code and configuration give true: the prompt is rebuilt from the recorded evidence.
-	FirstPromptSame    *bool   `json:"first_prompt_same,omitempty"`
-	RecordedModelCalls int     `json:"recorded_model_calls"`
-	ModelCalls         int     `json:"model_calls"`
-	TokensIn           int     `json:"tokens_in"`
-	TokensOut          int     `json:"tokens_out"`
-	UnrecordedQueries  int     `json:"unrecorded_queries"`
-	GateMisses         int     `json:"gate_misses"`
-	Seconds            float64 `json:"seconds"`
-	Error              string  `json:"error,omitempty"`
+	FirstPromptSame    *bool `json:"first_prompt_same,omitempty"`
+	RecordedModelCalls int   `json:"recorded_model_calls"`
+	ModelCalls         int   `json:"model_calls"`
+	TokensIn           int   `json:"tokens_in"`
+	TokensOut          int   `json:"tokens_out"`
+	UnrecordedQueries  int   `json:"unrecorded_queries"` // asked, not recorded, not answered (an error to the model)
+	// UnrecordedBySource: per source, the queries the trace did not hold (answered or not); AnsweredBySource: of
+	// those, what the configured source answered (LiveOptions.Answer).
+	UnrecordedBySource map[string]int `json:"unrecorded_by_source,omitempty"`
+	AnsweredBySource   map[string]int `json:"answered_by_source,omitempty"`
+	GateMisses         int            `json:"gate_misses"`
+	Seconds            float64        `json:"seconds"`
+	Error              string         `json:"error,omitempty"`
 }
 
-// ReplayLive replays one attempt with c's configured model(s) answering (timeout > 0: the whole attempt's limit).
-// Errors are in the result.
-func ReplayLive(ctx context.Context, c *Config, a trace.Attempt, timeout time.Duration) LiveResult {
+// LiveOptions: Timeout > 0 limits the whole attempt; Answer names the sources whose unrecorded queries the
+// replayed configuration's own source answers (none: they fail, as recorded evidence only).
+type LiveOptions struct {
+	Timeout time.Duration
+	Answer  []string
+}
+
+// ReplayLive replays one attempt with c's configured model(s) answering. Errors are in the result.
+func ReplayLive(ctx context.Context, c *Config, a trace.Attempt, o LiveOptions) LiveResult {
+	timeout := o.Timeout
 	out := LiveResult{Incident: a.Incident, Attempt: a.N, Recorded: liveVerdictOf(a.Decision()), RecordedModelCalls: len(a.Of(trace.KindModel))}
 	if timeout > 0 {
 		var cancel context.CancelFunc
@@ -80,8 +93,14 @@ func ReplayLive(ctx context.Context, c *Config, a trace.Attempt, timeout time.Du
 		defer cancel()
 	}
 	t0 := time.Now()
-	var live liveRun
+	live := liveRun{answer: o.Answer}
 	res, err := replayAttempt(ctx, c, a, &live)
+	if len(live.unrecorded) > 0 {
+		out.UnrecordedBySource = live.unrecorded
+	}
+	if len(live.answered) > 0 {
+		out.AnsweredBySource = live.answered
+	}
 	out.Seconds = time.Since(t0).Seconds()
 	for _, call := range live.calls {
 		out.TokensIn += call.TokensIn
