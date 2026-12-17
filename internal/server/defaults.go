@@ -7,6 +7,8 @@ package server
 //	                                    workload)
 //	action_policy.revert_recent_commit  on with recent_change and workload_spec (the commit, its rollout, its fields)
 //	verify.revert_cause                 on with kube_state and workload_spec (the live object and the repository)
+//	verify.cure                         always on (A6 switch cleanup, the same day): it only records what a resolution
+//	                                    rests on and needs no facts beyond the verify query's source
 //
 // Written true or false (also safety_policy.revert_only_cause), the value as written wins: true without its facts
 // still fails to load, as before; false turns the switch off.
@@ -19,6 +21,7 @@ func (c *Config) applyDefaults() {
 		c.RecentChange != nil && c.WorkloadSpec)
 	c.Verify.RevertCause = resolveDefault(c.Verify.RevertCauseSet, c.Verify.RevertCause,
 		c.KubeState != nil && c.WorkloadSpec)
+	c.Verify.Cure = resolveDefault(c.Verify.CureSet, c.Verify.Cure, true)
 }
 
 // resolveDefault: the value as written; else on when already set in code (a Config built without YAML) or when the
