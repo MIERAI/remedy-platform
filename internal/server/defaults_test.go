@@ -39,3 +39,27 @@ func TestProductDefaults(t *testing.T) {
 		}
 	}
 }
+
+// verify.cure (A6, 2026-12-17): on with no facts at all, written false wins, written true stays on; never an
+// unverified switch.
+func TestCureDefault(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{"", true},
+		{"verify: {cure: false}\n", false},
+		{"verify: {cure: true}\n", true},
+	} {
+		c, err := loadYAML(t, labBase+tc.body)
+		if err != nil {
+			t.Fatalf("%q: %v", tc.body, err)
+		}
+		if c.Verify.Cure != tc.want {
+			t.Errorf("%q: cure %v, want %v", tc.body, c.Verify.Cure, tc.want)
+		}
+		if len(c.unverifiedOn()) != 0 {
+			t.Errorf("%q: unverified switches on: %v", tc.body, c.unverifiedOn())
+		}
+	}
+}
