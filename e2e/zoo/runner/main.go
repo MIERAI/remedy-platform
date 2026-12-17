@@ -348,6 +348,9 @@ func main() {
 		log.Fatalf("KUBECONFIG must point at the zoo cluster (%s), got %q %v", wantContext, cur, err)
 	}
 	defer r.stopPF()
+	if err := r.seedLedger(ctx); err != nil { // coldstartknobs.go: ZOO_LEDGER_SEED
+		log.Fatal(err)
+	}
 	run := Run{Started: time.Now().UTC(), Model: r.model, Tag: r.tag}
 	run.Remedy, _ = gitOut(ctx, r.repo, "rev-parse", "--short", "HEAD")
 	resultsPath := filepath.Join(r.out, "results.json")
@@ -948,6 +951,9 @@ func (r *runner) renderConfig(state string) (string, error) {
 		return "", err
 	}
 	if s, err = repairKnobsOn(s, os.Getenv); err != nil { // after it: they join the same action_policy
+		return "", err
+	}
+	if s, err = coldStartOn(s, os.Getenv); err != nil { // coldstartknobs.go: after ZOO_REVERT_ONLY_CAUSE
 		return "", err
 	}
 	if s, err = switchKnobsOn(s, os.Getenv); err != nil { // switchknobs.go

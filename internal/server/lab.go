@@ -107,6 +107,9 @@ func (c *Config) checkExtra() error {
 			return fmt.Errorf("regression.data_class %q: synthetic | personal (never on an instance that sees company data)", dc)
 		}
 	}
+	if err := c.checkColdStart(); err != nil { // coldstart.go
+		return err
+	}
 	if err := c.checkPolicyTier(x.Lab); err != nil { // tier.go
 		return err
 	}
@@ -189,6 +192,7 @@ func (g *labBypassGate) Allow(ctx context.Context, category string, layer contra
 		return false, why, nil
 	}
 	g.log.Warn(LogGateBypassed, "category", category, "layer", layer, "by", by, "gate_said", why)
+	noteGate(ctx, gateSeen{category: category, layer: layer, by: by, why: why, bypass: true}) // coldstart.go: Diagnosis.GateTier
 	return true, i18n.T("lab.bypass", why), nil
 }
 
@@ -206,6 +210,7 @@ func (g *labBypassGate) AllowModel(ctx context.Context, category string, layer c
 			return false, why, nil
 		}
 		g.log.Warn(LogGateBypassed, "category", category, "layer", layer, "by", by, "model", model, "gate_said", why)
+		noteGate(ctx, gateSeen{category: category, layer: layer, by: by, model: model, why: why, bypass: true})
 		return true, i18n.T("lab.bypass", why), nil
 	}
 	return g.Allow(ctx, category, layer, by)
@@ -235,5 +240,6 @@ func (g *labBypassGate) mitigation(ctx context.Context, op, by, model string) (b
 		return ok, why, err
 	}
 	g.log.Warn(LogMitigationGateBypassed, "op", op, "by", by, "model", model, "gate_said", why)
+	noteGate(ctx, gateSeen{by: by, model: model, why: why, bypass: true})
 	return true, i18n.T("lab.bypass-mit", why), nil
 }

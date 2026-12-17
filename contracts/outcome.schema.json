@@ -1,5 +1,5 @@
 {
-  "$comment": "contract version 1.6 (CHANGELOG.md); unknown fields are ignored, an unknown outcome state means unresolved",
+  "$comment": "contract version 1.7 (CHANGELOG.md); unknown fields are ignored, an unknown outcome state means unresolved",
   "$defs": {
     "AICall": {
       "additionalProperties": false,
@@ -128,10 +128,18 @@
     "cure": {
       "type": "string"
     },
+    "data_class": {
+      "description": "data class of the recording instance (contract 1.7; written with gate.cold_start or gate.lab_bypass on)",
+      "type": "string"
+    },
     "entry": {
       "description": "the knowledge entry behind the conclusion, <id>@<version> (remedy knowledge list); absent = none applies (contract 1.3)",
       "pattern": "^[^@\\s]+@[1-9][0-9]*$",
       "type": "string"
+    },
+    "gate_bypassed": {
+      "description": "the diagnosis passed the accuracy gate by gate.lab_bypass: never a gate sample (contract 1.7)",
+      "type": "boolean"
     },
     "human": {
       "enum": [
@@ -147,8 +155,25 @@
     "incident": {
       "type": "string"
     },
+    "label_source": {
+      "description": "where human came from when not typed by a labeler: merge | reject | audit (contract 1.7)",
+      "enum": [
+        "merge",
+        "reject",
+        "audit"
+      ],
+      "type": "string"
+    },
     "layer": {
       "$ref": "#/$defs/Layer"
+    },
+    "merge_verdict": {
+      "description": "what the merge alone said, kept on audited outcomes (contract 1.7)",
+      "enum": [
+        "correct",
+        "incorrect"
+      ],
+      "type": "string"
     },
     "merged_at": {
       "format": "date-time",

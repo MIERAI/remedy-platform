@@ -39,6 +39,10 @@ type Input struct {
 	PreviousFixes []string // earlier ineffective proposals for this incident
 	// Track: "" = the root fix (Diagnosis.Fix); contract.TrackMitigation = the diagnosis's mitigation.
 	Track string
+	// ColdStart: the root fix of a diagnosis the accuracy gate's cold start let through (Diagnosis.GateTier cold_start,
+	// coldstart.go): only a revert-change with nothing for a human to fill, on the incident's first try, at most
+	// MaxColdStartPerDay per repo, opened as a low-trust draft.
+	ColdStart bool
 }
 
 // Proposer chains the policies: eligible → scope (code level / verify spec) → dedupe → rejection memory → rate limit → open.
@@ -133,6 +137,12 @@ func (p *Proposer) Handle(ctx context.Context, in Input) (Result, error) {
 	} else if why != "" {
 		return Result{Action: ActionNone, Proposal: &prop, Reason: why}, nil
 	}
+	coldStart := in.ColdStart && in.Track != contract.TrackMitigation
+	if coldStart {
+		if why := ColdStartRefused(prop, in.PreviousFixes, p.Forge); why != "" {
+			return Result{Action: ActionNone, Proposal: &prop, Reason: why}, nil
+		}
+	}
 	if p.OpGate != nil {
 		ok, why, err := p.OpGate.AllowOp(ctx, prop.Change.Plugin+"/"+prop.Change.Op, prop.Track)
 		if err != nil {
@@ -172,6 +182,15 @@ func (p *Proposer) Handle(ctx context.Context, in Input) (Result, error) {
 	if rej.Skip {
 		return Result{Action: ActionSkip, Reason: i18n.T("prop.rejected", fmtTime(rej.At), rej.Reason), Proposal: &prop}, nil
 	}
+	if coldStart {
+		n, err := ColdStartPRsSince(ctx, p.Store, repo, now.Add(-24*time.Hour))
+		if err != nil {
+			return Result{}, err
+		}
+		if n >= MaxColdStartPerDay {
+			return Result{Action: ActionNone, Proposal: &prop, Reason: i18n.T("prop.coldstart-daily", n)}, nil
+		}
+	}
 	ok, n, err := RateLimit(ctx, p.Store, repo, now, p.MaxPRsPerDay)
 	if err != nil {
 		return Result{}, err
@@ -183,7 +202,7 @@ func (p *Proposer) Handle(ctx context.Context, in Input) (Result, error) {
 	if rej.Found {
 		bi.Rejection = &rej
 	}
-	pr, err := (&Opener{Forge: p.Forge, Fixer: p.Fixer, PartialRevert: p.PartialRevert, Fixes: p.Fixes}).Open(ctx, prop, bi)
+	pr, err := (&Opener{Forge: p.Forge, Fixer: p.Fixer, PartialRevert: p.PartialRevert, Fixes: p.Fixes, ColdStart: coldStart}).Open(ctx, prop, bi)
 	if err != nil {
 		return Result{}, err
 	}

@@ -44,6 +44,9 @@ type Opener struct {
 	PartialRevert bool
 	// Fixes: the fix parts (the fix surface of a place under its switches: axisrules.FixSurfaceIn); zero = as before.
 	Fixes axisrules.Fixes
+	// ColdStart: open the PR as a low-trust draft (coldstart.go): the title gets the low-trust prefix, the body the
+	// warning paragraph, and the forge must open drafts (DraftOpener).
+	ColdStart bool
 }
 
 // Open lands the proposal's change and opens its PR. The body is rendered after the fixer ran, so it
@@ -87,7 +90,16 @@ func (o *Opener) Open(ctx context.Context, p contract.Proposal, in BodyInput) (p
 		return port.PR{}, &Refusal{Proposal: p.ID, Track: p.Track, Reason: resp.Error}
 	}
 	in.FixSummary = resp.Summary
-	pr, err = o.Forge.Open(ctx, repo, Branch(p.ID), Title(p), Body(p, in), workdir)
+	if o.ColdStart {
+		in.ColdStart = true
+		d, ok := o.Forge.(DraftOpener)
+		if !ok { // checked before the fixer ran (Handle); a draft or nothing
+			return port.PR{}, errors.New("propose: cold start: the forge cannot open draft PRs")
+		}
+		pr, err = d.OpenDraft(ctx, repo, Branch(p.ID), i18n.T("pr.coldstart.title")+Title(p), Body(p, in), workdir)
+	} else {
+		pr, err = o.Forge.Open(ctx, repo, Branch(p.ID), Title(p), Body(p, in), workdir)
+	}
 	if err != nil {
 		return port.PR{}, fmt.Errorf("propose: open PR for %s: %w", p.ID, err)
 	}
