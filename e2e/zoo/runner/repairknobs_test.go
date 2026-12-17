@@ -37,6 +37,12 @@ func TestRepairKnobs(t *testing.T) {
 	if c := load(must2(repairKnobsOn(cfg, one("ZOO_REGRESSION_LAG")))); !c.Verify.RegressionLagAware || !c.Verify.Trigger || c.ActionPolicy.RevertUpstream {
 		t.Errorf("lag: %+v", c.Verify)
 	}
+	if c := load(must2(repairKnobsOn(cfg, one("ZOO_REVERT_CAUSE")))); !c.Verify.RevertCause || c.Verify.RegressionLagAware || c.ActionPolicy.RevertUpstream {
+		t.Errorf("revert cause: %+v", c.Verify)
+	}
+	if got, err := repairKnobsOn(cfg, env(map[string]string{"ZOO_REVERT_CAUSE": "off"})); err != nil || got != cfg {
+		t.Errorf("revert cause off: as rendered (err %v)", err)
+	}
 	if c := load(must2(repairKnobsOn(cfg, one("ZOO_REVERT_UPSTREAM")))); !c.ActionPolicy.RevertUpstream || c.ActionPolicy.RevertNetworkFields || c.Verify.RegressionLagAware {
 		t.Errorf("upstream: %+v", c.ActionPolicy)
 	}

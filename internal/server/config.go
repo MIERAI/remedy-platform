@@ -516,6 +516,10 @@ type VerifyConfig struct {
 	// own too, and a new SLO burn alert waits out RegressionLag after the fix went live (not resolved meanwhile)
 	// before it counts. Default off.
 	RegressionLagAware bool `yaml:"regression_lag_aware,omitempty"`
+	// RevertCause: a resolved revert-change records a check of the cause (verified cause, cure cause_removed) when the
+	// culprit commit's change is gone from the live workload, field by field (revertcause.go). Needs kube_state and
+	// workload_spec. Off = as before: a revert-change never has a cause check.
+	RevertCause bool `yaml:"revert_cause,omitempty"`
 	// RegressionLag: that lag period (default 6m; only with regression_lag_aware).
 	RegressionLag Duration `yaml:"regression_lag,omitempty"`
 	// Discriminating: a verify query that already held at detection (before the fix went live) is not counted as
@@ -1245,6 +1249,12 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 			if c.driftParts() { // a resync whose object no longer differs: its cause is gone (fixparts.go)
 				d.Verifier.ResyncCause, d.Verifier.Drifted = true, driftedFields(ksProv)
 			}
+		}
+		if c.Verify.RevertCause { // a revert-change whose culprit's change is gone from the live object (revertcause.go)
+			if ksProv == nil || upstreamForge == nil {
+				return fail(fmt.Errorf("verify.revert_cause needs kube_state and workload_spec (the live object and the repository)"))
+			}
+			d.Verifier.RevertCause, d.Verifier.Reverted = true, revertedFields(upstreamForge, ksProv.Get)
 		}
 		if c.Verify.HealthOn() {
 			d.Verifier.Health = &verifycheck.Health{Window: time.Duration(c.Verify.HealthWindow)}
