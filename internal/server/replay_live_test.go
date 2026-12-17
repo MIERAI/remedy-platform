@@ -3,8 +3,10 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -56,6 +58,13 @@ func (f *fakeOpenAI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // and the configuration with the model command pointed at eval/openai-model.py and a fake OpenAI server.
 func liveSetup(t *testing.T, f *fakeOpenAI, extraYAML string) (*Config, []trace.Attempt) {
 	t.Helper()
+	return liveSetupProm(t, f, extraYAML, "http://127.0.0.1:1")
+}
+
+// liveSetupProm: liveSetup with the replayed configuration's Prometheus at promURL (the recording was made against
+// a dead address: only the replay's configuration points there).
+func liveSetupProm(t *testing.T, f *fakeOpenAI, extraYAML, promURL string) (*Config, []trace.Attempt) {
+	t.Helper()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not installed")
 	}
@@ -82,7 +91,7 @@ func liveSetup(t *testing.T, f *fakeOpenAI, extraYAML string) (*Config, []trace.
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := loadCfg(t, dir, strings.Replace(escalateBase, "%URL%", "http://127.0.0.1:1", 1)+"trace: {enabled: true}\n"+extraYAML)
+	c, err := loadCfg(t, dir, strings.Replace(escalateBase, "%URL%", promURL, 1)+"trace: {enabled: true}\n"+extraYAML)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +105,7 @@ func liveSetup(t *testing.T, f *fakeOpenAI, extraYAML string) (*Config, []trace.
 func TestReplayLiveSameAnswer(t *testing.T) {
 	f := &fakeOpenAI{replies: []string{concludeJobError}}
 	c, attempts := liveSetup(t, f, "")
-	r := ReplayLive(context.Background(), c, attempts[0], time.Minute)
+	r := ReplayLive(context.Background(), c, attempts[0], LiveOptions{Timeout: time.Minute})
 	if r.Error != "" {
 		t.Fatalf("error: %s", r.Error)
 	}
@@ -121,7 +130,7 @@ func TestReplayLiveSameAnswer(t *testing.T) {
 func TestReplayLiveChangedAnswer(t *testing.T) {
 	f := &fakeOpenAI{replies: []string{`{"action":"give_up","reason":"no category fits the evidence"}`}}
 	c, attempts := liveSetup(t, f, "")
-	r := ReplayLive(context.Background(), c, attempts[0], time.Minute)
+	r := ReplayLive(context.Background(), c, attempts[0], LiveOptions{Timeout: time.Minute})
 	if r.Error != "" {
 		t.Fatalf("error: %s", r.Error)
 	}
@@ -137,7 +146,7 @@ func TestReplayLiveUnrecordedQuery(t *testing.T) {
 		concludeJobError,
 	}}
 	c, attempts := liveSetup(t, f, "")
-	r := ReplayLive(context.Background(), c, attempts[0], time.Minute)
+	r := ReplayLive(context.Background(), c, attempts[0], LiveOptions{Timeout: time.Minute})
 	if r.Error != "" {
 		t.Fatalf("error: %s", r.Error)
 	}
@@ -150,6 +159,58 @@ func TestReplayLiveUnrecordedQuery(t *testing.T) {
 	if r.Changed {
 		t.Errorf("same conclusion, changed = true: %+v", r.New)
 	}
+	if r.UnrecordedBySource["prometheus"] != 1 || len(r.AnsweredBySource) != 0 {
+		t.Errorf("by source: unrecorded %v answered %v", r.UnrecordedBySource, r.AnsweredBySource)
+	}
+}
+
+// fakeProm: a Prometheus answering every instant query with one sample of value; the requests are kept.
+type fakeProm struct {
+	mu    sync.Mutex
+	value string
+	got   []url.Values
+}
+
+func (p *fakeProm) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	p.mu.Lock()
+	p.got = append(p.got, r.Form)
+	p.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = io.WriteString(w, `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"job":"never-asked"},"value":[1,"`+p.value+`"]}]}}`)
+}
+
+// With the source answered (--answer-unrecorded prometheus), the query the recording lacks goes to the configured
+// Prometheus (in practice one on the run's TSDB copy), the model sees its answer, and the line counts it as answered,
+// not unrecorded. The recorded queries are still answered from the trace (the fake gets only the new one).
+func TestReplayLiveAnswersUnrecordedQuery(t *testing.T) {
+	f := &fakeOpenAI{replies: []string{
+		`{"action":"query","queries":[{"source":"prometheus","expr":"up{job=\"never-asked\"}"}]}`,
+		concludeJobError,
+	}}
+	prom := &fakeProm{value: "4242"}
+	ps := httptest.NewServer(prom)
+	defer ps.Close()
+	c, attempts := liveSetupProm(t, f, "", ps.URL)
+	r := ReplayLive(context.Background(), c, attempts[0], LiveOptions{Timeout: time.Minute, Answer: []string{"prometheus"}})
+	if r.Error != "" {
+		t.Fatalf("error: %s", r.Error)
+	}
+	if r.UnrecordedQueries != 0 || r.UnrecordedBySource["prometheus"] != 1 || r.AnsweredBySource["prometheus"] != 1 {
+		t.Errorf("unrecorded %d by source %v answered %v", r.UnrecordedQueries, r.UnrecordedBySource, r.AnsweredBySource)
+	}
+	if len(f.prompts) != 2 || !strings.Contains(f.prompts[1], "4242") || strings.Contains(f.prompts[1], "not recorded") {
+		t.Errorf("the second prompt should carry the configured source's answer")
+	}
+	prom.mu.Lock()
+	defer prom.mu.Unlock()
+	if len(prom.got) != 1 || prom.got[0].Get("query") != `up{job="never-asked"}` {
+		t.Fatalf("prometheus got %v, want only the unrecorded query", prom.got)
+	}
+	// asked at a fixed time (the query's own, else the recorded diagnosis time), never the copy's "now"
+	if prom.got[0].Get("time") == "" {
+		t.Errorf("the unrecorded query was asked without a time: %v", prom.got[0])
+	}
 }
 
 // Today's vocabulary shapes the rebuilt prompt: a configuration the recording was not made under gives another prompt.
@@ -157,7 +218,7 @@ func TestReplayLiveVocabChangesPrompt(t *testing.T) {
 	f := &fakeOpenAI{replies: []string{concludeJobError}}
 	c, attempts := liveSetup(t, f, "")
 	c.Vocab = "v0.3"
-	r := ReplayLive(context.Background(), c, attempts[0], time.Minute)
+	r := ReplayLive(context.Background(), c, attempts[0], LiveOptions{Timeout: time.Minute})
 	if r.Error != "" {
 		t.Fatalf("error: %s", r.Error)
 	}
@@ -169,7 +230,7 @@ func TestReplayLiveVocabChangesPrompt(t *testing.T) {
 func TestReplayLiveModelDown(t *testing.T) {
 	f := &fakeOpenAI{status: http.StatusInternalServerError}
 	c, attempts := liveSetup(t, f, "")
-	r := ReplayLive(context.Background(), c, attempts[0], time.Minute)
+	r := ReplayLive(context.Background(), c, attempts[0], LiveOptions{Timeout: time.Minute})
 	if r.Error == "" {
 		t.Errorf("a failing model must give an error, got %+v", r.New)
 	}

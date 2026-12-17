@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/server"
@@ -29,10 +30,13 @@ const replayUsage = `usage:
       用 remedy.yaml 里现在的规则 / 判断树 / 模型以外的设置重跑诊断和决定; 证据、模型回答、准确率闸门的回答都来自留痕
       有任何差异 → 退出码 1
   remedy replay --live-model (--trace FILE|DIR [--config remedy.yaml] [--scenario NAME] | --corpus DIR)
-                [--model-config FILE] [--concurrency N] [--timeout 20m] [--out FILE]
+                [--model-config FILE] [--answer-unrecorded prometheus,kube,logs,pg] [--concurrency N] [--timeout 20m] [--out FILE]
       证据来自留痕, 提示词由现在的代码重新生成, 由配置的模型实时回答; 每次处理输出一行 JSON, 最后一行汇总写到 stderr
       --corpus DIR: DIR/<场景>/{traces|state/traces} + DIR/<场景>/remedy.yaml, 场景名 = 子目录名
-      --model-config: 一个 remedy.yaml 形式的文件, 它的 ai 一节(model/command/system_flag/timeout/escalate)覆盖各场景的`
+      --model-config: 一个 remedy.yaml 形式的文件, 它的 ai 一节(model/command/system_flag/timeout/escalate)覆盖各场景的
+      --answer-unrecorded: 留痕里没有的查询(模型新问的), 这些数据源改由场景 remedy.yaml 里配置的数据源回答;
+          配置要指向证据的副本(TSDB 副本上的 Prometheus、读冻结快照的 kubectl/psql), 不要指向活的集群
+          每行的 unrecorded_by_source / answered_by_source 按数据源计数`
 
 // errReplayDiff: the replay found differences (exit 1 without another message).
 var errReplayDiff = errors.New("重放结果和记录不一致")
@@ -50,11 +54,17 @@ func runReplay(ctx context.Context, out io.Writer, args []string) error {
 	fs.IntVar(&lo.concurrency, "concurrency", 4, "--live-model: 同时重放的处理数")
 	fs.DurationVar(&lo.timeout, "timeout", 20*time.Minute, "--live-model: 每次处理的上限")
 	fs.StringVar(&lo.out, "out", "", "--live-model: JSONL 写到这个文件(默认 stdout)")
+	answer := fs.String("answer-unrecorded", "", "--live-model: 留痕里没有的查询由配置的这些数据源回答(逗号分隔, 如 prometheus,kube,logs,pg)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if lo.on {
 		lo.trace, lo.config = *tr, *cfg
+		for _, s := range strings.Split(*answer, ",") {
+			if s = strings.TrimSpace(s); s != "" {
+				lo.answer = append(lo.answer, s)
+			}
+		}
 		return runReplayLive(ctx, out, os.Stderr, lo)
 	}
 	if *tr == "" {

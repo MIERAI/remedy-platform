@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,6 +25,7 @@ type liveOptions struct {
 	on                              bool
 	trace, config, scenario, corpus string
 	modelConfig, out                string
+	answer                          []string // sources whose unrecorded queries the configured source answers
 	concurrency                     int
 	timeout                         time.Duration
 }
@@ -104,7 +106,7 @@ func runReplayLive(ctx context.Context, stdout, stderr io.Writer, o liveOptions)
 			if j.cfgErr != nil {
 				r = server.LiveResult{Incident: j.attempt.Incident, Attempt: j.attempt.N, Error: j.cfgErr.Error()}
 			} else {
-				r = server.ReplayLive(ctx, j.cfg, j.attempt, o.timeout)
+				r = server.ReplayLive(ctx, j.cfg, j.attempt, server.LiveOptions{Timeout: o.timeout, Answer: o.answer})
 			}
 			r.Scenario = j.scenario
 			mu.Lock()
@@ -147,7 +149,14 @@ func scenarioJobs(scenario, tracePath, cfgPath string, mo *server.ModelOverride)
 
 func liveSummary(rs []server.LiveResult, took time.Duration) string {
 	changed, same, errs, calls, in, outTok := 0, 0, 0, 0, 0, 0
+	unrec, answered := map[string]int{}, map[string]int{}
 	for _, r := range rs {
+		for k, v := range r.UnrecordedBySource {
+			unrec[k] += v
+		}
+		for k, v := range r.AnsweredBySource {
+			answered[k] += v
+		}
 		switch {
 		case r.Error != "":
 			errs++
@@ -160,6 +169,25 @@ func liveSummary(rs []server.LiveResult, took time.Duration) string {
 		in += r.TokensIn
 		outTok += r.TokensOut
 	}
-	return fmt.Sprintf("live replay: %d attempts: changed %d, same %d, errors %d; model calls %d, tokens in %d out %d; %s",
-		len(rs), changed, same, errs, calls, in, outTok, took.Round(time.Second))
+	return fmt.Sprintf("live replay: %d attempts: changed %d, same %d, errors %d; model calls %d, tokens in %d out %d; unrecorded queries %s, answered %s; %s",
+		len(rs), changed, same, errs, calls, in, outTok, bySource(unrec), bySource(answered), took.Round(time.Second))
+}
+
+// bySource: "12 (prometheus 9, logs 3)", sources by name; "0" for none.
+func bySource(m map[string]int) string {
+	total := 0
+	keys := make([]string, 0, len(m))
+	for k, v := range m {
+		total += v
+		keys = append(keys, k)
+	}
+	if total == 0 {
+		return "0"
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s %d", k, m[k]))
+	}
+	return fmt.Sprintf("%d (%s)", total, strings.Join(parts, ", "))
 }

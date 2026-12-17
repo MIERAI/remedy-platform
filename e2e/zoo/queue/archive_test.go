@@ -16,17 +16,19 @@ func TestArchiveKeepsAIRunsAndDropsBulk(t *testing.T) {
 	work := t.TempDir()
 	b := filepath.Join(work, "queue", "b1")
 	files := map[string]string{
-		"c001.log":                            "log",
-		"c001/results.json":                   "{}",
-		"c001/s1/incidents.json":              "[]",
-		"c001/s1/clean.json":                  "[]",
-		"c001/s1/state/ai-runs/sym-1.json":    `{"context_docs":[{"name":"alert"}]}`,
-		"c001/s1/state/remedy.db":             "db",
-		"c001/s1/state/remedy.db-wal":         "wal",
-		"c001/s1/state/regression/inc-1.json": "{}",
-		"c001/fixtures/s1.json":               "{}",
-		"replay/x.tsdb":                       "t",
-		"c001/s2/state/ai-runs/sym-2.json":    "{}",
+		"c001.log":                                  "log",
+		"c001/results.json":                         "{}",
+		"c001/s1/incidents.json":                    "[]",
+		"c001/s1/clean.json":                        "[]",
+		"c001/s1/state/ai-runs/sym-1.json":          `{"context_docs":[{"name":"alert"}]}`,
+		"c001/s1/state/remedy.db":                   "db",
+		"c001/s1/state/remedy.db-wal":               "wal",
+		"c001/s1/state/regression/inc-1.json":       "{}",
+		"c001/fixtures/s1.json":                     "{}",
+		"c001/fixtures/s1.trace.json":               "{}",
+		"c001/fixtures/2026-12-17-0320.tsdb.tar.xz": "pack",
+		"replay/x.tsdb":                             "t",
+		"c001/s2/state/ai-runs/sym-2.json":          "{}",
 	}
 	for p, c := range files {
 		must(t, os.MkdirAll(filepath.Dir(filepath.Join(b, p)), 0o755))
@@ -39,12 +41,13 @@ func TestArchiveKeepsAIRunsAndDropsBulk(t *testing.T) {
 	}
 	dst := t.TempDir()
 	must(t, ExtractArchive(string(out), dst))
-	for _, want := range []string{"c001.log", "c001/results.json", "c001/s1/incidents.json", "c001/s1/clean.json", "c001/s1/state/ai-runs/sym-1.json", "c001/s2/state/ai-runs/sym-2.json"} {
+	for _, want := range []string{"c001.log", "c001/results.json", "c001/s1/incidents.json", "c001/s1/clean.json", "c001/s1/state/ai-runs/sym-1.json", "c001/s2/state/ai-runs/sym-2.json",
+		"c001/fixtures/s1.json", "c001/fixtures/s1.trace.json"} {
 		if _, err := os.Stat(filepath.Join(dst, want)); err != nil {
 			t.Errorf("the archive lacks %s", want)
 		}
 	}
-	for _, not := range []string{"c001/s1/state/remedy.db", "c001/s1/state/remedy.db-wal", "c001/s1/state/regression", "c001/fixtures", "replay/x.tsdb"} {
+	for _, not := range []string{"c001/s1/state/remedy.db", "c001/s1/state/remedy.db-wal", "c001/s1/state/regression", "c001/fixtures/2026-12-17-0320.tsdb.tar.xz", "replay/x.tsdb"} {
 		if _, err := os.Stat(filepath.Join(dst, not)); err == nil {
 			t.Errorf("the archive must not hold %s", not)
 		}

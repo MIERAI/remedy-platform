@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/port"
@@ -28,11 +29,20 @@ type Player struct {
 	gates   map[string][]Gate
 	used    map[string]int
 	misses  []string
+
+	// answer: sources whose unrecorded queries the configured source answers (AnswerUnrecorded); pin: the time an
+	// unrecorded query without one is asked at. unrecorded / answered: per source, what had no recording, and of
+	// that what the configured source answered.
+	answer     map[string]bool
+	pin        time.Time
+	unrecorded map[string]int
+	answered   map[string]int
 }
 
 // NewPlayer: the inputs of a.
 func NewPlayer(a Attempt) *Player {
-	p := &Player{a: a, queries: map[string][]Query{}, models: map[string][]Model{}, gates: map[string][]Gate{}, used: map[string]int{}}
+	p := &Player{a: a, queries: map[string][]Query{}, models: map[string][]Model{}, gates: map[string][]Gate{}, used: map[string]int{},
+		answer: map[string]bool{}, unrecorded: map[string]int{}, answered: map[string]int{}}
 	for _, e := range a.Events {
 		switch {
 		case e.Query != nil:
@@ -62,6 +72,38 @@ func (p *Player) miss(s string) {
 	p.mu.Unlock()
 }
 
+// AnswerUnrecorded: a query to one of these sources that the trace does not hold is asked of the configured source
+// instead of failing (a replay whose configuration points the source at a copy of the evidence: a Prometheus on a
+// TSDB copy, a kubectl reading a frozen snapshot). A query without a time is asked at pin (the recorded diagnosis
+// time): the copy's "now" is not the incident's. Answered queries are no misses; Answered counts them.
+func (p *Player) AnswerUnrecorded(sources []string, pin time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, s := range sources {
+		if s = strings.TrimSpace(s); s != "" {
+			p.answer[s] = true
+		}
+	}
+	p.pin = pin
+}
+
+// Unrecorded: per source, the queries the trace did not hold (answered by the configured source or not).
+func (p *Player) Unrecorded() map[string]int { return p.counts(p.unrecorded) }
+
+// Answered: per source, the unrecorded queries the configured source answered (AnswerUnrecorded; an error answer
+// counts too: it is the copy's answer).
+func (p *Player) Answered() map[string]int { return p.counts(p.answered) }
+
+func (p *Player) counts(m map[string]int) map[string]int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make(map[string]int, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
 // Misses: what the replay asked for and did not find as recorded.
 func (p *Player) Misses() []string {
 	p.mu.Lock()
@@ -83,7 +125,13 @@ func (p *Player) next(kind, key string, n int) int {
 }
 
 // Query answers a source query from the recording.
-func (p *Player) Query(_ context.Context, source string, q port.Query) (port.Result, error) {
+func (p *Player) Query(ctx context.Context, source string, q port.Query) (port.Result, error) {
+	return p.query(ctx, source, q, nil)
+}
+
+// query: from the recording; an unrecorded query to an answered source (AnswerUnrecorded) goes to live, the
+// configured source of that name (nil: none).
+func (p *Player) query(ctx context.Context, source string, q port.Query, live port.Source) (port.Result, error) {
 	src := q.Source
 	if src == "" {
 		src = source
@@ -97,6 +145,21 @@ func (p *Player) Query(_ context.Context, source string, q port.Query) (port.Res
 	k := queryKey(src, q.Expr, q.Name, at)
 	rs := p.queries[k]
 	if len(rs) == 0 {
+		p.mu.Lock()
+		p.unrecorded[src]++
+		ask := live != nil && src == source && p.answer[src]
+		pin := p.pin
+		if ask {
+			p.answered[src]++
+		}
+		p.mu.Unlock()
+		if ask {
+			lq := q
+			if lq.At.IsZero() && !pin.IsZero() {
+				lq.At = pin
+			}
+			return live.Query(ctx, lq)
+		}
 		p.miss(fmt.Sprintf("query %s %q not recorded", src, short(q.Expr, 120)))
 		return port.Result{}, fmt.Errorf("%w: query %s %q", ErrNotRecorded, src, q.Expr)
 	}
@@ -112,11 +175,12 @@ func (p *Player) Query(_ context.Context, source string, q port.Query) (port.Res
 	return res, nil
 }
 
-// Source: a source named name answering from the recording; help (the configured source, never queried) gives the
-// optional query-language interfaces the AI prompt reads, so the replayed prompt is the recorded one.
+// Source: a source named name answering from the recording; help (the configured source) gives the optional
+// query-language interfaces the AI prompt reads, so the replayed prompt is the recorded one. help is queried only for
+// what the trace does not hold, and only when name is answered (AnswerUnrecorded).
 func (p *Player) Source(name string, help port.Source) port.Source {
 	return withHelp(name, func(ctx context.Context, q port.Query) (port.Result, error) {
-		return p.Query(ctx, name, q)
+		return p.query(ctx, name, q, help)
 	}, help)
 }
 

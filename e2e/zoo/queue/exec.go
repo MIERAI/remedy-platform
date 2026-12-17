@@ -56,6 +56,26 @@ func (shellTransport) Run(ctx context.Context, m *Machine, script string) (strin
 	return out.String(), nil
 }
 
+// Stream runs script on the machine with its stdout copied into w (a TSDB pack: tens of MB, not held in memory);
+// up to 20 minutes.
+func (shellTransport) Stream(ctx context.Context, m *Machine, script string, w io.Writer) error {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
+	defer cancel()
+	var cmd *exec.Cmd
+	if m.SSH == "" {
+		cmd = exec.CommandContext(ctx, "bash", "-s")
+	} else {
+		cmd = exec.CommandContext(ctx, "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=30", m.SSH, m.Shell)
+	}
+	cmd.Stdin = strings.NewReader(machinePrelude(m) + script)
+	var errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = w, &errb
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%s: %v: %s", m.Label, err, redact(strings.TrimSpace(errb.String())))
+	}
+	return nil
+}
+
 func machinePrelude(m *Machine) string {
 	p := ""
 	if m.Prelude != "" {
@@ -596,14 +616,16 @@ func quoteAll(ss []string) []string {
 }
 
 // ArchiveScript prints the small result files of a batch as base64 tar.gz: everything except the bulky parts (the
-// remedy database, the regression fixtures, the replay fixtures, TSDB copies). state/ai-runs stays: what the model was
+// remedy database, the regression fixtures, TSDB copies and packs). state/ai-runs stays: what the model was
 // shown and asked, turn by turn, is what a diagnosis is analysed from (2026-12-11: a controller that dropped the whole
-// state dir left the evidence of 89 runs on the machines).
+// state dir left the evidence of 89 runs on the machines). The replay fixtures stay too (2026-12-17: tens of KB per
+// scenario, and without them a run cannot be replayed away from its machine); their TSDB pack (*.tsdb.tar.*, tens of
+// MB) comes separately, streamed (PackListScript).
 func ArchiveScript(cl *Cluster, batch string) string {
 	return exports(map[string]string{"ZQ_BATCH": cl.WorkDir + "/queue/" + batch}) + `B=$(x "$ZQ_BATCH")
 cd "$B" || exit 1
 echo "@@ARCHIVE"
-tar -czf - --exclude=regression --exclude='*.db' --exclude='*.db-*' --exclude=fixtures --exclude='*.tsdb' --exclude=tsdb . 2>/dev/null | base64
+tar -czf - --exclude=regression --exclude='*.db' --exclude='*.db-*' --exclude='*.tsdb.tar.*' --exclude='*.tsdb' --exclude=tsdb . 2>/dev/null | base64
 echo "@@END"
 `
 }
