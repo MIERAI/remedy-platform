@@ -76,6 +76,7 @@ func runServe(args []string) error {
 			_ = intake.WriteInternalAnnotationMetrics(w) // alert annotations with the platform's prefix, dropped
 			_ = b.DeadLetters.WriteMetrics(w)            // intake dead letters, unmapped alerts (dead_letter; nil = nothing)
 			_ = b.Parked.WriteMetrics(w)                 // parked incidents (dead_letter.max_failures; nil = nothing)
+			_ = b.Storm.WriteMetrics(w)                  // alert storm, waiting, inbox merges (intake.storm; nil = nothing)
 		})
 		if b.Webhook != nil {
 			mux.Handle("/alertmanager", b.Webhook)
@@ -94,7 +95,7 @@ func runServe(args []string) error {
 		}()
 		log.Info("listening", "addr", addr)
 	}
-	if b.DeadLetters != nil { // the unmapped alert names, once per pass interval (the loop's report is the kernel's)
+	if b.DeadLetters != nil || b.Storm != nil { // the unmapped alert names and the storm's lines, once per pass interval (the loop's report is the kernel's)
 		go func() {
 			iv := time.Duration(c.Interval)
 			if iv <= 0 {
