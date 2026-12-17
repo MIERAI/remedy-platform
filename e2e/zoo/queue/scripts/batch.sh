@@ -85,6 +85,10 @@ if [ -n "${ZQ_ENV_LINES:-}" ]; then printf '%s\n' "$ZQ_ENV_LINES" >> "$B/zoo.env
 if [ -n "${ZQ_KNOWLEDGEDIR:-}" ] || printf '%s' "${ZQ_ENV_KEYS:-}" | grep -qE 'ZOO_KNOWLEDGE_|ZOO_LEDGER_(LABEL|EXPORT)'; then
   [ -f "$REPO/e2e/zoo/runner/knowledgeknobs.go" ] || { log "the runner of this ref has no knowledge knobs (knowledgeknobs.go)"; finish 9; }
 fi
+# gate cold start (2026-12-17): a runner of the job's ref that does not know the knobs would ignore them silently
+if printf '%s' "${ZQ_ENV_KEYS:-}" | grep -qE 'ZOO_GATE_COLDSTART|ZOO_COLDSTART_MERGER|ZOO_LEDGER_SEED'; then
+  [ -f "$REPO/e2e/zoo/runner/coldstartknobs.go" ] || { log "the runner of this ref has no cold-start knobs (coldstartknobs.go)"; finish 9; }
+fi
 if [ -n "${ZQ_KNOWLEDGEDIR:-}" ]; then echo "ZOO_KNOWLEDGE_DIR=$(x "$ZQ_KNOWLEDGEDIR")" >> "$B/zoo.env.new"; fi
 cp "$B/zoo.env.new" "$W/zoo.env"
 G=$W/gitops

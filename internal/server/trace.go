@@ -269,7 +269,8 @@ func replayAttempt(ctx context.Context, c *Config, a trace.Attempt, live *liveRu
 		aiFB.Now = func() time.Time { return b.Now }
 		eng.Fallback = aiFB
 		if len(a.Of(trace.KindGate)) > 0 { // the live engine had a gate (a ledger): what it answered is replayed
-			eng.Gate = c.gate(traceGate(tr, player.Gate()), slog.New(slog.DiscardHandler))
+			// coldstart.go: the kind of the gate's decision as on a freshly installed instance (an empty ledger)
+			eng.Gate = c.gate(c.coldStartGate(traceGate(tr, player.Gate()), c.accuracy(emptyLedger{}).VerdictModel), slog.New(slog.DiscardHandler))
 		}
 	}
 	st, err := store.Open(ctx, ":memory:")
@@ -277,7 +278,7 @@ func replayAttempt(ctx context.Context, c *Config, a trace.Attempt, live *liveRu
 		return res, err
 	}
 	defer st.Close()
-	d := Deps{Context: player.Contexts(), Diagnoser: c.traceDiagnoser(tr, eng, aiFB), Store: st, Trace: tr,
+	d := Deps{Context: player.Contexts(), Diagnoser: c.gateTierDiagnoser(c.traceDiagnoser(tr, eng, aiFB)), Store: st, Trace: tr,
 		Reporter: discardReporter{}, Proposer: replayOnly{}, Forge: replayOnly{}, Verifier: nil,
 		Log: slog.New(slog.DiscardHandler), Now: func() time.Time { return b.Now }}
 	if !b.ReportOnly {

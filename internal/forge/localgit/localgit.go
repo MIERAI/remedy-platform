@@ -58,7 +58,10 @@ type Meta struct {
 	MergedAt  *time.Time `json:"merged_at,omitempty"`
 	ClosedAt  *time.Time `json:"closed_at,omitempty"`
 	Reason    string     `json:"reason,omitempty"`
-	Comments  []Comment  `json:"comments,omitempty"`
+	// Draft: opened as a draft (OpenDraft: the accuracy gate's cold-start PRs). A local draft is merged like any PR —
+	// by a human (or the zoo runner playing one); nothing here merges on its own.
+	Draft    bool      `json:"draft,omitempty"`
+	Comments []Comment `json:"comments,omitempty"`
 	// History: earlier PRs on the same branch (closed or merged) that a new Open replaced.
 	History []Meta `json:"history,omitempty"`
 }
@@ -180,6 +183,15 @@ func (f *Forge) Checkout(ctx context.Context, repo string) (string, error) {
 // Open commits the working-tree changes in workdir on a new branch, pushes the branch to repo and
 // writes the PR metadata. On failure nothing is left in repo (the branch is removed again).
 func (f *Forge) Open(ctx context.Context, repo, branch, title, body, workdir string) (port.PR, error) {
+	return f.open(ctx, repo, branch, title, body, workdir, false)
+}
+
+// OpenDraft: Open, marked as a draft in the PR metadata (propose.DraftOpener).
+func (f *Forge) OpenDraft(ctx context.Context, repo, branch, title, body, workdir string) (port.PR, error) {
+	return f.open(ctx, repo, branch, title, body, workdir, true)
+}
+
+func (f *Forge) open(ctx context.Context, repo, branch, title, body, workdir string, draft bool) (port.PR, error) {
 	if err := checkRepo(repo); err != nil {
 		return port.PR{}, err
 	}
@@ -222,7 +234,7 @@ func (f *Forge) Open(ctx context.Context, repo, branch, title, body, workdir str
 	if _, err := git(ctx, workdir, "push", "--quiet", "--force", repo, "HEAD:refs/heads/"+branch); err != nil {
 		return port.PR{}, err
 	}
-	m := &Meta{Branch: branch, Title: title, Body: body, Head: head, Base: def, State: "open", CreatedAt: f.now()}
+	m := &Meta{Branch: branch, Title: title, Body: body, Head: head, Base: def, State: "open", CreatedAt: f.now(), Draft: draft}
 	if prev != nil {
 		m.History = append(prev.History, *prev)
 		m.History[len(m.History)-1].History = nil

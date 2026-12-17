@@ -120,6 +120,10 @@ type IncidentResult struct {
 	TokensIn  int     `json:"tokens_in,omitempty"`
 	TokensOut int     `json:"tokens_out,omitempty"`
 	AICalls   int     `json:"ai_calls,omitempty"`
+	// ColdStart: the incident's diagnosis is of the accuracy gate's cold-start tier (ZOO_GATE_COLDSTART); Merger: what
+	// the runner as merger did with its cold-start PR (ZOO_COLDSTART_MERGER: merged / closed: <reason>).
+	ColdStart bool   `json:"cold_start,omitempty"`
+	Merger    string `json:"merger,omitempty"`
 }
 
 func sec(t, t0 time.Time) *float64 {
@@ -216,6 +220,7 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 	var recoveredAt time.Time
 	seen := map[string]map[string]time.Time{} // incident → state → first seen
 	merged := map[string]bool{}
+	mergerDid := map[string]string{} // incident → what the cold-start merger did (ZOO_COLDSTART_MERGER)
 	errs := map[string]bool{}
 	var lastNew time.Time
 	snappedDetect := false
@@ -328,7 +333,18 @@ loop:
 				m[inc.State] = time.Now()
 				log.Printf("%s: %s → %s%s", s.ID, inc.ID, inc.State, diagText(inc))
 			}
-			if inc.State == server.StatePROpen && inc.PR != nil && !merged[inc.PR.Branch] && shouldMerge(noMerge) {
+			if inc.State == server.StatePROpen && coldStartPR(inc) && !merged[inc.PR.Branch] && coldStartMerger() != "" {
+				merged[inc.PR.Branch] = true // coldstartknobs.go: the runner as the human reviewing cold-start PRs
+				r.prs[inc.ID] = append(r.prs[inc.ID], inc.PR.Branch)
+				did, err := r.reviewColdStart(ctx, dir, s, inc)
+				if err != nil {
+					errs["cold start: "+err.Error()] = true
+					log.Printf("%s: cold start: %v", s.ID, err)
+				}
+				mergerDid[inc.ID] = did
+				log.Printf("%s: cold-start PR %s %s", s.ID, inc.PR.Branch, did)
+				event("cold-start-review", did)
+			} else if inc.State == server.StatePROpen && inc.PR != nil && !merged[inc.PR.Branch] && shouldMerge(noMerge) {
 				merged[inc.PR.Branch] = true
 				r.prs[inc.ID] = append(r.prs[inc.ID], inc.PR.Branch)
 				if err := r.mergePR(ctx, dir, inc); err != nil {
@@ -427,6 +443,9 @@ loop:
 		res.Notes = append(res.Notes, i18n.T("zoo.run.gate-bypassed"))
 	}
 	r.score(ctx, s, &res, incs, seen, t0, cfg)
+	for i := range res.Incidents {
+		res.Incidents[i].Merger = mergerDid[res.Incidents[i].ID]
+	}
 	for e := range errs {
 		res.Errors = append(res.Errors, e)
 	}
@@ -650,6 +669,9 @@ func outcomeOf(inc port.Incident, p IncidentResult) string {
 func (r *runner) label(ctx context.Context, s *Scenario, res *Result, incs []port.Incident, cfg string) {
 	defer r.exportLedger(ctx, s, res, incs) // knowledgeknobs.go: after the labels, so an exported outcome carries them
 	if ledgerLabelOff() {
+		if coldStartMerger() != "" {
+			r.mergeLedger(ctx, s, res, incs) // coldstartknobs.go: the merger merges what the platform recorded
+		}
 		return // ZOO_LEDGER_LABEL=off: the ledger holds only what the platform recorded
 	}
 	repo := filepath.Join(r.work, "ledger")
@@ -707,6 +729,7 @@ func incidentResult(s *Scenario, inc port.Incident, seen map[string]map[string]t
 	}
 	if d := inc.Diagnosis; d != nil {
 		ir.By, ir.Rule, ir.Model = d.By, d.Rule, d.Model
+		ir.ColdStart = d.GateTier == contract.GateTierColdStart
 		if d.Conclusion != nil {
 			ir.Category, ir.Layer = d.Conclusion.Category, string(d.Conclusion.Layer)
 			ir.CulpritObject = d.Conclusion.CulpritObject

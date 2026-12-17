@@ -74,6 +74,8 @@ type AccuracyGateConfig struct {
 	Window     int     `yaml:"window,omitempty"`
 	MinSamples int     `yaml:"min_samples,omitempty"`
 	Threshold  float64 `yaml:"threshold,omitempty"`
+	// ColdStart: gate.cold_start (coldstart.go); shown by policy show only when on.
+	ColdStart *bool `yaml:"cold_start,omitempty"`
 }
 
 // applySafetyPolicy: the safety_policy section into the fields the platform reads (the old keys' fields), after
@@ -145,6 +147,12 @@ func (c *Config) applySafetyPolicy() error {
 	if g := p.AccuracyGate; g != nil {
 		if g.Window < 0 || g.MinSamples < 0 || g.Threshold < 0 || g.Threshold > 1 {
 			return fmt.Errorf("safety_policy.accuracy_gate: window / min_samples ≥ 0, threshold in [0, 1]")
+		}
+		if g.ColdStart != nil {
+			if c.Gate.ColdStart {
+				return both("accuracy_gate.cold_start", "gate.cold_start")
+			}
+			c.Gate.ColdStart = *g.ColdStart
 		}
 	}
 	known := knownOps()
@@ -297,6 +305,10 @@ func (c *Config) EffectivePolicy() (string, string, error) {
 	d.AccuracyGate = AccuracyGateConfig{Window: or(g.Window, DefaultGateWindow), MinSamples: or(g.MinSamples, DefaultGateMinSamples), Threshold: g.Threshold}
 	if d.AccuracyGate.Threshold == 0 {
 		d.AccuracyGate.Threshold = DefaultGateThreshold
+	}
+	if c.Gate.ColdStart { // only when on: the effective policy and its digest are unchanged with it off
+		on := true
+		d.AccuracyGate.ColdStart = &on
 	}
 	if op := c.Gate.OpPrecision; op != nil {
 		d.OpPrecision = &opPrecision{Window: or(op.Window, 20), MinSamples: or(op.MinSamples, 5), Threshold: op.Threshold}

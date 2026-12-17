@@ -164,6 +164,19 @@ func stateText(s string) string {
 	return s
 }
 
+// labelSourceText: Outcome.LabelSource for the PR body (the accuracy gate's cold start).
+func labelSourceText(s string) string {
+	switch s {
+	case contract.LabelMerge:
+		return "合并(人合并了冷启动 PR, 由平台的验证结果定对错)"
+	case contract.LabelReject:
+		return "拒绝(人关闭冷启动 PR 时写了诊断错 / 修法错)"
+	case contract.LabelAudit:
+		return "抽查: 请人在 human 里选 correct 或 incorrect, 平台没有代填"
+	}
+	return s
+}
+
 // Body of a ledger PR (Chinese).
 func Body(o contract.Outcome, files []string) string {
 	var b strings.Builder
@@ -188,6 +201,11 @@ func Body(o contract.Outcome, files []string) string {
 		row("确认时的观测值", fmt.Sprint(*o.Observed))
 	}
 	row("人的判断", o.Human)
+	row("标签来源", labelSourceText(o.LabelSource))
+	row("数据分类", o.DataClass)
+	if o.GateBypassed {
+		row("闸门", "实验室旁路放行(gate.lab_bypass): 永远不算准确率样本")
+	}
 	row("备注", o.Note)
 	b.WriteString("\n文件:\n\n")
 	for _, f := range files {

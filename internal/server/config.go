@@ -33,7 +33,6 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/deploc"
 	"github.com/MIERAI/remedy-platform/internal/diagnose"
 	"github.com/MIERAI/remedy-platform/internal/fixer/gitops"
-	"github.com/MIERAI/remedy-platform/internal/gate"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/intake"
 	"github.com/MIERAI/remedy-platform/internal/port"
@@ -570,6 +569,10 @@ type GateConfig struct {
 	ExcludeRolloutCures bool `yaml:"exclude_rollout_cures,omitempty"`
 	// OpPrecision: per-op precision (gate.OpPrecision); nil = off. Needs the ledger.
 	OpPrecision *OpPrecisionConfig `yaml:"op_precision,omitempty"`
+	// ColdStart: the accuracy gate's cold start (coldstart.go; alias safety_policy.accuracy_gate.cold_start): a model
+	// conclusion stopped only for too few samples whose fix reverts the platform-found commit becomes a low-trust draft
+	// PR. Off = as before.
+	ColdStart bool `yaml:"cold_start,omitempty"`
 }
 
 type OpPrecisionConfig struct {
@@ -1178,13 +1181,13 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 				eng.Fallback = aiFB
 				d.Reviser = aiFB
 				if d.Ledger != nil {
-					eng.Gate = c.gate(traceGate(tr, &gate.Accuracy{Ledger: d.Ledger, ExcludeRolloutCures: c.Gate.ExcludeRolloutCures,
-						Window: c.accuracyGate().Window, MinSamples: c.accuracyGate().MinSamples, Threshold: c.accuracyGate().Threshold}), log) // lab.go: lab_bypass; trace.go
+					acc := c.accuracy(d.Ledger)
+					eng.Gate = c.gate(c.coldStartGate(traceGate(tr, acc), acc.VerdictModel), log) // lab.go: lab_bypass; coldstart.go; trace.go
 				} // no ledger: the engine makes every AI conclusion report-only
 			}
 		}
 		if err == nil {
-			d.Diagnoser = c.traceDiagnoser(tr, eng, aiFB) // trace.go: eng itself when off
+			d.Diagnoser = c.gateTierDiagnoser(c.traceDiagnoser(tr, eng, aiFB)) // trace.go: eng itself when off; coldstart.go
 		}
 	}
 	d.Trace = tr
@@ -1198,7 +1201,8 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		return fail(fmt.Errorf("store: %w", err))
 	}
 	b.Store = d.Store
-	if aiFB != nil { // the day's AI usage across processes: this store + the ledger (usage.go)
+	d.Ledger = c.gateLedger(d.Ledger, d.Store) // coldstart.go: d.Ledger itself unless gate.cold_start / lab_bypass
+	if aiFB != nil {                           // the day's AI usage across processes: this store + the ledger (usage.go)
 		aiFB.Usage = &Usage{Store: d.Store, Ledger: d.Ledger}
 	}
 	b.closers = append(b.closers, d.Store.Close)
