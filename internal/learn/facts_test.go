@@ -249,3 +249,70 @@ func TestAdmitDataClass(t *testing.T) {
 		t.Error("bundle evidence accepted admission by class")
 	}
 }
+
+const unschedRule = `{"schema":"rule/v1","id":"existing-unsched","category":"scheduling_failure","when":{"target_kind":["k8s-workload"]},
+ "evidence":[{"name":"pending","source":"literal","query":"$label_remedy_k8s_pending"}],
+ "match":"pending >= 1 && label.remedy_k8s_blocked_reason == \"%s\"","cause":"x","layer":"L1","fix":null,"manual":"x","priority":10}`
+
+// Coverage by firing (VerifiedOnly): a rule of the same category that fires on none of the cases does not cover them;
+// one that fires on all covers the category; one that fires on some takes those cases out. Without VerifiedOnly the
+// category check is as before.
+func TestCoverageByFiring(t *testing.T) {
+	ctx := context.Background()
+	repo := factLedger(t)
+	forge := localgit.New()
+	run := func(reason string, verified bool) ([]Proposal, []string) {
+		data, err := LoadFromForge(ctx, forge, repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := rule.Compile(mustRule(fmt.Sprintf(unschedRule, reason)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		set, _ := rule.NewSet([]*rule.Compiled{c})
+		props, notes, err := Run(ctx, Config{Data: data, Rules: set, Model: &fakeModel{replies: []string{gatedRule}}, Evidence: EvidenceSymptom,
+			VerifiedOnly: verified, MinCases: 3})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return props, notes
+	}
+	// fires on none: drafted
+	props, notes := run("unschedulable", true)
+	if len(props) != 1 || !props[0].Valid || !strings.Contains(strings.Join(notes, " "), "都没有命中，不算覆盖") {
+		t.Fatalf("none: %+v %v", props, notes)
+	}
+	// fires on all: covered
+	props, notes = run("scheduling_gated", true)
+	if len(props) != 0 || !strings.Contains(strings.Join(notes, " "), "在全部 3 个案例上命中") {
+		t.Fatalf("all: %+v %v", props, notes)
+	}
+	// without VerifiedOnly: the category check, as before
+	props, notes = run("unschedulable", false)
+	if len(props) != 0 || !strings.Contains(strings.Join(notes, " "), "已有规则 existing-unsched 覆盖，跳过") {
+		t.Fatalf("old check: %+v %v", props, notes)
+	}
+	// fires on some: those leave the candidate
+	d := &Data{Cases: map[string]*contract.Case{}}
+	for _, id := range []string{"a", "b", "c", "d"} {
+		d.Cases[id] = &contract.Case{ID: id}
+		d.Outcomes = append(d.Outcomes, contract.Outcome{Incident: id, Category: "scheduling_failure", By: "ai", Human: "correct",
+			State: contract.OutcomeResolved, Verified: []string{contract.VerifiedCause}})
+	}
+	c, _ := rule.Compile(mustRule(fmt.Sprintf(unschedRule, "x")))
+	set, _ := rule.NewSet([]*rule.Compiled{c})
+	fires := func(id, _ string) string {
+		if id == "a" {
+			return "existing-unsched"
+		}
+		return ""
+	}
+	cands, notes := candidates(d, set, 3, true, false, fires)
+	if len(cands) != 1 || strings.Join(cands[0].Cases, ",") != "b,c,d" || !strings.Contains(strings.Join(notes, " "), "在 1 个案例上命中（a）") {
+		t.Fatalf("some: %+v %v", cands, notes)
+	}
+	if cands, _ := candidates(d, set, 4, true, false, fires); len(cands) != 0 {
+		t.Fatalf("some, min 4: %+v", cands)
+	}
+}
