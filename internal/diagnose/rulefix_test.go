@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MIERAI/remedy-platform/internal/ai"
+	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/rule"
@@ -173,5 +175,48 @@ func TestRuleConclusionAxesVocab(t *testing.T) {
 	}
 	if on := ruleAxesIn(decide.VocabV02, c, s); on.Where != "runtime_config" || on.Origin != "out_of_band" {
 		t.Errorf("v0.2: %+v", on)
+	}
+}
+
+// TestConfigRegressionRuleTakesCommitPlace: a config_regression rule (no place of its own, no fix of its own: a learned
+// rule supplies the diagnosis) gets its place from the repository commit's changed fields, and the axis rules then
+// decide the revert like for a model's conclusion; without a field that points to one place it stays without a fix.
+func TestConfigRegressionRuleTakesCommitPlace(t *testing.T) {
+	r := contract.Rule{Schema: "rule/v1", ID: "learned-gate", Category: "config_regression",
+		When:     contract.RuleWhen{TargetKind: []string{"k8s-workload"}},
+		Evidence: []contract.RuleEvidence{{Name: "pending", Source: "literal", Query: "$label_remedy_k8s_pending"}},
+		Match:    "pending >= 1", Cause: "提交加了调度门", Layer: contract.L1Config, Manual: "撤销那次提交"}
+	c, err := rule.Compile(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set, err := rule.NewSet([]*rule.Compiled{c})
+	if err != nil {
+		t.Fatal(err)
+	}
+	diag := func(paths string, fx axisrules.Fixes) (string, string) {
+		s := contract.Symptom{ID: "s1", Kind: "freshness-burn", Target: contract.Target{Kind: "k8s-workload", Name: "api", Labels: map[string]string{
+			"remedy_k8s_pending": "1", contract.LabelChange: "rollout", contract.LabelChangeGitops: "1",
+			contract.LabelRepoCommit: "2fe84c4e8500", contract.LabelRepoCommitPaths: paths}}}
+		e := &Engine{Rules: set, Sources: ai.SourceMap{}, Fixes: fx}
+		d, err := e.Diagnose(context.Background(), s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		op := ""
+		if d.Fix != nil {
+			op = d.Fix.Plugin + "/" + d.Fix.Op
+		}
+		return d.Conclusion.Where, op
+	}
+	on := axisrules.Fixes{Origin: true}
+	if w, op := diag("schedulingGates,strategy", on); w != "scheduling" || op != "gitops/revert-change" {
+		t.Fatalf("scheduling gate commit: %q %q", w, op)
+	}
+	if w, op := diag("containers[api].env", on); w != "" || op != "" {
+		t.Fatalf("env commit (several places): %q %q", w, op)
+	}
+	if w, op := diag("schedulingGates,strategy", axisrules.Fixes{}); w != "" || op != "" {
+		t.Fatalf("without the origin part's scheduling surface: %q %q", w, op)
 	}
 }
