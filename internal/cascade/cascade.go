@@ -15,6 +15,10 @@
 //   - correlate (correlate.go): one workload's service-level alerts share the first one's diagnosis.
 //   - settle: an alert of a complete scanner is diagnosed only once it has fired Settle long; one that cleared before
 //     anyone looked is closed without a diagnosis.
+//   - re-flap (reflap.go; default off): an alert that fires again soon after its incident ended without a fix borrows
+//     that incident's diagnosis.
+//   - storm (storm.go; default off): under an alert storm new incidents are collected before the root-first order and
+//     diagnoses are capped per round.
 package cascade
 
 import (
@@ -45,6 +49,12 @@ type Policy struct {
 	Settle time.Duration
 	// ReportOnly: the loop's mode (a reported incident whose alert still fires is an open root).
 	ReportOnly bool
+	// Reflap: a re-fire within this of its previous incident's end borrows that incident's diagnosis (reflap.go;
+	// intake.merge; 0 = off).
+	Reflap time.Duration
+	// Storm: batching under an alert storm (storm.go; intake.storm; nil = off). Keeps state between rounds: the loop
+	// must use one Policy for its life when set.
+	Storm *Storm
 }
 
 var _ admission.Policy = (*Policy)(nil)
@@ -69,6 +79,10 @@ func (p *Policy) Admit(ctx context.Context, st admission.Reader, in admission.In
 	}
 	todo := append([]port.Incident(nil), in.Todo...)
 	v.order(todo) // likely roots first
+	prev, err := p.reflaps(ctx, st, todo, in.Now)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]admission.Decision, 0, len(todo))
 	for _, inc := range todo {
 		if admission.FromCompleteScanner(inc.Symptom) && len(inc.PreviousFixes) == 0 && len(inc.Tried) == 0 {
@@ -84,6 +98,10 @@ func (p *Policy) Admit(ctx context.Context, st admission.Reader, in admission.In
 				continue
 			}
 		}
+		if d, ok := p.reflap(prev, inc, in.Now); ok {
+			out = append(out, d)
+			continue
+		}
 		if d, ok := p.correlate(v, inc, in.Now); ok {
 			out = append(out, d)
 			continue
@@ -98,6 +116,9 @@ func (p *Policy) Admit(ctx context.Context, st admission.Reader, in admission.In
 			continue
 		}
 		out = append(out, admission.Decision{Incident: inc, Action: admission.Diagnose})
+	}
+	if p.Storm != nil { // the store's incidents too: a fresh process (`remedy once`) sees the wave already opened
+		out = p.Storm.apply(append(append([]port.Incident(nil), in.Todo...), v.group...), out, in.Now)
 	}
 	return out, nil
 }

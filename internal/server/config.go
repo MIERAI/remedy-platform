@@ -17,6 +17,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/MIERAI/remedy-platform/internal/axisrules"
+	"github.com/MIERAI/remedy-platform/internal/cascade"
 	"github.com/MIERAI/remedy-platform/internal/context/activity"
 	"github.com/MIERAI/remedy-platform/internal/context/alertrule"
 	"github.com/MIERAI/remedy-platform/internal/context/dbstate"
@@ -251,6 +252,10 @@ type SourceConfig struct {
 type IntakeConfig struct {
 	Alerts *AlertsConfig `yaml:"alerts"`
 	Review *ReviewConfig `yaml:"review"`
+	// Merge: re-flap merge (storm.go; A5 step 4; nil = off).
+	Merge *IntakeMergeConfig `yaml:"merge,omitempty"`
+	// Storm: batching under an alert storm (storm.go; A5 step 5; nil = off).
+	Storm *IntakeStormConfig `yaml:"storm,omitempty"`
 }
 
 type AlertsConfig struct {
@@ -939,6 +944,9 @@ func (c *Config) check() error {
 	if err := c.checkRestartLimit(); err != nil { // restartcfg.go
 		return err
 	}
+	if err := c.checkIntakeBatching(); err != nil { // storm.go
+		return err
+	}
 	if err := c.checkDeadLetter(); err != nil { // intakedl.go
 		return err
 	}
@@ -1036,7 +1044,9 @@ type Built struct {
 	// DeadLetters: the intake's dead letters and unmapped counts (dead_letter; nil = off).
 	DeadLetters *intake.DeadLetters
 	// Parked: the incidents' dead-letter policy (dead_letter.max_failures; nil = off).
-	Parked  *deadletter.Policy
+	Parked *deadletter.Policy
+	// Storm: the storm state (intake.storm; nil = off).
+	Storm   *cascade.Storm
 	closers []func() error
 }
 
@@ -1327,6 +1337,9 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 			return fail(err)
 		}
 	}
+	if p := c.batchingPolicy(opts); p != nil && d.Admission == nil { // storm.go: nil = off
+		d.Admission, b.Storm = p, p.Storm
+	}
 	s, err := New(d, opts)
 	if err != nil {
 		return fail(err)
@@ -1334,6 +1347,9 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	b.Server = s
 	if mapper != nil {
 		b.Webhook = &intake.Webhook{Mapper: mapper, Sink: s.Accept, Log: log, DeadLetters: b.DeadLetters}
+		if b.Storm != nil {
+			b.Webhook.Sink = s.AcceptMerged(b.Storm) // storm.go: repeated deliveries merged in the inbox
+		}
 	}
 	return b, nil
 }

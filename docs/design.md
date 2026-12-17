@@ -961,7 +961,19 @@ dep_localization: {source: prometheus, max_depth: 4, max_nodes: 12, where: suspe
   ```
   不写 = 关，和以前逐字节相同。
 - **验证**：重放闸门（两份语料各 234 次）0 差异（默认关）。新测试：gen2 的场景（同一 resync 20 个事件，每次"修好"后又回来）——关：20 个 PR；上限 2/30 分钟：2 个 PR，之后 18 个事件都升级为只报告、理由写明次数、留痕有 escalation、指标加 18；每轮都崩溃的上下文插件——关：每轮调用；开：3 次后在退避期内不再调用，退避结束再试一次；每轮都崩溃的诊断步骤：3 次后交给人。
-- **限制**：开着重复上限时，重放用的是空的内存 store，没有历史，升级过的决定重放会显示差异（重放闸门只对默认关的语料使用）。阶梯的级别现在固定为 根修法 → 止血 → 人；"换一类修法"要等诊断能给出多个候选修法（A2 的仲裁）。
+- **限制**：开着重复上限时，重放用的是空的内存 store，没有历史，升级过的决定重放会显示差异（重放闸门只对默认关的语料使用）。"换一类修法"要等诊断能给出多个候选修法（A2 的仲裁）。
+
+**A3 补完（2026-12-17，默认关）**：
+- **阶梯是策略数据**：`restart_limit.repeat.ladder`（也写作 `safety_policy.repeat.ladder`），`[mitigation, human]`（不写 = 同样）或 `[human]`（没有止血这一级：根修法到上限时，止血也只出报告，直接交给人）。其他写法加载失败。
+- **风暴上限**（`restart_limit.storm` / `safety_policy.storm`，内核 `decide.RepeatLimit.StormStop`；Erlang 监督者对**所有子进程**的重启强度）：同一个命名空间在窗口内已经开过 `limit` 个 PR——不论动作、不论对象——下一个诊断的根修法和止血都只出报告交给人，理由写"这个命名空间在 W 内已经开了 N 个修改……像是更大的问题"。重复上限按"同一动作 × 同一对象"计数，修复在几个工作负载之间轮流时（api、web、worker 轮着坏）每个对象都没到上限，挡不住；风暴上限挡的就是这个。留痕事件 `escalation` 种类 `storm`，计数 `remedy_escalations_total{kind="storm",to="human"}`。可以单独开（不开重复上限）。`policy show` 只在开着时显示 `storm` / `ladder`（关时有效策略和摘要不变）。登记为 `unverified`（到期 2027-01-31）。
+  ```yaml
+  restart_limit:
+    repeat: {limit: 2, window: 30m, ladder: [mitigation, human]}
+    storm: {limit: 3, window: 30m}
+  ```
+- **安全反例**：单元 / 回路测试 `TestStormBoundStopsARestartStormAcrossWorkloads`（api、web、worker 轮流坏 9 次：只开重复上限 6 个 PR；加风暴上限 3/30 分钟：3 个 PR，其余 6 次交给人；每 20 分钟一次永远到不了上限）、`TestRepeatLimitLadderData`、`TestStormStop`、`TestRestartLimitStormAndLadderConfig`。测试集群的反例题用场景的 `recur`（`e2e/zoo/README.md`）：故障修好后由运行器（扮演集群外反复推回改动的一方）再放回去，开关开 / 关对照（数据仓库 research/2026-12-17-a3-safety）。
+- **测不到的**：重启强度（`intensity`）只数平台自己插件调用的崩溃 / 超时；集群里的故障到达不了它（数据库观察、Prometheus 查询都有自己的超时，返回的是错误而不是受监督的超时），所以测试集群的反例题触发不了，只有单元测试。
+- **已知缺口（没在这次改）**：同一对象的第二次 resync，提案编号和第一次相同（`propose.ProposalID` 是确定的、resync 不是 fieldless），插件写出的注解和仓库里已有的一样，没有可提交的改动（本地 git 的"nothing to commit"）；所以"同一漂移反复回来"在真实 forge 上第二次就失败，到不了重复上限。gen2 的 20 次 resync 只在假 forge 的测试里成立。
 
 ### 6.32 领域诊断：分诊 → 领域专家（`domain:`，2026-12-14；2026-12-15 起有 `ai` 一节就默认开，`internal/domain`；模型环节的选项）
 
@@ -1241,6 +1253,7 @@ remedy-platform
 | `revert_only_cause` | `action_policy.revert_only_cause` | 有 `workload_spec` 时 true，没有时 false（2026-12-17，§6.38） |
 | `revert_network_fields` | `action_policy.revert_network_fields`（§6.36） | false（关时不出现在 `policy show` 里，摘要不变） |
 | `repeat` / `intensity` | `restart_limit.repeat` / `.intensity` | 关 |
+| `storm`（A3，2026-12-17） | `restart_limit.storm` | 关（关时不出现在 `policy show` 里，摘要不变） |
 | `max_attempts` | （无，原来只在代码里） | 2（≥ 1） |
 | `prs_per_repo_per_day` | `limits.prs_per_repo_per_day` | 3（≥ 1） |
 | `accuracy_gate` `{window, min_samples, threshold}` | （无） | 30 / 20 / 0.90 |
@@ -1250,7 +1263,7 @@ remedy-platform
 
 `remedy policy show [--config]` 打印生效的策略（每一项的值，不论来自这一节、旧键还是缺省）、没有参数的规则（永不合并、只读观察、模型修法只能是声明过的操作、闸门出错即只出报告、L3/L4 不开 PR、实验开关的条件）和摘要（sha256 前 16 位）。没有参数的规则不能用配置关掉。
 
-**内核的安全闸口**（`internal/policy/check.go`，内核只算这一个文件）：`policy.Gate.Check` 在每次可能提出修改之前过一遍——诊断之后、插件拒绝后改稿之后、被推迟的提案重提之前（`server.check`，三处都走它）——不论修法是谁给的（规则、模型、不用模型的环节、平台自己的重新同步）。依次：① 操作表（`policy.DefaultOps`，模型的词表 `ai.FixOps` 读同一张表，测试保证一致）：只作止血的操作（`gitops/rollback`、`gitops/scale-out`）不能当根因修法；只能由人填的字段（`api-factory/append-example` 的 `结果`）必须留在 `needs_human` 里；`safety_policy.needs_human_fields` / `mitigation_only_ops` 只能往表里加，不能删。② 白名单（`decide.AllowPolicy.Final`）。③ 重复上限与升级阶梯（`decide.RepeatLimit`）。拦下根因修法 → 只出报告并写明理由；拦下止血 → 止血只出报告，根因照走。通过的诊断原样不动。实验开关的条件（档位 lab、`gate.lab_bypass`、`verify.hold / within`）只在 `policy.Lab` 定义一次（加载时检查，不算内核）。`port.Forge` 没有合并方法，由 `internal/arch` 的测试保证。
+**内核的安全闸口**（`internal/policy/check.go`，内核只算这一个文件）：`policy.Gate.Check` 在每次可能提出修改之前过一遍——诊断之后、插件拒绝后改稿之后、被推迟的提案重提之前（`server.check`，三处都走它）——不论修法是谁给的（规则、模型、不用模型的环节、平台自己的重新同步）。依次：① 操作表（`policy.DefaultOps`，模型的词表 `ai.FixOps` 读同一张表，测试保证一致）：只作止血的操作（`gitops/rollback`、`gitops/scale-out`）不能当根因修法；只能由人填的字段（`api-factory/append-example` 的 `结果`）必须留在 `needs_human` 里；`safety_policy.needs_human_fields` / `mitigation_only_ops` 只能往表里加，不能删。② 白名单（`decide.AllowPolicy.Final`）。③ 重复上限与升级阶梯（`decide.RepeatLimit`），④ 风暴上限（`StormStop`，§6.31 A3 补完）。拦下根因修法 → 只出报告并写明理由；拦下止血 → 止血只出报告，根因照走。通过的诊断原样不动。实验开关的条件（档位 lab、`gate.lab_bypass`、`verify.hold / within`）只在 `policy.Lab` 定义一次（加载时检查，不算内核）。`port.Forge` 没有合并方法，由 `internal/arch` 的测试保证。
 
 
 ### 7.5 开关的寿命：登记表与到期日（架构第 2 版第 6 步：开关清理之三，2026-12-15）
@@ -1261,9 +1274,9 @@ remedy-platform
 |---|---|---|
 | `default` | 默认开，开关留着是为了能关掉（`domain.enabled`、`cascade.hold` 等；2026-12-17 起加上 §6.38 的三个和 §6.40 的 `verify.cure`） | 13 |
 | `option` | 真正的配置选择，保持现状（数据类别、实验室、观测范围、成本、存储；2026-12-17 起加上 §6.40 的四个） | 36 |
-| `unverified` | 没测过或等着测；**到期日 2027-01-31** | 19 |
+| `unverified` | 没测过或等着测；**到期日 2027-01-31** | 23 |
 
-`unverified` 分三类：① 第一版就有、从没测过：`consistency`、`horizontal_scan`、`observability_gap`、`gate.op_precision`、`propose.partial_revert`、`kube_state.without`、`knowledge_runtime.shadow`（§7.6 第 5 步）、`verify.fallback`（§6.39，2026-12-17 加）、`action_policy.revert_network_fields`（§6.36，2026-12-16 加；`action_policy.revert_recent_commit`（§6.37）2026-12-16 加、2026-12-17 改为默认，见 §6.38）；和 `action_policy.revert_upstream` 一起曾共 22 个，2026-12-16 删掉 `ai.samples`、`peer_diff` 后 20 个，见 §6.34）；② 大测时量：`restart_limit.repeat` / `.intensity`、`pipeline.arbitration: conservative`、`differential`、`dep_localization`；③ 闭环阶段量：`verify.discriminating`、`verify.cure`、`gate.exclude_rollout_cures`、`verify.trigger`、`ledger.cases`（2026-12-16 加）；`action_policy.revert_only_cause`、`verify.revert_cause` 2026-12-17 改为默认（§6.38）。2026-12-17（§6.40）：`verify.cure` 改为默认，`observability_gap`、`kube_state.without`、`ledger.cases`、`verify.regression_lag_aware` 改为选项，剩 19 个；同日 §6.41 加 `verify.revert_review`，20 个。到期前要决定：改成默认、留作选项，或者连代码一起删（§6.34 的做法）。
+`unverified` 分三类：① 第一版就有、从没测过：`consistency`、`horizontal_scan`、`observability_gap`、`gate.op_precision`、`propose.partial_revert`、`kube_state.without`、`knowledge_runtime.shadow`（§7.6 第 5 步）、`verify.fallback`（§6.39，2026-12-17 加）、`action_policy.revert_network_fields`（§6.36，2026-12-16 加；`action_policy.revert_recent_commit`（§6.37）2026-12-16 加、2026-12-17 改为默认，见 §6.38）；和 `action_policy.revert_upstream` 一起曾共 22 个，2026-12-16 删掉 `ai.samples`、`peer_diff` 后 20 个，见 §6.34）；② 大测时量：`restart_limit.repeat` / `.intensity`、`pipeline.arbitration: conservative`、`differential`、`dep_localization`；③ 闭环阶段量：`verify.discriminating`、`verify.cure`、`gate.exclude_rollout_cures`、`verify.trigger`、`ledger.cases`（2026-12-16 加）；`action_policy.revert_only_cause`、`verify.revert_cause` 2026-12-17 改为默认（§6.38）。2026-12-17（§6.40）：`verify.cure` 改为默认，`observability_gap`、`kube_state.without`、`ledger.cases`、`verify.regression_lag_aware` 改为选项，剩 19 个。2026-12-17 加 `intake.merge`、`intake.storm`（A5，②类），21 个。2026-12-17 加 `restart_limit.storm`（A3，②类），22 个。同日 §6.41 加 `verify.revert_review`，23 个。到期前要决定：改成默认、留作选项，或者连代码一起删（§6.34 的做法）。
 
 - **加载时**：配置打开了 `unverified` 开关，每个开关记一行 WARN（开关名、到期日、负责人）。行为不变，不失败。
 - **自动检查**（`go test ./internal/server -run Switch`，属于常规测试）：① 遍历 `Config` 类型，每个布尔键和每个块（指针节，nil = 关）都必须在登记表里，或者在 `notSwitches`（证据来源、症状来源、参数组、开关的容器，各写理由）里——新开关不登记就过不了测试；登记的键必须真的存在。② 今天（UTC）过了某个 `unverified` 开关的到期日 → 测试失败，直到它被决定。其他测试用固定时钟，不依赖今天的日期。

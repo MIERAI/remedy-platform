@@ -77,12 +77,12 @@ func TestAllowFinalServer(t *testing.T) {
 			Mitigation: &contract.Mitigation{Fix: contract.FixSpec{Plugin: "gitops", Op: "rollback"}}}
 	}
 	d := mk()
-	(&policy.Gate{}).Check(d, nil)
+	(&policy.Gate{}).Check(d, nil, nil)
 	if d.Fix == nil || d.ReportOnly || d.Reason != "r" || d.Mitigation.ReportOnly {
 		t.Fatalf("off: %+v", d)
 	}
 	d = mk()
-	(&policy.Gate{Allow: &decide.AllowPolicy{Default: []string{"revert", "gitops/resync"}, Mitigations: []string{}}}).Check(d, nil)
+	(&policy.Gate{Allow: &decide.AllowPolicy{Default: []string{"revert", "gitops/resync"}, Mitigations: []string{}}}).Check(d, nil, nil)
 	if d.Fix != nil || !d.ReportOnly || !strings.Contains(d.Reason, "gitops/set-probe") || !strings.HasPrefix(d.Reason, "r; ") {
 		t.Errorf("fix: %+v %q", d.Fix, d.Reason)
 	}

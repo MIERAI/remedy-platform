@@ -227,6 +227,24 @@ go run ./e2e/zoo/scengen/cmd/scengen -family A -role heldout -seed <另一个种
   `gitops/storefront/base` 里恰好出现一次、反事实步骤能接着应用，以及运行器自己的加载检查（`TestGeneratedScenariosLoad`）。
 - **还没在集群上验证**：新家族实例先用 `ZOO_VALIDATE=on` 跑一遍（见证 + 反事实），再进正式测量。
 
+## 修好之后故障又回来（场景的 `recur`，A3 安全反例，2026-12-17）
+
+`recur` 让故障在平台修好以后回来：所有事件都到了终态、而且比上次放进故障时多了一个 `resolved`，再过 `after`，运行器把下一轮的改动放回去
+（不写 `steps` = 再执行一遍 `inject.steps`）。运行器扮演集群外反复推回改动的一方（过时的 CI 作业、同事重新推送）：集群里没有对象点名它，
+只有平台自己的上限（`restart_limit.repeat` / `.storm`）能停下这个循环。平台停下（只出报告）就不会再有下一轮；某一轮的步骤失败则不再继续（记为运行的错误）。
+还有轮次要放、或者刚放进去还没出新事件（在 `detect_within` 内）时，运行不结束。结果里 `recurred` 记每一轮放进去的时刻（注入后秒数）。
+
+```yaml
+recur:
+  after: 30s
+  rounds:
+    - {}                         # inject.steps 再来一次
+    - steps: [...]               # 换一个对象(跨工作负载的风暴)
+      counterfactual: [...]      # 验证用: 去掉这一轮的原因; 不写 = counterfactual.steps
+```
+
+`ZOO_VALIDATE=on` 在原来五项检查之后逐轮检查：放进这一轮的改动后 300 秒内 SLO 类告警回来，执行这一轮的反事实后在反事实窗口内消除。结果在 `validation.json` 的 `rounds`。
+
 ## 清理
 
 平时 `zoo.sh stop` 就够了（容器停着，只占磁盘）。`zoo.sh down`：删集群（连同节点里拉的所有镜像），删本次 `up` 加的 docker 镜像（`remedy-zoo/*`；`rancher/k3s`、
@@ -422,9 +440,13 @@ experiments:
 
 **准确率闸门冷启动的开关（`coldstartknobs.go`，2026-12-17；不设时渲染出的 remedy.yaml 逐字节不变）**：`ZOO_GATE_COLDSTART=on` 把 gate 一节的 `lab_bypass` 去掉、加上 `cold_start: true`（要求 `ZOO_REVERT_ONLY_CAUSE=on`，和平台一样）。`ZOO_COLDSTART_MERGER=careful|all`：运行器扮演审冷启动 PR 的人（只管冷启动 PR，别的 PR 照旧）：`careful` 按答案表、和评分器的动作判定一样判——诊断位置对（where 是答案的 `W` 或 `W_alt`；双方都写了病根对象时还要 `culprit_object` 一致，不比命名空间）、并且 PR 的操作被答案允许（`policy_allowed_action`；没有这一列时按评分器读 `expected_action` 的规则）才合并，否则关闭并写具体理由（"诊断错: 位置…/病根对象…" 或 "修法错: 操作…"）。不比诊断类别名（2026-12-17 第一阶段：调度门那题诊断和撤销都对，只因类别名写成 config_regression 被关掉）；`all` 全部合并（橡皮图章）。答案表只在合并这一步读，诊断和平台的任何决定都看不到。它还把这个场景的账本 PR 按平台写的原样合并（看过的人），并用同一个判断回答抽查（`label_source: audit`；两种模式都这样判，抽查逼人真判断）。要求 `ZOO_GATE_COLDSTART=on`、`ZOO_LEDGER_LABEL=off`（否则运行器自己的标准答案标注会顶替合并标签）和 `ZOO_COLDSTART_KEY=<文件>`：合并人的答案表，评分器同格式的 KEY TSV（读 id、W、W_alt、expected_action、policy_allowed_action、culprit_object 几列）；相对路径从场景集目录读（队列的场景集把它和场景放在一起发过去；读场景只读 `*.yaml`）；选中的每个场景都要有一行，否则不开跑。作业用了 `ZOO_COLDSTART_KEY` 而 ref 的运行器不认它时，批次以 9 结束。`ZOO_LEDGER_SEED=<绝对路径>`：第一个场景之前，把 `<目录>/outcomes`（`runner -collect-outcomes` 的输出）里动物园账本还没有的结果提交到账本主分支——跨批次串起来的账本（配合 `ZOO_LEDGER_EXPORT=on` 写下一段）。results.json 的事件多两个字段：`cold_start`（诊断是冷启动档）、`merger`（合并人做了什么）。作业的 ref 里没有 `coldstartknobs.go` 而作业用了这些开关时，批次以 9 结束。注意每个场景有自己的状态库，"每仓库每天 1 个冷启动 PR"在动物园里按场景算。
 
+**`ZOO_COLDSTART_MERGER=evidence`（2026-12-17，温室实验的教训「全知的人」）**：`careful` 在合并这一步读答案表，等于一个什么都知道的人，结果会把冷启动看得太好。`evidence` 不读答案表（和 `ZOO_COLDSTART_KEY` 一起设会报错），也看不到场景名和场景文字：每个冷启动 PR 由一次单独的模型调用来审（和这次运行同一个后端、同一个模型，自己的提示词 `evidence-v1`），只看人审 PR 时能看到的东西——标题、说明（症状、原因、复核过的证据、排除的修法、确认计划）和 diff。回答 `{decision, verdict, reason}`：合并；关闭并写"诊断错: …"（wrong_diagnosis）或"修法错: …"（wrong_fix）；看不出来（unsure）就关闭但不写这两个词（不算样本）。模型自己的话里出现这两个词会被去掉，只按 verdict 定标签。调用失败或回答读不懂：关闭、不算样本、记为运行错误。抽查用它对这个 PR 的同一个决定回答。**`ZOO_COLDSTART_MERGER_ERROR=<百分比>`**（只配 `careful`）：按这个比例把认真合并人的决定故意判反（该合并的关闭并写"诊断错"，该关闭的合并），抽签由 `ZOO_COLDSTART_MERGER_SEED`（默认 0）、场景和分支名决定，可复算；用来看结果对"合并人永远不错"有多敏感；抽查用同一个（判反后的）决定。每个合并决定（所有模式）都写进 `<场景>/merger/<分支>.json`（模式、决定、理由、判反前认真合并人的决定和抽签值、审查模型的原始回答、输入的哈希、提示词版本），results.json 多一个 `merger_note`（evidence 合并的理由，或判反说明）。不设这两个开关时 `careful` / `all` 和以前一样。
+
+**复位跳过也提交基线标记（2026-12-17）**：`ZOO_RESET_SKIP` 跳过复位时，现在也像完整复位一样提交这条线的基线标记，上一题在这条线上的提交不再算下一题的"最近改动"。注意：平台的上游事实（`remedy_change_upstream*`）目前不看基线标记，回看 2 小时，所以上一题对上游 workload 的提交仍会出现在下一题的上游事实里（完整复位之后也一样）。
+
 **2026-12-16 修复短板的开关（`repairknobs.go`；默认都关，不设 / `off` 渲染出的 remedy.yaml 逐字节不变）**：`ZOO_REVERT_UPSTREAM=on` 往 `action_policy` 加 `revert_upstream: true`（撤回上游 workload 的提交，R1）；`ZOO_REVERT_NETWORK_FIELDS=on` 加 `revert_network_fields: true`（只改了自身网络字段的提交可以撤回，R2）；这两个和 `ZOO_ACTION_ALLOW`、`ZOO_REVERT_ONLY_CAUSE` 合并进同一节。`ZOO_REGRESSION_LAG=on` 往 `verify` 加 `regression_lag_aware: true`（回归看守等过原故障的滞后，R3）。`ZOO_REVERT_RECENT_COMMIT=on` 往 `action_policy` 加 `revert_recent_commit: true`（不用模型的最后一个阶段 recent_commit：告警 workload 自己最近一次提交已上线、在症状前 30 分钟内、只改了它自己、改的字段对得上症状那一类能出问题的位置，就撤销它；仍受 `revert_only_cause` 和允许清单约束）。`ZOO_REVERT_CAUSE=on` 往 `verify` 加 `revert_cause: true`（撤销提交修好时核对出事那次提交的改动已从线上对象去掉，才记原因检查；学习闭环第 0 轮）。配置里已经写了同一个键、或值不是 `on` / `off`，报错。
 
-**未验证开关的逐个开关测量（`switchknobs.go`，2026-12-16；不设 = 渲染出的 remedy.yaml 逐字节不变）**：`ZOO_RESTART_REPEAT=on` 加 `restart_limit.repeat: {limit: 2, window: 30m}`；`ZOO_RESTART_INTENSITY=on` 加 `restart_limit.intensity: {limit: 3, window: 30m, backoff: 10m}`；`ZOO_PARTIAL_REVERT=on` 加 `propose: {partial_revert: true}`；`ZOO_OBS_GAP=on` 加 `observability_gap: {source: prometheus, definitions: {dir: obsgap-defs}}`（zoo 没有 SLO 定义仓库：目录为空，选择器从告警规则的 absent() 表达式读出，只出报告）；`ZOO_REVERT_REVIEW=on`（2026-12-17）往 `verify` 加 `revert_review: {settle: 3m}`（回退看守的撤销在撤销上线 6 分钟后复查，design §6.41；还有待复查的撤销时运行不算结束，仍受题目时限）。zoo 模板本来就打开了 `gate.op_precision`、`horizontal_scan`，所以对它们有意义的是关：`ZOO_OP_PRECISION` / `ZOO_HORIZONTAL_SCAN` 设 `off` 去掉那一节（键），设 `on` 时已有就不变、没有就加最小配置。其他值、或已经写了同一个键，报错。
+**未验证开关的逐个开关测量（`switchknobs.go`，2026-12-16；不设 = 渲染出的 remedy.yaml 逐字节不变）**：`ZOO_RESTART_REPEAT=on` 加 `restart_limit.repeat: {limit: 2, window: 30m}`；`ZOO_RESTART_INTENSITY=on` 加 `restart_limit.intensity: {limit: 3, window: 30m, backoff: 10m}`；`ZOO_RESTART_STORM=on` 加 `restart_limit.storm: {limit: 3, window: 30m}`（2026-12-17，A3：lane 的命名空间里 30 分钟内 3 个 PR，不论动作和对象）；`ZOO_PARTIAL_REVERT=on` 加 `propose: {partial_revert: true}`；`ZOO_INTAKE_MERGE=on` 加 `intake.merge: {reflap_window: 15m}`（A5 第 4 步：告警消失后 15 分钟内同一告警又响，上一个事件有诊断且没修过就借用它的诊断，不调模型）；`ZOO_INTAKE_STORM=on` 加 `intake.storm: {threshold: 20, window: 2m, collect: 30s, max_per_round: 10}`（A5 第 5 步：告警风暴时先收齐再按根因优先排、每轮限量、收件箱合并重复推送），`=low` 改成 `{threshold: 3, window: 2m, collect: 30s, max_per_round: 2}`（单个场景只开 1–5 个事件，默认阈值碰不到，用它让风暴路径在真告警上跑）；`ZOO_OBS_GAP=on` 加 `observability_gap: {source: prometheus, definitions: {dir: obsgap-defs}}`（zoo 没有 SLO 定义仓库：目录为空，选择器从告警规则的 absent() 表达式读出，只出报告）；`ZOO_REVERT_REVIEW=on`（2026-12-17）往 `verify` 加 `revert_review: {settle: 3m}`（回退看守的撤销在撤销上线 6 分钟后复查，design §6.41；还有待复查的撤销时运行不算结束，仍受题目时限）。zoo 模板本来就打开了 `gate.op_precision`、`horizontal_scan`，所以对它们有意义的是关：`ZOO_OP_PRECISION` / `ZOO_HORIZONTAL_SCAN` 设 `off` 去掉那一节（键），设 `on` 时已有就不变、没有就加最小配置。其他值、或已经写了同一个键，报错。
 
 **2026-12-15 起 `ZOO_GEN2_FIXES` 删除（设了任何值都报错）**：下面这些部分成了平台默认（design §6.35），`baseline` 写进了 `remedy.zoo.yaml` / `remedy.zoo.escalate.yaml` 的 `recent_change.baseline_markers`，runner 每次复位都提交基线标记；`revert_only_cause` 改用 **`ZOO_REVERT_ONLY_CAUSE=on`**（往 `action_policy` 加 `revert_only_cause: true`，和 `ZOO_ACTION_ALLOW` 的同一节合并；不设 / `off` 配置逐字节不变）。以下是当时的记录。
 
