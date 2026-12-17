@@ -87,9 +87,9 @@ func FromSymptom(s contract.Symptom) Signals {
 	return sig
 }
 
-// NodeComponentsAnnotation: the annotation of the node_components document (a provider of node and control-plane
-// component states puts it on the symptom; none on main yet, so live it is absent and gives no signal). Same key as the
-// research branch's context/nodecomponents.Annotation.
+// NodeComponentsAnnotation: the annotation of the node_components document (context/nodecomponents puts it on the
+// symptom; it has no live Reader yet, so live it is absent and gives no signal). Same key as
+// nodecomponents.Annotation (checked in cmd/remedy's tests).
 const NodeComponentsAnnotation = "remedy.node_components"
 
 // alertNames: alert names that say the domain themselves (the usual kube-prometheus / SLO alert names).

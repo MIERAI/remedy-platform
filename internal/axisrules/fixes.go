@@ -69,8 +69,10 @@ var networkSurfaceFields = append(append([]string(nil), fixSurface[decide.Networ
 
 // networkPodFields: the workload's own pod template network fields — with a container's ports (networkPodField), the
 // only fields a commit reverted for a network fault may have changed (networkRevert). Not template.metadata: pod
-// labels are what Service and NetworkPolicy selectors match, a change that belongs with those objects.
-var networkPodFields = []string{"hostAliases", "dnsPolicy", "dnsConfig", "hostNetwork"}
+// labels are what Service and NetworkPolicy selectors match, a change that belongs with those objects. Not hostNetwork
+// (2026-12-17): it puts the pod into the node's network namespace, a node-level setting (ACTION-POLICY 3: nodes), and a
+// revert may turn it on as well as off.
+var networkPodFields = []string{"hostAliases", "dnsPolicy", "dnsConfig"}
 
 // networkPodField: path (gitops.FieldPaths) is one of networkPodFields or a container's ports
 // ("containers[web].ports[http]"). Stricter than pathFits: a whole container, a malformed container path or a
