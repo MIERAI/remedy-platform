@@ -3,6 +3,7 @@ package axisrules
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
@@ -64,7 +65,7 @@ func TestNetworkRevertMotivating(t *testing.T) {
 		t.Fatalf("on: %+v", d)
 	}
 	// every pod template network field, alone or together
-	for _, p := range []string{"dnsPolicy", "dnsConfig", "dnsConfig.nameservers", "hostNetwork", "containers[web].ports[http]",
+	for _, p := range []string{"dnsPolicy", "dnsConfig", "dnsConfig.nameservers", "containers[web].ports[http]",
 		"initContainers[init].ports[x]", "hostAliases,dnsConfig,containers[web].ports[http]"} {
 		if _, d := netDecide(netFacts(p, "").WithFixes(fxNet)); d.Kind != decide.Revert {
 			t.Errorf("%s: %+v", p, d)
@@ -96,6 +97,8 @@ func TestNetworkRevertRefusals(t *testing.T) {
 		{"a malformed container path", netFacts("containers[web", "")},
 		{"object-level change", netFacts("(object)", "")},
 		{"cut path list", netFacts("hostAliases,…", "")},
+		{"hostNetwork (node level)", netFacts("hostNetwork", "")},
+		{"hostNetwork with hostAliases", netFacts("hostAliases,hostNetwork", "")},
 		{"no path list", FactsOfTarget("web", map[string]string{contract.LabelChange: "rollout", contract.LabelChangeGitops: "1"})},
 	} {
 		f := c.f.WithFixes(fxNet)
@@ -219,5 +222,73 @@ func TestExpectedNetworkFields(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// The allow-list split (2026-12-17) needs no new rule key: a network rule that allows only the revert separates the
+// workload's own pod template network fields (reverted with revert_network_fields) from network policy objects
+// (NetworkPolicy, Service, Ingress, cluster objects: never automatic). revert-change undoes only a commit of the target
+// workload (plus the ConfigMaps it references; the gitops plugin refuses anything else, TestRevertChangeRefusesNetworkObject),
+// and the drift resync — the only op that can touch such an object on its own — stays out of the network rule.
+func TestNetworkAllowListSplit(t *testing.T) {
+	rules := func(network []string) *decide.AllowPolicy {
+		return &decide.AllowPolicy{NeedsHuman: true, Rules: []decide.AllowRule{{Where: "credentials", Actions: []string{}},
+			{Where: "network", Actions: network}, {Where: "db_internal", Actions: []string{}}, {Where: "admission", Actions: []string{}}},
+			Default: []string{decide.ActionRevert, "gitops/resync"}}
+	}
+	v1, v2 := rules([]string{}), rules([]string{decide.ActionRevert})
+	for _, p := range []*decide.AllowPolicy{v1, v2} {
+		if err := p.Validate(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ax := decide.Axes{Where: decide.Network, Origin: decide.GitopsChange}
+	in := func(f Facts, p *decide.AllowPolicy) decide.Decision {
+		return Decide(Input{Category: "network_issue", Axes: ax, Facts: f, Allow: p})
+	}
+	pod := netFacts("hostAliases", "").WithFixes(fxNet)
+	// v1 (network: []) stops the pod template revert; v2 lets it stand
+	if d := in(pod, v1); d.Kind != decide.ReportOnly || !strings.Contains(d.Policy, "rules[1]") {
+		t.Errorf("v1: %+v", d)
+	}
+	d := in(pod, v2)
+	if d.Kind != decide.Revert || d.Fix == nil || d.Fix.Op != decide.OpRevertChange || d.Policy != "" {
+		t.Fatalf("v2: %+v", d)
+	}
+	// the safety gate's pass over the finished diagnosis agrees
+	diag := func(f *contract.FixSpec) *contract.Diagnosis {
+		return &contract.Diagnosis{By: "rule", Conclusion: &contract.Conclusion{Category: "network_issue", Where: string(decide.Network), Origin: string(decide.GitopsChange)}, Fix: f}
+	}
+	if why, _ := v2.Final(diag(d.Fix)); why != "" {
+		t.Errorf("v2 final, revert-change: %s", why)
+	}
+	// network policy objects: a commit that also changed one is report-only before the allow-list; a resync of a
+	// drifted one, or any other op, is not allowed at the network place
+	for _, others := range []string{"NetworkPolicy/allow-web", "Service/web", "Ingress/web"} {
+		if d := in(netFacts("hostAliases", others).WithFixes(fxNet), v2); d.Kind != decide.ReportOnly || d.Fix != nil {
+			t.Errorf("v2, commit also changed %s: %+v", others, d)
+		}
+	}
+	for _, f := range []*contract.FixSpec{{Plugin: "gitops", Op: "resync", Fields: map[string]any{"kind": "NetworkPolicy", "name": "allow-web"}},
+		{Plugin: "gitops", Op: "set-env", Fields: map[string]any{}}} {
+		dd := diag(f)
+		if why, _ := v2.Final(dd); why == "" || dd.Fix != nil || !dd.ReportOnly {
+			t.Errorf("v2 final, %s: allowed", f.Op)
+		}
+	}
+	// hostNetwork is node level: report-only whatever the allow-list
+	if d := in(netFacts("hostNetwork", "").WithFixes(fxNet), v2); d.Kind != decide.ReportOnly {
+		t.Errorf("v2, hostNetwork: %+v", d)
+	}
+	// switch off: the network place is a human's, v2 changes nothing
+	if d := in(netFacts("hostAliases", ""), v2); d.Kind != decide.ReportOnly || d.Fix != nil {
+		t.Errorf("v2, switch off: %+v", d)
+	}
+	// other places decide as under v1
+	cfg := Input{Category: "runtime_config_value", Axes: decide.Axes{Where: decide.RuntimeConfig, Origin: decide.GitopsChange}, Facts: repoYes}
+	a, b := cfg, cfg
+	a.Allow, b.Allow = v1, v2
+	if da, db := Decide(a), Decide(b); da.Kind != db.Kind || da.Kind != decide.Revert {
+		t.Errorf("runtime_config: v1 %+v v2 %+v", da, db)
 	}
 }
