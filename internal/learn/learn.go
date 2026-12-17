@@ -210,11 +210,17 @@ func causeRemoved(o contract.Outcome) bool {
 
 // CandidatesOf: Candidates, with verifiedOnly counting only the cases whose fix verifiably removed the cause.
 func CandidatesOf(d *Data, set *rule.Set, minCases int, verifiedOnly bool) ([]Candidate, []string) {
-	return candidates(d, set, minCases, verifiedOnly, false)
+	return candidates(d, set, minCases, verifiedOnly, false, nil)
 }
 
 // candidates: CandidatesOf; withoutLabel (with verifiedOnly) also counts the verified cases nobody labeled.
-func candidates(d *Data, set *rule.Set, minCases int, verifiedOnly, withoutLabel bool) ([]Candidate, []string) {
+//
+// fires (nil = the old check): the coverage check by firing, used with VerifiedOnly. A category some existing rule
+// names is covered only on the cases where an existing rule actually concludes that category (fires returns its id,
+// "" = none does); those cases are dropped from the candidate, the rest may still be drafted from. A rule of the same
+// category that fires on none of them does not cover them: the AI, not the rule, handled those incidents. Without
+// fires, a category any rule names is skipped as before.
+func candidates(d *Data, set *rule.Set, minCases int, verifiedOnly, withoutLabel bool, fires func(id, category string) string) ([]Candidate, []string) {
 	covered := map[string]string{}
 	if set != nil {
 		for _, r := range set.Rules {
@@ -256,8 +262,35 @@ func candidates(d *Data, set *rule.Set, minCases int, verifiedOnly, withoutLabel
 	for _, c := range cats {
 		ids := by[c]
 		sort.Strings(ids)
+		if covered[c] != "" && fires != nil && len(ids) > 0 {
+			var kept, hit []string
+			rules := map[string]bool{}
+			for _, id := range ids {
+				if r := fires(id, c); r != "" {
+					hit = append(hit, id)
+					rules[r] = true
+				} else {
+					kept = append(kept, id)
+				}
+			}
+			names := make([]string, 0, len(rules))
+			for r := range rules {
+				names = append(names, r)
+			}
+			sort.Strings(names)
+			switch {
+			case len(kept) == 0:
+				notes = append(notes, fmt.Sprintf("%s: 已有规则 %s 在全部 %d 个案例上命中（同一结论），已覆盖，跳过", c, strings.Join(names, "、"), len(hit)))
+				continue
+			case len(hit) > 0:
+				notes = append(notes, fmt.Sprintf("%s: 已有规则 %s 在 %d 个案例上命中（%s），这些不作来源案例；其余 %d 个照常计算", c, strings.Join(names, "、"), len(hit), strings.Join(hit, "、"), len(kept)))
+			default:
+				notes = append(notes, fmt.Sprintf("%s: 类别已有规则 %s，但在这 %d 个案例上都没有命中，不算覆盖", c, covered[c], len(kept)))
+			}
+			ids = kept
+		}
 		switch {
-		case covered[c] != "":
+		case covered[c] != "" && fires == nil:
 			notes = append(notes, fmt.Sprintf("%s: 已有规则 %s 覆盖，跳过", c, covered[c]))
 		case len(ids) < minCases && unverified[c] > 0:
 			notes = append(notes, fmt.Sprintf("%s: 只有 %d 个确认正确且原因确已去掉的 AI 案例（需要 %d；另有 %d 个只是告警消失或换 pod 后好的，不算），跳过", c, len(ids), minCases, unverified[c]))
@@ -322,7 +355,11 @@ func Run(ctx context.Context, cfg Config) ([]Proposal, []string, error) {
 	default:
 		return nil, nil, fmt.Errorf("learn: evidence %q: want %q (bundle) or %q", cfg.Evidence, EvidenceBundle, EvidenceSymptom)
 	}
-	cands, notes := candidates(cfg.Data, cfg.Rules, cfg.MinCases, cfg.VerifiedOnly, cfg.WithoutHumanLabel)
+	var fires func(id, category string) string
+	if cfg.VerifiedOnly {
+		fires = pl.firing(ctx, cfg.Rules)
+	}
+	cands, notes := candidates(cfg.Data, cfg.Rules, cfg.MinCases, cfg.VerifiedOnly, cfg.WithoutHumanLabel, fires)
 	var out []Proposal
 	for _, c := range cands {
 		fmt.Fprintf(cfg.Log, "== %s: %d 个案例 %v\n", c.Category, len(c.Cases), c.Cases)

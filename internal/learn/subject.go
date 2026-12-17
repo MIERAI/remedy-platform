@@ -1,11 +1,13 @@
 package learn
 
 import (
+	"context"
 	"strconv"
 	"strings"
 
 	"github.com/MIERAI/remedy-platform/internal/ai"
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/diagnose"
 	"github.com/MIERAI/remedy-platform/internal/rule"
 	"github.com/MIERAI/remedy-platform/internal/source/bundle"
 )
@@ -52,4 +54,22 @@ func (s subject) eval(e contract.RuleEvidence) (*float64, string, error) {
 		return &v, "", nil
 	}
 	return nil, q, nil
+}
+
+// firing: whether the existing rules conclude a category on a case, replayed on the case's own subject (its bundle,
+// or its recorded symptom): the id of the rule whose conclusion it is, "" = none (also when the case is not in the
+// pool, or the replay fails: a rule that cannot be evaluated there did not fire).
+func (pl pool) firing(ctx context.Context, set *rule.Set) func(id, category string) string {
+	return func(id, category string) string {
+		sub, ok := pl.subj[id]
+		if !ok || set == nil {
+			return ""
+		}
+		eng := &diagnose.Engine{Rules: set, Sources: sub.sources}
+		d, _, err := eng.Trace(ctx, sub.symptom)
+		if err != nil || d.Rule == "" || d.Conclusion == nil || d.Conclusion.Category != category {
+			return ""
+		}
+		return d.Rule
+	}
 }
