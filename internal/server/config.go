@@ -525,6 +525,10 @@ type VerifyConfig struct {
 	RevertCause bool `yaml:"-"`
 	// RevertCauseSet: revert_cause as written (nil = not written: the default above).
 	RevertCauseSet *bool `yaml:"revert_cause,omitempty"`
+	// RevertReview: the regression watch's reverts are reviewed a settle period after the revert went live (design
+	// §6.40, revertreview.go): new alerts still firing or the incident's own symptom back → the revert was wrong, the
+	// verdict goes to the ledger and the fix may be proposed again (once). nil = off. Needs the regression watch.
+	RevertReview *RevertReviewConfig `yaml:"revert_review,omitempty"`
 	// RegressionLag: that lag period (default 6m; only with regression_lag_aware).
 	RegressionLag Duration `yaml:"regression_lag,omitempty"`
 	// Discriminating: a verify query that already held at detection (before the fix went live) is not counted as
@@ -536,6 +540,12 @@ type VerifyConfig struct {
 	// Cure: a resolution records what it rests on (outcome cure): cause_removed (a cause check held) or rollout (the
 	// fix replaced the target's pods, nothing checked the cause). Default off.
 	Cure bool `yaml:"cure,omitempty"`
+}
+
+// RevertReviewConfig: verify.revert_review. Settle: how long the revert is live before the alerts are watched, and
+// how long they are watched (default 10m: the review decides two settle periods after the revert went live).
+type RevertReviewConfig struct {
+	Settle Duration `yaml:"settle,omitempty"`
 }
 
 // RegressionOn: the regression watch is on (explicit, else with the trigger check).
@@ -1254,6 +1264,12 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 			Trigger: c.Verify.Trigger, Discriminating: c.Verify.Discriminating, Cure: c.Verify.Cure, Timeouts: c.timeouts()}
 		if c.Verify.RegressionOn() {
 			d.Verifier.Regression = c.Verify.regressionWatch()
+		}
+		if rr := c.Verify.RevertReview; rr != nil { // revertreview.go
+			if !c.Verify.RegressionOn() {
+				return fail(fmt.Errorf("verify.revert_review needs the regression watch (verify.regression_watch or verify.trigger)"))
+			}
+			d.RevertReview = &RevertReview{Settle: time.Duration(rr.Settle)}
 		}
 		if ksProv != nil && ksProv.Desired != nil { // a resync that had to remove fields: are they gone? (design §6.16)
 			d.Verifier.Remaining = remainingFields(ksProv)

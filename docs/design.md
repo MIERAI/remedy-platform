@@ -1122,6 +1122,28 @@ dep_localization: {source: prometheus, max_depth: 4, max_nodes: 12, where: suspe
 
 **验证**：重放闸门（改之前的 main 写的语料，294 次处理）0 差异（确认条件属于提案，不在重放里）。另外在数据仓库已有的 8105 次运行记录（1455 个提案，不含考试 / 盲测目录）上，用改前和改后的动物园默认值重算每个提案的确认条件：只有 2 处不同，正是 hosts 题的两个撤销（`config_regression`/network、`network_issue`/network：无 → 有）；再打开 `verify.fallback`，多 2 处（两个没有位置的 `config_drift` 重新同步：无 → 有）；剩下没有确认条件的 2 个是模板展不开，不变。新测试：`TestShippedConfigsVerifyEveryFixPlace`（每个能提出修法的位置在三份自带配置里都查得到默认值）、`TestZooVerifiesNetworkRevert`、`TestVerifyFallbackConfig`、`TestDefaultVerifyFallback`、`TestFallbackOpensPR`、`TestVerifyCategoriesNetwork`。内核没有改动。
 
+### 6.40 回退看守的撤销要复查（`verify.revert_review`，2026-12-17，默认关，登记未验证到 2027-01-31；契约 1.8）
+
+**起因**：数据仓库 2026-12-16 的审计（7732 次运行，回退看守撤销 154 次）有 22 次（14%）像是撤错了，全在同一种情况：修好之后被修的服务自己要一段时间才稳（数据库大版本升级题），这段时间里的告警被当成"修坏了"。温室实验的结构性结论之一是"撤销 / 降级不能是终局，要回头复查"。以前撤销之后没有任何东西再看它：撤得对不对，经验库和计数器都不知道，原事件也不会再提同一个修法（它在已试列表里）。
+
+**做法**（只用平台自己的信号，和题目无关）：
+- 回退看守开撤销事件时（`openRevert`），开关开着就在撤销事件的症状注解上记下复查要用的东西：看守点名的新告警（`remedy.revert_alerts`，告警身份同 §6.3 回退检测：告警名 / 对象）、原事件触发告警的查询（`verify.TriggerQuery`）、数据源、被判回退的那条结果（JSON）。
+- 撤销事件进入验证（撤销已上线）时，每一轮记下上线时间（`remedy.revert_live`；内核在验证结束时会清掉 `LiveAt`，所以复查自己记）。
+- 撤销上线满 **2 个 settle**（默认 settle 10 分钟；第一个 settle 让告警消下去，第二个用来看）后复查（`verifycheck.ReviewRevert`）：
+  - 看守点名的新告警在 [上线 + settle, 现在] 里还响过（`max_over_time(ALERTS{…namespace…}[…])`，按同一告警身份比）→ 撤销没让它们停，**不是修法引起的**：撤销错了；
+  - 原事件的触发告警在撤销上线后又响过（`max_over_time((TriggerQuery)[…:30s])`）→ **修法当时是有效的**：撤销错了；
+  - 都没有 → 撤销对了。
+  - 查询出错：下一轮再问；到期后再过 2 个 settle 还不行，记 `inconclusive`，不写结果。
+- **记账**：经验库多一条结果，状态 `revert-wrong` / `revert-confirmed`（契约 1.8，新的状态值，老版本的读者当作"未解决"，不算修好），键是 `<事件>.review`（不覆盖原事件自己的结果），抄下被判回退那条的提案、类别、诊断者、模型、条目、操作；说明里写为什么。**计数器**：同一事件同一提案有 `revert-wrong` 时，那条 `regressed` 不算失败——按操作的精度（`gate.OpPrecision.Stats`）不计样本；知识库统计（`remedy knowledge stats`）只算命中、不算验证（总数里列 `reviews` / `wrong_reverts`）；复查结果自己哪里都不计。`revert-confirmed` 什么都不改。
+- **撤错了 → 把修法还给原事件**（`WithFixBack`）：修法从原事件的 `previous_fixes` 拿掉，已试列表里那一条的结果改成 `revert-wrong`（模型重新诊断时看得到"上次撤销是错的"）；原事件是 `report-only` / `not-effective` 且没有别的未结事件占着同一症状时，重新打开诊断；别的状态只拿掉已试、不动状态；已解决的不动。**同一事件同一修法只还一次**：已经有一条 `revert-wrong` 的，第二次只记录（不会无限"修 → 撤 → 修"）。
+- 修法再提时要开新的 PR：开关开着时，提案器对所有根治修法（不只是没有字段的）都在分支已有合并的 PR 时换新一轮编号（`propose.Proposer.RoundAfterMerge`，`-r2`、`-r3`…）。
+- 加载检查：必须开着回退看守（`verify.regression_watch` 或 `verify.trigger`）。
+- 动物园：`ZOO_REVERT_REVIEW=on` 写 `verify: {revert_review: {settle: 3m}}`（撤销上线 6 分钟后复查）；有待复查的撤销事件时运行不算结束（`server.ReviewPending`，仍受题目时限）。
+
+**内核**：`internal/server/server.go` +3 行（`Deps.RevertReview` 一个字段和它的注释；`act` 在验证之后调用一次 `reviewReverts`，关着时什么都不做），4266 → 4269。其余在 `internal/server/revertreview.go`（胶水）、`internal/verifycheck/revertreview.go`（复查的查询和判定）、`internal/server/regression.go`（关着时注解是 nil）。
+
+**验证**：重放闸门（改之前的 main 写的语料，7 个变体共 294 次处理）开关关着 0 差异。新测试：`TestRevertReviewWrong`（新告警还在 → `revert-wrong`、键 `inc.review`、原事件重开、已试拿掉；第二次撤错只记录）、`TestRevertReviewReturnedAndConfirmed`、`TestRevertReviewOff`、`TestRevertReviewOtherIncident`、`TestRevertReviewConfig`、`TestReviewRevert`、`TestOpStatsWrongRevert`、`TestStatsWrongRevert`、`TestRoundAfterMerge`、动物园开关 `TestSwitchKnobs`。
+
 ## 7. 架构
 
 ```

@@ -10,6 +10,8 @@ package main
 //	ZOO_DEAD_LETTER=on        dead_letter: {max_failures: 5} — an incident whose steps failed 5 times within 2h is
 //	                          parked report-only (A5 step 3); the block also turns the intake part (switch
 //	                          dead_letter: unparseable pushes to <state>/dead-letters.jsonl, unmapped counts) on
+//	ZOO_REVERT_REVIEW=on      verify.revert_review: {settle: 3m} — the regression watch's reverts are reviewed 6m after
+//	                          the revert went live (zoo-scaled; the run waits for a pending review)
 //	ZOO_OBS_GAP=on            observability_gap: {source: prometheus, definitions: {dir: obsgap-defs}} — the zoo has
 //	                          no SLO definition repository: the directory (next to the rendered config) is empty, so
 //	                          the check reads the selector from the alerting rule's absent() expression and is report
@@ -37,6 +39,7 @@ var switchKnobs = []struct{ env, section, key, value string }{
 	{"ZOO_RESTART_INTENSITY", "restart_limit", "intensity", "{limit: 3, window: 30m, backoff: 10m}"},
 	{"ZOO_PARTIAL_REVERT", "propose", "partial_revert", "true"},
 	{"ZOO_DEAD_LETTER", "dead_letter", "max_failures", "5"},
+	{"ZOO_REVERT_REVIEW", "verify", "revert_review", "{settle: 3m}"},
 }
 
 // presentKnobs: switches the zoo templates already turn on. key "" = the whole top-level section is the switch.

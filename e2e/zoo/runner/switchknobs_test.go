@@ -55,7 +55,7 @@ func TestSwitchKnobsRender(t *testing.T) {
 		t.Fatalf("unset changed the config (%v)", err)
 	}
 	for _, v := range []string{"", "off"} {
-		m := map[string]string{"ZOO_RESTART_REPEAT": v, "ZOO_RESTART_INTENSITY": v, "ZOO_PARTIAL_REVERT": v, "ZOO_OBS_GAP": v, "ZOO_DEAD_LETTER": v}
+		m := map[string]string{"ZOO_RESTART_REPEAT": v, "ZOO_RESTART_INTENSITY": v, "ZOO_PARTIAL_REVERT": v, "ZOO_OBS_GAP": v, "ZOO_DEAD_LETTER": v, "ZOO_REVERT_REVIEW": v}
 		if got, err := switchKnobsOn(cfg, env(m)); err != nil || got != cfg {
 			t.Fatalf("%q changed the config (%v)", v, err)
 		}
@@ -80,6 +80,7 @@ func TestSwitchKnobsRender(t *testing.T) {
 		{"ZOO_RESTART_REPEAT", "on", "restart_limit.repeat"},
 		{"ZOO_RESTART_INTENSITY", "on", "restart_limit.intensity"},
 		{"ZOO_PARTIAL_REVERT", "on", "propose.partial_revert"},
+		{"ZOO_REVERT_REVIEW", "on", "verify.revert_review"},
 		{"ZOO_OBS_GAP", "on", "observability_gap"},
 		{"ZOO_OP_PRECISION", "on", "gate.op_precision"},
 		{"ZOO_HORIZONTAL_SCAN", "on", "horizontal_scan"},
@@ -119,6 +120,9 @@ func TestSwitchKnobsRender(t *testing.T) {
 	}
 	if d := loadRendered(t, dir, must2(switchKnobsOn(cfg, env(map[string]string{"ZOO_DEAD_LETTER": "on"})))).DeadLetter; d == nil || d.MaxFailures != 5 || d.Window != 0 || d.File != "" {
 		t.Errorf("dead_letter %+v", d)
+	}
+	if rr := loadRendered(t, dir, must2(switchKnobsOn(cfg, env(map[string]string{"ZOO_REVERT_REVIEW": "on"})))).Verify.RevertReview; rr == nil || time.Duration(rr.Settle) != 3*time.Minute {
+		t.Errorf("revert_review %+v", rr)
 	}
 }
 

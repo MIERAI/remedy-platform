@@ -60,15 +60,17 @@ func OpSample(o contract.Outcome) (effective, sample bool) {
 	return false, false // rejected, report-only, no-fix: never went live
 }
 
-// Stats over outcomes (most recent first) of op on track.
+// Stats over outcomes (most recent first) of op on track. A regressed outcome whose revert a revert review found
+// wrong (contract.WrongReverts, verify.revert_review) is no sample: the regression was not the change's doing.
 func (g *OpPrecision) Stats(outcomes []contract.Outcome, op, track string) OpStats {
 	w, _, _ := g.params()
+	wrong := contract.WrongReverts(outcomes)
 	var s OpStats
 	for _, o := range outcomes {
 		if s.Samples >= w {
 			break
 		}
-		if o.Op != op || o.Track != track {
+		if o.Op != op || o.Track != track || (o.State == contract.OutcomeRegressed && wrong[o.ReviewKey()]) {
 			continue
 		}
 		eff, ok := OpSample(o)

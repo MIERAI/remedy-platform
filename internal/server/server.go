@@ -106,6 +106,8 @@ type Deps struct {
 	Trace *trace.Tracer
 	// DeadLetters: optional; an incident whose steps keep failing is parked report-only (restart.go failed; nil = off).
 	DeadLetters DeadLetterPolicy
+	// RevertReview: optional; the review of the regression watch's reverts (revertreview.go; nil = off).
+	RevertReview *RevertReview
 	// MaxAttempts: see DefaultMaxAttempts (0 = default, < 0 = no limit).
 	MaxAttempts int
 	Log         *slog.Logger
@@ -380,6 +382,7 @@ func (s *Server) act(ctx context.Context, r *Report, now time.Time) error {
 			return err
 		}
 	}
+	s.reviewReverts(ctx, r, now) // 6. revertreview.go: no-op when off
 
 	return nil
 }

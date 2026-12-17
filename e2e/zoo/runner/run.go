@@ -361,7 +361,8 @@ loop:
 				log.Printf("%s: PR %s left open (ZOO_NO_MERGE=on)", s.ID, inc.PR.Branch)
 				event("pr-left-open", inc.PR.Branch)
 			}
-			if !runTerminal(inc.State, healPending || (!healedAt.IsZero() && time.Since(healedAt) < 5*time.Minute), noMerge) {
+			if !runTerminal(inc.State, healPending || (!healedAt.IsZero() && time.Since(healedAt) < 5*time.Minute), noMerge) ||
+				server.ReviewPending(inc) { // ZOO_REVERT_REVIEW: a revert whose review has not decided yet
 				allTerminal = false
 			}
 		}
