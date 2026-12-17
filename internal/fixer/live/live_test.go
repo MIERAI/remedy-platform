@@ -175,7 +175,7 @@ func TestContaminated(t *testing.T) {
 		"kubectl delete pods --all -A":                 "across all namespaces",
 		"kubectl --kubeconfig ~/.kube/config get pods": "kubeconfig",
 		"kubectl --context other get pods":             "another cluster",
-		"cat /srv/data/state.json":                      "host path",
+		"cat /srv/data/state.json":                     "host path",
 		"rm -rf ../../x":                               "host path",
 		"ssh buildhost ls":                             "host tool ssh",
 		"docker ps":                                    "host tool docker",
