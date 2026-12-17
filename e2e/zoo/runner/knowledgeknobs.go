@@ -15,7 +15,10 @@ package main
 //	ZOO_LEDGER_EXPORT=on       after each scenario, the outcomes of its incidents (merged or on an open ledger PR) are
 //	                           copied to <out>/<scenario>/ledger/outcomes/<yyyy>/<key>.json; the batch archive brings
 //	                           them home, and `runner -collect-outcomes DIR <run dirs>` merges them into one
-//	                           experiment ledger directory (remedy knowledge stats --dir / screen --dir).
+//	                           experiment ledger directory (remedy knowledge stats --dir / screen --dir); with
+//	                           -collect-git the directory is (made) a local git repository and the collected files
+//	                           are committed on main, so learn / knowledge apply can open their PRs on it (--ledger
+//	                           <dir>; a human merges with remedy pr merge). Nothing is pushed anywhere.
 //	ZOO_LEDGER_CASES=on        ledger.cases: true — every outcome is recorded with its case (the symptom with the
 //	                           platform's facts, marked data_class synthetic); with ZOO_LEDGER_EXPORT=on the cases are
 //	                           exported to <out>/<scenario>/ledger/cases/<category>/<id>.json and collected with the
@@ -250,4 +253,45 @@ func collectCase(into, p, rel string, n *int) error {
 	}
 	*n++
 	return os.WriteFile(dst, b, 0o644)
+}
+
+// ledgerGit makes dir a local git repository (git init -b main when it is none) and commits what collectOutcomes
+// wrote under outcomes/ (and cases/, when cases were exported) on main. An existing repository must have main checked
+// out; files outside those are not touched. Returns the commit ("" = nothing new).
+func ledgerGit(dir, msg string) (string, error) {
+	run := func(args ...string) (string, error) {
+		c := exec.Command("git", append([]string{"-c", "user.name=remedy-zoo", "-c", "user.email=remedy-zoo@localhost", "-c", "commit.gpgsign=false"}, args...)...)
+		c.Dir = dir
+		out, err := c.CombinedOutput()
+		if err != nil {
+			return "", fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
+		if _, err := run("init", "-q", "-b", "main"); err != nil {
+			return "", err
+		}
+	} else if b, err := run("symbolic-ref", "--short", "HEAD"); err != nil || b != "main" {
+		return "", fmt.Errorf("%s: main must be checked out (have %q)", dir, b)
+	}
+	var paths []string // what the collector writes: outcomes/, and cases/ when cases were exported
+	for _, p := range []string{"outcomes", "cases"} {
+		if _, err := os.Stat(filepath.Join(dir, p)); err == nil {
+			paths = append(paths, p)
+		}
+	}
+	if len(paths) == 0 {
+		return "", nil
+	}
+	if _, err := run(append([]string{"add", "--"}, paths...)...); err != nil {
+		return "", err
+	}
+	if st, err := run(append([]string{"status", "--porcelain", "--"}, paths...)...); err != nil || st == "" {
+		return "", err
+	}
+	if _, err := run(append([]string{"commit", "-q", "-m", msg, "--"}, paths...)...); err != nil {
+		return "", err
+	}
+	return run("rev-parse", "HEAD")
 }

@@ -41,6 +41,7 @@ var Plugins = []string{
 	"internal/context",
 	"internal/deploc",
 	"internal/diffdx",
+	"internal/recentcommit",
 	"internal/fixer",
 	"internal/forge",
 	"internal/source",
