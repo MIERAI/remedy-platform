@@ -17,6 +17,7 @@ import (
 
 	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/fixer/live"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 )
 
@@ -50,7 +51,7 @@ func Eligible(d contract.Diagnosis) (bool, string) {
 			r += ": " + d.Reason
 		}
 		return false, r
-	case d.Conclusion.Layer == contract.L0NoFix:
+	case d.Conclusion.Layer == contract.L0NoFix && (d.Fix == nil || d.Fix.Plugin != live.Plugin): // a live op acts whatever the layer (§6.40)
 		return false, i18n.T("elig.l0") + d.Conclusion.Cause
 	case d.Fix == nil:
 		return false, i18n.T("elig.no-fix")

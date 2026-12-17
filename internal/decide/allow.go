@@ -15,6 +15,9 @@ const (
 	// ActionFix: a fix the conclusion brings (a category's fix, a model-filled template, a platform fix) that Decide
 	// keeps.
 	ActionFix = "fix"
+	// ActionAll: every action and every op (allow-list v3: "all where × all ops"); in mitigations, every mitigation op.
+	// Only a synthetic-data instance may configure it (the configuration check refuses it otherwise).
+	ActionAll = "*"
 )
 
 // An action can also be one change op, written <plugin>/<op> (the ops of the fixer plugins: gitops/resync,
@@ -78,14 +81,14 @@ func (p *AllowPolicy) Validate() error {
 	}
 	check := func(where string, acts []string) error {
 		for _, a := range acts {
-			if a != ActionRevert && a != ActionFix && !opAction(a) {
+			if a != ActionRevert && a != ActionFix && a != ActionAll && !opAction(a) {
 				return fmt.Errorf("action_policy.allow%s: unknown action %q (%s | %s | <plugin>/<op>)", where, a, ActionRevert, ActionFix)
 			}
 		}
 		return nil
 	}
 	for _, m := range p.Mitigations {
-		if !opAction(m) {
+		if m != ActionAll && !opAction(m) {
 			return fmt.Errorf("action_policy.allow.mitigations: %q is not <plugin>/<op>", m)
 		}
 	}
@@ -156,7 +159,7 @@ func (p *AllowPolicy) deny(category string, w Where, confidence *float64, action
 		op = fix.Plugin + "/" + fix.Op
 	}
 	for _, a := range acts {
-		if a == action || (op != "" && a == op) {
+		if a == ActionAll || a == action || (op != "" && a == op) {
 			return ""
 		}
 	}
@@ -195,7 +198,7 @@ func (p *AllowPolicy) Final(d *contract.Diagnosis) (fixWhy, mitWhy string) {
 		op := m.Fix.Plugin + "/" + m.Fix.Op
 		ok := false
 		for _, a := range p.Mitigations {
-			ok = ok || a == op
+			ok = ok || a == op || a == ActionAll
 		}
 		if !ok {
 			mitWhy = "mitigation " + op + " is not in action_policy.allow.mitigations"

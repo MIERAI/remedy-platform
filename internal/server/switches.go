@@ -95,6 +95,10 @@ var Switches = []Switch{
 	unverified("dead_letter", "intake: unparseable pushes to a dead-letter file (redacted excerpt), unmapped alerts counted and listed per round", whyFirst, func(c *Config) bool { return c.DeadLetter != nil }),
 	unverified("dead_letter.max_failures", "incidents: a step that keeps failing (error, panic, timeout, pass_max) is counted on the incident; at max_failures within window it is parked report-only for a human and never proposed", whyFirst, func(c *Config) bool { return c.DeadLetter != nil && c.DeadLetter.MaxFailures > 0 }),
 	unverified("verify.fallback", "a proposal with no verify spec from its diagnosis or verify.defaults is checked by its triggering alert stopping plus workload health instead of being report-only", whyFirst, func(c *Config) bool { return c.Verify.Fallback != nil }),
+	unverified("live_actions", "SYNTHETIC ONLY: after a diagnosis without a platform change, the model names one live op (restart, exec, k8s-delete, k8s-patch), applied directly and verified", whyFirst, func(c *Config) bool { return c.LiveActions != nil }),
+	unverified("live_actions.exec_evidence", "SYNTHETIC ONLY: the source exec (a command in a container) for the diagnosis and cause checks", whyFirst, func(c *Config) bool { return c.LiveActions != nil && c.LiveActions.ExecEvidence }),
+	unverified("free_repair", "SYNTHETIC ONLY: after a diagnosis without a platform change, a free repair session (the model runs any command in the lane's sandboxed shell), then verified; contamination marked", whyFirst, func(c *Config) bool { return c.FreeRepair != nil }),
+	unverified("free_repair.exec_evidence", "SYNTHETIC ONLY: the source exec for the diagnosis and cause checks", whyFirst, func(c *Config) bool { return c.FreeRepair != nil && c.FreeRepair.ExecEvidence }),
 	unverified("action_policy.revert_upstream", "revert-change may undo the commit of the upstream workload the platform's facts name (same namespace and repository)", whyFirst, func(c *Config) bool { return c.ActionPolicy.RevertUpstream }),
 
 	// default: on unless turned off
@@ -175,6 +179,8 @@ var notSwitches = map[string]string{
 	"knowledge_policy.promote":    "parameters: consecutive_correct",
 	"knowledge_policy.demote":     "parameters: shadow_failures / demoted_failures / window",
 	"observability_gap.callers":   "part of observability_gap",
+	"live_actions.verify":         "parameters: the live ops' check (source / within / hold)",
+	"free_repair.verify":          "parameters: the free repair's check (source / within / hold)",
 }
 
 // unverifiedOn: the unverified switches this config turns on.
