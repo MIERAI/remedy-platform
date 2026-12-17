@@ -19,6 +19,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/diagnose"
 	"github.com/MIERAI/remedy-platform/internal/port"
+	"github.com/MIERAI/remedy-platform/internal/recentcommit"
 	"github.com/MIERAI/remedy-platform/internal/store"
 	"github.com/MIERAI/remedy-platform/internal/trace"
 	"github.com/MIERAI/remedy-platform/internal/verify"
@@ -74,6 +75,9 @@ func (c *Config) modelFreeStageNames() []string {
 	}
 	if c.DepLocalization != nil {
 		out = append(out, "dep_localization")
+	}
+	if c.ActionPolicy.RevertRecentCommit {
+		out = append(out, recentcommit.StageName)
 	}
 	return out
 }

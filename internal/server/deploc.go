@@ -60,5 +60,8 @@ func (c *Config) modelFreeStages() []func(contract.Symptom) (contract.Diagnosis,
 	if st := c.depLocStage(); st != nil {
 		out = append(out, st)
 	}
+	if st := c.recentCommitStage(); st != nil { // recentcommit.go: last
+		out = append(out, st)
+	}
 	return out
 }

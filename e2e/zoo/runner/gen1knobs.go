@@ -206,7 +206,7 @@ func actionAllowOn(rendered string, getenv func(string) string, readFile func(st
 // gen1EnvSummary: the switches of this file that are set, for the run's log.
 func gen1EnvSummary(getenv func(string) string) string {
 	var out []string
-	for _, k := range append([]string{"ZOO_VOCAB", "ZOO_GEN1_FIXES", "ZOO_REVERT_ONLY_CAUSE", "ZOO_REVERT_UPSTREAM", "ZOO_REVERT_NETWORK_FIELDS", "ZOO_REGRESSION_LAG", "ZOO_REVERT_CAUSE", "ZOO_NOAI_FIXES", "ZOO_ACTION_ALLOW", "ZOO_DOMAIN", "ZOO_ARBITRATION", "ZOO_KNOWLEDGE_DIR", "ZOO_KNOWLEDGE_SHADOW", "ZOO_LEDGER_LABEL", "ZOO_LEDGER_EXPORT"}, switchKnobEnvs()...) {
+	for _, k := range append([]string{"ZOO_VOCAB", "ZOO_GEN1_FIXES", "ZOO_REVERT_ONLY_CAUSE", "ZOO_REVERT_UPSTREAM", "ZOO_REVERT_NETWORK_FIELDS", "ZOO_REGRESSION_LAG", "ZOO_REVERT_RECENT_COMMIT", "ZOO_REVERT_CAUSE", "ZOO_NOAI_FIXES", "ZOO_ACTION_ALLOW", "ZOO_DOMAIN", "ZOO_ARBITRATION", "ZOO_KNOWLEDGE_DIR", "ZOO_KNOWLEDGE_SHADOW", "ZOO_LEDGER_LABEL", "ZOO_LEDGER_EXPORT"}, switchKnobEnvs()...) {
 		if v := strings.TrimSpace(getenv(k)); v != "" {
 			out = append(out, k+"="+v)
 		}
