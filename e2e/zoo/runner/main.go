@@ -322,6 +322,9 @@ func main() {
 		pick = p
 		log.Printf("only failing in %s: %d scenarios", *onlyFailing, len(pick))
 	}
+	if mergeKey, err = loadMergeKey(os.Getenv, scenarioDir(r.zoo, *set), pick); err != nil { // coldstartknobs.go
+		log.Fatal(err)
+	}
 	if *nLanes < 1 || *nLanes > len(lanes) {
 		log.Fatalf("-lanes 1..%d", len(lanes))
 	}
