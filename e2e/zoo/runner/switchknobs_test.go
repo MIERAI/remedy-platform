@@ -10,11 +10,24 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/server"
 )
 
+// optionOn: whether c turns on an option-status switch a knob of this file still writes (options have no On check in
+// the registry: observability_gap became an option on 2026-12-17).
+var optionOn = map[string]func(*server.Config) bool{
+	"observability_gap": func(c *server.Config) bool { return c.ObsGap != nil },
+}
+
 // switchOn: the registry's own test of whether c turns the switch key on (server.Switches).
 func switchOn(t *testing.T, c *server.Config, key string) bool {
 	t.Helper()
 	for _, s := range server.Switches {
 		if s.Key == key {
+			if s.On == nil {
+				on, ok := optionOn[key]
+				if !ok {
+					t.Fatalf("switch %s has no On check and no optionOn entry", key)
+				}
+				return on(c)
+			}
 			return s.On(c)
 		}
 	}

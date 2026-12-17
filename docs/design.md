@@ -1122,6 +1122,20 @@ dep_localization: {source: prometheus, max_depth: 4, max_nodes: 12, where: suspe
 
 **验证**：重放闸门（改之前的 main 写的语料，294 次处理）0 差异（确认条件属于提案，不在重放里）。另外在数据仓库已有的 8105 次运行记录（1455 个提案，不含考试 / 盲测目录）上，用改前和改后的动物园默认值重算每个提案的确认条件：只有 2 处不同，正是 hosts 题的两个撤销（`config_regression`/network、`network_issue`/network：无 → 有）；再打开 `verify.fallback`，多 2 处（两个没有位置的 `config_drift` 重新同步：无 → 有）；剩下没有确认条件的 2 个是模板展不开，不变。新测试：`TestShippedConfigsVerifyEveryFixPlace`（每个能提出修法的位置在三份自带配置里都查得到默认值）、`TestZooVerifiesNetworkRevert`、`TestVerifyFallbackConfig`、`TestDefaultVerifyFallback`、`TestFallbackOpensPR`、`TestVerifyCategoriesNetwork`。内核没有改动。
 
+### 6.40 开关清理第 6 步（A6）：证据已经够的 5 个开关定下结局（2026-12-17）
+
+19 个 `unverified` 开关（§7.5）继续等实验；下面 5 个不用再测，结局按已有的结果和用户的决定定下，登记表里移出 `unverified`（不再记 WARN、不再有到期日）。没有开关被删除。
+
+| 开关 | 新状态 | 依据 |
+|---|---|---|
+| `verify.cure` | `default`：不写 = 开，写 `false` = 关（`defaults.go`，不需要别的事实） | 运行时只**记录**这次修好靠的是什么（`cause_removed` / `rollout`），多一次指标查询，不改任何决定；读它的只有 `gate.exclude_rollout_cures`（默认关）和离线的 `remedy learn`、知识库统计——这两处把"只是换了 pod"的修好排除在学习和转正之外，正是闭环的规矩（§7.6"转正以原因去掉为准"）。闭环试点 1、2（2026-12-16，30 次运行）都开着，试点 2 修好记录 15/15 是 `cause_removed`。 |
+| `observability_gap` | `option`（默认关） | 开关之夜（gen2/RESULT-switch-night-1216）46 题里 21 次运行触发，全是只出报告（`fix=false`），分数无差别；七开关全开组逐题查（research/2026-12-17-swa-harm）：它拿的是事件副本、在诊断之后跑，不可能改变结果。手动命令（2026-12-02 生产用过）、事故手册草稿、SLO 修复插件依赖它，用户 2026-12-17 定不删。 |
+| `verify.regression_lag_aware`（R3） | `option`（默认关） | 2026-12-16 用模型 46 题 × 3：看守撤回 对照 2/138 → 开 0/138，基数太小定不了效果（gen2/RESULT-night-1216-model §1）；历史撤回审计误撤嫌疑 14%，全在一道题。用户 2026-12-17 定保持关。 |
+| `kube_state.without` | `option` | 拿掉部分证据做对照的**实验工具**（`ZOO_EVIDENCE=off` 用它），本来就不是要推广的行为。 |
+| `ledger.cases` | `option` | 只是把结果连同案例存进账本（数据类别标在案例上），和 `regression`、`trace` 一样是存储 / 数据类别的选择，不改诊断和动作；闭环要用时打开。 |
+
+**验证**：重放闸门（改之前的 main 写的语料，294 次处理）0 差异（`verify.cure` 属于验证器，不在重放里，由 `TestCureDefault` 把关）。动物园模板没有写 `cure`，所以从这一版起动物园的运行都记 `cure`；要"关"写 `verify: {cure: false}`。`ZOO_GEN1_FIXES=resolved` 照旧写 `cure: true`（和默认相同）。
+
 ## 7. 架构
 
 ```
@@ -1223,11 +1237,11 @@ remedy-platform
 
 | 状态 | 含义 | 数量（2026-12-15） |
 |---|---|---|
-| `default` | 默认开，开关留着是为了能关掉（`domain.enabled`、`cascade.hold` 等；2026-12-17 起加上 §6.38 的三个） | 12 |
-| `option` | 真正的配置选择，保持现状（数据类别、实验室、观测范围、成本、存储） | 32 |
-| `unverified` | 没测过或等着测；**到期日 2027-01-31** | 23 |
+| `default` | 默认开，开关留着是为了能关掉（`domain.enabled`、`cascade.hold` 等；2026-12-17 起加上 §6.38 的三个和 §6.40 的 `verify.cure`） | 13 |
+| `option` | 真正的配置选择，保持现状（数据类别、实验室、观测范围、成本、存储；2026-12-17 起加上 §6.40 的四个） | 36 |
+| `unverified` | 没测过或等着测；**到期日 2027-01-31** | 19 |
 
-`unverified` 分三类：① 第一版就有、从没测过：`consistency`、`horizontal_scan`、`observability_gap`、`gate.op_precision`、`propose.partial_revert`、`kube_state.without`、`knowledge_runtime.shadow`（§7.6 第 5 步）、`verify.fallback`（§6.39，2026-12-17 加）、`action_policy.revert_network_fields`（§6.36，2026-12-16 加；`action_policy.revert_recent_commit`（§6.37）2026-12-16 加、2026-12-17 改为默认，见 §6.38）；和 `action_policy.revert_upstream` 一起曾共 22 个，2026-12-16 删掉 `ai.samples`、`peer_diff` 后 20 个，见 §6.34）；② 大测时量：`restart_limit.repeat` / `.intensity`、`pipeline.arbitration: conservative`、`differential`、`dep_localization`；③ 闭环阶段量：`verify.discriminating`、`verify.cure`、`gate.exclude_rollout_cures`、`verify.trigger`、`ledger.cases`（2026-12-16 加）；`action_policy.revert_only_cause`、`verify.revert_cause` 2026-12-17 改为默认（§6.38）。到期前要决定：改成默认、留作选项，或者连代码一起删（§6.34 的做法）。
+`unverified` 分三类：① 第一版就有、从没测过：`consistency`、`horizontal_scan`、`observability_gap`、`gate.op_precision`、`propose.partial_revert`、`kube_state.without`、`knowledge_runtime.shadow`（§7.6 第 5 步）、`verify.fallback`（§6.39，2026-12-17 加）、`action_policy.revert_network_fields`（§6.36，2026-12-16 加；`action_policy.revert_recent_commit`（§6.37）2026-12-16 加、2026-12-17 改为默认，见 §6.38）；和 `action_policy.revert_upstream` 一起曾共 22 个，2026-12-16 删掉 `ai.samples`、`peer_diff` 后 20 个，见 §6.34）；② 大测时量：`restart_limit.repeat` / `.intensity`、`pipeline.arbitration: conservative`、`differential`、`dep_localization`；③ 闭环阶段量：`verify.discriminating`、`verify.cure`、`gate.exclude_rollout_cures`、`verify.trigger`、`ledger.cases`（2026-12-16 加）；`action_policy.revert_only_cause`、`verify.revert_cause` 2026-12-17 改为默认（§6.38）。2026-12-17（§6.40）：`verify.cure` 改为默认，`observability_gap`、`kube_state.without`、`ledger.cases`、`verify.regression_lag_aware` 改为选项，剩 19 个。到期前要决定：改成默认、留作选项，或者连代码一起删（§6.34 的做法）。
 
 - **加载时**：配置打开了 `unverified` 开关，每个开关记一行 WARN（开关名、到期日、负责人）。行为不变，不失败。
 - **自动检查**（`go test ./internal/server -run Switch`，属于常规测试）：① 遍历 `Config` 类型，每个布尔键和每个块（指针节，nil = 关）都必须在登记表里，或者在 `notSwitches`（证据来源、症状来源、参数组、开关的容器，各写理由）里——新开关不登记就过不了测试；登记的键必须真的存在。② 今天（UTC）过了某个 `unverified` 开关的到期日 → 测试失败，直到它被决定。其他测试用固定时钟，不依赖今天的日期。
