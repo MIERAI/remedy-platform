@@ -86,15 +86,17 @@ var Switches = []Switch{
 	// unverified: waiting for the closed loop
 	unverified("verify.discriminating", "verify checks that already held at detection are not evidence", whyClosedLoop, func(c *Config) bool { return c.Verify.Discriminating }),
 	unverified("verify.revert_cause", "a resolved revert-change records a cause check when the culprit commit's change is gone from the live workload", whyClosedLoop, func(c *Config) bool { return c.Verify.RevertCause }),
+	unverified("ledger.cases", "every outcome is recorded with its case (the symptom with the platform's facts, marked with data_class) for learning from symptom facts", whyClosedLoop, func(c *Config) bool { return c.Ledger.Cases }),
 	unverified("verify.cure", "a resolution records cause_removed vs rollout", whyClosedLoop, func(c *Config) bool { return c.Verify.Cure }),
 	unverified("gate.cold_start", "a model conclusion stopped only for too few samples whose fix reverts the platform-found commit becomes a low-trust draft PR; merges become labels (1 in 5 audited)", whyClosedLoop, func(c *Config) bool { return c.Gate.ColdStart }, "safety_policy.accuracy_gate.cold_start"),
 	unverified("gate.exclude_rollout_cures", "rollout-only cures not counted accurate in the gate", whyClosedLoop, func(c *Config) bool { return c.Gate.ExcludeRolloutCures }),
 	unverified("verify.trigger", "resolve only after the triggering alert stops firing", whyClosedLoop, func(c *Config) bool { return c.Verify.Trigger }),
 	unverified("action_policy.revert_only_cause", "revert a commit only when it removes just the cause", whyClosedLoop, func(c *Config) bool { return c.ActionPolicy.RevertOnlyCause }, "safety_policy.revert_only_cause"),
-	unverified("action_policy.revert_network_fields", "revert a commit that changed only the workload's own pod template network fields (hostAliases, dnsPolicy, dnsConfig, hostNetwork, ports)", whyFirst, func(c *Config) bool { return c.ActionPolicy.RevertNetworkFields }, "safety_policy.revert_network_fields"),
+	unverified("action_policy.revert_network_fields", "revert a commit that changed only the workload's own pod template network fields (hostAliases, dnsPolicy, dnsConfig, ports)", whyFirst, func(c *Config) bool { return c.ActionPolicy.RevertNetworkFields }, "safety_policy.revert_network_fields"),
 	unverified("verify.regression_lag_aware", "the regression watch waits out the original fault's lag (SLO burn alerts, alerts pending since the symptom, the upstream workload of a revert)", whyFirst, func(c *Config) bool { return c.Verify.RegressionLagAware }),
 	unverified("dead_letter", "intake: unparseable pushes to a dead-letter file (redacted excerpt), unmapped alerts counted and listed per round", whyFirst, func(c *Config) bool { return c.DeadLetter != nil }),
 	unverified("dead_letter.max_failures", "incidents: a step that keeps failing (error, panic, timeout, pass_max) is counted on the incident; at max_failures within window it is parked report-only for a human and never proposed", whyFirst, func(c *Config) bool { return c.DeadLetter != nil && c.DeadLetter.MaxFailures > 0 }),
+	unverified("action_policy.revert_recent_commit", "model-free: revert the alerting workload's most recent repository commit when its fields fit the symptom's family (stage recent_commit)", whyFirst, func(c *Config) bool { return c.ActionPolicy.RevertRecentCommit }),
 	unverified("action_policy.revert_upstream", "revert-change may undo the commit of the upstream workload the platform's facts name (same namespace and repository)", whyFirst, func(c *Config) bool { return c.ActionPolicy.RevertUpstream }),
 
 	// default: on unless turned off
