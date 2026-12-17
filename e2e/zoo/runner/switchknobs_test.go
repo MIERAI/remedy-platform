@@ -68,7 +68,7 @@ func TestSwitchKnobsRender(t *testing.T) {
 		t.Fatalf("unset changed the config (%v)", err)
 	}
 	for _, v := range []string{"", "off"} {
-		m := map[string]string{"ZOO_RESTART_REPEAT": v, "ZOO_RESTART_INTENSITY": v, "ZOO_PARTIAL_REVERT": v, "ZOO_OBS_GAP": v, "ZOO_DEAD_LETTER": v}
+		m := map[string]string{"ZOO_RESTART_REPEAT": v, "ZOO_RESTART_INTENSITY": v, "ZOO_PARTIAL_REVERT": v, "ZOO_OBS_GAP": v, "ZOO_DEAD_LETTER": v, "ZOO_INTAKE_MERGE": v, "ZOO_INTAKE_STORM": v}
 		if got, err := switchKnobsOn(cfg, env(m)); err != nil || got != cfg {
 			t.Fatalf("%q changed the config (%v)", v, err)
 		}
@@ -90,6 +90,9 @@ func TestSwitchKnobsRender(t *testing.T) {
 		env, val, key string
 	}{
 		{"ZOO_DEAD_LETTER", "on", "dead_letter.max_failures"},
+		{"ZOO_INTAKE_MERGE", "on", "intake.merge"},
+		{"ZOO_INTAKE_STORM", "on", "intake.storm"},
+		{"ZOO_INTAKE_STORM", "low", "intake.storm"},
 		{"ZOO_RESTART_REPEAT", "on", "restart_limit.repeat"},
 		{"ZOO_RESTART_INTENSITY", "on", "restart_limit.intensity"},
 		{"ZOO_PARTIAL_REVERT", "on", "propose.partial_revert"},
@@ -129,6 +132,14 @@ func TestSwitchKnobsRender(t *testing.T) {
 	}
 	if g := c.ObsGap; g.Source != "prometheus" || g.Definitions.Dir != "obsgap-defs" || g.OpenPRs {
 		t.Errorf("obsgap %+v", g)
+	}
+	both := loadRendered(t, dir, must2(switchKnobsOn(cfg, env(map[string]string{"ZOO_INTAKE_MERGE": "on", "ZOO_INTAKE_STORM": "on"}))))
+	if m, s := both.Intake.Merge, both.Intake.Storm; m == nil || time.Duration(m.ReflapWindow) != 15*time.Minute || s == nil ||
+		s.Threshold != 20 || time.Duration(s.Window) != 2*time.Minute || time.Duration(s.Collect) != 30*time.Second || s.MaxPerRound != 10 || both.Intake.Alerts == nil {
+		t.Errorf("intake merge %+v storm %+v alerts %v", m, s, both.Intake.Alerts != nil)
+	}
+	if s := loadRendered(t, dir, must2(switchKnobsOn(cfg, env(map[string]string{"ZOO_INTAKE_STORM": "low"})))).Intake.Storm; s == nil || s.Threshold != 3 || s.MaxPerRound != 2 {
+		t.Errorf("intake storm low %+v", s)
 	}
 	if d := loadRendered(t, dir, must2(switchKnobsOn(cfg, env(map[string]string{"ZOO_DEAD_LETTER": "on"})))).DeadLetter; d == nil || d.MaxFailures != 5 || d.Window != 0 || d.File != "" {
 		t.Errorf("dead_letter %+v", d)
