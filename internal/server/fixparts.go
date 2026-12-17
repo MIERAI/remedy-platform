@@ -25,7 +25,8 @@ import (
 //	resync_cause      a resolved resync whose object no longer differs from the repository records a check of the cause
 //	                  (verified cause; cure cause_removed with verify.cure) (with kube_state and workload_spec)
 //
-// revert_only_cause stays opt-in: action_policy.revert_only_cause (tier.go); so does revert_network_fields.
+// revert_only_cause: action_policy.revert_only_cause (tier.go), on by default with workload_spec (defaults.go);
+// revert_network_fields stays opt-in.
 
 // FixesOf: the switches as decide reads them.
 func (c *Config) FixesOf() axisrules.Fixes {

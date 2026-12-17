@@ -104,10 +104,10 @@ func (c *Config) applySafetyPolicy() error {
 		c.ActionPolicy.Allow = p.Allow
 	}
 	if p.RevertOnlyCause != nil {
-		if c.ActionPolicy.RevertOnlyCause {
+		if c.ActionPolicy.RevertOnlyCauseSet != nil {
 			return both("revert_only_cause", "action_policy.revert_only_cause")
 		}
-		c.ActionPolicy.RevertOnlyCause = *p.RevertOnlyCause
+		c.ActionPolicy.RevertOnlyCauseSet = p.RevertOnlyCause
 	}
 	if p.RevertNetworkFields != nil {
 		if c.ActionPolicy.RevertNetworkFields {

@@ -517,8 +517,11 @@ type VerifyConfig struct {
 	RegressionLagAware bool `yaml:"regression_lag_aware,omitempty"`
 	// RevertCause: a resolved revert-change records a check of the cause (verified cause, cure cause_removed) when the
 	// culprit commit's change is gone from the live workload, field by field (revertcause.go). Needs kube_state and
-	// workload_spec. Off = as before: a revert-change never has a cause check.
-	RevertCause bool `yaml:"revert_cause,omitempty"`
+	// workload_spec. Default: on when both are configured (2026-12-17, defaults.go); false turns it off. Off = as
+	// before: a revert-change never has a cause check.
+	RevertCause bool `yaml:"-"`
+	// RevertCauseSet: revert_cause as written (nil = not written: the default above).
+	RevertCauseSet *bool `yaml:"revert_cause,omitempty"`
 	// RegressionLag: that lag period (default 6m; only with regression_lag_aware).
 	RegressionLag Duration `yaml:"regression_lag,omitempty"`
 	// Discriminating: a verify query that already held at detection (before the fix went live) is not counted as
@@ -718,6 +721,7 @@ func (c *Config) check() error {
 	if err := c.applySafetyPolicy(); err != nil { // policycfg.go: first, the rest checks the mapped fields
 		return err
 	}
+	c.applyDefaults() // defaults.go: after the mapping (safety_policy.revert_only_cause), before the checks
 	if _, err := i18n.Parse(c.Language); err != nil {
 		return err
 	}
