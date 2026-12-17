@@ -12,8 +12,9 @@
 // Service, the variable and the object's name) — and the workload that Service selects. Up to MaxDepth hops (default
 // 2: the caller's dependency and its dependencies), at most Max workloads (default 3), nearest first.
 //
-// For each: the repository commit (workloadspec.RepoFacts) and the rollout after it (recentchange.Find /
-// GitopsFact, with the target's recent-change settings), the same finding the target gets for itself. Output:
+// For each: the repository commit (workloadspec.RepoFacts) and the rollout after it (recentchange.FindWithin /
+// GitopsFact, with the target's recent-change settings and its baseline cut: recent_change.baseline_markers), the same
+// finding the target gets for itself (WorkloadChange). Output:
 //
 //   - text appended to the recent-change document (contract.AnnotationRecentChange) for the model;
 //   - LabelChecked (the workloads looked at, "none") and LabelChange (those whose repository finding is "1": a commit
@@ -92,30 +93,18 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 	if repoFacts == nil {
 		repoFacts = workloadspec.RepoFacts
 	}
-	lookback, sync := p.Changes.Lookback, p.Changes.SyncWindow
-	if lookback <= 0 {
-		lookback = recentchange.DefaultLookback
-	}
-	if sync <= 0 {
-		sync = recentchange.DefaultSyncWindow
-	}
 	var b strings.Builder
 	var checked, changed []string
 	var paths string
 	for _, d := range deps {
 		checked = append(checked, d.Workload)
-		c, err := p.Changes.Find(ctx, t.Namespace, d.Workload, s.StartsAt)
+		fact, labels, text, err := WorkloadChange(ctx, p.Changes, repoFacts, dir, t.Namespace, d.Workload, s.StartsAt, s.Target.Labels)
 		if err != nil {
 			fmt.Fprintf(&b, "Upstream %s (%s): its recent change could not be read: %v\n", d.Workload, d.Via, err)
 			continue
 		}
 		fmt.Fprintf(&b, "Upstream %s — the target depends on it (%s):\n", d.Workload, d.Via)
-		b.WriteString(indent(c.Text(t.Namespace, d.Workload, s.StartsAt, lookback)))
-		labels := repoFacts(dir, t.Namespace, d.Workload, s.StartsAt)
-		fact, line := recentchange.GitopsFact(labels, c, lookback, sync)
-		if line != "" {
-			b.WriteString(indent(line))
-		}
+		b.WriteString(indent(text))
 		if fact == "1" {
 			changed = append(changed, d.Workload)
 			paths = labels[contract.LabelRepoCommitPaths]

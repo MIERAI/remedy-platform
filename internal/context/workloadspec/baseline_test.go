@@ -67,3 +67,25 @@ func TestApplyBaseline(t *testing.T) {
 		t.Fatalf("after the baseline: %v", l)
 	}
 }
+
+// CutAtBaseline: another workload's commit at or before the target's baseline is none; after it, or without a
+// baseline on the target, the labels stay.
+func TestCutAtBaseline(t *testing.T) {
+	facts := func(lead string) map[string]string {
+		return map[string]string{contract.LabelRepoCommit: "abcdef123456", contract.LabelRepoCommitLead: lead,
+			contract.LabelRepoCommitSubject: "s", contract.LabelRepoCommitFiles: "f", contract.LabelRepoCommitPaths: "p"}
+	}
+	target := map[string]string{LabelRepoBaselineLead: "42"}
+	if got := CutAtBaseline(facts("267"), target); got[contract.LabelRepoCommit] != "none" || got[contract.LabelRepoCommitPaths] != "" {
+		t.Errorf("before the baseline: %v", got)
+	}
+	if got := CutAtBaseline(facts("30"), target); got[contract.LabelRepoCommit] != "abcdef123456" {
+		t.Errorf("after the baseline: %v", got)
+	}
+	if got := CutAtBaseline(facts("267"), map[string]string{}); got[contract.LabelRepoCommit] != "abcdef123456" {
+		t.Errorf("no baseline: %v", got)
+	}
+	if got := CutAtBaseline(nil, target); got != nil {
+		t.Errorf("nil facts: %v", got)
+	}
+}

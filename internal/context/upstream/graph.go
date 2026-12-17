@@ -131,26 +131,36 @@ func kindOf(o map[string]any) string {
 
 // WorkloadChange: the recent-change finding of one workload of the target's namespace, the same the upstream facts give
 // each dependency: its repository facts (repoFacts over the checkout dir; nil = workloadspec.RepoFacts), the rollout
-// after it (changes.Find) and the gitops fact ("1" = a commit changed it and its rollout followed before the symptom;
-// "" when the change could not be read). text: the record and the fact's line, for a document.
+// after it (changes.FindWithin) and the gitops fact ("1" = a commit changed it and its rollout followed before the
+// symptom; "" when the change could not be read). targetLabels: the symptom target's labels; the lookback and the
+// repository commit are cut at the target's baseline when it has one (recent_change.baseline_markers, the same cut
+// as the target's own finding: recentchange.LookbackFor, workloadspec.CutAtBaseline), else the configured lookback,
+// as before. text: the record and the fact's line, for a document.
 func WorkloadChange(ctx context.Context, changes *recentchange.Provider, repoFacts func(dir, namespace, name string, startsAt time.Time) map[string]string,
-	dir, namespace, workload string, startsAt time.Time) (fact string, labels map[string]string, text string, err error) {
-	lookback, sync := changes.Lookback, changes.SyncWindow
-	if lookback <= 0 {
-		lookback = recentchange.DefaultLookback
+	dir, namespace, workload string, startsAt time.Time, targetLabels map[string]string) (fact string, labels map[string]string, text string, err error) {
+	full, sync := changes.Lookback, changes.SyncWindow
+	if full <= 0 {
+		full = recentchange.DefaultLookback
 	}
 	if sync <= 0 {
 		sync = recentchange.DefaultSyncWindow
 	}
-	c, err := changes.Find(ctx, namespace, workload, startsAt)
+	lookback := changes.LookbackFor(targetLabels)
+	c, err := changes.FindWithin(ctx, namespace, workload, startsAt, lookback)
 	if err != nil {
 		return "", nil, "", err
 	}
 	text = c.Text(namespace, workload, startsAt, lookback)
+	if lookback != full {
+		if text != "" && text[len(text)-1] != '\n' {
+			text += "\n"
+		}
+		text += recentchange.BaselineLine(lookback)
+	}
 	if repoFacts == nil {
 		repoFacts = workloadspec.RepoFacts
 	}
-	labels = repoFacts(dir, namespace, workload, startsAt)
+	labels = workloadspec.CutAtBaseline(repoFacts(dir, namespace, workload, startsAt), targetLabels)
 	fact, line := recentchange.GitopsFact(labels, c, lookback, sync)
 	if line != "" {
 		if text != "" && text[len(text)-1] != '\n' {

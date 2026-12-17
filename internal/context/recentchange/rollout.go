@@ -69,11 +69,29 @@ func (p *Provider) templateRollout(ctx context.Context, ns, name string, at time
 		return Change{}, err
 	}
 	c.RolloutLeads, c.RolloutsSeen = rolloutLeads(rs, at, lb)
-	revs, err := p.Src.Vector(ctx, RevisionQuery(ns, name, lb), at)
+	// The revisions are read over the configured lookback even when lb is cut at a baseline: a revision is "first
+	// seen" at the start of the window it is read over when it existed before, and revisionGrace drops those. Over a
+	// window cut at the baseline that grace would also drop a revision created in the first minutes after the baseline
+	// (and every one when the baseline is less than revisionGrace before the symptom); over the full lookback only a
+	// revision there before it is dropped, and the cut is applied to the leads afterwards. No cut: lb = full, as before.
+	full := p.lookback()
+	if lb > full {
+		full = lb
+	}
+	revs, err := p.Src.Vector(ctx, RevisionQuery(ns, name, full), at)
 	if err != nil {
 		return Change{}, err
 	}
-	if leads, seen := revisionLeads(revs, at, lb); seen {
+	if leads, seen := revisionLeads(revs, at, full); seen {
+		if lb < full {
+			kept := leads[:0]
+			for _, l := range leads {
+				if l <= lb {
+					kept = append(kept, l)
+				}
+			}
+			leads = kept
+		}
 		c.RolloutsSeen = true
 		c.RolloutLeads = append(c.RolloutLeads, leads...)
 		sort.Slice(c.RolloutLeads, func(i, j int) bool { return c.RolloutLeads[i] < c.RolloutLeads[j] })
