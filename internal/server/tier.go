@@ -35,7 +35,7 @@ type ActionPolicyConfig struct {
 	RevertOnlyCause bool `yaml:"revert_only_cause,omitempty"`
 	// RevertNetworkFields: ACTION-POLICY 3 narrowed for one case: a network fault whose repository commit (the
 	// platform's finding, a single-workload change) changed only the workload's own pod template network fields
-	// (hostAliases, dnsPolicy, dnsConfig, hostNetwork, a container's ports) is reverted (revert-change PR); hostAliases
+	// (hostAliases, dnsPolicy, dnsConfig, a container's ports; not hostNetwork) is reverted (revert-change PR); hostAliases
 	// joins the network place's fix surface (axisrules.Fixes.RevertNetworkFields). NetworkPolicy, Service, Ingress
 	// and cluster-level objects stay a human's. Default off.
 	RevertNetworkFields bool `yaml:"revert_network_fields,omitempty"`
