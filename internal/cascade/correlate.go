@@ -101,6 +101,9 @@ func (p *Policy) Release(ctx context.Context, st admission.Reader, in admission.
 		if !admission.Correlated(inc) || (in.Scan.Complete && !in.Scan.Active[inc.Symptom.Fingerprint]) {
 			continue
 		}
+		if inc.Symptom.Annotations[AnnotationReflapOf] != "" {
+			continue // a re-flap (reflap.go): its previous incident ended on purpose; closed when its alert clears
+		}
 		lead, err := st.GetIncident(ctx, inc.Symptom.Annotations[AnnotationCorrelatedWith])
 		if err == nil && lead != nil && leadStates[lead.State] {
 			continue
