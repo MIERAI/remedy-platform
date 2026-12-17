@@ -13,7 +13,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/port"
 )
 
-// The live action turn (live_actions, synthetic data only; design §6.40): after a diagnosis that ends without a change
+// The live action turn (live_actions, synthetic data only; design §6.42): after a diagnosis that ends without a change
 // the platform can make (a place a human fixes: database internals, a stray object, an admission object, a process in
 // a pod …), one more model call asks for the concrete action a human operator would take, as one of the live ops
 // (internal/fixer/live: restart, exec, k8s-delete, k8s-patch) with its target and command, or none. The platform checks

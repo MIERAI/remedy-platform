@@ -83,13 +83,17 @@ func roundNames(top []intake.NameCount) (int, string) {
 	return total, strings.Join(parts, ", ")
 }
 
-// LogIntakeRound: the unmapped alert names and the alerts never seen by a scan since the last call, logged (nothing
-// when off or none).
+// LogIntakeRound: the unmapped alert names and the alerts never seen by a scan since the last call, and the storm's
+// lines (intake.storm: one per storm going on, a summary per storm ended), logged (nothing when off or none).
 func (b *Built) LogIntakeRound(log *slog.Logger) {
-	if b == nil || b.DeadLetters == nil {
+	if b == nil {
 		return
 	}
-	for _, line := range []string{UnmappedLine(b.DeadLetters.Round()), UnseenLine(b.DeadLetters.RoundUnseen())} {
+	lines := b.Storm.Lines() // storm.go: intake.storm (nil = none)
+	if b.DeadLetters != nil {
+		lines = append(lines, UnmappedLine(b.DeadLetters.Round()), UnseenLine(b.DeadLetters.RoundUnseen()))
+	}
+	for _, line := range lines {
 		if line != "" {
 			log.Info(line)
 		}

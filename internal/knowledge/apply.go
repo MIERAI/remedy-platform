@@ -19,9 +19,11 @@ type Transition struct {
 	Kind    string     `json:"kind"`
 	From    string     `json:"from"`
 	To      string     `json:"to"`
-	Why     string     `json:"why"`            // the statistics behind it and the policy ref (the history line's why)
-	Basis   EntryStats `json:"basis"`          // the counts it rests on
-	Skip    string     `json:"skip,omitempty"` // non-empty: not applicable, and why
+	Why     string     `json:"why"`   // the statistics behind it and the policy ref (the history line's why)
+	Basis   EntryStats `json:"basis"` // the counts it rests on
+	// Replacement: to demoted with knowledge_policy.dormant: the entry that stands in (PlanReplacements; "" = not asked).
+	Replacement string `json:"replacement,omitempty"`
+	Skip        string `json:"skip,omitempty"` // non-empty: not applicable, and why
 }
 
 // Plan: the entries whose policy status differs from their status, in the report's order. Entries the set does not
@@ -73,6 +75,6 @@ func (t Transition) Apply(env *contract.KnowledgeEnvelope, pr string, now time.T
 		return fmt.Errorf("knowledge apply: %s is %s in the file, %s in the statistics", t.ID, env.Status, t.From)
 	}
 	env.Status = t.To
-	env.History = append(env.History, contract.KnowledgeTransition{To: t.To, At: now.UTC(), Why: t.Why, PR: pr})
+	env.History = append(env.History, contract.KnowledgeTransition{To: t.To, At: now.UTC(), Why: t.Why, PR: pr, Replacement: t.Replacement})
 	return nil
 }

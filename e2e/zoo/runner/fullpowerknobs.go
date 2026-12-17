@@ -1,6 +1,6 @@
 package main
 
-// Full power in the synthetic lab (design §6.40, 2026-12-17): two arms, one at a time. Unset / off = the config as
+// Full power in the synthetic lab (design §6.42, 2026-12-17): two arms, one at a time. Unset / off = the config as
 // rendered, byte for byte.
 //
 //	ZOO_LIVE_ACTIONS=on  live_actions: the model names one live op (restart, exec, k8s-delete, k8s-patch) after a

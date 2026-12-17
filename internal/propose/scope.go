@@ -101,7 +101,7 @@ func configValue(p *contract.Proposal) bool {
 // scope: whether the proposal may become a PR, and (when not) whether to keep it on the incident as
 // the description of what would have been proposed, plus the Chinese reason.
 func (p *Proposer) scope(prop *contract.Proposal, s contract.Symptom) (ok, keep bool, why string) {
-	direct := prop.Change.Plugin == live.Plugin // a live op (§6.40): whatever the layer, verified like any fix
+	direct := prop.Change.Plugin == live.Plugin // a live op (§6.42): whatever the layer, verified like any fix
 	if CodeLevel(*prop) && !direct {
 		why = i18n.T("scope.code", prop.Layer, prop.Category)
 		if p.NoIssues {
@@ -130,7 +130,7 @@ func (p *Proposer) scope(prop *contract.Proposal, s contract.Symptom) (ok, keep 
 	return true, true, ""
 }
 
-// LiveCause: the cause check of a live op (§6.40) — the one the change names (fields check_source / check_query /
+// LiveCause: the cause check of a live op (§6.42) — the one the change names (fields check_source / check_query /
 // check_expect), or c (a free session's, named when it ended) — as the proposal's verify.cause. A verify that already has
 // a cause keeps it; a check without source, query or expect is ignored.
 func LiveCause(prop *contract.Proposal, c *contract.VerifyCheck) {

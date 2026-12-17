@@ -1,4 +1,4 @@
-// Package direct: the forge side of a change applied directly to the running system (the live ops, design §6.40):
+// Package direct: the forge side of a change applied directly to the running system (the live ops, design §6.42):
 // there is no repository and no pull request, but the loop still tracks a change by its PR (merged → live → verified;
 // the repeat-fix limit and the rate limit count PRs). A direct change gets a PR record that is merged at the moment it
 // was applied, under a pseudo repository "live:<namespace>"; Forge answers for those repositories and passes every

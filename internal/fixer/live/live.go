@@ -2,7 +2,7 @@
 // a pod to recreate, a command to run in a container (SQL through psql, sysctl, prlimit, a signal), an object to delete
 // or patch (any kind, cluster-scoped included). They exist for one configuration only: an instance whose data class is
 // synthetic, where the platform's AI has the same permissions as a human operator (user decision 2026-12-17; design
-// §6.40). The server refuses the switches that use them for any other data class.
+// §6.42). The server refuses the switches that use them for any other data class.
 //
 // What stays, whatever the switches: every command and its result goes to the audit log first (Audit; an executor
 // without a writable audit log refuses to run anything), and what the op did is verified afterwards like any fix

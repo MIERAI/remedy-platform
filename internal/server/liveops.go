@@ -1,6 +1,6 @@
 package server
 
-// Full power in the synthetic lab (design §6.40, user decision 2026-12-17): the platform's AI gets the permissions of a
+// Full power in the synthetic lab (design §6.42, user decision 2026-12-17): the platform's AI gets the permissions of a
 // human operator, writes included, on an instance whose data class is synthetic — and nowhere else (the configuration
 // check refuses every part of this file for personal / production data; product defaults stay off).
 //

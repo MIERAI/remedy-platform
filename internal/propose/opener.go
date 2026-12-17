@@ -53,7 +53,7 @@ type Opener struct {
 	Now func() time.Time
 }
 
-// Direct applies a live op (§6.40) without a repository: the fixer runs it (and writes its audit record), the PR record
+// Direct applies a live op (§6.42) without a repository: the fixer runs it (and writes its audit record), the PR record
 // is merged at the moment it was applied (direct.Applied), and the proposal gets the cause check a free session named
 // and the fixer's summary (Why). A refusal is a *Refusal, as for a PR.
 func (o *Opener) Direct(ctx context.Context, p *contract.Proposal, repo string) (port.PR, error) {

@@ -63,3 +63,21 @@ func TestOpSampleRegressedAndUnknown(t *testing.T) {
 		}
 	}
 }
+
+// A regressed outcome whose revert a revert review found wrong is no sample; the review itself is none either.
+func TestOpStatsWrongRevert(t *testing.T) {
+	reg := contract.Outcome{Incident: "i1", Proposal: "p1", Op: "gitops/set", PR: "pr", State: contract.OutcomeRegressed}
+	g := &OpPrecision{}
+	if s := g.Stats([]contract.Outcome{reg}, "gitops/set", ""); s.Samples != 1 {
+		t.Fatalf("%+v", s)
+	}
+	rev := reg
+	rev.State = contract.OutcomeRevertWrong
+	if s := g.Stats([]contract.Outcome{rev, reg}, "gitops/set", ""); s.Samples != 0 {
+		t.Fatalf("%+v", s)
+	}
+	rev.State = contract.OutcomeRevertConfirmed
+	if s := g.Stats([]contract.Outcome{rev, reg}, "gitops/set", ""); s.Samples != 1 || s.Effective != 0 {
+		t.Fatalf("%+v", s)
+	}
+}

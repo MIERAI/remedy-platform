@@ -1,6 +1,6 @@
 // Package kexec: the source "exec" — a command run in a container of the lane's namespace (kubectl exec), for the
 // diagnosis to read what only the process shows (its environment in /proc/<pid>/environ, its limits, a sysctl, a SQL
-// query in the database pod) and for a live op's cause check (design §6.40). Synthetic data only (the server refuses it
+// query in the database pod) and for a live op's cause check (design §6.42). Synthetic data only (the server refuses it
 // otherwise); every query is written to the live ops' audit log before and after it runs.
 //
 //	exec:<kind>/<name>[@<container>] <shell command>     e.g. exec:deploy/postgres@postgres psql -U app -d app -tAc 'select 1'

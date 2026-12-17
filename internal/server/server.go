@@ -106,6 +106,8 @@ type Deps struct {
 	Trace *trace.Tracer
 	// DeadLetters: optional; an incident whose steps keep failing is parked report-only (restart.go failed; nil = off).
 	DeadLetters DeadLetterPolicy
+	// RevertReview: optional; the review of the regression watch's reverts (revertreview.go; nil = off).
+	RevertReview *RevertReview
 	// MaxAttempts: see DefaultMaxAttempts (0 = default, < 0 = no limit).
 	MaxAttempts int
 	Log         *slog.Logger
@@ -380,6 +382,7 @@ func (s *Server) act(ctx context.Context, r *Report, now time.Time) error {
 			return err
 		}
 	}
+	s.reviewReverts(ctx, r, now) // revertreview.go: the review of the regression watch's reverts; no-op when off
 
 	return nil
 }
@@ -522,7 +525,7 @@ func (s *Server) diagnose(ctx context.Context, r *Report, inc port.Incident, now
 		if s.put(ctx, r, inc) {
 			s.record(ctx, r, o)
 		}
-	case d.Conclusion.Layer == contract.L0NoFix && !mitigate && (d.Fix == nil || d.ReportOnly): // a fix that passed the gate (a live op, §6.40) is proposed
+	case d.Conclusion.Layer == contract.L0NoFix && !mitigate && (d.Fix == nil || d.ReportOnly): // a fix that passed the gate (a live op, §6.42) is proposed
 		inc.State = StateNoFix // nothing to fix: ends when the symptom goes (outcome no-fix)
 		s.put(ctx, r, inc)
 	case d.Fix == nil && !mitigate:

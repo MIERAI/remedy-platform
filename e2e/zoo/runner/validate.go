@@ -71,14 +71,15 @@ type WitnessResult struct {
 }
 
 type Validation struct {
-	InjectVerified *bool           `json:"inject_verified,omitempty"` // nil: the scenario has no inject.verify
-	SLOAlertSec    *float64        `json:"slo_alert_s,omitempty"`
-	Alerts         []string        `json:"alerts,omitempty"`
-	Witness        []WitnessResult `json:"witness,omitempty"`
-	Persisted      *bool           `json:"persisted,omitempty"`
-	RecoveredSec   *float64        `json:"recovered_s,omitempty"` // after the counterfactual steps
-	Failures       []string        `json:"failures,omitempty"`
-	Pass           bool            `json:"pass"`
+	InjectVerified *bool             `json:"inject_verified,omitempty"` // nil: the scenario has no inject.verify
+	SLOAlertSec    *float64          `json:"slo_alert_s,omitempty"`
+	Alerts         []string          `json:"alerts,omitempty"`
+	Witness        []WitnessResult   `json:"witness,omitempty"`
+	Persisted      *bool             `json:"persisted,omitempty"`
+	RecoveredSec   *float64          `json:"recovered_s,omitempty"` // after the counterfactual steps
+	Rounds         []RoundValidation `json:"rounds,omitempty"`      // the recur rounds (recur.go)
+	Failures       []string          `json:"failures,omitempty"`
+	Pass           bool              `json:"pass"`
 }
 
 const (
@@ -217,6 +218,11 @@ func (r *runner) validateScenario(ctx context.Context, s *Scenario, dir string, 
 			} else if !cfAt.IsZero() && now.Sub(cleared) >= valClearHold {
 				rec := cleared.Sub(cfAt).Round(time.Second).Seconds()
 				v.RecoveredSec = &rec
+				within := valRecoverBy
+				if s.Counterfactual.Within > 0 {
+					within = s.Counterfactual.Within.D()
+				}
+				r.validateRounds(ctx, s, v, within, event) // recur.go: no-op without recur
 				return res
 			}
 		}

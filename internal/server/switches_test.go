@@ -158,7 +158,7 @@ func TestUnverifiedSwitchWarning(t *testing.T) {
 	}
 	c.warnUnverified(log)
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
-	want := []string{"restart_limit.repeat", "pipeline.arbitration", "verify.cure", "verify.trigger"}
+	want := []string{"restart_limit.repeat", "pipeline.arbitration", "verify.trigger"}
 	if len(lines) != len(want) {
 		t.Fatalf("%d lines, want %d:\n%s", len(lines), len(want), buf.String())
 	}
@@ -175,7 +175,7 @@ func TestSwitchTable(t *testing.T) {
 	if n[SwitchDefault]+n[SwitchOption]+n[SwitchUnverified] != len(Switches) {
 		t.Fatalf("counts %v", n)
 	}
-	for _, w := range []string{"# switches: ", "## unverified (28)", "verify.cure  expires 2027-01-31", "gate.op_precision (also [safety_policy.op_precision])"} {
+	for _, w := range []string{"# switches: ", "## unverified (28)", "verify.trigger  expires 2027-01-31", "gate.op_precision (also [safety_policy.op_precision])"} {
 		if !strings.Contains(out, w) {
 			t.Errorf("no %q in\n%s", w, out)
 		}
