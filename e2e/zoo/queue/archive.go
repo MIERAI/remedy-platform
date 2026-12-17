@@ -78,7 +78,8 @@ func freeGB(dir string) (int64, bool) {
 	for d := dir; ; d = filepath.Dir(d) {
 		var s syscall.Statfs_t
 		if err := syscall.Statfs(d, &s); err == nil {
-			return int64(s.Bavail) * int64(s.Bsize) >> 30, true
+			// Bsize is int64 on linux and uint32 on darwin: uint64 is a real conversion on both.
+			return int64(s.Bavail * uint64(s.Bsize) >> 30), true
 		}
 		if d == filepath.Dir(d) {
 			return 0, false
