@@ -1201,9 +1201,10 @@ remedy-platform
 | 验证 `internal/verify` | `verify.go`、`checks.go`、`sanity.go` | 工作负载健康检查、合并后回退监视 → `internal/verifycheck`（内核接口 `HealthChecker` / `RegressionWatcher`）；同包未计：`discriminate.go`（区分性 / 根除记录）、`hold.go`（保持状态的存储） |
 
 **自动检查**（`go test ./internal/arch`）：
-- 内核行数（非测试行）超过 5000 行（2026-12-14 由 3000 调到 4000：监督、环节调度、重启上限都属内核职责；2026-12-15 调到 5000：仲裁之后只剩约 13 行，安全规则做成数据也属内核）时**只警告**，暂不失败（`-v` 打印各部分行数）；
+- 内核行数（非测试行）超过 5000 行（2026-12-14 由 3000 调到 4000：监督、环节调度、重启上限都属内核职责；2026-12-15 调到 5000：仲裁之后只剩约 13 行，安全规则做成数据也属内核）时**测试失败**（2026-12-17 A6 起；以前只警告；`-v` 打印各部分行数）；
 - 内核文件不准导入插件包（`internal/ai`、`internal/axisrules`、`internal/context`、`internal/verifycheck`、`internal/source` 等）；现有的例外列在 `KnownDebt`，只能减少（例外消失而没删会失败）；
 - `internal/decide` 不准导入 `internal/ai`（没有例外）。
+- **持续集成**（`.github/workflows/ci.yml` 的"architecture checks"一步，2026-12-17 A6）：单独跑内核行数 / 导入检查（打印内核行数和上限）、开关登记表的覆盖和到期检查（§7.5），并打印 `remedy switches` 的第一行（各状态的开关数）；这些测试也在 `go test ./...` 里，单列一步是为了失败时一眼看出是架构检查，并在每次运行里公布"还剩多少开关"。
 
 **重构的回归闸门**：`REMEDY_REPLAY_CORPUS=<目录> go test ./internal/server -run TestReplayCorpus` 在重构前写一次重放语料（仓库自带的案例在规则 PR 模式 / 只出报告模式 / 开关全开 / 不用模型的环节下各跑一遍，加上用脚本模型的 AI 路径），`scripts/replay-gate.sh <目录>` 用每一步的二进制重放，有差异就失败。验证器不在重放里（重放只到诊断和决定），由它的单元测试把关。
 
