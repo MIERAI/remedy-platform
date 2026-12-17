@@ -232,7 +232,7 @@ func TestShippedChecklist(t *testing.T) {
 		{"network", "pod_network_delay", all, ""},
 		{"dependency", "", all, ""},
 	} {
-		gs := discSelect(d, &contract.Conclusion{Cause: "x", Category: c.label, Where: c.where}, c.evidence)
+		gs := discSelect(d, &contract.Conclusion{Cause: "x", Category: c.label, Where: c.where}, nil, c.evidence)
 		names := []string{}
 		for _, g := range gs {
 			names = append(names, g.Name)

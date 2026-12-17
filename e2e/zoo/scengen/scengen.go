@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"sort"
 	"strings"
 
@@ -64,19 +65,23 @@ type Manifest struct {
 	Role      string     `json:"role"`
 	Seed      uint64     `json:"seed"`
 	N         int        `json:"n"`
+	Workloads []string   `json:"workloads,omitempty"` // the restriction, when given
 	Instances []Instance `json:"instances"`
 }
 
 // ManifestSchema: the manifest's schema id.
 const ManifestSchema = "zoo-scengen/v1"
 
-// Options of one generation. Avoid: parameter keys (Key) not to draw (another run's instances).
+// Options of one generation. Avoid: parameter keys (Key) not to draw (another run's instances). Workloads: draw the
+// target workload only from these (nil = all; families A and B), so learning and held-out instances can use disjoint
+// workloads.
 type Options struct {
-	Family string
-	Role   string
-	Seed   uint64
-	N      int
-	Avoid  map[string]bool
+	Family    string
+	Role      string
+	Seed      uint64
+	N         int
+	Avoid     map[string]bool
+	Workloads []string
 }
 
 // Key: the identity of an instance's parameters (family, role excluded: a held-out instance must differ from every
@@ -144,6 +149,23 @@ func space(family, role string) ([]axis, error) {
 	return nil, fmt.Errorf("unknown role %q (want one of %v)", role, Roles)
 }
 
+// restrictWorkloads: the workload axis limited to ws (each a known workload, no repeats).
+func restrictWorkloads(axes []axis, family string, ws []string) ([]axis, error) {
+	if axes[0].name != "workload" {
+		return nil, fmt.Errorf("family %s does not vary the workload: -workloads does not apply", family)
+	}
+	seen := map[string]bool{}
+	for _, w := range ws {
+		if !slices.Contains(workloads, w) || seen[w] {
+			return nil, fmt.Errorf("workloads %v: want distinct values of %v", ws, workloads)
+		}
+		seen[w] = true
+	}
+	out := append([]axis(nil), axes...)
+	out[0] = axis{"workload", append([]string(nil), ws...)}
+	return out, nil
+}
+
 func idx(n int) []string {
 	out := make([]string, n)
 	for i := range out {
@@ -161,6 +183,11 @@ func Generate(o Options) (*Manifest, error) {
 	if o.N < 1 {
 		return nil, fmt.Errorf("n %d (want ≥ 1)", o.N)
 	}
+	if len(o.Workloads) > 0 {
+		if axes, err = restrictWorkloads(axes, o.Family, o.Workloads); err != nil {
+			return nil, err
+		}
+	}
 	h := sha256.Sum256([]byte(Version + "|" + o.Family + "|" + o.Role))
 	rng := rand.New(rand.NewPCG(o.Seed, binary.BigEndian.Uint64(h[:8])))
 	// every combination, shuffled; then stable-sorted by how often its first-axis value was already taken, so the
@@ -176,7 +203,7 @@ func Generate(o Options) (*Manifest, error) {
 		combos = next
 	}
 	rng.Shuffle(len(combos), func(i, j int) { combos[i], combos[j] = combos[j], combos[i] })
-	m := &Manifest{Schema: ManifestSchema, Generator: Version, Family: o.Family, Role: o.Role, Seed: o.Seed, N: o.N}
+	m := &Manifest{Schema: ManifestSchema, Generator: Version, Family: o.Family, Role: o.Role, Seed: o.Seed, N: o.N, Workloads: o.Workloads}
 	used := map[string]int{}
 	taken := map[int]bool{}
 	for len(m.Instances) < o.N {

@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"regexp"
 	"sort"
@@ -108,6 +109,14 @@ type Diagnoser struct {
 	// or both. Set by domain diagnosis (the look-alike experts' checklists), not configured on their own.
 	Discriminate     *Discrimination
 	DiscriminateMode string
+	// ExtraFields: nil = off (prompt and parsing exactly as before). Otherwise each field is asked for as an extra
+	// key of the conclusion object (an external benchmark's answer format, say) and recorded verbatim in Run.Extra
+	// (extra.go). A record only: nothing the platform decides reads it, and it is not re-checked (the claims are).
+	ExtraFields []ExtraField
+	// ExtraReminder: false = off. On, when the platform accepts a conclusion whose reply left one of ExtraFields
+	// out (or empty), the model gets one extra turn (not counted against MaxTurns) asking for the missing fields
+	// only, from the evidence already gathered (no queries). The conclusion itself is not changed by that turn.
+	ExtraReminder bool
 	// Domain: domain diagnosis (domainexperts.go); nil = off (the run exactly as before). On, a triage names the
 	// incident's domains and only those domains' experts are applied to the run (every expert without a triage).
 	Domain *DomainExperts
@@ -169,6 +178,20 @@ type Run struct {
 	// or by a stable phrase of the document (DocMarkers), so a name found counts as cited; that does not mean the
 	// reasoning about it is right. May hold a name that is not in ContextDocs (not given to the model, or invented).
 	CitedDocs []string `json:"cited_docs,omitempty"`
+	// Extra: Diagnoser.ExtraFields, each as last written in a conclude reply (accepted or not: Diagnosis.Conclusion
+	// says whether the platform accepted the final conclusion).
+	Extra map[string]string `json:"extra,omitempty"`
+	// ExtraReply: with ExtraFields on, the full text of the last conclude reply (the transcript truncates replies),
+	// so the extra fields can be re-read later.
+	ExtraReply string `json:"extra_reply,omitempty"`
+	// ExtraTurns: turns spent asking for missing extra fields (Diagnoser.ExtraReminder; 0 or 1, not in Turns).
+	// ExtraFilled: the fields that turn filled in. ExtraFillReply: its full reply.
+	ExtraTurns     int      `json:"extra_turns,omitempty"`
+	ExtraFilled    []string `json:"extra_filled,omitempty"`
+	ExtraFillReply string   `json:"extra_fill_reply,omitempty"`
+	// ExtraRepaired: that reply's JSON lacked closing brackets (or a closing quote) at its end; the platform
+	// appended them (closeJSON) and read the fields from the repaired text.
+	ExtraRepaired bool `json:"extra_repaired,omitempty"`
 	// DiscGates: the look-alike checklists the platform sent back (Diagnoser.Discriminate in gate mode).
 	DiscGates []DiscGateRecord `json:"disc_gates,omitempty"`
 	// Domain: what domain diagnosis did (Diagnoser.Domain): the triage and the experts applied.
@@ -272,7 +295,7 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 	for _, a := range d.Allowed {
 		st.allowed[a] = true
 	}
-	st.system = systemPromptIn(d.Vocab, maxTurns, maxQ, d.Allowed, d.Sources) + expertPrompt(d.expertSections) + discPrompt(d.Discriminate, d.DiscriminateMode)
+	st.system = systemPromptIn(d.Vocab, maxTurns, maxQ, d.Allowed, d.Sources) + expertPrompt(d.expertSections) + extraPrompt(d.ExtraFields) + discPrompt(d.Discriminate, d.DiscriminateMode)
 	st.header = st.renderIncident()
 	var before float64
 	if sp, ok := d.Model.(Spender); ok {
@@ -314,6 +337,11 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 		fix, ferr := FixFromReply(rep.Fix, conc)
 		if t != nil {
 			st.run.Transcript = append(st.run.Transcript, *t)
+		}
+		if d.ExtraReminder {
+			if missing := missingExtra(d.ExtraFields, st.run.Extra); len(missing) > 0 {
+				st.extraTurn(ctx, st.run.ExtraReply, missing) // ExtraReply = the accepted conclusion's reply (restored by the gate)
+			}
 		}
 		if fix == nil && HasTemplates(conc.Category) && conc.Layer != contract.L0NoFix {
 			// an accepted conclusion of a template category without a usable fix: one extra turn
@@ -363,7 +391,7 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 	endHeld := func(t *Turn) (*Run, error) {
 		h := st.discHeld
 		st.discHeld = nil
-		st.discOutcome("kept-at-end")
+		st.discRestore(h, "kept-at-end")
 		return accept(t, h.rep, h.hyps, h.conc)
 	}
 
@@ -400,6 +428,7 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 			t.Feedback = fb
 		case "conclude":
 			st.run.Attempts++
+			st.recordExtra(text)
 			st.repairNote = ""
 			var hyps []contract.Hypothesis
 			var conc *contract.Conclusion
@@ -409,22 +438,23 @@ func (d *Diagnoser) Run(ctx context.Context, s contract.Symptom) (*Run, error) {
 				// (no second re-check); a changed answer is re-checked as usual and, if it does not hold, the accepted
 				// conclusion stands
 				st.discHeld = nil
-				if discAnswer(rep.Conclusion) == h.answer {
+				if discAnswer(rep.Conclusion, st.run.Extra, d.ExtraFields) == h.answer {
 					rep, hyps, conc = h.rep, h.hyps, h.conc
-					st.discOutcome("kept")
+					st.discRestore(h, "kept")
 				} else if hyps, conc, failures = st.evaluate(ctx, rep, st.run.Attempts, !st.repairUsed && turn < maxTurns); failures != nil {
 					st.repairNote = ""
 					rep, hyps, conc, failures = h.rep, h.hyps, h.conc, nil
-					st.discOutcome("fallback")
+					st.discRestore(h, "fallback")
 				} else {
 					st.discOutcome("changed")
 				}
 			} else {
 				hyps, conc, failures = st.evaluate(ctx, rep, st.run.Attempts, !st.repairUsed && turn < maxTurns)
 				if failures == nil && !st.discUsed && turn < maxTurns && d.Discriminate.inGate(d.DiscriminateMode) {
-					if gs := discSelect(d.Discriminate, conc, st.evidenceText()); len(gs) > 0 {
+					if gs := discSelect(d.Discriminate, conc, st.run.Extra, st.evidenceText()); len(gs) > 0 {
 						st.discUsed = true
-						st.discHeld = &discHeld{rep: rep, hyps: hyps, conc: conc, answer: discAnswer(rep.Conclusion)}
+						st.discHeld = &discHeld{rep: rep, hyps: hyps, conc: conc, extra: maps.Clone(st.run.Extra), text: text,
+							answer: discAnswer(rep.Conclusion, st.run.Extra, d.ExtraFields)}
 						rec := DiscGateRecord{Turn: turn, Original: st.discHeld.answer}
 						for _, g := range gs {
 							rec.Groups = append(rec.Groups, g.Name)
