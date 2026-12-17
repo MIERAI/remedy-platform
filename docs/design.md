@@ -1057,6 +1057,22 @@ dep_localization: {source: prometheus, max_depth: 4, max_nodes: 12, where: suspe
 
 同日收紧：`hostNetwork` 从可撤销字段里去掉——它让 pod 进节点的网络命名空间，属于第 3 条的"节点"一类，而且撤销既可能关掉它也可能打开它。只改 `hostNetwork` 的提交照旧只出报告（它仍在"网络"的修法面里，来源判断不变）。已知边界：容器 `ports` 按整条比较，`hostPort` 的改动藏在里面看不出来；撤销只会回到仓库里上一次审过的状态。另：同时打开 `revert_upstream` 时，上游工作负载的提交若只改了它自己 pod 模板的网络字段，也会被撤销（`DecideUpstream` 用的是同一个条件），仍然只动那个工作负载。
 
+### 6.37 不用模型时撤销告警 workload 最近一次提交（`action_policy.revert_recent_commit`，2026-12-16，默认关，登记未验证到 2027-01-31）
+
+证据（大考无模型腿）：要自动动作的题里，无模型腿 20 次停在"没有规则命中"——唯一不用模型的撤销型规则 `deploy-regression-rollback` 要求换过镜像。平台其实已经有事实：仓库提交改了目标、之后上线（`remedy_change_gitops=1`），提交改了哪些字段，提交在症状前多少秒。模型腿在同样的事实上撤销提交、确认恢复。
+
+开关打开时，不用模型的阶段最后加一个 `recent_commit`（`internal/recentcommit`；规则、差异诊断树、依赖定位都没下结论才轮到它）。**同时满足**才下结论：
+
+1. 目标是 workload；仓库事实 `RepoYes`（提交改了目标并随后上线，在回看窗口内）；
+2. 提交在症状前 0–30 分钟（`remedy_repo_commit_lead_seconds`，和镜像回滚规则同一个窗口）；
+3. 单工作负载提交：字段表已知、没被截断、没有别的对象（`CommitOthers` 为空）；
+4. **字段对得上症状那一类**：每类症状有工作负载自己的清单改动能引起它的位置（`pod-not-ready` / `rollout-stuck`：镜像、启动配置、探针、资源、调度；`crash-loop`、`job-failed`、`cpu-throttling` 各有一组；SLO 类 `availability-burn` / `latency-burn` / `freshness-burn` / `probe-failure` / `traffic-drop` / `consumer-lag`：pod 跑不起来的那几处再加运行配置、容量、网络；`sli-absent` / `target-down`：pod 跑不起来的那几处再加可观测、网络）。提交改的"与故障有关"的字段（`FaultRelated`，或在这些位置的修法面里——开关下的调度全集、`revert_network_fields` 下的 `hostAliases`）必须全部落在这些位置的修法面里；位置取覆盖字段最多的那个，并列按上面的顺序。只改了与故障无关的字段（标签、滚动策略）不算。别的症状类（节点、卷快满、数据异常、自定义）不读；
+5. `ResolveFull` 按平台事实判出来源 = 仓库提交（目标上有漂移、pod 被就地改都不行）。
+
+然后和别的结论走同一套轴规则（`axisrules.Decide`）：撤销（`revert-change`，目标就是告警的 workload，平台从仓库历史里找提交），或者只出报告并写明原因——`revert_only_cause` 判定撤销会多撤、或提交只是条件；允许清单不许；位置归人（网络位置没开 `revert_network_fields`）。之后的部分撤销、允许清单的最终检查、操作精度闸门照旧。结论记为规则 `recent-commit-revert`（`by: rule`，不过准确率闸门，和依赖定位的撤销一样）。
+
+不读任何只有基准注入才产生的东西：不看镜像标签、不看提交标题、不看题目文字。配置：`action_policy.revert_recent_commit: true`，要 `recent_change` 和 `workload_spec`（缺了加载失败）；可以写进 `pipeline.diagnose`（阶段名 `recent_commit`）。关：没有这个阶段，所有输出逐字节不变。zoo：`ZOO_REVERT_RECENT_COMMIT=on`。已知的边界：上游 workload 的提交不归它（§6.36 之前的 `revert_upstream`）；钥匙要求"交给人"、但提交确实是原因的题（例如配置值来自仓库外）要靠 `revert_only_cause` 挡。
+
 ## 7. 架构
 
 ```
@@ -1161,7 +1177,7 @@ remedy-platform
 | `option` | 真正的配置选择，保持现状（数据类别、实验室、观测范围、成本、存储） | 32 |
 | `unverified` | 没测过或等着测；**到期日 2027-01-31** | 20 |
 
-`unverified` 分三类：① 第一版就有、从没测过：`consistency`、`horizontal_scan`、`observability_gap`、`gate.op_precision`、`propose.partial_revert`、`kube_state.without`、`knowledge_runtime.shadow`（§7.6 第 5 步）、`action_policy.revert_network_fields`（§6.36，2026-12-16 加；和 `action_policy.revert_upstream` 一起曾共 22 个，2026-12-16 删掉 `ai.samples`、`peer_diff` 后 20 个，见 §6.34）；② 大测时量：`restart_limit.repeat` / `.intensity`、`pipeline.arbitration: conservative`、`differential`、`dep_localization`；③ 闭环阶段量：`verify.discriminating`、`verify.cure`、`gate.exclude_rollout_cures`、`verify.trigger`、`action_policy.revert_only_cause`。到期前要决定：改成默认、留作选项，或者连代码一起删（§6.34 的做法）。
+`unverified` 分三类：① 第一版就有、从没测过：`consistency`、`horizontal_scan`、`observability_gap`、`gate.op_precision`、`propose.partial_revert`、`kube_state.without`、`knowledge_runtime.shadow`（§7.6 第 5 步）、`action_policy.revert_network_fields`（§6.36，2026-12-16 加；`action_policy.revert_recent_commit`（§6.37，2026-12-16 加）；和 `action_policy.revert_upstream` 一起曾共 22 个，2026-12-16 删掉 `ai.samples`、`peer_diff` 后 20 个，见 §6.34）；② 大测时量：`restart_limit.repeat` / `.intensity`、`pipeline.arbitration: conservative`、`differential`、`dep_localization`；③ 闭环阶段量：`verify.discriminating`、`verify.cure`、`gate.exclude_rollout_cures`、`verify.trigger`、`action_policy.revert_only_cause`。到期前要决定：改成默认、留作选项，或者连代码一起删（§6.34 的做法）。
 
 - **加载时**：配置打开了 `unverified` 开关，每个开关记一行 WARN（开关名、到期日、负责人）。行为不变，不失败。
 - **自动检查**（`go test ./internal/server -run Switch`，属于常规测试）：① 遍历 `Config` 类型，每个布尔键和每个块（指针节，nil = 关）都必须在登记表里，或者在 `notSwitches`（证据来源、症状来源、参数组、开关的容器，各写理由）里——新开关不登记就过不了测试；登记的键必须真的存在。② 今天（UTC）过了某个 `unverified` 开关的到期日 → 测试失败，直到它被决定。其他测试用固定时钟，不依赖今天的日期。

@@ -911,6 +911,9 @@ func (c *Config) check() error {
 	if err := c.checkDeadLetter(); err != nil { // intakedl.go
 		return err
 	}
+	if err := c.checkRecentCommit(); err != nil { // recentcommit.go
+		return err
+	}
 	if err := c.checkDepLoc(); err != nil { // deploc.go
 		return err
 	}
