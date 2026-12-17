@@ -17,6 +17,13 @@ jobs:
           go-version-file: go.mod
       - name: go vet
         run: go vet ./...
+      - name: architecture checks (kernel size and imports, switch registry and expiry; design §7.3, §7.5)
+        run: |
+          set -o pipefail
+          go test -count=1 -v -run 'Kernel' ./internal/arch
+          go test -count=1 -run 'Switch' ./internal/server
+          go run ./cmd/remedy switches > "$RUNNER_TEMP/switches.txt"
+          head -n 1 "$RUNNER_TEMP/switches.txt"
       - name: go test (offline; cluster / model tests skip themselves)
         run: go test -race ./...
       - name: rule catalog against its cases

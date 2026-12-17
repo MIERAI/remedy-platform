@@ -539,8 +539,11 @@ type VerifyConfig struct {
 	// borrowed default's source / within / hold). A category's own default still wins. Default off.
 	Discriminating bool `yaml:"discriminating,omitempty"`
 	// Cure: a resolution records what it rests on (outcome cure): cause_removed (a cause check held) or rollout (the
-	// fix replaced the target's pods, nothing checked the cause). Default off.
-	Cure bool `yaml:"cure,omitempty"`
+	// fix replaced the target's pods, nothing checked the cause). Default: on (2026-12-17, defaults.go); false turns it
+	// off (no cure recorded, as before).
+	Cure bool `yaml:"-"`
+	// CureSet: cure as written (nil = not written: the default above).
+	CureSet *bool `yaml:"cure,omitempty"`
 }
 
 // RegressionOn: the regression watch is on (explicit, else with the trigger check).
