@@ -75,6 +75,7 @@ func runServe(args []string) error {
 			_ = server.WriteRestartMetrics(w)            // escalations (restart limits)
 			_ = intake.WriteInternalAnnotationMetrics(w) // alert annotations with the platform's prefix, dropped
 			_ = b.DeadLetters.WriteMetrics(w)            // intake dead letters, unmapped alerts (dead_letter; nil = nothing)
+			_ = b.Parked.WriteMetrics(w)                 // parked incidents (dead_letter.max_failures; nil = nothing)
 		})
 		if b.Webhook != nil {
 			mux.Handle("/alertmanager", b.Webhook)

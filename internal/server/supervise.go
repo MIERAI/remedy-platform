@@ -16,12 +16,6 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/trace"
 )
 
-// guard: fn behind the safety net (a panic → an error of the report, recorded in the trace of ctx).
-func guard(ctx context.Context, r *Report, name string, fn func()) {
-	defer supervise.Recover(ctx, supervise.Incident, name, r.fail)
-	fn()
-}
-
 // enrich: one context provider, supervised, on a copy of the symptom (an abandoned provider writes only its copy). A
 // fault drops what it did; an ordinary error keeps it ("diagnose with what we have", as before).
 func (s *Server) enrich(ctx context.Context, p port.ContextProvider, sy *contract.Symptom) error {

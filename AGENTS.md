@@ -16,6 +16,7 @@ Read `docs/design.md` first. It is the spec; this file is how we build it.
 | `internal/arch` | the kernel's definition (`kernel.go`) and its size / import checks (architecture v2) | **main session** (kernel interfaces and safety rules are reviewed there) |
 | `internal/axisrules` | the axis rules moved out of `internal/decide`: platform facts, origin resolution, the 2026-12-14 fix parts (`Fixes`), 1.1 category names, `Decide` | engine |
 | `internal/cascade` | the default admission policy of the intake extension point: root-first order, cascade hold, same-workload correlation, settle (a plugin of `admission.Policy`; glue only in `internal/server/cascade.go`) | runtime |
+| `internal/deadletter` | the incidents' dead letters: failed steps counted on the incident, parked report-only at a bound (a plugin of `server.DeadLetterPolicy`; glue only in `internal/server/intakedl.go`) | runtime |
 | `internal/verifycheck` | the verifier's workload health check and regression watch (plugins of `verify.HealthChecker` / `RegressionWatcher`) | runtime |
 | `internal/deploc` | dependency localization: graph + health → a document / labels, and a model-free stage (self-contained; glue only in `internal/server/deploc.go`) | runtime |
 | `internal/diffdx` | model-free differential diagnosis: YAML trees of candidate causes over normalized facts, a report-only stage (self-contained; glue only in `internal/server/differential.go`) | runtime |

@@ -35,7 +35,7 @@ func loadRendered(t *testing.T, dir, s string) *server.Config {
 	return c
 }
 
-// Every knob of the switch measurement (the 6 of switchknobs.go and the older ones for differential, dep_localization
+// Every knob of the switch measurement (the 7 of switchknobs.go and the older ones for differential, dep_localization
 // and arbitration): on the zoo template, the knob
 // turns its registry switch on (as `remedy switches` decides it) and no other unverified switch changes; unset leaves
 // the template byte for byte; the two switches the template already has go off with off.
@@ -55,7 +55,7 @@ func TestSwitchKnobsRender(t *testing.T) {
 		t.Fatalf("unset changed the config (%v)", err)
 	}
 	for _, v := range []string{"", "off"} {
-		m := map[string]string{"ZOO_RESTART_REPEAT": v, "ZOO_RESTART_INTENSITY": v, "ZOO_PARTIAL_REVERT": v, "ZOO_OBS_GAP": v}
+		m := map[string]string{"ZOO_RESTART_REPEAT": v, "ZOO_RESTART_INTENSITY": v, "ZOO_PARTIAL_REVERT": v, "ZOO_OBS_GAP": v, "ZOO_DEAD_LETTER": v}
 		if got, err := switchKnobsOn(cfg, env(m)); err != nil || got != cfg {
 			t.Fatalf("%q changed the config (%v)", v, err)
 		}
@@ -72,9 +72,11 @@ func TestSwitchKnobsRender(t *testing.T) {
 			t.Errorf("the zoo template no longer turns %s on: its knob's off arm compares nothing", k)
 		}
 	}
+	also := map[string]string{"ZOO_DEAD_LETTER": "dead_letter"} // the block of dead_letter.max_failures is the intake part's switch too
 	for _, tc := range []struct {
 		env, val, key string
 	}{
+		{"ZOO_DEAD_LETTER", "on", "dead_letter.max_failures"},
 		{"ZOO_RESTART_REPEAT", "on", "restart_limit.repeat"},
 		{"ZOO_RESTART_INTENSITY", "on", "restart_limit.intensity"},
 		{"ZOO_PARTIAL_REVERT", "on", "propose.partial_revert"},
@@ -96,7 +98,7 @@ func TestSwitchKnobsRender(t *testing.T) {
 			t.Errorf("%s=%s: %s on = %v\n%s", tc.env, tc.val, tc.key, !want, got)
 		}
 		for _, s := range server.Switches {
-			if s.Status == server.SwitchUnverified && s.Key != tc.key && s.On(c) != baseOn[s.Key] {
+			if s.Status == server.SwitchUnverified && s.Key != tc.key && s.Key != also[tc.env] && s.On(c) != baseOn[s.Key] {
 				t.Errorf("%s=%s also changed %s", tc.env, tc.val, s.Key)
 			}
 		}
@@ -114,6 +116,9 @@ func TestSwitchKnobsRender(t *testing.T) {
 	}
 	if g := c.ObsGap; g.Source != "prometheus" || g.Definitions.Dir != "obsgap-defs" || g.OpenPRs {
 		t.Errorf("obsgap %+v", g)
+	}
+	if d := loadRendered(t, dir, must2(switchKnobsOn(cfg, env(map[string]string{"ZOO_DEAD_LETTER": "on"})))).DeadLetter; d == nil || d.MaxFailures != 5 || d.Window != 0 || d.File != "" {
+		t.Errorf("dead_letter %+v", d)
 	}
 }
 
