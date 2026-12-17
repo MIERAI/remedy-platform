@@ -1122,6 +1122,20 @@ dep_localization: {source: prometheus, max_depth: 4, max_nodes: 12, where: suspe
 
 **验证**：重放闸门（改之前的 main 写的语料，294 次处理）0 差异（确认条件属于提案，不在重放里）。另外在数据仓库已有的 8105 次运行记录（1455 个提案，不含考试 / 盲测目录）上，用改前和改后的动物园默认值重算每个提案的确认条件：只有 2 处不同，正是 hosts 题的两个撤销（`config_regression`/network、`network_issue`/network：无 → 有）；再打开 `verify.fallback`，多 2 处（两个没有位置的 `config_drift` 重新同步：无 → 有）；剩下没有确认条件的 2 个是模板展不开，不变。新测试：`TestShippedConfigsVerifyEveryFixPlace`（每个能提出修法的位置在三份自带配置里都查得到默认值）、`TestZooVerifiesNetworkRevert`、`TestVerifyFallbackConfig`、`TestDefaultVerifyFallback`、`TestFallbackOpensPR`、`TestVerifyCategoriesNetwork`。内核没有改动。
 
+### 6.40 开关清理第 6 步（A6）：证据已经够的 5 个开关定下结局（2026-12-17）
+
+19 个 `unverified` 开关（§7.5）继续等实验；下面 5 个不用再测，结局按已有的结果和用户的决定定下，登记表里移出 `unverified`（不再记 WARN、不再有到期日）。没有开关被删除。
+
+| 开关 | 新状态 | 依据 |
+|---|---|---|
+| `verify.cure` | `default`：不写 = 开，写 `false` = 关（`defaults.go`，不需要别的事实） | 运行时只**记录**这次修好靠的是什么（`cause_removed` / `rollout`），多一次指标查询，不改任何决定；读它的只有 `gate.exclude_rollout_cures`（默认关）和离线的 `remedy learn`、知识库统计——这两处把"只是换了 pod"的修好排除在学习和转正之外，正是闭环的规矩（§7.6"转正以原因去掉为准"）。闭环试点 1、2（2026-12-16，30 次运行）都开着，试点 2 修好记录 15/15 是 `cause_removed`。 |
+| `observability_gap` | `option`（默认关） | 开关之夜（gen2/RESULT-switch-night-1216）46 题里 21 次运行触发，全是只出报告（`fix=false`），分数无差别；七开关全开组逐题查（research/2026-12-17-swa-harm）：它拿的是事件副本、在诊断之后跑，不可能改变结果。手动命令（2026-12-02 生产用过）、事故手册草稿、SLO 修复插件依赖它，用户 2026-12-17 定不删。 |
+| `verify.regression_lag_aware`（R3） | `option`（默认关） | 2026-12-16 用模型 46 题 × 3：看守撤回 对照 2/138 → 开 0/138，基数太小定不了效果（gen2/RESULT-night-1216-model §1）；历史撤回审计误撤嫌疑 14%，全在一道题。用户 2026-12-17 定保持关。 |
+| `kube_state.without` | `option` | 拿掉部分证据做对照的**实验工具**（`ZOO_EVIDENCE=off` 用它），本来就不是要推广的行为。 |
+| `ledger.cases` | `option` | 只是把结果连同案例存进账本（数据类别标在案例上），和 `regression`、`trace` 一样是存储 / 数据类别的选择，不改诊断和动作；闭环要用时打开。 |
+
+**验证**：重放闸门（改之前的 main 写的语料，294 次处理）0 差异（`verify.cure` 属于验证器，不在重放里，由 `TestCureDefault` 把关）。动物园模板没有写 `cure`，所以从这一版起动物园的运行都记 `cure`；要"关"写 `verify: {cure: false}`。`ZOO_GEN1_FIXES=resolved` 照旧写 `cure: true`（和默认相同）。
+
 ## 7. 架构
 
 ```
@@ -1223,11 +1237,11 @@ remedy-platform
 
 | 状态 | 含义 | 数量（2026-12-15） |
 |---|---|---|
-| `default` | 默认开，开关留着是为了能关掉（`domain.enabled`、`cascade.hold` 等；2026-12-17 起加上 §6.38 的三个） | 12 |
-| `option` | 真正的配置选择，保持现状（数据类别、实验室、观测范围、成本、存储） | 32 |
-| `unverified` | 没测过或等着测；**到期日 2027-01-31** | 23 |
+| `default` | 默认开，开关留着是为了能关掉（`domain.enabled`、`cascade.hold` 等；2026-12-17 起加上 §6.38 的三个和 §6.40 的 `verify.cure`） | 13 |
+| `option` | 真正的配置选择，保持现状（数据类别、实验室、观测范围、成本、存储；2026-12-17 起加上 §6.40 的四个） | 36 |
+| `unverified` | 没测过或等着测；**到期日 2027-01-31** | 19 |
 
-`unverified` 分三类：① 第一版就有、从没测过：`consistency`、`horizontal_scan`、`observability_gap`、`gate.op_precision`、`propose.partial_revert`、`kube_state.without`、`knowledge_runtime.shadow`（§7.6 第 5 步）、`verify.fallback`（§6.39，2026-12-17 加）、`action_policy.revert_network_fields`（§6.36，2026-12-16 加；`action_policy.revert_recent_commit`（§6.37）2026-12-16 加、2026-12-17 改为默认，见 §6.38）；和 `action_policy.revert_upstream` 一起曾共 22 个，2026-12-16 删掉 `ai.samples`、`peer_diff` 后 20 个，见 §6.34）；② 大测时量：`restart_limit.repeat` / `.intensity`、`pipeline.arbitration: conservative`、`differential`、`dep_localization`；③ 闭环阶段量：`verify.discriminating`、`verify.cure`、`gate.exclude_rollout_cures`、`verify.trigger`、`ledger.cases`（2026-12-16 加）；`action_policy.revert_only_cause`、`verify.revert_cause` 2026-12-17 改为默认（§6.38）。到期前要决定：改成默认、留作选项，或者连代码一起删（§6.34 的做法）。
+`unverified` 分三类：① 第一版就有、从没测过：`consistency`、`horizontal_scan`、`observability_gap`、`gate.op_precision`、`propose.partial_revert`、`kube_state.without`、`knowledge_runtime.shadow`（§7.6 第 5 步）、`verify.fallback`（§6.39，2026-12-17 加）、`action_policy.revert_network_fields`（§6.36，2026-12-16 加；`action_policy.revert_recent_commit`（§6.37）2026-12-16 加、2026-12-17 改为默认，见 §6.38）；和 `action_policy.revert_upstream` 一起曾共 22 个，2026-12-16 删掉 `ai.samples`、`peer_diff` 后 20 个，见 §6.34）；② 大测时量：`restart_limit.repeat` / `.intensity`、`pipeline.arbitration: conservative`、`differential`、`dep_localization`；③ 闭环阶段量：`verify.discriminating`、`verify.cure`、`gate.exclude_rollout_cures`、`verify.trigger`、`ledger.cases`（2026-12-16 加）；`action_policy.revert_only_cause`、`verify.revert_cause` 2026-12-17 改为默认（§6.38）。2026-12-17（§6.40）：`verify.cure` 改为默认，`observability_gap`、`kube_state.without`、`ledger.cases`、`verify.regression_lag_aware` 改为选项，剩 19 个；同日 §7.6 加 `knowledge_policy.dormant`，20 个。到期前要决定：改成默认、留作选项，或者连代码一起删（§6.34 的做法）。
 
 - **加载时**：配置打开了 `unverified` 开关，每个开关记一行 WARN（开关名、到期日、负责人）。行为不变，不失败。
 - **自动检查**（`go test ./internal/server -run Switch`，属于常规测试）：① 遍历 `Config` 类型，每个布尔键和每个块（指针节，nil = 关）都必须在登记表里，或者在 `notSwitches`（证据来源、症状来源、参数组、开关的容器，各写理由）里——新开关不登记就过不了测试；登记的键必须真的存在。② 今天（UTC）过了某个 `unverified` 开关的到期日 → 测试失败，直到它被决定。其他测试用固定时钟，不依赖今天的日期。
@@ -1313,7 +1327,7 @@ remedy-platform
   ```
   - **降级要写替补**：`remedy knowledge apply` 对每个改成 `demoted` 的条目选一个替补写进计划、`why` 和信封历史的新字段 `replacement`（契约 1.8，`KnowledgeTransition.Replacement`）：同一家族、正式或影子、不是这次也要降级的、不是相近故障清单；正式优先，再按真修好次数、影子判对次数、编号；没有就写 `none`。覆盖文件里 `status: demoted` 的行必须写 `replacement: <编号> | none`（编号要在条目集里、同一家族、不是已降级的），否则加载配置失败；开关关着时不要求。
   - **定期复查**：`remedy knowledge retest (--ledger 仓库 | --dir 目录) [--repo 仓库] [--config | --rules] [--recent N] [--pr] [--json]`（`internal/knowledge/dormant.go`）。取数据仓库里最近 `recent` 个**有已验证答案**的案例（每个事件取最新的结果；答案同胸腺筛选 `TruthOf`：验证确认的原因或人的标注；止血轨道、共用诊断的不算），标出**现行路径失败**的：结果不是"规则下了正确结论"，并且现行的正式规则在案例上重放也给不出正确答案（重放不了算给不出）。每条休眠的规则单独在这些案例上重放：在现行路径失败的案例上给出正确答案 = 判对；给出和正确答案不同的结论 = 误报（任何案例都算）。判对 ≥ `min_right` 且误报 ≤ 筛选的 `max_false_fires` → **唤醒为影子**（永远不直接变正式：转正照旧要连续判对和合并的状态 PR）。默认只打印；`--pr` 对数据仓库 `rules/` 里的条目开状态 PR（`demoted → shadow`，历史写复查依据），命令永不合并；产品自带、靠覆盖文件降级的条目写明"删掉覆盖文件里那一行来唤醒"。用配置时开关必须开着，否则拒绝；`--rules`（不读配置）用默认值。"定期"由运维方的计划任务跑这个命令（不在服务进程里）。
-  - **验证**：改之前的 main 写的语料（7 个变体共 294 次处理）重放 0 差异（这些都是离线命令和加载检查，运行时不读）；内核不变。新测试：`TestRetestWakes`（现行规则漏掉、休眠规则判对 → 唤醒；有误报 / 判对不够 / 规则本来判对的案例都不唤醒）、`TestReplacement`、`TestCheckReplacements`、`TestKnowledgeDormantOverrides`、`TestKnowledgeRetestWakes`（打印 → `--pr` 开状态 PR，main 不变）、`TestKnowledgeRetestNeedsSwitch`。
+  - **验证**：a09ae6d 的 main 写的语料（7 个变体共 294 次处理）重放 0 差异（这些都是离线命令和加载检查，运行时不读）；内核不变。新测试：`TestRetestWakes`（现行规则漏掉、休眠规则判对 → 唤醒；有误报 / 判对不够 / 规则本来判对的案例都不唤醒）、`TestReplacement`、`TestCheckReplacements`、`TestKnowledgeDormantOverrides`、`TestKnowledgeRetestWakes`（打印 → `--pr` 开状态 PR，main 不变）、`TestKnowledgeRetestNeedsSwitch`。
 
 ## 8. 错误记录（M3，属于 api-factory 侧）
 
