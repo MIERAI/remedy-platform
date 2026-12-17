@@ -29,7 +29,7 @@ func TestCheckPassesUnchanged(t *testing.T) {
 	} {
 		before := *d
 		if es := (&Gate{Allow: &decide.AllowPolicy{}, Repeat: &decide.RepeatLimit{Limit: 2, Window: time.Hour}}).Check(d,
-			func(contract.FixSpec, time.Duration) int { return 1 }); es != nil || !reflect.DeepEqual(before, *d) {
+			func(contract.FixSpec, time.Duration) int { return 1 }, func(time.Duration) int { return 9 }); es != nil || !reflect.DeepEqual(before, *d) {
 			t.Errorf("changed: %+v → %+v (%v)", before, *d, es)
 		}
 	}
@@ -71,7 +71,7 @@ func TestCheckRefuses(t *testing.T) {
 		{name: "repeat limit", g: Gate{Repeat: &decide.RepeatLimit{Limit: 1, Window: time.Hour}}, tried: 1,
 			d: diag(&contract.FixSpec{Plugin: "gitops", Op: "set-probe"}, nil), fixGone: true},
 	} {
-		es := c.g.Check(c.d, func(contract.FixSpec, time.Duration) int { return c.tried })
+		es := c.g.Check(c.d, func(contract.FixSpec, time.Duration) int { return c.tried }, nil)
 		if c.fixGone != (c.d.Fix == nil && c.d.ReportOnly) {
 			t.Errorf("%s: fix %+v report-only %v", c.name, c.d.Fix, c.d.ReportOnly)
 		}

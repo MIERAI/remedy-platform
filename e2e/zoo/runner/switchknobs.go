@@ -6,6 +6,8 @@ package main
 //
 //	ZOO_RESTART_REPEAT=on     restart_limit.repeat: {limit: 2, window: 30m}
 //	ZOO_RESTART_INTENSITY=on  restart_limit.intensity: {limit: 3, window: 30m, backoff: 10m}
+//	ZOO_RESTART_STORM=on      restart_limit.storm: {limit: 3, window: 30m} — PRs of the lane's namespace, any action on any
+//	                          object (A3, 2026-12-17)
 //	ZOO_PARTIAL_REVERT=on     propose.partial_revert: true
 //	ZOO_DEAD_LETTER=on        dead_letter: {max_failures: 5} — an incident whose steps failed 5 times within 2h is
 //	                          parked report-only (A5 step 3); the block also turns the intake part (switch
@@ -35,6 +37,7 @@ import (
 var switchKnobs = []struct{ env, section, key, value string }{
 	{"ZOO_RESTART_REPEAT", "restart_limit", "repeat", "{limit: 2, window: 30m}"},
 	{"ZOO_RESTART_INTENSITY", "restart_limit", "intensity", "{limit: 3, window: 30m, backoff: 10m}"},
+	{"ZOO_RESTART_STORM", "restart_limit", "storm", "{limit: 3, window: 30m}"},
 	{"ZOO_PARTIAL_REVERT", "propose", "partial_revert", "true"},
 	{"ZOO_DEAD_LETTER", "dead_letter", "max_failures", "5"},
 }
