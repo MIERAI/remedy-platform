@@ -2,6 +2,7 @@ package learn
 
 import (
 	"context"
+	"fmt"
 	"os/exec"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/forge/localgit"
+	"github.com/MIERAI/remedy-platform/internal/ledger"
 	"github.com/MIERAI/remedy-platform/internal/rule"
 )
 
@@ -199,5 +201,51 @@ func TestLearnWithoutHumanLabel(t *testing.T) {
 	out, _ := exec.Command("git", "-C", repo, "show", p.Branch+":cases/scheduling_failure/pod-scheduling-gated-inc-1301.json").CombinedOutput()
 	if !strings.Contains(string(out), "没有人工标注") {
 		t.Errorf("replay case note: %s", out)
+	}
+}
+
+// Admission by data class: a zoo case (not INC-1*) is dropped by default and admitted when its recorded class is
+// admitted; another class stays out; bundle evidence refuses the option; unknown classes are an error.
+func TestAdmitDataClass(t *testing.T) {
+	ctx := context.Background()
+	gated := map[string]string{"remedy_k8s_pending": "1", "remedy_k8s_blocked_reason": "scheduling_gated"}
+	mk := func() *Data {
+		d := &Data{Cases: map[string]*contract.Case{}}
+		at := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+		for i, name := range []string{"api", "web", "worker"} {
+			id := fmt.Sprintf("inc-20261216-00000%d", i)
+			s := factSymptom(name, gated)
+			class := "synthetic"
+			if name == "worker" {
+				class = "production"
+			}
+			s.Annotations = map[string]string{ledger.AnnotationDataClass: class}
+			d.Cases[id] = &contract.Case{Schema: contract.SchemaCase, ID: id, Symptom: s}
+			d.Outcomes = append(d.Outcomes, contract.Outcome{Incident: id, Category: "scheduling_failure", By: "ai", State: contract.OutcomeResolved,
+				Verified: []string{contract.VerifiedSymptom, contract.VerifiedCause}, At: at})
+		}
+		return d
+	}
+	set, _ := rule.NewSet(nil)
+	cfg := func(d *Data, admit ...string) Config {
+		return Config{Data: d, Rules: set, Model: &fakeModel{replies: []string{gatedRule}}, Evidence: EvidenceSymptom, VerifiedOnly: true,
+			WithoutHumanLabel: true, MinCases: 2, AdmitDataClasses: admit}
+	}
+	d := mk()
+	if props, _, err := Run(ctx, cfg(d)); err != nil || len(props) != 0 || len(d.Cases) != 0 {
+		t.Fatalf("default: %+v %v %d", props, err, len(d.Cases))
+	}
+	d = mk()
+	props, _, err := Run(ctx, cfg(d, "synthetic"))
+	if err != nil || len(props) != 1 || strings.Join(props[0].Cases, ",") != "inc-20261216-000000,inc-20261216-000001" || len(d.Cases) != 2 {
+		t.Fatalf("synthetic: %+v %v %v", props, err, d.Cases)
+	}
+	if _, _, err := Run(ctx, cfg(mk(), "zoo")); err == nil {
+		t.Error("unknown class accepted")
+	}
+	c := cfg(mk(), "synthetic")
+	c.Evidence = EvidenceBundle
+	if _, _, err := Run(ctx, c); err == nil {
+		t.Error("bundle evidence accepted admission by class")
 	}
 }

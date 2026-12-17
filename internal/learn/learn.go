@@ -143,6 +143,10 @@ type Config struct {
 	// the symptom (labels remedy_*: cluster state, recent changes, ...) through literal evidence and label conditions —
 	// a rule that runs live as it is validated — evaluated on each case's recorded symptom (facts.go); no bundles.
 	Evidence string
+	// AdmitDataClasses (symptom evidence only; empty = the default): data classes admitted besides the bundle data rule
+	// (synthetic INC-1* outside GKE), read from the case's ledger.AnnotationDataClass — e.g. synthetic for the zoo's
+	// cases. Empty: only the bundle rule, as before.
+	AdmitDataClasses []string
 }
 
 // Row: one line of the validation table.
@@ -285,6 +289,9 @@ func Run(ctx context.Context, cfg Config) ([]Proposal, []string, error) {
 	}
 	if cfg.MaxAttempts == 0 {
 		cfg.MaxAttempts = 3
+	}
+	if err := checkAdmit(cfg); err != nil {
+		return nil, nil, err
 	}
 	if cfg.WithoutHumanLabel && !cfg.VerifiedOnly {
 		return nil, nil, errors.New("learn: without a human label needs VerifiedOnly (the platform's cause check is then the referee)")

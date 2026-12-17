@@ -17,6 +17,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/ai"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/knowledge"
+	"github.com/MIERAI/remedy-platform/internal/ledger"
 	"github.com/MIERAI/remedy-platform/internal/rule"
 	"github.com/MIERAI/remedy-platform/internal/source/bundle"
 )
@@ -74,9 +76,30 @@ func symptomPool(_ context.Context, cfg Config) pool {
 	return pl
 }
 
-// admitted: the data rule — which cases may reach the model and be evaluated.
-func admitted(_ Config, id string, c *contract.Case) bool {
-	return bundle.Allowed(id, c.Symptom.Labels["cluster"]) == nil
+// admitted: the data rule — which cases may reach the model and be evaluated: the bundle rule (always), or a data
+// class the run admits (Config.AdmitDataClasses) recorded on the case by the platform instance that saved it.
+func admitted(cfg Config, id string, c *contract.Case) bool {
+	if bundle.Allowed(id, c.Symptom.Labels["cluster"]) == nil {
+		return true
+	}
+	class := c.Symptom.Annotations[ledger.AnnotationDataClass]
+	return class != "" && slices.Contains(cfg.AdmitDataClasses, class)
+}
+
+// checkAdmit: admission by data class names known classes and needs symptom evidence (bundles keep the bundle rule).
+func checkAdmit(cfg Config) error {
+	if len(cfg.AdmitDataClasses) == 0 {
+		return nil
+	}
+	if cfg.Evidence != EvidenceSymptom {
+		return fmt.Errorf("learn: admission by data class needs symptom evidence (bundle evidence keeps the bundle data rule)")
+	}
+	for _, c := range cfg.AdmitDataClasses {
+		if !slices.Contains(ledger.DataClasses, c) {
+			return fmt.Errorf("learn: data class %q: want one of %s", c, strings.Join(ledger.DataClasses, ", "))
+		}
+	}
+	return nil
 }
 
 // notJudged: why an other case is not counted against a rule of category (symptom evidence), "" = it is.
