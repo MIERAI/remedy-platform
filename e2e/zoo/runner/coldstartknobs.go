@@ -21,6 +21,25 @@ package main
 //	                            same judgment, in both modes (the audit forces a real judgment). Needs
 //	                            ZOO_GATE_COLDSTART=on, ZOO_LEDGER_LABEL=off (the runner's own answer-key labels would
 //	                            stand in for the merge labels) and ZOO_COLDSTART_KEY.
+//	ZOO_COLDSTART_MERGER=evidence
+//	                            a realistic reviewer (2026-12-17, the greenhouse lesson「全知的人」: careful reads the
+//	                            answer key, an omniscient human, and flatters the cold start): it never reads the key and
+//	                            sees no scenario name or text. Each cold-start PR is judged by a separate model call (the
+//	                            run's backend and model, its own prompt evidenceReviewPrompt) on what a human reviewer sees
+//	                            in the PR: title, description (symptom, cause, the re-checked evidence, excluded fixes,
+//	                            verify plan) and diff. The answer {decision, verdict, reason} maps to merge, close with
+//	                            "诊断错: …" (wrong_diagnosis) / "修法错: …" (wrong_fix), or close without a wrong-reason
+//	                            (unsure: not a sample, as a human who cannot tell). An unreadable answer or a failed call
+//	                            closes without a wrong-reason and is a run error. The spot checks are answered with the
+//	                            same decision. Refused together with ZOO_COLDSTART_KEY (the key must not be at hand).
+//	ZOO_COLDSTART_MERGER_ERROR=<percent>
+//	                            with careful only: that share of the decisions (0-100, e.g. 10) is turned the other way
+//	                            (a right merge becomes a close "诊断错", a close becomes a merge), drawn deterministically
+//	                            from ZOO_COLDSTART_MERGER_SEED (default 0), the scenario and the PR branch: a bound on how
+//	                            much the results depend on an infallible merger. The spot checks get the same decision.
+//	                            Every merger decision (all modes) is recorded in <scenario>/merger/<branch>.json (mode,
+//	                            decision, reason, the careful decision before a flip, the reviewer's raw answer, input
+//	                            hash) and in results.json (merger, merger_note).
 //	ZOO_COLDSTART_KEY=<file>    the merger's answer key: a KEY TSV in the scorer's format (columns id, W, W_alt,
 //	                            expected_action, policy_allowed_action, culprit_object; others ignored). A relative path
 //	                            is read from the scenario set's directory (a queue set ships it beside the scenarios;
@@ -33,6 +52,7 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -51,8 +71,9 @@ import (
 
 // Merger modes.
 const (
-	mergerCareful = "careful"
-	mergerAll     = "all"
+	mergerCareful  = "careful"
+	mergerAll      = "all"
+	mergerEvidence = "evidence"
 )
 
 var labBypassLine = regexp.MustCompile(`(?m)^  lab_bypass: true[ \t]*\n`)
@@ -65,9 +86,17 @@ func coldStartOn(rendered string, getenv func(string) string) (string, error) {
 	}
 	merger := strings.TrimSpace(getenv("ZOO_COLDSTART_MERGER"))
 	switch merger {
-	case "", mergerCareful, mergerAll:
+	case "", mergerCareful, mergerAll, mergerEvidence:
 	default:
-		return "", fmt.Errorf("ZOO_COLDSTART_MERGER=%q: want careful or all", merger)
+		return "", fmt.Errorf("ZOO_COLDSTART_MERGER=%q: want careful, all or evidence", merger)
+	}
+	if v := strings.TrimSpace(getenv("ZOO_COLDSTART_MERGER_ERROR")); v != "" {
+		if _, err := parseErrorPct(v); err != nil {
+			return "", err
+		}
+		if merger != mergerCareful {
+			return "", fmt.Errorf("ZOO_COLDSTART_MERGER_ERROR needs ZOO_COLDSTART_MERGER=careful")
+		}
 	}
 	if seed := strings.TrimSpace(getenv("ZOO_LEDGER_SEED")); seed != "" {
 		if !filepath.IsAbs(seed) {
@@ -83,7 +112,11 @@ func coldStartOn(rendered string, getenv func(string) string) (string, error) {
 		}
 		return rendered, nil
 	}
-	if merger != "" && strings.TrimSpace(getenv("ZOO_COLDSTART_KEY")) == "" {
+	keySet := strings.TrimSpace(getenv("ZOO_COLDSTART_KEY")) != ""
+	if merger == mergerEvidence && keySet {
+		return "", fmt.Errorf("ZOO_COLDSTART_MERGER=evidence never reads the answer key: unset ZOO_COLDSTART_KEY")
+	}
+	if merger != "" && merger != mergerEvidence && !keySet {
 		return "", fmt.Errorf("ZOO_COLDSTART_MERGER needs ZOO_COLDSTART_KEY (the answer key the merger judges by)")
 	}
 	if merger != "" && strings.TrimSpace(getenv("ZOO_LEDGER_LABEL")) != "off" {
@@ -117,8 +150,8 @@ var mergeKey map[string]mergeKeyRow
 // scenario has a row.
 func loadMergeKey(getenv func(string) string, setDir string, pick []*Scenario) (map[string]mergeKeyRow, error) {
 	path := strings.TrimSpace(getenv("ZOO_COLDSTART_KEY"))
-	if path == "" || strings.TrimSpace(getenv("ZOO_COLDSTART_MERGER")) == "" {
-		return nil, nil
+	if m := strings.TrimSpace(getenv("ZOO_COLDSTART_MERGER")); path == "" || m == "" || m == mergerEvidence {
+		return nil, nil // the evidence merger never has the key (coldStartOn refuses the pair)
 	}
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(setDir, path)
@@ -271,18 +304,41 @@ func mergerVerdict(mode string, key map[string]mergeKeyRow, id string, d mergeDi
 }
 
 // reviewColdStart: the merger's decision on a cold-start PR (merge, or close with the reason). Returns what it did.
+// careful / all: from the answer key (mergerVerdict), careful optionally with an error rate; evidence: a model reviewer
+// that sees only the PR (evidencemerger.go). The decision is recorded (writeMergerRecord) and kept for the spot checks.
 func (r *runner) reviewColdStart(ctx context.Context, dir string, s *Scenario, inc port.Incident) (string, error) {
-	merge, reason := mergerVerdict(coldStartMerger(), mergeKey, s.ID, mergeDiagOf(inc))
+	mode := coldStartMerger()
+	rec := mergerRecord{Mode: mode, Incident: inc.ID, Branch: inc.PR.Branch}
+	var merge bool
+	var reason string
+	var reviewErr error
+	if mode == mergerEvidence {
+		merge, reason, reviewErr = r.reviewEvidence(ctx, inc, &rec)
+	} else {
+		merge, reason = mergerVerdict(mode, mergeKey, s.ID, mergeDiagOf(inc))
+		if pct := mergerErrorPct(); mode == mergerCareful && pct > 0 {
+			merge, reason = flipDecision(&rec, pct, mergerSeed(), s.ID, inc.PR.Branch, merge, reason)
+		}
+	}
+	rec.Decision, rec.Reason = "close", reason
 	if merge {
-		return "merged", r.mergePR(ctx, dir, inc)
+		rec.Decision = "merge"
+	}
+	if reviewErr != nil {
+		rec.Error = reviewErr.Error()
+	}
+	rememberMerger(inc.ID, merge, rec.Note)
+	writeMergerRecord(dir, rec)
+	if merge {
+		return "merged", errors.Join(reviewErr, r.mergePR(ctx, dir, inc))
 	}
 	f := localgit.New()
 	r.gitMu.Lock()
 	defer r.gitMu.Unlock()
 	if _, err := r.savePR(ctx, dir, f, inc.PR.Branch); err != nil {
-		return "", err
+		return "", errors.Join(reviewErr, err)
 	}
-	return "closed: " + reason, f.Close(ctx, r.gitops(), inc.PR.Branch, reason)
+	return "closed: " + reason, errors.Join(reviewErr, f.Close(ctx, r.gitops(), inc.PR.Branch, reason))
 }
 
 // mergeLedger: the merger merges the scenario's ledger PRs as the platform wrote them and answers the spot checks from
@@ -307,7 +363,16 @@ func (r *runner) mergeLedger(ctx context.Context, s *Scenario, res *Result, incs
 		}
 		if e.Outcome.LabelSource == contract.LabelAudit && e.Outcome.Human == "" {
 			in := ledger.LabelInput{Human: ledger.HumanIncorrect, Note: i18n.T("zoo.coldstart.audit", s.ID)}
-			if ok, _ := mergerVerdict(mergerCareful, mergeKey, s.ID, mergeDiagOf(incs[i])); ok {
+			if sameDecisionAudit() { // evidence / careful with an error rate: the merger answers as it decided
+				merged, seen := mergerDecided(e.Outcome.Incident)
+				if !seen {
+					continue // no review of this incident by the merger: the audit stays open
+				}
+				in.Note = i18n.T("zoo.coldstart.audit-same", s.ID)
+				if merged {
+					in.Human = ledger.HumanCorrect
+				}
+			} else if ok, _ := mergerVerdict(mergerCareful, mergeKey, s.ID, mergeDiagOf(incs[i])); ok {
 				in.Human = ledger.HumanCorrect
 			}
 			if _, err := l.Label(ctx, e.Outcome.Incident, in); err != nil {
