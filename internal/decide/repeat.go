@@ -79,7 +79,6 @@ func (p *RepeatLimit) Apply(d *contract.Diagnosis, tried func(f contract.FixSpec
 	}
 	mitOK := false
 	if m := d.Mitigation; m != nil && !m.ReportOnly {
-
 		if e, stop := over(m.Fix); stop {
 			e.Track, e.To = contract.TrackMitigation, RungHuman
 			mm := *m
