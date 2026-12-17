@@ -118,6 +118,10 @@ type Options struct {
 	// LiveAfter: LiveAt = merge time + LiveAfter. LiveManual: LiveAt is only set by `remedy live`.
 	LiveAfter  time.Duration
 	LiveManual bool
+	// LedgerCases (ledger.cases; default off): every outcome goes to the ledger with its case — the symptom as the
+	// diagnoser saw it, marked with DataClass (ledgercase.go). Off: outcomes only, as before.
+	LedgerCases bool
+	DataClass   string
 	// ReportOnly: intake, diagnose (rules + AI), record and write a report — never propose, never touch
 	// a forge (no PR, no comment). Proposer, Forge and Verifier are not needed and are never called.
 	ReportOnly bool
@@ -801,7 +805,7 @@ func (s *Server) record(ctx context.Context, r *Report, o contract.Outcome) {
 		s.capture(ctx, r, o)
 		return
 	}
-	if _, err := s.d.Ledger.RecordOutcome(ctx, o, nil); err != nil {
+	if _, err := s.d.Ledger.RecordOutcome(ctx, o, s.outcomeCase(ctx, r, o)); err != nil {
 		r.fail(fmt.Errorf("ledger %s: %w", o.Incident, err))
 	}
 	s.capture(ctx, r, o)

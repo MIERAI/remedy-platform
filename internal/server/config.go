@@ -478,6 +478,10 @@ type RepoConfig struct {
 // LedgerConfig: the experience data repo (forge repo id: absolute path = local git, owner/name = GitHub).
 type LedgerConfig struct {
 	Repo string `yaml:"repo"`
+	// Cases: every outcome is recorded with its case — the symptom as the diagnoser saw it (with the context
+	// providers' facts), marked with the instance's data_class — so experience migration can draft and validate rules
+	// offline from the platform's own facts (remedy learn --evidence symptom). Default off: outcomes only.
+	Cases bool `yaml:"cases,omitempty"`
 }
 
 type Limits struct {
@@ -1196,7 +1200,8 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	b.closers = append(b.closers, d.Store.Close)
 
 	opts := Options{Interval: time.Duration(c.Interval), ReportOnly: reportOnly, PolicyTier: c.PolicyTier(), Allow: c.AllowPolicy(), Repeat: c.repeatLimit(), Ops: c.policyOps(), Workers: c.Diagnosis.Workers, Cascade: c.Cascade.options(),
-		Rescan: time.Duration(c.Diagnosis.Rescan), PassMax: time.Duration(c.Diagnosis.PassMax), Timeouts: c.timeouts()}
+		Rescan: time.Duration(c.Diagnosis.Rescan), PassMax: time.Duration(c.Diagnosis.PassMax), Timeouts: c.timeouts(),
+		LedgerCases: c.Ledger.Cases, DataClass: c.dataClass()}
 	if a := c.Intake.Alerts; a != nil {
 		opts.Settle = time.Duration(a.Settle)
 	}
