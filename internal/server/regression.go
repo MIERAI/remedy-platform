@@ -28,8 +28,9 @@ func (s *Server) openRevert(ctx context.Context, r *Report, from port.Incident, 
 	}
 	sy := contract.Symptom{Schema: contract.SchemaSymptom, ID: "revert-" + from.ID, Fingerprint: SourceRegressionWatch + "/" + p.ID,
 		Kind: "custom", Source: SourceRegressionWatch, StartsAt: d.Outcome.At, Target: from.Symptom.Target,
-		Summary: i18n.T("rw.summary", p.ID, from.ID),
-		Labels:  map[string]string{"remedy_revert_of": p.ID, "remedy_revert_incident": from.ID, "namespace": from.Symptom.Target.Namespace}}
+		Summary:     i18n.T("rw.summary", p.ID, from.ID),
+		Labels:      map[string]string{"remedy_revert_of": p.ID, "remedy_revert_incident": from.ID, "namespace": from.Symptom.Target.Namespace},
+		Annotations: s.reviewAnnotations(from, d)} // revertreview.go: nil when off
 	if ex, err := s.d.Store.FindOpenByFingerprint(ctx, sy.Fingerprint); err != nil || ex != nil {
 		if err != nil {
 			r.fail(fmt.Errorf("revert %s: %w", from.ID, err))

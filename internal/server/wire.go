@@ -41,7 +41,7 @@ func DefaultWiring() Wiring {
 			p := &propose.Proposer{Store: st, Forge: f, Fixer: fixer.New(c.Path(c.FixersDir)), MaxPRsPerDay: c.Limits.PRsPerRepoPerDay,
 				VerifyDefaults: c.Verify.Defaults, MitigationDefaults: c.Verify.Mitigation, NoIssues: !c.Propose.IssuesOn(), PartialRevert: c.Propose.PartialRevert, Fixes: c.FixesOf(),
 				Consistency: c.consistency(srcs), DiscriminatingVerify: c.Verify.Discriminating,
-				FallbackVerify: c.Verify.Fallback.spec()}
+				FallbackVerify: c.Verify.Fallback.spec(), RoundAfterMerge: c.Verify.RevertReview != nil}
 			if op := c.Gate.OpPrecision; op != nil && c.Ledger.Repo != "" {
 				p.OpGate = &gate.OpPrecision{Ledger: ledger.New(RepoForge{Local: localgit.New(), GitHub: github.New()}, c.LedgerRepo()),
 					Window: op.Window, MinSamples: op.MinSamples, Threshold: op.Threshold}

@@ -87,7 +87,7 @@ type KnowledgeTransition struct {
 	At  time.Time `json:"at" yaml:"at"`
 	Why string    `json:"why,omitempty" yaml:"why,omitempty"`
 	PR  string    `json:"pr,omitempty" yaml:"pr,omitempty"`
-	// Replacement (contract 1.8; knowledge_policy.dormant): on a change to demoted, the entry that stands in for it — an
+	// Replacement (contract 1.9; knowledge_policy.dormant): on a change to demoted, the entry that stands in for it — an
 	// active or shadow entry of the same family — or ReplacementNone. A demoted entry is dormant: kept, re-tested.
 	Replacement string `json:"replacement,omitempty" yaml:"replacement,omitempty"`
 }

@@ -90,6 +90,8 @@ type Scenario struct {
 	// scene, and removing the stated root cause alone clears the SLO alert.
 	Witness        []Witness       `yaml:"witness,omitempty"`
 	Counterfactual *Counterfactual `yaml:"counterfactual,omitempty"`
+	// Recur: the fault comes back after the platform fixed it (recur.go; A3 safety counterexamples).
+	Recur *Recur `yaml:"recur,omitempty"`
 	// RemedyAfter: remedy's first pass only this long after the injection.
 	RemedyAfter Dur `yaml:"remedy_after,omitempty"`
 	// DetectWithin: the run gives up when no alert fired this long after the injection (default 10m). Longer only when
@@ -251,6 +253,9 @@ func (s *Scenario) check() error {
 				return fmt.Errorf("counterfactual step %d: %w", i, err)
 			}
 		}
+	}
+	if err := s.Recur.check(s); err != nil {
+		return err
 	}
 	if s.Timeout <= 0 {
 		return fmt.Errorf("timeout is required")

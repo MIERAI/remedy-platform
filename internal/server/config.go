@@ -17,6 +17,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/MIERAI/remedy-platform/internal/axisrules"
+	"github.com/MIERAI/remedy-platform/internal/cascade"
 	"github.com/MIERAI/remedy-platform/internal/context/activity"
 	"github.com/MIERAI/remedy-platform/internal/context/alertrule"
 	"github.com/MIERAI/remedy-platform/internal/context/dbstate"
@@ -251,6 +252,10 @@ type SourceConfig struct {
 type IntakeConfig struct {
 	Alerts *AlertsConfig `yaml:"alerts"`
 	Review *ReviewConfig `yaml:"review"`
+	// Merge: re-flap merge (storm.go; A5 step 4; nil = off).
+	Merge *IntakeMergeConfig `yaml:"merge,omitempty"`
+	// Storm: batching under an alert storm (storm.go; A5 step 5; nil = off).
+	Storm *IntakeStormConfig `yaml:"storm,omitempty"`
 }
 
 type AlertsConfig struct {
@@ -525,6 +530,10 @@ type VerifyConfig struct {
 	RevertCause bool `yaml:"-"`
 	// RevertCauseSet: revert_cause as written (nil = not written: the default above).
 	RevertCauseSet *bool `yaml:"revert_cause,omitempty"`
+	// RevertReview: the regression watch's reverts are reviewed a settle period after the revert went live (design
+	// §6.41, revertreview.go): new alerts still firing or the incident's own symptom back → the revert was wrong, the
+	// verdict goes to the ledger and the fix may be proposed again (once). nil = off. Needs the regression watch.
+	RevertReview *RevertReviewConfig `yaml:"revert_review,omitempty"`
 	// RegressionLag: that lag period (default 6m; only with regression_lag_aware).
 	RegressionLag Duration `yaml:"regression_lag,omitempty"`
 	// Discriminating: a verify query that already held at detection (before the fix went live) is not counted as
@@ -539,6 +548,12 @@ type VerifyConfig struct {
 	Cure bool `yaml:"-"`
 	// CureSet: cure as written (nil = not written: the default above).
 	CureSet *bool `yaml:"cure,omitempty"`
+}
+
+// RevertReviewConfig: verify.revert_review. Settle: how long the revert is live before the alerts are watched, and
+// how long they are watched (default 10m: the review decides two settle periods after the revert went live).
+type RevertReviewConfig struct {
+	Settle Duration `yaml:"settle,omitempty"`
 }
 
 // RegressionOn: the regression watch is on (explicit, else with the trigger check).
@@ -929,6 +944,9 @@ func (c *Config) check() error {
 	if err := c.checkRestartLimit(); err != nil { // restartcfg.go
 		return err
 	}
+	if err := c.checkIntakeBatching(); err != nil { // storm.go
+		return err
+	}
 	if err := c.checkDeadLetter(); err != nil { // intakedl.go
 		return err
 	}
@@ -1026,7 +1044,9 @@ type Built struct {
 	// DeadLetters: the intake's dead letters and unmapped counts (dead_letter; nil = off).
 	DeadLetters *intake.DeadLetters
 	// Parked: the incidents' dead-letter policy (dead_letter.max_failures; nil = off).
-	Parked  *deadletter.Policy
+	Parked *deadletter.Policy
+	// Storm: the storm state (intake.storm; nil = off).
+	Storm   *cascade.Storm
 	closers []func() error
 }
 
@@ -1258,6 +1278,12 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		if c.Verify.RegressionOn() {
 			d.Verifier.Regression = c.Verify.regressionWatch()
 		}
+		if rr := c.Verify.RevertReview; rr != nil { // revertreview.go
+			if !c.Verify.RegressionOn() {
+				return fail(fmt.Errorf("verify.revert_review needs the regression watch (verify.regression_watch or verify.trigger)"))
+			}
+			d.RevertReview = &RevertReview{Settle: time.Duration(rr.Settle)}
+		}
 		if ksProv != nil && ksProv.Desired != nil { // a resync that had to remove fields: are they gone? (design §6.16)
 			d.Verifier.Remaining = remainingFields(ksProv)
 			if c.driftParts() { // a resync whose object no longer differs: its cause is gone (fixparts.go)
@@ -1311,6 +1337,9 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 			return fail(err)
 		}
 	}
+	if p := c.batchingPolicy(opts); p != nil && d.Admission == nil { // storm.go: nil = off
+		d.Admission, b.Storm = p, p.Storm
+	}
 	s, err := New(d, opts)
 	if err != nil {
 		return fail(err)
@@ -1318,6 +1347,9 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	b.Server = s
 	if mapper != nil {
 		b.Webhook = &intake.Webhook{Mapper: mapper, Sink: s.Accept, Log: log, DeadLetters: b.DeadLetters}
+		if b.Storm != nil {
+			b.Webhook.Sink = s.AcceptMerged(b.Storm) // storm.go: repeated deliveries merged in the inbox
+		}
 	}
 	return b, nil
 }
