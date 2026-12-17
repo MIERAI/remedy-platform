@@ -1307,6 +1307,13 @@ remedy-platform
   - **只是信息**，什么都不改。以后应用它的那一步：平台对数据仓库开一个**状态 PR**（改条目信封的 `status`、加一行 `history`，`why` 写统计依据和策略摘要，`pr` 写回 PR 号），在实验环境自动合并，在别的环境由人审；PR 合并后下一次加载生效。降级可以像今天的覆盖文件那样先在运行时生效、再补 PR；转正只经合并的 PR。
   - **应用（2026-12-16，`remedy knowledge apply`）**：`remedy knowledge apply (--ledger 仓库 | --dir 目录) [--repo 仓库] [--config | --rules] [--only 编号,…] [--pr] [--json]`。和 `stats` 同样计算，列出策略状态和当前状态不同的条目（`knowledge.Plan`）。**默认只打印计划**（含会改哪个文件）；加 `--pr` 才对数据仓库（`--repo`，默认 `--ledger`）每个条目开一个状态 PR，分支 `knowledge-status/<编号>-v<版本>-<新状态>`：改信封的 `status`、加一行 `history`（`why` = 统计依据 + 策略摘要，`pr` = 分支名），正文逐行保留；PR 说明列出统计。**命令永不合并**：实验环境由运行器或人合并，合并后下一次加载生效。跳过并写明原因：非规则种类、数据仓库 `rules/` 里没有文件的条目（产品自带的，用覆盖文件调低）、文件里的版本或状态和统计不一致、同一变化的状态 PR 已经开着。
   - **验证**：4d1033f（#197、#198 合并后）写的语料，开关关着重放 7 个变体共 296 次处理 0 差异；内核 4193 → 4196 行（只有 `shared_from`）。
+- **休眠与唤醒（2026-12-17，开关 `knowledge_policy.dormant`，默认关，登记未验证到 2027-01-31；契约 1.8）**。温室实验的结构性结论：降级的条目不要删，留着并定期复查；降级要有替补，只删不换会退回"什么都没有"。**已降级就是休眠**：文件留着，运行时照旧不求值（不加第四种状态，运行时代码不改），开关只加下面两件离线的事：
+  ```yaml
+  knowledge_policy: {version: remedy.knowledge-policy/v1, dormant: {recent: 200, min_right: 1}}   # 括号里是默认值
+  ```
+  - **降级要写替补**：`remedy knowledge apply` 对每个改成 `demoted` 的条目选一个替补写进计划、`why` 和信封历史的新字段 `replacement`（契约 1.8，`KnowledgeTransition.Replacement`）：同一家族、正式或影子、不是这次也要降级的、不是相近故障清单；正式优先，再按真修好次数、影子判对次数、编号；没有就写 `none`。覆盖文件里 `status: demoted` 的行必须写 `replacement: <编号> | none`（编号要在条目集里、同一家族、不是已降级的），否则加载配置失败；开关关着时不要求。
+  - **定期复查**：`remedy knowledge retest (--ledger 仓库 | --dir 目录) [--repo 仓库] [--config | --rules] [--recent N] [--pr] [--json]`（`internal/knowledge/dormant.go`）。取数据仓库里最近 `recent` 个**有已验证答案**的案例（每个事件取最新的结果；答案同胸腺筛选 `TruthOf`：验证确认的原因或人的标注；止血轨道、共用诊断的不算），标出**现行路径失败**的：结果不是"规则下了正确结论"，并且现行的正式规则在案例上重放也给不出正确答案（重放不了算给不出）。每条休眠的规则单独在这些案例上重放：在现行路径失败的案例上给出正确答案 = 判对；给出和正确答案不同的结论 = 误报（任何案例都算）。判对 ≥ `min_right` 且误报 ≤ 筛选的 `max_false_fires` → **唤醒为影子**（永远不直接变正式：转正照旧要连续判对和合并的状态 PR）。默认只打印；`--pr` 对数据仓库 `rules/` 里的条目开状态 PR（`demoted → shadow`，历史写复查依据），命令永不合并；产品自带、靠覆盖文件降级的条目写明"删掉覆盖文件里那一行来唤醒"。用配置时开关必须开着，否则拒绝；`--rules`（不读配置）用默认值。"定期"由运维方的计划任务跑这个命令（不在服务进程里）。
+  - **验证**：改之前的 main 写的语料（7 个变体共 294 次处理）重放 0 差异（这些都是离线命令和加载检查，运行时不读）；内核不变。新测试：`TestRetestWakes`（现行规则漏掉、休眠规则判对 → 唤醒；有误报 / 判对不够 / 规则本来判对的案例都不唤醒）、`TestReplacement`、`TestCheckReplacements`、`TestKnowledgeDormantOverrides`、`TestKnowledgeRetestWakes`（打印 → `--pr` 开状态 PR，main 不变）、`TestKnowledgeRetestNeedsSwitch`。
 
 ## 8. 错误记录（M3，属于 api-factory 侧）
 

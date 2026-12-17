@@ -22,10 +22,12 @@ import "time"
 //	     screening's result fields (remedy knowledge screen)
 //	1.7  diagnosis.gate_tier, outcome.data_class / gate_bypassed / label_source / merge_verdict (the accuracy gate's
 //	     cold start, design §5)
+//	1.8  knowledge history[].replacement (the entry that stands in for a demoted one, knowledge_policy.dormant,
+//	     design §7.6)
 //
 // A consumer built against an older minor version ignores unknown fields and treats an unknown outcome state as
 // unresolved: the incident is not closed, the fix is not counted as effective (design §0「版本化契约」).
-const ContractVersion = "1.7"
+const ContractVersion = "1.8"
 
 // Schema identifiers. Every top-level document carries one in its "schema" field.
 const (

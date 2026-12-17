@@ -95,6 +95,7 @@ var Switches = []Switch{
 	unverified("dead_letter", "intake: unparseable pushes to a dead-letter file (redacted excerpt), unmapped alerts counted and listed per round", whyFirst, func(c *Config) bool { return c.DeadLetter != nil }),
 	unverified("dead_letter.max_failures", "incidents: a step that keeps failing (error, panic, timeout, pass_max) is counted on the incident; at max_failures within window it is parked report-only for a human and never proposed", whyFirst, func(c *Config) bool { return c.DeadLetter != nil && c.DeadLetter.MaxFailures > 0 }),
 	unverified("verify.fallback", "a proposal with no verify spec from its diagnosis or verify.defaults is checked by its triggering alert stopping plus workload health instead of being report-only", whyFirst, func(c *Config) bool { return c.Verify.Fallback != nil }),
+	unverified("knowledge_policy.dormant", "a demotion names its replacement (or none); remedy knowledge retest replays dormant (demoted) rules on recent ledger cases and wakes them to shadow where they would now be right and the active path failed", whyFirst, func(c *Config) bool { _, on := c.DormantPolicy(); return on }),
 	unverified("action_policy.revert_upstream", "revert-change may undo the commit of the upstream workload the platform's facts name (same namespace and repository)", whyFirst, func(c *Config) bool { return c.ActionPolicy.RevertUpstream }),
 
 	// default: on unless turned off

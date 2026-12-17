@@ -1,5 +1,5 @@
 {
-  "$comment": "contract version 1.7 (CHANGELOG.md); unknown fields are ignored, an unknown outcome state means unresolved",
+  "$comment": "contract version 1.8 (CHANGELOG.md); unknown fields are ignored, an unknown outcome state means unresolved",
   "$defs": {
     "FixSpec": {
       "additionalProperties": false,
@@ -182,6 +182,10 @@
           "type": "string"
         },
         "pr": {
+          "type": "string"
+        },
+        "replacement": {
+          "description": "on a change to demoted: the entry standing in for it, or none (contract 1.8)",
           "type": "string"
         },
         "to": {
