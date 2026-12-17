@@ -78,6 +78,10 @@ type Verifier struct {
 	// Drifted: the differences the resynced object (the proposal's kind / name) still has from the repository (the
 	// server answers from kube_state); none = the drift is gone.
 	Drifted func(ctx context.Context, inc port.Incident) ([]string, error)
+	// RevertCause (verify.revert_cause; discriminate.go): a resolved revert-change records a check of the cause when
+	// Reverted says the culprit commit's change is gone from the live object. Off, or Reverted nil = as before.
+	RevertCause bool
+	Reverted    func(ctx context.Context, inc port.Incident) ([]string, error)
 	// Timeouts: the supervision bounds of Health and Regression (internal/supervise, kind verify; nil = the default).
 	// A crash or overrun is an error of that check.
 	Timeouts supervise.Timeouts
@@ -284,7 +288,7 @@ func (v *Verifier) Check(ctx context.Context, inc port.Incident) (Decision, erro
 			held, ok, at := heldBefore(ctx, src, inc, spec.Source, query, spec.Expect)
 			before, beforeAt = held && ok, at
 		}
-		resyncCause, resyncNote := v.resyncCause(ctx, inc)
+		resyncCause, resyncNote := v.causeGone(ctx, inc)
 		d = v.decide(d, inc, contract.OutcomeResolved, StateResolved, now,
 			i18n.T("vf.resolved", query, spec.Expect, hold, since.Format(time.RFC3339), causeNote(spec, d)))
 		d.Outcome.Note = joinNote(d.Outcome.Note, resyncNote)

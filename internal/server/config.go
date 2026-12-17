@@ -478,6 +478,10 @@ type RepoConfig struct {
 // LedgerConfig: the experience data repo (forge repo id: absolute path = local git, owner/name = GitHub).
 type LedgerConfig struct {
 	Repo string `yaml:"repo"`
+	// Cases: every outcome is recorded with its case — the symptom as the diagnoser saw it (with the context
+	// providers' facts), marked with the instance's data_class — so experience migration can draft and validate rules
+	// offline from the platform's own facts (remedy learn --evidence symptom). Default off: outcomes only.
+	Cases bool `yaml:"cases,omitempty"`
 }
 
 type Limits struct {
@@ -512,6 +516,10 @@ type VerifyConfig struct {
 	// own too, and a new SLO burn alert waits out RegressionLag after the fix went live (not resolved meanwhile)
 	// before it counts. Default off.
 	RegressionLagAware bool `yaml:"regression_lag_aware,omitempty"`
+	// RevertCause: a resolved revert-change records a check of the cause (verified cause, cure cause_removed) when the
+	// culprit commit's change is gone from the live workload, field by field (revertcause.go). Needs kube_state and
+	// workload_spec. Off = as before: a revert-change never has a cause check.
+	RevertCause bool `yaml:"revert_cause,omitempty"`
 	// RegressionLag: that lag period (default 6m; only with regression_lag_aware).
 	RegressionLag Duration `yaml:"regression_lag,omitempty"`
 	// Discriminating: a verify query that already held at detection (before the fix went live) is not counted as
@@ -911,6 +919,9 @@ func (c *Config) check() error {
 	if err := c.checkDeadLetter(); err != nil { // intakedl.go
 		return err
 	}
+	if err := c.checkRecentCommit(); err != nil { // recentcommit.go
+		return err
+	}
 	if err := c.checkDepLoc(); err != nil { // deploc.go
 		return err
 	}
@@ -1193,7 +1204,8 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	b.closers = append(b.closers, d.Store.Close)
 
 	opts := Options{Interval: time.Duration(c.Interval), ReportOnly: reportOnly, PolicyTier: c.PolicyTier(), Allow: c.AllowPolicy(), Repeat: c.repeatLimit(), Ops: c.policyOps(), Workers: c.Diagnosis.Workers, Cascade: c.Cascade.options(),
-		Rescan: time.Duration(c.Diagnosis.Rescan), PassMax: time.Duration(c.Diagnosis.PassMax), Timeouts: c.timeouts()}
+		Rescan: time.Duration(c.Diagnosis.Rescan), PassMax: time.Duration(c.Diagnosis.PassMax), Timeouts: c.timeouts(),
+		LedgerCases: c.Ledger.Cases, DataClass: c.dataClass()}
 	if a := c.Intake.Alerts; a != nil {
 		opts.Settle = time.Duration(a.Settle)
 	}
@@ -1237,6 +1249,12 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 			if c.driftParts() { // a resync whose object no longer differs: its cause is gone (fixparts.go)
 				d.Verifier.ResyncCause, d.Verifier.Drifted = true, driftedFields(ksProv)
 			}
+		}
+		if c.Verify.RevertCause { // a revert-change whose culprit's change is gone from the live object (revertcause.go)
+			if ksProv == nil || upstreamForge == nil {
+				return fail(fmt.Errorf("verify.revert_cause needs kube_state and workload_spec (the live object and the repository)"))
+			}
+			d.Verifier.RevertCause, d.Verifier.Reverted = true, revertedFields(upstreamForge, ksProv.Get)
 		}
 		if c.Verify.HealthOn() {
 			d.Verifier.Health = &verifycheck.Health{Window: time.Duration(c.Verify.HealthWindow)}

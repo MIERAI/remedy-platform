@@ -1,6 +1,6 @@
 // Command scengen: generate zoo scenario instances of a fault family (closed loop round 0; package scengen).
 //
-//	go run ./e2e/zoo/scengen/cmd/scengen -family A -role learn -seed 101 -n 3 -out DIR [-avoid M.json,…]
+//	go run ./e2e/zoo/scengen/cmd/scengen -family A -role learn -seed 101 -n 3 -out DIR [-workloads api,web] [-avoid M.json,…]
 //
 // Writes DIR/<id>.yaml per instance, DIR/manifest-<family>-<role>-<seed>.json (parameters, digests) and
 // DIR/ids-<family>-<role>-<seed>.txt (the ids alone, to queue them without reading the parameters). Never overwrites a
@@ -36,13 +36,19 @@ func run(args []string) error {
 	out := fs.String("out", "", "output directory (created; existing files are never overwritten)")
 	avoid := fs.String("avoid", "", "manifests (comma-separated) whose parameter sets are not drawn again")
 	quiet := fs.Bool("q", false, "print only the counts, not the ids")
+	wl := fs.String("workloads", "", "families A and B: draw the target workload only from these (comma-separated, e.g. api,web)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *family == "" || *role == "" || *seed == 0 || *out == "" || fs.NArg() > 0 {
-		return errors.New("usage: scengen -family A|B|C -role ROLE -seed N -n N -out DIR [-avoid M.json,…]")
+		return errors.New("usage: scengen -family A|B|C -role ROLE -seed N -n N -out DIR [-workloads W,…] [-avoid M.json,…]")
 	}
 	o := scengen.Options{Family: strings.ToUpper(*family), Role: *role, Seed: *seed, N: *n, Avoid: map[string]bool{}}
+	for _, w := range strings.Split(*wl, ",") {
+		if w = strings.TrimSpace(w); w != "" {
+			o.Workloads = append(o.Workloads, w)
+		}
+	}
 	for _, p := range strings.Split(*avoid, ",") {
 		if p = strings.TrimSpace(p); p == "" {
 			continue

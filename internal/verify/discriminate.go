@@ -85,6 +85,36 @@ func cure(ctx context.Context, src port.Source, sourceName string, inc port.Inci
 	return ""
 }
 
+// causeGone: the cause check of a fix that names its cause in the cluster — a resync (resyncCause) or a revert-change
+// (revertCause); false, "" for any other fix.
+func (v *Verifier) causeGone(ctx context.Context, inc port.Incident) (bool, string) {
+	if inc.Proposal != nil && inc.Proposal.Change.Op == OpRevertChange {
+		return v.revertCause(ctx, inc)
+	}
+	return v.resyncCause(ctx, inc)
+}
+
+// OpRevertChange: the gitops op whose cause check is revertCause (the fixer's name; verify does not import fixers).
+const OpRevertChange = "revert-change"
+
+// revertCause: for a revert-change (verify.revert_cause), whether the change the culprit commit made to the workload is
+// gone from the live object (every field it changed shows the value from before it again; Reverted answers with what
+// remains). Off, or no Reverted: false, "". The question failing or something remaining: false, said in the note (the
+// resolution stands on its other checks, as without the switch).
+func (v *Verifier) revertCause(ctx context.Context, inc port.Incident) (bool, string) {
+	if !v.RevertCause || v.Reverted == nil {
+		return false, ""
+	}
+	still, err := v.Reverted(ctx, inc)
+	switch {
+	case err != nil:
+		return false, i18n.T("vf.revert-cause-unknown", err.Error())
+	case len(still) > 0:
+		return false, i18n.T("vf.revert-cause-remains", strings.Join(still, "; "))
+	}
+	return true, i18n.T("vf.revert-cause")
+}
+
 // resyncCause: for a resync (the resync_cause part), whether the resynced object no longer differs from the repository —
 // the cause the resync names is gone — and the note to add ("" = nothing to say). Not a resync, the switch off, or no
 // Drifted: false, "". The question failing or the object still differing: false, said in the note (the resolution
