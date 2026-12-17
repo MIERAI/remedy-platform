@@ -526,7 +526,7 @@ type VerifyConfig struct {
 	// RevertCauseSet: revert_cause as written (nil = not written: the default above).
 	RevertCauseSet *bool `yaml:"revert_cause,omitempty"`
 	// RevertReview: the regression watch's reverts are reviewed a settle period after the revert went live (design
-	// §6.40, revertreview.go): new alerts still firing or the incident's own symptom back → the revert was wrong, the
+	// §6.41, revertreview.go): new alerts still firing or the incident's own symptom back → the revert was wrong, the
 	// verdict goes to the ledger and the fix may be proposed again (once). nil = off. Needs the regression watch.
 	RevertReview *RevertReviewConfig `yaml:"revert_review,omitempty"`
 	// RegressionLag: that lag period (default 6m; only with regression_lag_aware).
@@ -538,8 +538,11 @@ type VerifyConfig struct {
 	// borrowed default's source / within / hold). A category's own default still wins. Default off.
 	Discriminating bool `yaml:"discriminating,omitempty"`
 	// Cure: a resolution records what it rests on (outcome cure): cause_removed (a cause check held) or rollout (the
-	// fix replaced the target's pods, nothing checked the cause). Default off.
-	Cure bool `yaml:"cure,omitempty"`
+	// fix replaced the target's pods, nothing checked the cause). Default: on (2026-12-17, defaults.go); false turns it
+	// off (no cure recorded, as before).
+	Cure bool `yaml:"-"`
+	// CureSet: cure as written (nil = not written: the default above).
+	CureSet *bool `yaml:"cure,omitempty"`
 }
 
 // RevertReviewConfig: verify.revert_review. Settle: how long the revert is live before the alerts are watched, and

@@ -382,7 +382,7 @@ func (s *Server) act(ctx context.Context, r *Report, now time.Time) error {
 			return err
 		}
 	}
-	s.reviewReverts(ctx, r, now) // 6. revertreview.go: no-op when off
+	s.reviewReverts(ctx, r, now) // revertreview.go: the review of the regression watch's reverts; no-op when off
 
 	return nil
 }

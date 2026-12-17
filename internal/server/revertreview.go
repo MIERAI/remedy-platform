@@ -1,6 +1,6 @@
 package server
 
-// The revert review (verify.revert_review, design §6.40; default off, registered unverified): the regression watch's
+// The revert review (verify.revert_review, design §6.41; default off, registered unverified): the regression watch's
 // revert of a fix is reviewed a settle period after the revert went live (verifycheck.ReviewRevert). The verdict is
 // recorded in the ledger (contract 1.8: revert-wrong / revert-confirmed under <incident>.review), and a wrong revert
 // gives the fix back to the incident: the incident is reopened for diagnosis (when it ended report-only or

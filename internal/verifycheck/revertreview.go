@@ -1,6 +1,6 @@
 package verifycheck
 
-// The revert review (verify.revert_review, design §6.40; default off): the regression watch's revert is not final.
+// The revert review (verify.revert_review, design §6.41; default off): the regression watch's revert is not final.
 // A settle period after the revert of a fix went live, the platform looks again at what the watch saw:
 //
 //   - the new alerts the watch named still fire (or fire again) after the settle period → the revert did not end them,

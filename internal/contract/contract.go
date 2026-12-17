@@ -22,7 +22,7 @@ import "time"
 //	     screening's result fields (remedy knowledge screen)
 //	1.7  diagnosis.gate_tier, outcome.data_class / gate_bypassed / label_source / merge_verdict (the accuracy gate's
 //	     cold start, design §5)
-//	1.8  outcome states "revert-wrong" / "revert-confirmed" (the revert review, verify.revert_review, design §6.40),
+//	1.8  outcome states "revert-wrong" / "revert-confirmed" (the revert review, verify.revert_review, design §6.41),
 //	     recorded under their own ledger key <incident>.review
 //
 // A consumer built against an older minor version ignores unknown fields and treats an unknown outcome state as
@@ -427,7 +427,7 @@ const (
 	// OutcomeRegressed: after the fix went live the namespace got worse (new alerts held for the hold window): the
 	// incident is re-diagnosed and a revert of the fix is proposed (design §6.3「合并后的回退检测」).
 	OutcomeRegressed = "regressed"
-	// OutcomeRevertWrong / OutcomeRevertConfirmed: the revert review (verify.revert_review, design §6.40) of a fix the
+	// OutcomeRevertWrong / OutcomeRevertConfirmed: the revert review (verify.revert_review, design §6.41) of a fix the
 	// regression watch reverted, a settle period after the revert went live. Wrong: the new alerts went on after the
 	// revert, or the incident's own symptom came back — the regression was not the fix's doing. Confirmed: the new
 	// alerts stopped with the revert and the symptom stayed away. Recorded besides the regressed outcome, under
