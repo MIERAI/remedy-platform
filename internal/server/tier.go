@@ -30,9 +30,11 @@ type ActionPolicyConfig struct {
 	// with fault-related changes outside the place's fix surface (a whole container for a per-container place), or one
 	// that only set up the condition (at a configuration place, referenced configuration written outside the
 	// repository after it), is report-only (axisrules.Fixes.RevertOnlyCause; the origin is unchanged). It also runs
-	// the referenced-configuration check (labels only). Needs workload_spec. Default off. Formerly
-	// fixes_2026_12_14.revert_only_cause.
-	RevertOnlyCause bool `yaml:"revert_only_cause,omitempty"`
+	// the referenced-configuration check (labels only). Needs workload_spec. Default: on when workload_spec is on
+	// (2026-12-17, defaults.go); false turns it off. Formerly fixes_2026_12_14.revert_only_cause.
+	RevertOnlyCause bool `yaml:"-"`
+	// RevertOnlyCauseSet: revert_only_cause as written (nil = not written: the default above).
+	RevertOnlyCauseSet *bool `yaml:"revert_only_cause,omitempty"`
 	// RevertNetworkFields: ACTION-POLICY 3 narrowed for one case: a network fault whose repository commit (the
 	// platform's finding, a single-workload change) changed only the workload's own pod template network fields
 	// (hostAliases, dnsPolicy, dnsConfig, a container's ports; not hostNetwork) is reverted (revert-change PR); hostAliases
@@ -49,8 +51,10 @@ type ActionPolicyConfig struct {
 	// before the symptom, a single-workload change) whose fault-related fields lie in the fix surfaces of the places
 	// the symptom's family can come from is concluded as the cause; the axis rules decide its action (revert-change, or
 	// report-only under revert_only_cause, the allow-list or a place left to a human). Needs recent_change and
-	// workload_spec. Default off.
-	RevertRecentCommit bool `yaml:"revert_recent_commit,omitempty"`
+	// workload_spec. Default: on when both are configured (2026-12-17, defaults.go); false turns it off.
+	RevertRecentCommit bool `yaml:"-"`
+	// RevertRecentCommitSet: revert_recent_commit as written (nil = not written: the default above).
+	RevertRecentCommitSet *bool `yaml:"revert_recent_commit,omitempty"`
 }
 
 // AllowConfig: action_policy.allow.
