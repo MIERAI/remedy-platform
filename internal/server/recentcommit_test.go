@@ -15,13 +15,24 @@ const rcBase = "recent_change: {source: prometheus}\nworkload_spec: true\n"
 // rcOnPipeline: rcBase for pipelineBase (which already sets workload_spec).
 const rcOnPipeline = "recent_change: {source: prometheus}\n"
 
-// action_policy.revert_recent_commit: off by default (no stage, the effective policy as before); on, the stage is the
-// last model-free stage, can be named in pipeline.diagnose, needs recent_change and workload_spec, and is an
-// unverified switch.
+// action_policy.revert_recent_commit: on by default with recent_change and workload_spec (defaults.go), off without
+// them (no error); written false = off (no stage, the effective policy as before); on, the stage is the last
+// model-free stage, can be named in pipeline.diagnose, written true needs recent_change and workload_spec, and it is a
+// default switch (no load-time warning).
 func TestRevertRecentCommitConfig(t *testing.T) {
-	off, err := loadYAML(t, pipelineBase+rcOnPipeline)
+	off, err := loadYAML(t, pipelineBase+rcOnPipeline+"action_policy: {revert_recent_commit: false}\n")
 	if err != nil {
 		t.Fatal(err)
+	}
+	def, err := loadYAML(t, pipelineBase+rcOnPipeline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.recentCommitStage() == nil {
+		t.Errorf("not on by default with recent_change and workload_spec")
+	}
+	if noRC, err := loadYAML(t, pipelineBase); err != nil || noRC.recentCommitStage() != nil {
+		t.Errorf("without recent_change: err %v, stage %v (want off, no error)", err, err == nil && noRC.recentCommitStage() != nil)
 	}
 	on, err := loadYAML(t, pipelineBase+rcOnPipeline+"action_policy: {revert_recent_commit: true}\n")
 	if err != nil {
@@ -40,19 +51,17 @@ func TestRevertRecentCommitConfig(t *testing.T) {
 	if po != pn || do != dn {
 		t.Errorf("the switch changed the effective policy")
 	}
-	found := false
 	for _, s := range on.unverifiedOn() {
-		found = found || s.Key == "action_policy.revert_recent_commit"
-	}
-	if !found {
-		t.Errorf("not an unverified switch: %v", on.unverifiedOn())
+		if s.Key == "action_policy.revert_recent_commit" {
+			t.Errorf("still an unverified switch: %v", on.unverifiedOn())
+		}
 	}
 	if _, err := loadYAML(t, labBase+"recent_change: {source: prometheus}\naction_policy: {revert_recent_commit: true}\n"); err == nil || !strings.Contains(err.Error(), "needs recent_change and workload_spec") {
 		t.Errorf("without workload_spec: %v", err)
 	}
 	for body, want := range map[string]string{
 		"action_policy: {revert_recent_commit: true}\n":                                                                                "needs recent_change and workload_spec",
-		rcOnPipeline + "pipeline: {diagnose: [rules, recent_commit]}\n":                                                                "not configured",
+		rcOnPipeline + "action_policy: {revert_recent_commit: false}\npipeline: {diagnose: [rules, recent_commit]}\n":                  "not configured",
 		rcOnPipeline + "action_policy: {revert_recent_commit: true}\npipeline: {diagnose: [rules, recent_commit, dep_localization]}\n": "",
 	} {
 		_, err := loadYAML(t, pipelineBase+body)

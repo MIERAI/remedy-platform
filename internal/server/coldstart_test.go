@@ -19,7 +19,8 @@ func TestColdStartConfig(t *testing.T) {
 	for _, tc := range []struct{ body, err string }{
 		{"gate: {cold_start: true}\naction_policy: {revert_only_cause: true}\n", ""},
 		{"safety_policy: {version: remedy.policy/v1, revert_only_cause: true, accuracy_gate: {cold_start: true}}\n", ""},
-		{"gate: {cold_start: true}\n", "action_policy.revert_only_cause"},
+		{"gate: {cold_start: true}\n", ""}, // revert_only_cause is on by default with workload_spec
+		{"gate: {cold_start: true}\naction_policy: {revert_only_cause: false}\n", "action_policy.revert_only_cause"},
 		{"lab: true\ndata_class: synthetic\ngate: {cold_start: true, lab_bypass: true}\naction_policy: {revert_only_cause: true}\n", "lab_bypass together"},
 		{"gate: {cold_start: true}\naction_policy: {revert_only_cause: true}\nsafety_policy: {version: remedy.policy/v1, accuracy_gate: {cold_start: true}}\n", "same setting"},
 	} {

@@ -701,7 +701,7 @@ set-replicas：「gitops already declares 2 replicas」。需要的修法是**�
 
 **resync 的原因检查（`fixes_2026_12_14.resync_cause`，2026-12-14，默认关）**（**2026-12-15 起默认开**，开关组删除，见 §6.35）：resync 自带原因的定义——对象和仓库声明不一样的字段。修好（resolved）时再按 kube_state 的漂移检查看一次被同步的对象（`kubestate.Provider.DriftOf`，不论何时写的）：已经没有差别 → `verified` 加 `cause`，`verify.cure` 打开时 `cure` 记 `cause_removed`（而不是换了 pod 的 `rollout`）；还有差别或查不了 → 不加，说明里写出，其余照旧。只认漂移检查比较的种类（Deployment / StatefulSet / Service）和仓库声明了的对象，否则当作查不了（永远不把「没比较」当成「没差别」）。需要 `kube_state` 和 `workload_spec`。
 
-**撤销提交的原因检查（`verify.revert_cause`，2026-12-16，默认关，登记为未验证）**：撤销提交（`revert-change`）以前永远没有原因检查——只有 resync 有（看 `Drifted`），所以撤销提交修好时 `verified` 不含 `cause`，`cure` 只能是 `rollout` 或空，学习一个案例都拿不到（2026-12-16 闭环试点：13 次修好，0 次可学）。打开后，撤销提交修好时再核对一次：出事的提交 = 诊断时看到的那个（`remedy_repo_commit`，workload_spec 写）；从仓库（撤销已合并）渲染工作负载在这次提交之前、这次提交时和现在的样子，从集群（kube_state，只读）取线上对象；这次提交改过的每个字段（`gitops.FieldPaths`）：仓库现在必须是提交之前的值（否则撤销的不是这个提交），线上对象里提交之前就有的字段必须回到旧值（允许 API 服务器补的默认字段），提交新加的字段必须不在或已经不是提交写的值（可以是 API 默认值）。全部满足 → `verified` 加 `cause`，`verify.cure` 打开时 `cure` 记 `cause_removed`；有残留或查不了（没有出事提交、撤销的是上游工作负载、这次提交还改了别的对象、字段太多、取不到线上对象）→ 不加，说明里写出，其余照旧。别的修法不受影响。比较在 `internal/fixer/gitops/revertcheck.go`，接线在 `internal/server/revertcause.go`；内核只多了两个字段（`verify.go`）和一行调用改名（`causeGone` 分派 resync / 撤销提交，在 `discriminate.go`）。需要 `kube_state` 和 `workload_spec`。
+**撤销提交的原因检查（`verify.revert_cause`，2026-12-16；2026-12-17 起有 `kube_state` 和 `workload_spec` 时默认开，见 §6.38）**：撤销提交（`revert-change`）以前永远没有原因检查——只有 resync 有（看 `Drifted`），所以撤销提交修好时 `verified` 不含 `cause`，`cure` 只能是 `rollout` 或空，学习一个案例都拿不到（2026-12-16 闭环试点：13 次修好，0 次可学）。打开后，撤销提交修好时再核对一次：出事的提交 = 诊断时看到的那个（`remedy_repo_commit`，workload_spec 写）；从仓库（撤销已合并）渲染工作负载在这次提交之前、这次提交时和现在的样子，从集群（kube_state，只读）取线上对象；这次提交改过的每个字段（`gitops.FieldPaths`）：仓库现在必须是提交之前的值（否则撤销的不是这个提交），线上对象里提交之前就有的字段必须回到旧值（允许 API 服务器补的默认字段），提交新加的字段必须不在或已经不是提交写的值（可以是 API 默认值）。全部满足 → `verified` 加 `cause`，`verify.cure` 打开时 `cure` 记 `cause_removed`；有残留或查不了（没有出事提交、撤销的是上游工作负载、这次提交还改了别的对象、字段太多、取不到线上对象）→ 不加，说明里写出，其余照旧。别的修法不受影响。比较在 `internal/fixer/gitops/revertcheck.go`，接线在 `internal/server/revertcause.go`；内核只多了两个字段（`verify.go`）和一行调用改名（`causeGone` 分派 resync / 撤销提交，在 `discriminate.go`）。需要 `kube_state` 和 `workload_spec`。
 
 ### 6.17 日志作为证据（2026-12-03）
 
@@ -812,7 +812,7 @@ recent_change: {source: prometheus, baseline_markers: ["Remedy-Baseline: {namesp
 
 **合约**：`remedy_change` 多了值 `rollout`（只在开关打开时出现；contract 包的注释由主线更新）。
 
-**只回退原因本身（`revert_only_cause`，2026-12-14，默认关，`fixes_2026_12_14.revert_only_cause`）**：用户的决定：一个提交如果只是原因的一部分，或者只是造好了条件，平台不自动回退它，只出报告。动物园里的例子：提交同时加了一个无关的 `debug` sidecar、改了 worker 的 `env[TX_TIMEOUT]`（或 `envFrom`）和 `shareProcessNamespace`；worker 的环境变量出问题时，回退整个提交也拿掉了 sidecar，滚动重启让 pod 碰巧「恢复」。打开后，来源是 gitops_change、本来会回退（`revertable`，而且不是只靠被依赖 workload 的提交）的结论，满足下面任一条就改成只出报告（`decide.ReportOnly`：不回退，模型填的模板修法也不提，规则和模型路径都一样经过 `Decide`）：(a) **多余的改动**：提交里部分回退会撤销的路径（`FaultRelated` 为真的，就是部分回退不保留的那些），有一条不在诊断位置的修法面里——回退撤销的比原因多；对单个容器自己字段的位置（startup_config、runtime_config、credentials、probe、image、code），整个容器的增删（`containers[X]` / `initContainers[X]`，后面什么都没有）算在修法面外，pod 级的位置对整个容器的理解不变。部分回退本来就保留的改动（`shareProcessNamespace`、`strategy` 这类和故障无关的字段）不算。(b) **只是条件**（2026-12-15 起不再靠 `recent_change.config_refs`：`revert_only_cause` 打开时平台自己跑引用配置的检查，只写标签、只用于这一条，见 §6.34；**只在目标读到的配置可能是原因的位置**——startup_config、runtime_config、credentials——才适用，调度、镜像、探针、资源等位置上被引用的配置不是原因，这一条不触发（动物园 g2-worker-scheduling-gate-left：提交加了调度门，是全部原因，worker 引用的 Secret 确认不了，以前因此只出报告；现在照常回退）；触发时理由写明是 `revert_only_cause` 的"提交可能只是造好了条件"，`ai.revert-only-condition`；(a) 也有自己的理由 `ai.revert-beyond-cause`（2026-12-15）："撤销提交会撤掉原因以外的改动，插件能撤销但超出了原因"，不再说"没有插件改得了这里"）：引用配置的检查（`recent_change.config_refs`）没有确认目标读到的配置就是这个提交留下的（`configNotFromRepo`：被引用的 ConfigMap / Secret 在提交之后在仓库外被写过，或无法确认）——提交只造了条件，值来自外面。拿不准就只出报告：不知道提交的字段路径（没记录，或列表被截断），或者路径里有 `…` / `(object)`（说不出改了什么）时，也只出报告。只靠被依赖 workload 的提交的结论本来就不回退，不受影响。来源的判断不受这个开关影响（只管动作；(b) 的情况在开着 `config_refs` 时来源本来就已是 unknown）。关着时逐字节不变（全组合比较）。
+**只回退原因本身（`revert_only_cause`，2026-12-14，`fixes_2026_12_14.revert_only_cause`；2026-12-17 起有 `workload_spec` 时默认开，见 §6.38）**：用户的决定：一个提交如果只是原因的一部分，或者只是造好了条件，平台不自动回退它，只出报告。动物园里的例子：提交同时加了一个无关的 `debug` sidecar、改了 worker 的 `env[TX_TIMEOUT]`（或 `envFrom`）和 `shareProcessNamespace`；worker 的环境变量出问题时，回退整个提交也拿掉了 sidecar，滚动重启让 pod 碰巧「恢复」。打开后，来源是 gitops_change、本来会回退（`revertable`，而且不是只靠被依赖 workload 的提交）的结论，满足下面任一条就改成只出报告（`decide.ReportOnly`：不回退，模型填的模板修法也不提，规则和模型路径都一样经过 `Decide`）：(a) **多余的改动**：提交里部分回退会撤销的路径（`FaultRelated` 为真的，就是部分回退不保留的那些），有一条不在诊断位置的修法面里——回退撤销的比原因多；对单个容器自己字段的位置（startup_config、runtime_config、credentials、probe、image、code），整个容器的增删（`containers[X]` / `initContainers[X]`，后面什么都没有）算在修法面外，pod 级的位置对整个容器的理解不变。部分回退本来就保留的改动（`shareProcessNamespace`、`strategy` 这类和故障无关的字段）不算。(b) **只是条件**（2026-12-15 起不再靠 `recent_change.config_refs`：`revert_only_cause` 打开时平台自己跑引用配置的检查，只写标签、只用于这一条，见 §6.34；**只在目标读到的配置可能是原因的位置**——startup_config、runtime_config、credentials——才适用，调度、镜像、探针、资源等位置上被引用的配置不是原因，这一条不触发（动物园 g2-worker-scheduling-gate-left：提交加了调度门，是全部原因，worker 引用的 Secret 确认不了，以前因此只出报告；现在照常回退）；触发时理由写明是 `revert_only_cause` 的"提交可能只是造好了条件"，`ai.revert-only-condition`；(a) 也有自己的理由 `ai.revert-beyond-cause`（2026-12-15）："撤销提交会撤掉原因以外的改动，插件能撤销但超出了原因"，不再说"没有插件改得了这里"）：引用配置的检查（`recent_change.config_refs`）没有确认目标读到的配置就是这个提交留下的（`configNotFromRepo`：被引用的 ConfigMap / Secret 在提交之后在仓库外被写过，或无法确认）——提交只造了条件，值来自外面。拿不准就只出报告：不知道提交的字段路径（没记录，或列表被截断），或者路径里有 `…` / `(object)`（说不出改了什么）时，也只出报告。只靠被依赖 workload 的提交的结论本来就不回退，不受影响。来源的判断不受这个开关影响（只管动作；(b) 的情况在开着 `config_refs` 时来源本来就已是 unknown）。关着时逐字节不变（全组合比较）。
 
 **同一段里另外三个开关（检测缺口，2026-12-14）**：`stray_cluster`（namespace 以外的未声明 workload 与集群级准入对象，§6.14）、`upstream_facts`（被依赖的 workload 的变更，§6.15）、`resync_cause`（resync 自带的原因检查，§6.16）。它们补的是「证据到不了模型 / 决定」和「修好的记录说不出原因去掉了」，不改 decide 的开关（`decide.Fixes` 不含它们）；同样默认关、关着逐字节不变。zoo 用 `ZOO_GEN2_FIXES` 点名打开（`on` 不含它们）。
 
@@ -1061,7 +1061,7 @@ dep_localization: {source: prometheus, max_depth: 4, max_nodes: 12, where: suspe
 
 同日收紧：`hostNetwork` 从可撤销字段里去掉——它让 pod 进节点的网络命名空间，属于第 3 条的"节点"一类，而且撤销既可能关掉它也可能打开它。只改 `hostNetwork` 的提交照旧只出报告（它仍在"网络"的修法面里，来源判断不变）。已知边界：容器 `ports` 按整条比较，`hostPort` 的改动藏在里面看不出来；撤销只会回到仓库里上一次审过的状态。另：同时打开 `revert_upstream` 时，上游工作负载的提交若只改了它自己 pod 模板的网络字段，也会被撤销（`DecideUpstream` 用的是同一个条件），仍然只动那个工作负载。
 
-### 6.37 不用模型时撤销告警 workload 最近一次提交（`action_policy.revert_recent_commit`，2026-12-16，默认关，登记未验证到 2027-01-31）
+### 6.37 不用模型时撤销告警 workload 最近一次提交（`action_policy.revert_recent_commit`，2026-12-16；2026-12-17 起有 `recent_change` 和 `workload_spec` 时默认开，见 §6.38）
 
 证据（大考无模型腿）：要自动动作的题里，无模型腿 20 次停在"没有规则命中"——唯一不用模型的撤销型规则 `deploy-regression-rollback` 要求换过镜像。平台其实已经有事实：仓库提交改了目标、之后上线（`remedy_change_gitops=1`），提交改了哪些字段，提交在症状前多少秒。模型腿在同样的事实上撤销提交、确认恢复。
 
@@ -1076,6 +1076,28 @@ dep_localization: {source: prometheus, max_depth: 4, max_nodes: 12, where: suspe
 然后和别的结论走同一套轴规则（`axisrules.Decide`）：撤销（`revert-change`，目标就是告警的 workload，平台从仓库历史里找提交），或者只出报告并写明原因——`revert_only_cause` 判定撤销会多撤、或提交只是条件；允许清单不许；位置归人（网络位置没开 `revert_network_fields`）。之后的部分撤销、允许清单的最终检查、操作精度闸门照旧。结论记为规则 `recent-commit-revert`（`by: rule`，不过准确率闸门，和依赖定位的撤销一样）。
 
 不读任何只有基准注入才产生的东西：不看镜像标签、不看提交标题、不看题目文字。配置：`action_policy.revert_recent_commit: true`，要 `recent_change` 和 `workload_spec`（缺了加载失败）；可以写进 `pipeline.diagnose`（阶段名 `recent_commit`）。关：没有这个阶段，所有输出逐字节不变。zoo：`ZOO_REVERT_RECENT_COMMIT=on`。已知的边界：上游 workload 的提交不归它（§6.36 之前的 `revert_upstream`）；钥匙要求"交给人"、但提交确实是原因的题（例如配置值来自仓库外）要靠 `revert_only_cause` 挡。
+
+### 6.38 三个修复开关改为产品默认（2026-12-17，用户决定；开关清理的后续）
+
+闭环里量过、结果站得住的三个开关，从"未验证"改成**默认开**；但每个都要读平台的某些事实，所以**只在这些事实配置了的时候默认开**，没配置时就是关，不报错（以前写 `true` 而缺事实会加载失败，现在照旧）。
+
+| 开关 | 默认开的条件 | 依据 |
+|---|---|---|
+| `action_policy.revert_only_cause`（别名 `safety_policy.revert_only_cause`；§6.24、§6.35） | `workload_spec: true`（要读渲染出的 workload 引用的 ConfigMap / Secret） | 预注册 gen2/PREREG-roc-full-model-1216，运行 roc2：多撤（撤销把不是原因的改动也撤了）2 → 0 |
+| `action_policy.revert_recent_commit`（§6.37） | `recent_change` 和 `workload_spec: true`（提交、它的上线、它改的字段） | rrc 运行：小测 0 差异，多修好 6 个 |
+| `verify.revert_cause`（§6.16"撤销提交的原因检查"） | `kube_state` 和 `workload_spec: true`（线上对象和仓库） | #224（闭环第 0 轮） |
+
+规则（`internal/server/defaults.go`，在 `safety_policy` 映射之后、各项检查之前）：
+
+- 配置里**写了**（`true` 或 `false`，包括 `safety_policy.revert_only_cause`）→ 按写的。写 `false` = 关，行为和以前默认关时一样；写 `true` 但缺事实 → 加载失败（和以前一样）。
+- **没写** → 事实都配置了就开，否则关。
+- 三个开关从登记表的 `unverified` 移到 `default`：打开时不再记 WARN，也不再有到期日。
+
+**为什么 `verify.revert_cause` 不能无条件默认开**：它在构建时要线上对象（`kube_state`）和仓库（`workload_spec` 的 forge），缺一个就会启动失败；只在两个都配置时默认开，别的配置启动行为不变。另外两个同理：无条件开会让没有 `workload_spec` / `recent_change` 的配置加载失败。
+
+**不改为默认的**（仍是 `unverified`）：`gate.cold_start`、开关之夜的 7 个开关、R1 / R2 / R3（`revert_upstream`、`revert_network_fields`、`regression_lag_aware`）、`revived_replicasets`、词表 v0.4。
+
+**影响**：动物园的配置（`remedy.zoo.yaml`、`remedy.zoo.escalate.yaml`）三种事实都有，所以从这一版起动物园的基线就带着这三个开关；`ZOO_REVERT_ONLY_CAUSE` / `ZOO_REVERT_RECENT_COMMIT` / `ZOO_REVERT_CAUSE` 不设或 `off` 是"按渲染的配置"，也就是平台默认（开）。要量"关"的一臂，在配置里写 `false`。重放闸门（`scripts/replay-gate.sh`，用改之前的 main 写的语料）0 差异：语料里带 `workload_spec` 的变体（`switches`、`stages`、`stages-conservative`）确实打开了 `revert_only_cause`（`policy show` 可见），但仓库自带的案例里没有"提交里有原因以外的改动"的撤销，所以结论不变；没有变体配置 `recent_change`，`recent_commit` 阶段不出现；原因检查属于验证器，不在重放里（由单元测试把关）。
 
 ## 7. 架构
 
@@ -1156,7 +1178,7 @@ remedy-platform
 |---|---|---|
 | `tier` | `action_policy.tier` | default |
 | `allow` | `action_policy.allow` | 关 |
-| `revert_only_cause` | `action_policy.revert_only_cause` | false |
+| `revert_only_cause` | `action_policy.revert_only_cause` | 有 `workload_spec` 时 true，没有时 false（2026-12-17，§6.38） |
 | `revert_network_fields` | `action_policy.revert_network_fields`（§6.36） | false（关时不出现在 `policy show` 里，摘要不变） |
 | `repeat` / `intensity` | `restart_limit.repeat` / `.intensity` | 关 |
 | `max_attempts` | （无，原来只在代码里） | 2（≥ 1） |
@@ -1177,11 +1199,11 @@ remedy-platform
 
 | 状态 | 含义 | 数量（2026-12-15） |
 |---|---|---|
-| `default` | 默认开，开关留着是为了能关掉（`domain.enabled`、`cascade.hold` 等） | 9 |
+| `default` | 默认开，开关留着是为了能关掉（`domain.enabled`、`cascade.hold` 等；2026-12-17 起加上 §6.38 的三个） | 12 |
 | `option` | 真正的配置选择，保持现状（数据类别、实验室、观测范围、成本、存储） | 32 |
-| `unverified` | 没测过或等着测；**到期日 2027-01-31** | 20 |
+| `unverified` | 没测过或等着测；**到期日 2027-01-31** | 23 |
 
-`unverified` 分三类：① 第一版就有、从没测过：`consistency`、`horizontal_scan`、`observability_gap`、`gate.op_precision`、`propose.partial_revert`、`kube_state.without`、`knowledge_runtime.shadow`（§7.6 第 5 步）、`action_policy.revert_network_fields`（§6.36，2026-12-16 加；`action_policy.revert_recent_commit`（§6.37，2026-12-16 加）；和 `action_policy.revert_upstream` 一起曾共 22 个，2026-12-16 删掉 `ai.samples`、`peer_diff` 后 20 个，见 §6.34）；② 大测时量：`restart_limit.repeat` / `.intensity`、`pipeline.arbitration: conservative`、`differential`、`dep_localization`；③ 闭环阶段量：`verify.discriminating`、`verify.cure`、`gate.exclude_rollout_cures`、`verify.trigger`、`action_policy.revert_only_cause`、`ledger.cases`、`verify.revert_cause`（2026-12-16 加）。到期前要决定：改成默认、留作选项，或者连代码一起删（§6.34 的做法）。
+`unverified` 分三类：① 第一版就有、从没测过：`consistency`、`horizontal_scan`、`observability_gap`、`gate.op_precision`、`propose.partial_revert`、`kube_state.without`、`knowledge_runtime.shadow`（§7.6 第 5 步）、`action_policy.revert_network_fields`（§6.36，2026-12-16 加；`action_policy.revert_recent_commit`（§6.37）2026-12-16 加、2026-12-17 改为默认，见 §6.38）；和 `action_policy.revert_upstream` 一起曾共 22 个，2026-12-16 删掉 `ai.samples`、`peer_diff` 后 20 个，见 §6.34）；② 大测时量：`restart_limit.repeat` / `.intensity`、`pipeline.arbitration: conservative`、`differential`、`dep_localization`；③ 闭环阶段量：`verify.discriminating`、`verify.cure`、`gate.exclude_rollout_cures`、`verify.trigger`、`ledger.cases`（2026-12-16 加）；`action_policy.revert_only_cause`、`verify.revert_cause` 2026-12-17 改为默认（§6.38）。到期前要决定：改成默认、留作选项，或者连代码一起删（§6.34 的做法）。
 
 - **加载时**：配置打开了 `unverified` 开关，每个开关记一行 WARN（开关名、到期日、负责人）。行为不变，不失败。
 - **自动检查**（`go test ./internal/server -run Switch`，属于常规测试）：① 遍历 `Config` 类型，每个布尔键和每个块（指针节，nil = 关）都必须在登记表里，或者在 `notSwitches`（证据来源、症状来源、参数组、开关的容器，各写理由）里——新开关不登记就过不了测试；登记的键必须真的存在。② 今天（UTC）过了某个 `unverified` 开关的到期日 → 测试失败，直到它被决定。其他测试用固定时钟，不依赖今天的日期。
