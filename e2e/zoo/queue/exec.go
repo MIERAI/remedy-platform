@@ -195,12 +195,16 @@ sleep 1; echo started
 	return b.String(), nil
 }
 
-// tarGz packs the *.yaml files of a directory, base64 (wrapped), for shipping inside a script.
+// tarGz packs the *.yaml files of a directory, base64 (wrapped), for shipping inside a script; *.tsv files beside
+// them (answer keys a knob reads from the set, e.g. ZOO_COLDSTART_KEY's merger-key.tsv) ship too.
+// 2026-12-18: only *.yaml shipped, so cs2-careful / cs3-err10 (276 runs) all ended invalid on a missing merger-key.tsv.
 func tarGz(dir string) (string, error) {
 	files, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
 	if err != nil || len(files) == 0 {
 		return "", fmt.Errorf("no *.yaml in %s", dir)
 	}
+	tsv, _ := filepath.Glob(filepath.Join(dir, "*.tsv"))
+	files = append(files, tsv...)
 	sort.Strings(files)
 	names := make([]string, len(files))
 	for i, f := range files {
