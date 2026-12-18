@@ -25,6 +25,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/knowledge"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/rule"
+	"github.com/MIERAI/remedy-platform/internal/server"
 )
 
 // applyResult: one planned transition and what happened to it.
@@ -87,8 +88,22 @@ func runKnowledgeApply(out io.Writer, args []string, now time.Time) error {
 	if *openPR && repo == "" {
 		return errors.New("knowledge apply: --pr needs the data repository (--repo or --ledger)")
 	}
+	plan := knowledge.Plan(rep)
+	if f := fs.Lookup("rules"); f.Value.String() == "" { // knowledge_policy.dormant: a demotion names its replacement
+		c, err := server.LoadConfig(fs.Lookup("config").Value.String())
+		if err != nil {
+			return err
+		}
+		if _, on := c.DormantPolicy(); on {
+			set, err := c.KnowledgeNow()
+			if err != nil {
+				return err
+			}
+			knowledge.PlanReplacements(plan, set, rep)
+		}
+	}
 	var results []applyResult
-	for _, t := range knowledge.Plan(rep) {
+	for _, t := range plan {
 		if len(keep) > 0 && !keep[t.ID] {
 			continue
 		}
@@ -228,6 +243,9 @@ func printApply(out io.Writer, rep knowledge.StatsReport, rs []applyResult, repo
 	}
 	for _, r := range rs {
 		fmt.Fprintf(out, "\n%s  %s → %s  [%s]\n  %s\n", r.Ref, r.From, r.To, r.State, r.Why)
+		if r.Replacement != "" {
+			fmt.Fprintf(out, "  replacement %s\n", r.Replacement)
+		}
 		if r.File != "" {
 			fmt.Fprintf(out, "  file %s, branch %s\n", r.File, r.Branch)
 		}

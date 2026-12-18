@@ -215,3 +215,38 @@ func TestKnowledgeRuntimeFailsClosed(t *testing.T) {
 		t.Fatal("off: hook")
 	}
 }
+
+// knowledge_policy.dormant: a demotion line must name its replacement; without the switch it need not; bad parameters
+// refuse the config.
+func TestKnowledgeDormantOverrides(t *testing.T) {
+	rules, _ := filepath.Abs("../../rules")
+	const pol = "knowledge_policy: {version: remedy.knowledge-policy/v1, dormant: {}}\n"
+	for _, c := range []struct {
+		name, line, policy string
+		ok                 bool
+	}{
+		{"off, no replacement", "{id: drift-resync, status: demoted, reason: r, date: 2026-12-15}", "", true},
+		{"on, no replacement", "{id: drift-resync, status: demoted, reason: r, date: 2026-12-15}", pol, false},
+		{"on, none", "{id: drift-resync, status: demoted, reason: r, date: 2026-12-15, replacement: none}", pol, true},
+		{"on, unknown", "{id: drift-resync, status: demoted, reason: r, date: 2026-12-15, replacement: nope}", pol, false},
+	} {
+		dir := t.TempDir()
+		ovr := "schema: knowledge-overrides/v1\noverrides:\n  - " + c.line + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "ovr.yaml"), []byte(ovr), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := loadCfg(t, dir, "mode: pr\nrules: ["+rules+"]\nknowledge_runtime: {shadow: true, overrides: ovr.yaml}\n"+c.policy)
+		if (err == nil) != c.ok {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		if err == nil && c.policy != "" {
+			if d, on := cfg.DormantPolicy(); !on || d != knowledge.DefaultDormant {
+				t.Errorf("%s: %+v %v", c.name, d, on)
+			}
+		}
+	}
+	dir := t.TempDir()
+	if _, err := loadCfg(t, dir, "mode: pr\nrules: ["+rules+"]\nknowledge_policy: {version: remedy.knowledge-policy/v1, dormant: {min_right: 0}}\n"); err == nil {
+		t.Error("min_right 0 accepted")
+	}
+}

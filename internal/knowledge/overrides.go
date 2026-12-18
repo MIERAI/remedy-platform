@@ -18,6 +18,7 @@ import (
 //	schema: knowledge-overrides/v1
 //	overrides:
 //	  - {id: <entry id>, status: shadow | demoted, reason: <why>, date: YYYY-MM-DD}
+//	    (with knowledge_policy.dormant, a demoted line also names replacement: <entry id> | none)
 const SchemaOverrides = "knowledge-overrides/v1"
 
 // Override: one entry's lowered status, with why and when.
@@ -26,6 +27,37 @@ type Override struct {
 	Status string `yaml:"status"`
 	Reason string `yaml:"reason"`
 	Date   string `yaml:"date"`
+	// Replacement: a demotion's stand-in (knowledge_policy.dormant; CheckReplacements).
+	Replacement string `yaml:"replacement,omitempty"`
+}
+
+// CheckReplacements (knowledge_policy.dormant): every override to demoted names its replacement — "none", or an entry of
+// set (overrides applied) that is active or shadow, of the same family, and not itself demoted.
+func CheckReplacements(ovs []Override, set *Set) error {
+	for _, o := range ovs {
+		switch {
+		case o.Status != StatusDemoted:
+			if o.Replacement != "" {
+				return fmt.Errorf("knowledge override %s: replacement only goes with status demoted", o.ID)
+			}
+			continue
+		case o.Replacement == "":
+			return fmt.Errorf("knowledge override %s: a demotion names its replacement (an entry id or %s; knowledge_policy.dormant)", o.ID, contract.ReplacementNone)
+		case o.Replacement == contract.ReplacementNone:
+			continue
+		}
+		e, _ := set.Get(o.ID)
+		r, ok := set.Get(o.Replacement)
+		switch {
+		case !ok:
+			return fmt.Errorf("knowledge override %s: replacement %q is no entry", o.ID, o.Replacement)
+		case r.Status == StatusDemoted || r.ID == o.ID:
+			return fmt.Errorf("knowledge override %s: replacement %s is %s", o.ID, r.ID, r.Status)
+		case r.Family != e.Family:
+			return fmt.Errorf("knowledge override %s: replacement %s is of family %q, not %q", o.ID, r.ID, r.Family, e.Family)
+		}
+	}
+	return nil
 }
 
 type overridesFile struct {

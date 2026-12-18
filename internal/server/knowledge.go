@@ -137,8 +137,31 @@ func (c *Config) checkKnowledge() error {
 	if err := set.Apply(ovs, true); err != nil {
 		return fmt.Errorf("knowledge_runtime.overrides: %w", err)
 	}
+	if _, on := c.DormantPolicy(); on { // a demotion names its stand-in (design §7.6「休眠与唤醒」)
+		if err := knowledge.CheckReplacements(ovs, set); err != nil {
+			return fmt.Errorf("knowledge_runtime.overrides: %w", err)
+		}
+	}
 	k.overrides = ovs
 	return nil
+}
+
+// KnowledgeNow: the entries (Knowledge) with the override file applied — the statuses the platform runs with.
+func (c *Config) KnowledgeNow() (*knowledge.Set, error) {
+	set, err := c.Knowledge()
+	if err != nil {
+		return nil, err
+	}
+	if k := c.KnowledgeRuntime; k != nil && k.Overrides != "" {
+		ovs, err := knowledge.LoadOverrides(c.Path(k.Overrides))
+		if err != nil {
+			return nil, err
+		}
+		if err := set.Apply(ovs, true); err != nil {
+			return nil, err
+		}
+	}
+	return set, nil
 }
 
 // treesByStatus: the differential trees split by their entries' status (overrides applied): the active ones, the

@@ -94,6 +94,7 @@ var Switches = []Switch{
 	unverified("intake.storm", "under an alert storm: new incidents collected before the root-first order, diagnoses capped per admission round, repeated webhook deliveries merged in the inbox; storm lines and metrics", whyFirst, func(c *Config) bool { return c.Intake.Storm != nil }),
 	unverified("verify.fallback", "a proposal with no verify spec from its diagnosis or verify.defaults is checked by its triggering alert stopping plus workload health instead of being report-only", whyFirst, func(c *Config) bool { return c.Verify.Fallback != nil }),
 	unverified("verify.revert_review", "the regression watch's reverts are reviewed after a settle period: new alerts still firing or the symptom back = a wrong revert, recorded in the ledger, the fix may be proposed again once", whyFirst, func(c *Config) bool { return c.Verify.RevertReview != nil }),
+	unverified("knowledge_policy.dormant", "a demotion names its replacement (or none); remedy knowledge retest replays dormant (demoted) rules on recent ledger cases and wakes them to shadow where they would now be right and the active path failed", whyFirst, func(c *Config) bool { _, on := c.DormantPolicy(); return on }),
 	unverified("action_policy.revert_upstream", "revert-change may undo the commit of the upstream workload the platform's facts name (same namespace and repository)", whyFirst, func(c *Config) bool { return c.ActionPolicy.RevertUpstream }),
 
 	// default: on unless turned off
