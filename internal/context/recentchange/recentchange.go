@@ -3,8 +3,8 @@
 // induced faults are the largest share of real incidents, and the first mitigation for them is a
 // rollback).
 //
-// It asks Prometheus (read-only instant queries, evaluated at the symptom's start) about the target's
-// pods through kube-state-metrics:
+// It asks Prometheus (read-only instant queries, evaluated at the symptom's start; the ReplicaSet queries
+// also a little after it, see rolloutSamples) about the target's pods through kube-state-metrics:
 //
 //	current  min by (container, image) (kube_pod_container_info{…} * on(namespace, pod) group_left() kube_pod_start_time{…})
 //	         → the images running at the symptom start, each with the start time of its oldest pod
@@ -65,7 +65,15 @@ type Provider struct {
 	// (a ReplicaSet / StatefulSet revision created in the lookback) when no container of the new template started —
 	// pods that stay Pending, gated or are never created. Off = as before.
 	TemplateRollout bool
+	// Settle: how long after the symptom start the ReplicaSet / revision queries look as well (default DefaultSettle,
+	// capped at Now). See rolloutSamples.
+	Settle time.Duration
+	// Now: the clock for the Settle cap (default time.Now).
+	Now func() time.Time
 }
+
+// DefaultSettle: covers a scrape interval of kube-state-metrics (15–30 s usually) plus the rule evaluation after it.
+const DefaultSettle = time.Minute
 
 // DefaultSyncWindow: how long after a commit the first ReplicaSet of its change may be created.
 const DefaultSyncWindow = 5 * time.Minute
@@ -411,12 +419,59 @@ func (p *Provider) find(ctx context.Context, ns, name string, at time.Time, lb t
 	if p.TemplateRollout {
 		return p.templateRollout(ctx, ns, name, at, lb, *best)
 	}
-	rs, err := p.Src.Vector(ctx, RolloutQuery(ns, name), at)
+	rs, err := p.rolloutSamples(ctx, RolloutQuery(ns, name), "replicaset", at)
 	if err != nil {
 		return Change{}, err
 	}
 	best.RolloutLeads, best.RolloutsSeen = rolloutLeads(rs, at, lb)
 	return *best, nil
+}
+
+// rolloutSamples: the samples of a ReplicaSet / revision query (one series per key label) at the symptom start, plus
+// the series that appear only within Settle after it (capped at Now).
+//
+// The symptom start is an alert's activeAt, cut to the second, and the alert rule may run within the same second as,
+// and right after, the scrape that brought the first sample of a new ReplicaSet (zoo 2026-12-16: scrape at :08.414,
+// rule evaluation at :08.78, symptom start :08): an instant query at the start does not yet see that ReplicaSet,
+// although it was created seconds before. A series that only the later query returns carries its own time (the
+// creation time / the first time seen), and the callers drop every one after the symptom start, so a rollout after
+// the symptom is still not taken; the series of the query at the start are kept as they are (one that goes stale
+// within Settle is not lost).
+func (p *Provider) rolloutSamples(ctx context.Context, expr, key string, at time.Time) ([]prometheus.Sample, error) {
+	out, err := p.Src.Vector(ctx, expr, at)
+	if err != nil {
+		return nil, err
+	}
+	settle := p.Settle
+	if settle <= 0 {
+		settle = DefaultSettle
+	}
+	now := time.Now
+	if p.Now != nil {
+		now = p.Now
+	}
+	later := at.Add(settle)
+	if n := now(); n.Before(later) {
+		later = n
+	}
+	if !later.After(at) {
+		return out, nil
+	}
+	more, err := p.Src.Vector(ctx, expr, later)
+	if err != nil {
+		return nil, err
+	}
+	have := make(map[string]bool, len(out))
+	for _, s := range out {
+		have[s.Labels[key]] = true
+	}
+	for _, s := range more {
+		if k := s.Labels[key]; k != "" && !have[k] {
+			have[k] = true
+			out = append(out, s)
+		}
+	}
+	return out, nil
 }
 
 // Normalize: one spelling per image — kube-state-metrics reports the same image as "remedy-zoo/web:1" for one
