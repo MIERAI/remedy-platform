@@ -125,7 +125,14 @@ func (l Lane) checkHost(toks []string, add func(string)) {
 			}
 		}
 	}
-	for _, a := range args {
+	notPath := scriptArgs(prog, args)
+	for j, a := range args {
+		if notPath[j] {
+			for _, f := range scriptFiles(prog, a) {
+				l.checkPath(f, add)
+			}
+			continue
+		}
 		if strings.HasPrefix(a, "-") {
 			if _, v, ok := strings.Cut(a, "="); ok {
 				l.checkPath(v, add)
@@ -134,6 +141,189 @@ func (l Lane) checkHost(toks []string, add func(string)) {
 		}
 		l.checkPath(a, add)
 	}
+}
+
+var (
+	sedFileRe = regexp.MustCompile(`(?:^|[\s;{}/0-9$])[rRwW] +(\S+)`) // sed's r / w commands and the s///w flag
+	awkFileRe = regexp.MustCompile(`(?:>>?|<|\|)\s*"([^"]+)"`)        // awk's print > "file", getline < "file"
+)
+
+// scriptFiles: the files a sed / awk script itself reads or writes (they are host paths like any argument).
+func scriptFiles(prog, script string) []string {
+	var re *regexp.Regexp
+	switch prog {
+	case "sed", "gsed":
+		re = sedFileRe
+	case "awk", "gawk", "mawk", "nawk":
+		re = awkFileRe
+	default:
+		return nil
+	}
+	var out []string
+	for _, m := range re.FindAllStringSubmatch(script, -1) {
+		out = append(out, m[1])
+	}
+	return out
+}
+
+// scriptArgs: the indexes of args that are a program's script, pattern or expression, not a file — sed's
+// '/192.0.2.10/d', awk's '/x/ {print}', grep's pattern, perl -e, jq / yq filters, kubectl's --raw API path. They
+// are not read as host paths (2026-12-18: `sed -i '/pattern/d' file` marked three free repair runs contaminated).
+// The files these programs read or write still are; other lanes' names in a script still count (checkNames).
+func scriptArgs(prog string, args []string) map[int]bool {
+	skip := map[int]bool{}
+	// firstOperand: the first non-option arg from i on is the script, unless an option gave it already. takesValue:
+	// options whose next arg is a value that is neither the script nor a path to check.
+	firstOperand := func(given bool, i int) {
+		if given {
+			return
+		}
+		for ; i < len(args); i++ {
+			if args[i] != "" && (!strings.HasPrefix(args[i], "-") || args[i] == "-") {
+				skip[i] = true
+				return
+			}
+		}
+	}
+	switch prog {
+	case "sed", "gsed":
+		given, start := false, len(args)
+		for j := 0; j < len(args); j++ {
+			a := args[j]
+			switch {
+			case a == "--":
+				start = j + 1
+				j = len(args)
+			case a == "-e" || a == "--expression":
+				given = true
+				if j+1 < len(args) {
+					skip[j+1] = true
+					j++
+				}
+			case strings.HasPrefix(a, "--expression="):
+				given, skip[j] = true, true
+			case strings.HasPrefix(a, "-e") && !strings.HasPrefix(a, "--"):
+				given, skip[j] = true, true // -e'script'
+			case a == "-f" || a == "--file" || strings.HasPrefix(a, "--file=") || (strings.HasPrefix(a, "-f") && !strings.HasPrefix(a, "--")):
+				given = true // a script file: a path, checked
+				if a == "-f" || a == "--file" {
+					j++
+				}
+			case a == "-i" && j+1 < len(args) && (args[j+1] == "" || (strings.HasPrefix(args[j+1], ".") && !strings.Contains(args[j+1], "/"))):
+				j++ // BSD sed: -i '' / -i .bak (the backup suffix)
+			case strings.HasPrefix(a, "-"):
+			default:
+				if start == len(args) {
+					start = j
+				}
+				j = len(args)
+			}
+		}
+		firstOperand(given, start)
+	case "awk", "gawk", "mawk", "nawk":
+		given := false
+		j := 0
+		for ; j < len(args); j++ {
+			a := args[j]
+			if a == "--" {
+				j++
+				break
+			}
+			if !strings.HasPrefix(a, "-") || a == "-" {
+				break
+			}
+			switch {
+			case a == "-f" || a == "--file":
+				given = true
+				j++
+			case a == "-v" || a == "-F" || a == "--assign" || a == "--field-separator":
+				skip[j+1] = true
+				j++
+			case strings.HasPrefix(a, "-f"):
+				given = true
+			case strings.HasPrefix(a, "-v") || strings.HasPrefix(a, "-F"):
+				skip[j] = true
+			}
+		}
+		firstOperand(given, j)
+	case "grep", "egrep", "fgrep", "rg", "zgrep":
+		given := false
+		values := map[string]bool{"-A": true, "-B": true, "-C": true, "-m": true, "-d": true, "-D": true, "--label": true,
+			"--max-count": true, "--context": true, "--after-context": true, "--before-context": true, "-g": true, "--glob": true,
+			"-t": true, "--type": true}
+		j := 0
+		for ; j < len(args); j++ {
+			a := args[j]
+			if a == "--" {
+				j++
+				break
+			}
+			if !strings.HasPrefix(a, "-") || a == "-" {
+				break
+			}
+			switch {
+			case a == "-e" || a == "--regexp":
+				given = true
+				skip[j+1] = true
+				j++
+			case strings.HasPrefix(a, "--regexp=") || (strings.HasPrefix(a, "-e") && !strings.HasPrefix(a, "--")):
+				given, skip[j] = true, true
+			case a == "-f" || a == "--file":
+				given = true
+				j++
+			case strings.HasPrefix(a, "--file=") || (strings.HasPrefix(a, "-f") && !strings.HasPrefix(a, "--")):
+				given = true
+			case values[a]:
+				skip[j+1] = true
+				j++
+			}
+		}
+		firstOperand(given, j)
+	case "perl":
+		for j := 0; j+1 < len(args); j++ {
+			a := args[j]
+			if len(a) > 1 && a[0] == '-' && a[1] != '-' && (strings.HasSuffix(a, "e") || strings.HasSuffix(a, "E")) {
+				skip[j+1] = true
+				j++
+			}
+		}
+	case "jq", "yq", "gojq":
+		given := false
+		j := 0
+		if prog == "yq" && len(args) > 0 {
+			switch args[0] {
+			case "e", "eval", "ea", "eval-all":
+				j = 1
+			}
+		}
+		for ; j < len(args); j++ {
+			a := args[j]
+			if !strings.HasPrefix(a, "-") || a == "-" {
+				break
+			}
+			switch a {
+			case "--arg", "--argjson":
+				skip[j+1], skip[j+2] = true, true
+				j += 2
+			case "--slurpfile", "--rawfile":
+				skip[j+1] = true
+				j += 2 // the file is checked
+			case "-f", "--from-file":
+				given = true
+				j++
+			}
+		}
+		firstOperand(given, j)
+	case "kubectl":
+		for j, a := range args {
+			if a == "--raw" && j+1 < len(args) {
+				skip[j+1] = true // an API path on the cluster, not on the host (its namespaces still count)
+			} else if strings.HasPrefix(a, "--raw=") {
+				skip[j] = true
+			}
+		}
+	}
+	return skip
 }
 
 func (l Lane) checkKubectl(args []string, add func(string)) {
