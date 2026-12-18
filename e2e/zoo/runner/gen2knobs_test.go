@@ -139,3 +139,14 @@ func TestBaselineMessageFound(t *testing.T) {
 		t.Error("summary")
 	}
 }
+
+// TestUntilNextSecond: the baseline commit's wait ends in the next whole second, never in the same one.
+func TestUntilNextSecond(t *testing.T) {
+	for _, ms := range []int{0, 1, 500, 949, 950, 999} {
+		now := time.Date(2026, 12, 18, 11, 15, 45, ms*int(time.Millisecond), time.UTC)
+		end := now.Add(untilNextSecond(now))
+		if end.Unix() != now.Unix()+1 || end.Sub(now) <= 0 || end.Sub(now) > 1100*time.Millisecond {
+			t.Errorf("%d ms: wait %v ends at %v", ms, end.Sub(now), end)
+		}
+	}
+}

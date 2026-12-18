@@ -161,14 +161,26 @@ func validateOn() bool { return strings.TrimSpace(os.Getenv("ZOO_VALIDATE")) == 
 func (r *runner) validateScenario(ctx context.Context, s *Scenario, dir string, res Result, event func(string, any)) Result {
 	v := &Validation{}
 	res.Outcome, res.Validate = "validation-fail", v
-	defer func() {
-		v.Pass = len(v.Failures) == 0 && res.Invalid == ""
-		if v.Pass {
-			res.Outcome = "validation-pass"
-		}
-		b, _ := json.MarshalIndent(v, "", " ")
-		_ = os.WriteFile(filepath.Join(dir, "validation.json"), b, 0o644)
-	}()
+	return finishValidation(r.validateChecks(ctx, s, dir, res, v, event), v, dir)
+}
+
+// finishValidation: the verdict on the returned result, after the checks (and their cleanup) are done. It was a
+// deferred closure over the unnamed result before 2026-12-18, so "validation-pass" never reached the caller: every
+// validation job read validation-fail in results.json / runner.log while validation.json said pass.
+func finishValidation(res Result, v *Validation, dir string) Result {
+	v.Pass = len(v.Failures) == 0 && res.Invalid == ""
+	res.Outcome = "validation-fail"
+	if v.Pass {
+		res.Outcome = "validation-pass"
+	}
+	res.Validate = v
+	b, _ := json.MarshalIndent(v, "", " ")
+	_ = os.WriteFile(filepath.Join(dir, "validation.json"), b, 0o644)
+	return res
+}
+
+// validateChecks: the checks themselves; failures go to v. The fault's cleanup runs when it returns.
+func (r *runner) validateChecks(ctx context.Context, s *Scenario, dir string, res Result, v *Validation, event func(string, any)) Result {
 	fail := func(f string, a ...any) { v.Failures = append(v.Failures, fmt.Sprintf(f, a...)) }
 	r.beginFault(s) // residue.go
 	defer r.cleanup(ctx, s)
