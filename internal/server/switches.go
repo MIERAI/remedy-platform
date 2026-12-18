@@ -99,6 +99,7 @@ var Switches = []Switch{
 	unverified("live_actions.exec_evidence", "SYNTHETIC ONLY: the source exec (a command in a container) for the diagnosis and cause checks", whyFirst, func(c *Config) bool { return c.LiveActions != nil && c.LiveActions.ExecEvidence }),
 	unverified("free_repair", "SYNTHETIC ONLY: after a diagnosis without a platform change, a free repair session (the model runs any command in the lane's sandboxed shell), then verified; contamination marked", whyFirst, func(c *Config) bool { return c.FreeRepair != nil }),
 	unverified("free_repair.exec_evidence", "SYNTHETIC ONLY: the source exec for the diagnosis and cause checks", whyFirst, func(c *Config) bool { return c.FreeRepair != nil && c.FreeRepair.ExecEvidence }),
+	unverified("recent_change.revived_replicasets", "a ReplicaSet scaled up again (a rollout to a pod template run before) counts as the rollout of the commit before it", whyFirst, func(c *Config) bool { return c.RecentChange != nil && c.RecentChange.RevivedReplicaSets }),
 	unverified("action_policy.revert_upstream", "revert-change may undo the commit of the upstream workload the platform's facts name (same namespace and repository)", whyFirst, func(c *Config) bool { return c.ActionPolicy.RevertUpstream }),
 
 	// default: on unless turned off

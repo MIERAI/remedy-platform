@@ -70,6 +70,9 @@ type Provider struct {
 	Settle time.Duration
 	// Now: the clock for the Settle cap (default time.Now).
 	Now func() time.Time
+	// RevivedReplicaSets (recent_change.revived_replicasets, revived.go): a ReplicaSet scaled up again (a rollout to a
+	// pod template the workload ran before) is also a rollout. Off = no query, as before.
+	RevivedReplicaSets bool
 }
 
 // DefaultSettle: covers a scrape interval of kube-state-metrics (15–30 s usually) plus the rule evaluation after it.
@@ -424,7 +427,7 @@ func (p *Provider) find(ctx context.Context, ns, name string, at time.Time, lb t
 		return Change{}, err
 	}
 	best.RolloutLeads, best.RolloutsSeen = rolloutLeads(rs, at, lb)
-	return *best, nil
+	return p.withRevived(ctx, ns, name, at, lb, *best)
 }
 
 // rolloutSamples: the samples of a ReplicaSet / revision query (one series per key label) at the symptom start, plus

@@ -12,6 +12,7 @@ package main
 //	                              culprit commit's change is gone from the live workload; closed loop round 0)
 //	ZOO_REVERT_RECENT_COMMIT=on   action_policy.revert_recent_commit: true (model-free stage recent_commit: revert the
 //	                              alerting workload's most recent commit when its fields fit the symptom)
+//	ZOO_REVIVED_RS=on             recent_change.revived_replicasets: true (a ReplicaSet scaled up again is a rollout)
 
 import (
 	"fmt"
@@ -26,6 +27,7 @@ var repairKnobs = []struct{ env, section, key string }{
 	{"ZOO_REGRESSION_LAG", "verify", "regression_lag_aware"},
 	{"ZOO_REVERT_CAUSE", "verify", "revert_cause"},
 	{"ZOO_REVERT_RECENT_COMMIT", "action_policy", "revert_recent_commit"},
+	{"ZOO_REVIVED_RS", "recent_change", "revived_replicasets"},
 }
 
 // repairKnobsOn applies every knob of repairKnobs.
