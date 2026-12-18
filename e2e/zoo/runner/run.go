@@ -14,6 +14,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/fixer/live"
 	"github.com/MIERAI/remedy-platform/internal/forge/direct"
 	"github.com/MIERAI/remedy-platform/internal/forge/localgit"
 	"github.com/MIERAI/remedy-platform/internal/ledger"
@@ -91,6 +92,17 @@ type Result struct {
 	// GateBypassed (ZOO_MARK_GATE_BYPASS=on only): the accuracy gate was bypassed by gate.lab_bypass in this run: under a
 	// production configuration that step stops at a report-only answer.
 	GateBypassed bool `json:"gate_bypassed,omitempty"`
+
+	// The scoring record of the full-power arms (fprecord.go; the ap1217 scorer's keys). FixCheck / FixCheckDetail: any
+	// run of a scenario with a cause_check.
+	FixCheck        string           `json:"fix_check,omitempty"`
+	FixCheckDetail  []WitnessResult  `json:"fix_check_detail,omitempty"`
+	Contaminated    string           `json:"contaminated,omitempty"`
+	Changes         *[]live.Change   `json:"changes,omitempty"`
+	CommandsN       *int             `json:"commands_n,omitempty"`
+	ModelTurns      *int             `json:"model_turns,omitempty"`
+	TimeToRecoverS  *float64         `json:"time_to_recover_s,omitempty"`
+	CollateralFacts *CollateralFacts `json:"collateral_facts,omitempty"`
 }
 
 type IncidentResult struct {
@@ -469,9 +481,19 @@ loop:
 		res.Notes = append(res.Notes, i18n.T("zoo.run.gate-bypassed"))
 	}
 	r.score(ctx, s, &res, incs, seen, t0, cfg)
-	if why := contamination(filepath.Join(dir, "state")); why != "" && res.Invalid == "" { // fullpowerknobs.go: free repair left its lane
-		res.Invalid = "contaminated: " + why
-		log.Printf("%s: INVALID %s", s.ID, res.Invalid)
+	if why := contamination(filepath.Join(dir, "state")); why != "" { // fullpowerknobs.go: free repair left its lane
+		res.Contaminated = why
+		if res.Invalid == "" {
+			res.Invalid = "contaminated: " + why
+			log.Printf("%s: INVALID %s", s.ID, res.Invalid)
+		}
+	}
+	if arm := fullPowerArm(); arm != "" { // fprecord.go
+		fpRecord(&res, readAudit(filepath.Join(dir, "state")), arm, r.ns, recoveredAt)
+	}
+	if len(s.CauseCheck) > 0 { // before the cleanup puts the cause back
+		res.FixCheckDetail = r.runChecks(s.CauseCheck)
+		res.FixCheck = fixCheck(res.FixCheckDetail)
 	}
 	for i := range res.Incidents {
 		res.Incidents[i].Merger = mergerDid[res.Incidents[i].ID]

@@ -126,7 +126,7 @@ func strayOverDrift(d *contract.Diagnosis, s contract.Symptom, v decide.Vocab) {
 
 // ruleAxes: the two axes of a rule's conclusion, through the same axisrules.Resolve a model's conclusion goes through
 // (the category implies the where and origin where it can; a config_drift rule has no where of its own: it comes from
-// the drift items). The platform's facts then settle the origin (repository commit, drift). The rule's action is
+// the drift items; a config_regression rule's comes from the repository commit's changed fields, axisrules.WhereOfCommit). The platform's facts then settle the origin (repository commit, drift). The rule's action is
 // unchanged; the axes are the record the diagnosis is scored and reported by.
 func ruleAxes(c *contract.Conclusion, s contract.Symptom) *contract.Conclusion {
 	return ruleAxesIn(decide.VocabV1, c, s)
@@ -140,10 +140,14 @@ func ruleAxesIn(v decide.Vocab, c *contract.Conclusion, s contract.Symptom) *con
 // ruleAxesFx: ruleAxesIn with the facts read under the switches fx (the fix parts).
 func ruleAxesFx(v decide.Vocab, fx axisrules.Fixes, c *contract.Conclusion, s contract.Symptom) *contract.Conclusion {
 	where := ""
+	facts := axisrules.FactsOfTarget(s.Target.Name, s.Target.Labels).WithFixes(fx)
 	if c.Category == "config_drift" {
 		where = string(axisrules.WhereOfDriftIn(v, s.Target.Labels["remedy_k8s_drift_diffs"]))
+	} else if implied, ok := axisrules.AxesOf(c.Category); ok && implied.Where == "" && implied.Origin == decide.GitopsChange {
+		// config_regression names no place: the repository commit's changed fields give it, when they point to one
+		where = string(facts.WhereOfCommit())
 	}
-	res := axisrules.ResolveFullIn(v, c.Category, where, "", axisrules.FactsOfTarget(s.Target.Name, s.Target.Labels).WithFixes(fx))
+	res := axisrules.ResolveFullIn(v, c.Category, where, "", facts)
 	cc := *c
 	cc.Where, cc.Origin, cc.OriginSource = string(res.Where), string(res.Origin), res.Source
 	return &cc

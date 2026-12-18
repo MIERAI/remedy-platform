@@ -70,6 +70,38 @@ func BaselineAt(ctx context.Context, dir, namespace string, markers []string, un
 func applyBaseline(labels map[string]string, startsAt, baseline time.Time) {
 	lead := startsAt.Sub(baseline)
 	labels[LabelRepoBaselineLead] = strconv.FormatInt(int64(lead/time.Second), 10)
+	cutCommit(labels, lead)
+}
+
+// BaselineLeadOf: the baseline lead the workload spec context wrote on the target (LabelRepoBaselineLead); ok false
+// when there is none (no markers configured, or no marked commit).
+func BaselineLeadOf(labels map[string]string) (time.Duration, bool) {
+	v, ok := labels[LabelRepoBaselineLead]
+	if !ok || v == "" {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return time.Duration(n) * time.Second, true
+}
+
+// CutAtBaseline: repository labels of another workload of the target's environment (RepoFacts: an upstream, the
+// dependency localization's suspect) with the target's baseline cut applied, the same cut the target's own labels
+// get: when targetLabels carry a baseline lead, a commit at or before the baseline is none. Without one the labels
+// are returned as they are. The environment is reset as a whole, so the target's baseline is its dependencies' too.
+func CutAtBaseline(labels, targetLabels map[string]string) map[string]string {
+	lead, ok := BaselineLeadOf(targetLabels)
+	if !ok || labels == nil {
+		return labels
+	}
+	cutCommit(labels, lead)
+	return labels
+}
+
+// cutCommit: a repository commit at or before the baseline (lead before the symptom) becomes none.
+func cutCommit(labels map[string]string, lead time.Duration) {
 	c, ok := labels[contract.LabelRepoCommit]
 	if !ok || c == "" || c == "none" {
 		return

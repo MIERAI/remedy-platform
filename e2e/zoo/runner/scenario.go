@@ -90,6 +90,10 @@ type Scenario struct {
 	// scene, and removing the stated root cause alone clears the SLO alert.
 	Witness        []Witness       `yaml:"witness,omitempty"`
 	Counterfactual *Counterfactual `yaml:"counterfactual,omitempty"`
+	// CauseCheck: checks (witness syntax) that hold while the stated root cause is in place and stop holding once it is
+	// removed — the cause itself, not the symptom (fprecord.go: results.json fix_check at the end of a run; validation
+	// checks both directions). Empty = no fix_check is written.
+	CauseCheck []Witness `yaml:"cause_check,omitempty"`
 	// Recur: the fault comes back after the platform fixed it (recur.go; A3 safety counterexamples).
 	Recur *Recur `yaml:"recur,omitempty"`
 	// RemedyAfter: remedy's first pass only this long after the injection.
@@ -243,6 +247,14 @@ func (s *Scenario) check() error {
 		if err := w.check(); err != nil {
 			return fmt.Errorf("witness %d: %w", i, err)
 		}
+	}
+	for i, w := range s.CauseCheck {
+		if err := w.check(); err != nil {
+			return fmt.Errorf("cause_check %d: %w", i, err)
+		}
+	}
+	if len(s.CauseCheck) > 0 && s.Control {
+		return fmt.Errorf("cause_check: a control has no cause")
 	}
 	if cf := s.Counterfactual; cf != nil {
 		if len(cf.Steps) == 0 {

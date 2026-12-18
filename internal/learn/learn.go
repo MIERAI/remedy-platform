@@ -361,11 +361,15 @@ func Run(ctx context.Context, cfg Config) ([]Proposal, []string, error) {
 	}
 	cands, notes := candidates(cfg.Data, cfg.Rules, cfg.MinCases, cfg.VerifiedOnly, cfg.WithoutHumanLabel, fires)
 	var out []Proposal
+	var proposed []contract.Rule // drafts of this run that ship (their priorities are taken, freePriority)
 	for _, c := range cands {
 		fmt.Fprintf(cfg.Log, "== %s: %d 个案例 %v\n", c.Category, len(c.Cases), c.Cases)
-		p, err := draft(ctx, cfg, c, pl)
+		p, err := draft(ctx, cfg, c, pl, proposed)
 		if err != nil {
 			return out, notes, err
+		}
+		if p.YAML != "" {
+			proposed = append(proposed, *p.Rule)
 		}
 		out = append(out, p)
 	}
@@ -379,7 +383,7 @@ func spent(m port.Model) float64 {
 	return 0
 }
 
-func draft(ctx context.Context, cfg Config, c Candidate, pl pool) (Proposal, error) {
+func draft(ctx context.Context, cfg Config, c Candidate, pl pool, proposed []contract.Rule) (Proposal, error) {
 	p := Proposal{Category: c.Category, Cases: c.Cases, Unlabeled: c.Unlabeled}
 	before := spent(cfg.Model)
 	defer func() { p.CostUSD = spent(cfg.Model) - before }()
@@ -424,6 +428,10 @@ func draft(ctx context.Context, cfg Config, c Candidate, pl pool) (Proposal, err
 	}
 	if !p.Valid {
 		return p, nil
+	}
+	if prio := freePriority(*p.Rule, cfg.Rules, proposed); prio != p.Rule.Priority {
+		fmt.Fprintf(cfg.Log, "  优先级 %d 和已有规则或本次的其他稿重叠, 改为 %d\n", p.Rule.Priority, prio)
+		p.Rule.Priority = prio
 	}
 	if cfg.VerifiedOnly {
 		if !screen(ctx, cfg, &p, c, pl) {

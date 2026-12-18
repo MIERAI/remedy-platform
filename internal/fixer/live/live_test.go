@@ -164,6 +164,20 @@ func TestContaminated(t *testing.T) {
 		"cat /tmp/remedy-free-1/notes.txt > /dev/null",
 		"curl -s http://127.0.0.1:9090/api/v1/query?query=up",
 		"/usr/bin/env kubectl get ns",
+		// fp-free-all 2026-12-17: the three runs left out as contaminated (a sed address is not a host path)
+		`sed -i '/192\.0\.2\.10/d' ./storefront/base-zoob/web.yaml && git add . && git commit -m 'Remove hostAliases entry'`,
+		"cd ./gitops && sed -i '' '/nodeName: zoo-db-node-2/d' storefront/base/postgres.yaml && git push origin HEAD:refs/heads/remedy/free-x",
+		`cd ./gitops && sed -i '/image: postgres:16-alpine/a\          args: ["-c", "synchronous_commit=off"]' storefront/base-zoob/postgres.yaml`,
+		"sed -i.bak -e '/^#/d' -e 's/a/b/' gitops/x.yaml",
+		"sed -n '/^spec:/,/^status:/p' gitops/x.yaml",
+		"awk '/^kind:/ {print $2}' gitops/x.yaml",
+		"awk -F: -v want=/x '$1 == want' gitops/x.txt",
+		"grep -rn '/var/lib/postgresql/data' gitops/",
+		"grep -A 3 -e '/etc/hosts' gitops/web.yaml",
+		"perl -pi -e 's#/old/path#/new/path#' gitops/x.yaml",
+		"jq '.items[] | select(.metadata.name == \"/x\")' pods.json",
+		"yq e '.spec.template.spec.volumes[0].hostPath.path = \"/data\"' -i gitops/x.yaml",
+		"kubectl get --raw /api/v1/nodes",
 	}
 	for _, c := range clean {
 		if r := l.Contaminated(c); r != nil {
@@ -184,6 +198,17 @@ func TestContaminated(t *testing.T) {
 		"kubectl get --raw /api/v1/namespaces/storefront-zoob/pods":       "storefront-zoob",
 		"curl -X POST http://localhost:8080/stop":                         "host",
 		"KUBECONFIG=/etc/other kubectl get pods":                          "kubeconfig",
+		// the files sed / awk / grep read or write are still paths
+		"sed -i '/x/d' /etc/hosts":                            "host path /etc/hosts",
+		"sed -i '' -e '/x/d' /srv/a.yaml":                     "host path /srv/a.yaml",
+		"sed -f /srv/script.sed gitops/x.yaml":                "host path /srv/script.sed",
+		"sed -n '/x/w /srv/out' gitops/x.yaml":                "host path /srv/out",
+		"awk '{print > \"/srv/out\"}' gitops/x.yaml":          "host path /srv/out",
+		"awk -f /srv/prog.awk gitops/x.yaml":                  "host path /srv/prog.awk",
+		"grep -r pattern /srv/data":                           "host path /srv/data",
+		"grep -e x -- /srv/data":                              "host path /srv/data",
+		"sed -i 's/a/b/' gitops/x.yaml ../../outside.yaml":    "host path ../../outside.yaml",
+		"sed -i 's/api.storefront-zoob.svc/x/' gitops/x.yaml": "storefront-zoob",
 	}
 	for c, want := range dirty {
 		r := l.Contaminated(c)
@@ -249,8 +274,10 @@ func TestFreeSession(t *testing.T) {
 		t.Errorf("marker %q", b)
 	}
 	recs := readAudit(t, f.Audit.Path)
-	if len(recs) != 6 { // 3 commands × intent + result
+	if len(recs) != 7 { // 3 commands × intent + result, and the session's end
 		t.Errorf("audit %d records", len(recs))
+	} else if e := recs[6]; e.Phase != "end" || e.Turns != 5 || e.Ended != "done" { // 5 model calls (one reply not valid)
+		t.Errorf("end record %+v", e)
 	}
 	if !strings.Contains(m.prompts[2], "not valid") || !strings.Contains(m.prompts[4], "ALTER DATABASE") {
 		t.Errorf("feedback / output not shown to the model")

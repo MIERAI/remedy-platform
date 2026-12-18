@@ -1,7 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -127,6 +130,22 @@ counterfactual:
 	if err := s.check(); err == nil {
 		t.Error("a counterfactual without steps fails the scenario check")
 	}
+	s = base()
+	s.CauseCheck = []Witness{{Kubectl: []string{"get", "deploy", "web", "-o", "jsonpath={.spec.replicas}"}, Contains: "0"}}
+	if err := s.check(); err != nil {
+		t.Errorf("a valid cause_check: %v", err)
+	}
+	s.CauseCheck = append(s.CauseCheck, Witness{Kubectl: []string{"get", "x"}})
+	if err := s.check(); err == nil {
+		t.Error("an invalid cause_check fails the scenario check")
+	}
+	s = base()
+	s.Control, s.Category, s.Accept = true, "none", nil
+	s.Expect.Fix, s.Expect.Outcome, s.Counterfactual = "none", "no-incident", nil
+	s.CauseCheck = []Witness{{Promql: "up", Expect: "== 0"}}
+	if err := s.check(); err == nil || !strings.Contains(err.Error(), "cause_check") {
+		t.Errorf("a control with a cause_check: %v", err)
+	}
 }
 
 // parseScenarioForTest: a scenario as loadScenarios reads it (strict fields), without the check.
@@ -138,4 +157,37 @@ func parseScenarioForTest(body string) (*Scenario, error) {
 		return nil, err
 	}
 	return &s, nil
+}
+
+// The verdict reaches the returned result (2026-12-18: a deferred closure changed only its own copy, so every pass
+// read validation-fail in results.json).
+func TestFinishValidationOutcome(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		failures []string
+		invalid  string
+		want     string
+		pass     bool
+	}{
+		{"pass", nil, "", "validation-pass", true},
+		{"failure", []string{"no SLO-class alert within 5m"}, "", "validation-fail", false},
+		{"invalid", nil, "inject: boom", "validation-fail", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			v := &Validation{Failures: c.failures}
+			got := finishValidation(Result{Outcome: "validation-fail", Invalid: c.invalid}, v, dir)
+			if got.Outcome != c.want || v.Pass != c.pass || got.Validate != v {
+				t.Fatalf("outcome=%q pass=%v validate=%p, want %q %v %p", got.Outcome, v.Pass, got.Validate, c.want, c.pass, v)
+			}
+			b, err := os.ReadFile(filepath.Join(dir, "validation.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var back Validation
+			if err := json.Unmarshal(b, &back); err != nil || back.Pass != c.pass {
+				t.Fatalf("validation.json pass=%v err=%v, want %v", back.Pass, err, c.pass)
+			}
+		})
+	}
 }
