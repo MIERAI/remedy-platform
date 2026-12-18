@@ -63,7 +63,7 @@ func TestLiveOpThroughTheGate(t *testing.T) {
 	}{"v1": {v1, false}, "v3": {v3, true}, "off": {nil, true}} {
 		d := liveDiag()
 		d.Fix, d.ReportOnly = op, false
-		(&policy.Gate{Allow: tc.allow}).Check(&d, nil)
+		(&policy.Gate{Allow: tc.allow}).Check(&d, nil, nil)
 		if (d.Fix != nil && !d.ReportOnly) != tc.kept {
 			t.Errorf("%s: fix %v report-only %v reason %q", name, d.Fix, d.ReportOnly, d.Reason)
 		}
