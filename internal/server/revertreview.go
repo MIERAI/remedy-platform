@@ -10,6 +10,11 @@ package server
 // The review's inputs ride on the revert incident's symptom annotations (written by openRevert when the switch is
 // on), and the time the revert went live is noted while the revert incident is being verified: nothing in the kernel
 // keeps them.
+//
+// A revert that never went live (its incident ended report-only, rejected or no-fix — e.g. the action policy allows
+// no mitigation, or a human closed the revert PR) left the fix in place: the review then looks at the fix from the
+// regression watch's decision (verifycheck: Kept). A wrong verdict there gives the fix back to the tried list only —
+// the fix is still live, so the incident is not reopened.
 
 import (
 	"context"
@@ -34,6 +39,7 @@ const (
 	AnnotationRevertSource  = "remedy.revert_source"  // the source both are asked
 	AnnotationRevertOutcome = "remedy.revert_outcome" // the regressed outcome (JSON): what the review's record copies
 	AnnotationRevertLive    = "remedy.revert_live"    // when the revert went live (RFC 3339)
+	AnnotationRevertKept    = "remedy.revert_kept"    // the revert never went live: when the regression was decided (RFC 3339)
 	AnnotationRevertReview  = "remedy.revert_review"  // the verdict (revert-wrong | revert-confirmed | inconclusive)
 )
 
@@ -55,11 +61,21 @@ func (rv *RevertReview) settle() time.Duration {
 	return DefaultRevertSettle
 }
 
-// ReviewPending: inc is a revert incident whose revert went live and whose review has not decided yet (the zoo's
-// runner waits for it).
+// ReviewPending: inc is a revert incident (of the review: switch on) whose review has not decided yet and will — its
+// revert went live, or its incident ended without the revert going live (the fix stayed: reviewed from the
+// regression) — so the zoo's runner waits for it. Read from the incident itself, not only from what a pass already
+// noted: a runner polling between the revert incident's end and the next pass must already wait.
 func ReviewPending(inc port.Incident) bool {
 	a := inc.Symptom.Annotations
-	return inc.Symptom.Source == SourceRegressionWatch && a[AnnotationRevertLive] != "" && a[AnnotationRevertReview] == ""
+	if inc.Symptom.Source != SourceRegressionWatch || a[AnnotationRevertAlerts] == "" || a[AnnotationRevertReview] != "" {
+		return false
+	}
+	return a[AnnotationRevertLive] != "" || a[AnnotationRevertKept] != "" || inc.LiveAt != nil || revertKept(inc)
+}
+
+// revertKept: the revert incident ended without its revert going live.
+func revertKept(inc port.Incident) bool {
+	return inc.LiveAt == nil && (inc.State == StateReportOnly || inc.State == StateRejected || inc.State == StateNoFix)
 }
 
 // reviewAnnotations: what openRevert writes on the revert incident when the review is on.
@@ -94,9 +110,12 @@ func (s *Server) reviewReverts(ctx context.Context, r *Report, now time.Time) {
 		if inc.Symptom.Source != SourceRegressionWatch || a[AnnotationRevertAlerts] == "" || a[AnnotationRevertReview] != "" {
 			continue
 		}
-		if a[AnnotationRevertLive] == "" {
-			if inc.LiveAt != nil { // the revert is live and being verified: note when it went live
+		if a[AnnotationRevertLive] == "" && a[AnnotationRevertKept] == "" {
+			switch {
+			case inc.LiveAt != nil: // the revert is live and being verified: note when it went live
 				s.annotate(ctx, r, inc, AnnotationRevertLive, inc.LiveAt.UTC().Format(time.RFC3339))
+			case revertKept(inc): // ended, never live: the fix stayed; reviewed from the regression's decision
+				s.annotate(ctx, r, inc, AnnotationRevertKept, inc.Symptom.StartsAt.UTC().Format(time.RFC3339))
 			}
 			continue
 		}
@@ -110,17 +129,22 @@ func (s *Server) annotate(ctx context.Context, r *Report, inc port.Incident, k, 
 	return s.put(ctx, r, inc)
 }
 
-// reviewOne: the review of one revert incident whose revert went live, once it is due.
+// reviewOne: the review of one revert incident whose revert went live (or ended never live), once it is due.
 func (s *Server) reviewOne(ctx context.Context, r *Report, rev port.Incident, now time.Time) {
 	a := rev.Symptom.Annotations
-	live, err := time.Parse(time.RFC3339, a[AnnotationRevertLive])
+	kept := a[AnnotationRevertLive] == ""
+	base := a[AnnotationRevertLive]
+	if kept {
+		base = a[AnnotationRevertKept]
+	}
+	live, err := time.Parse(time.RFC3339, base)
 	if err != nil {
 		s.annotate(ctx, r, rev, AnnotationRevertReview, ReviewInconclusive)
 		return
 	}
 	settle := s.d.RevertReview.settle()
 	in := verifycheck.ReviewInput{Namespace: rev.Symptom.Target.Namespace, New: strings.Split(a[AnnotationRevertAlerts], ","),
-		Trigger: a[AnnotationRevertTrigger], LiveAt: live, Settle: settle}
+		Trigger: a[AnnotationRevertTrigger], LiveAt: live, Settle: settle, Kept: kept}
 	if now.Before(in.Due()) {
 		return
 	}
@@ -147,10 +171,10 @@ func (s *Server) reviewOne(ctx context.Context, r *Report, rev port.Incident, no
 		r.fail(fmt.Errorf("revert review %s: the regressed outcome: %v", rev.ID, err))
 		return
 	}
-	note := reviewNote(res, settle)
+	note := reviewNote(res, settle, kept)
 	reopened := ""
 	if res.Verdict == contract.OutcomeRevertWrong {
-		reopened = s.giveBack(ctx, r, o, now)
+		reopened = s.giveBack(ctx, r, o, now, kept)
 		note += "; " + reopened
 	}
 	ro := contract.Outcome{Schema: contract.SchemaOutcome, Incident: o.Incident, Proposal: o.Proposal, Category: o.Category,
@@ -158,11 +182,15 @@ func (s *Server) reviewOne(ctx context.Context, r *Report, rev port.Incident, no
 		Track: o.Track, Op: o.Op, DataClass: o.DataClass, At: now}
 	s.record(ctx, r, ro)
 	s.d.Log.Warn("revert review", "incident", o.Incident, "proposal", o.Proposal, "verdict", res.Verdict,
-		"persisted", res.Persisted, "symptom_returned", res.Returned, "given_back", reopened)
+		"persisted", res.Persisted, "symptom_returned", res.Returned, "revert_live", !kept, "given_back", reopened)
 }
 
-func reviewNote(res verifycheck.ReviewResult, settle time.Duration) string {
+func reviewNote(res verifycheck.ReviewResult, settle time.Duration, kept bool) string {
 	switch {
+	case kept && res.Cleared:
+		return i18n.T("rr.kept-cleared", settle)
+	case kept:
+		return i18n.T("rr.kept-persisted", settle, strings.Join(res.Persisted, ", "))
 	case res.Returned:
 		return i18n.T("rr.returned", settle)
 	case len(res.Persisted) > 0:
@@ -171,8 +199,9 @@ func reviewNote(res verifycheck.ReviewResult, settle time.Duration) string {
 	return i18n.T("rr.confirmed", settle)
 }
 
-// giveBack: a wrong revert gives the fix back to its incident (see the file comment). Returns what was done, as a note.
-func (s *Server) giveBack(ctx context.Context, r *Report, o contract.Outcome, now time.Time) string {
+// giveBack: a wrong revert gives the fix back to its incident (see the file comment); kept (the fix is still live):
+// the tried list only, never reopened. Returns what was done, as a note.
+func (s *Server) giveBack(ctx context.Context, r *Report, o contract.Outcome, now time.Time, kept bool) string {
 	inc, err := s.d.Store.GetIncident(ctx, o.Incident)
 	if err != nil || inc == nil {
 		return i18n.T("rr.gone")
@@ -182,7 +211,9 @@ func (s *Server) giveBack(ctx context.Context, r *Report, o contract.Outcome, no
 		return i18n.T("rr.once")
 	}
 	note := i18n.T("rr.allowed")
-	if got.State == StateReportOnly || got.State == StateNotEffective {
+	if kept {
+		note = i18n.T("rr.kept-allowed")
+	} else if got.State == StateReportOnly || got.State == StateNotEffective {
 		other, err := s.d.Store.FindOpenByFingerprint(ctx, got.Symptom.Fingerprint)
 		switch {
 		case err != nil:
