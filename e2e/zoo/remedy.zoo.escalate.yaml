@@ -158,6 +158,17 @@ verify:
       expect: '>= 1'
       within: 12m
       hold: 2m
+    # network_issue (also any category whose where is network, axisrules.VerifyCategories): the only fix is the revert
+    # of a commit that changed the workload's own pod template network fields (action_policy.revert_network_fields).
+    # Network faults have no workload-local metric of their own: the symptom is the check — no alert of the triggering
+    # name still firing in the namespace (verify.trigger narrows to the alert itself; workload_health and the revert's
+    # own cause check, verify.revert_cause, do the rest).
+    network_issue:
+      source: prometheus
+      query: 'max(ALERTS{alertname="$label_alertname",alertstate="firing",namespace="$namespace"}) or vector(0)'
+      expect: '== 0'
+      within: 12m
+      hold: 2m
   # 止血(design §6.7)的确认条件, zoo 缩短为 hold 2m / within 12m(默认 15m / 2h)
   mitigation:
     "*":

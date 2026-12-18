@@ -246,6 +246,8 @@ v0.1 的初始规则（信号在 api-factory runtime 里都已存在）：
 
 **止血的闸门**（§6.7）：AI 提出的止血按**止血操作**（`gitops/rollback`、`gitops/scale-out`、`gitops/set-resources`）单独计算准确率，门槛和样本数同上（≥ 90%，样本 ≥ 20，最近 30 个）。准确 = 人标注 correct，且（开了 PR 的）确认结果是 `mitigated`。止血的样本不计入根因类别的准确率，反之亦然。规则提出的止血不过闸门（和规则诊断一样靠案例测试）。
 
+**冷启动**（`gate.cold_start`，别名 `safety_policy.accuracy_gate.cold_start`，2026-12-17 用户决定，默认关，登记为未验证到 2027-01-31；`internal/server/coldstart.go`、`internal/propose/coldstart.go`、`internal/gate/coldstart.go`）：刚装好的实例账本是空的，闸门对所有模型结论都说"样本不够"，平台永远不动手、永远没有样本。打开后：闸门**只因为样本不够**（不是准确率低、不是已降级——有记录说它差就不给第二次机会；按模型分开时样本不够、但不分模型的记录说低或已降级的也不给）而拦下的模型结论，如果修法是**撤销平台自己查到的那次仓库提交**（目标的 `remedy_change_gitops = 1`、`remedy_repo_commit` 是提交号；不是改道到上游 workload 的撤销）、没有要人填的字段、是这个事件的第一次尝试，就开一个**低信任草稿 PR**：标题前缀"〔低信任: 这个类别还没有记录〕"，正文第一段请人当建议审。之后内核的安全闸口（操作表、白名单、重复上限）、按操作的精度、每仓库每天最多 1 个冷启动 PR 照旧生效；只开草稿（平台开不了草稿就只出报告）；永不自动合并。需要 `ai` 一节、`ledger.repo`、`action_policy.revert_only_cause`，不能和 `gate.lab_bypass` 一起开。**标签**：人合并 + 上线后验证 `resolved` 且 `verified` 有 `cause` → `human: correct`、`label_source: merge`；合并后 `not-effective` / `regressed` → `incorrect`（merge）；关闭时写了"诊断错 / 修法错"（日文、英文同义）→ `incorrect`、`label_source: reject`；关闭没写理由、resolved 但没有原因检查 → 不是样本。**抽查**：每个类别每 5 个合并标签里第 5 个不代填（`label_source: audit`，`merge_verdict` 记合并本身的结论），人必须在 `human` 里选对 / 错；抽查和合并结论的不一致率 > 10% 时，这个类别的合并标签全部不算样本。**零信任**：结果加 `data_class`（记录它的实例的数据分类）和 `gate_bypassed`（这次诊断是实验室旁路放行的），打开冷启动的实例的闸门只算 `data_class` 和自己相同、且没有旁路的结果（没有 `data_class` 的旧结果来历不明，也不算）。正式闸门的数学（20 / 30 / 90%，按模型）不变。`gate.lab_bypass` 开着时也写这两个字段（只限实验环境）。`remedy replay` 在配置打开冷启动时，闸门决定的种类按"刚装好的实例"（空账本）判断，用来离线数哪些事件会变成冷启动 PR。
+
 **按操作的精度**（`gate.op_precision`，2026-12-02）：和「诊断对不对」分开，统计**每种操作**（`gitops/set-resources`、`gitops/rollback`……，根因和止血分开）上线后见效的比例：根因 `resolved`、止血 `mitigated` 算见效，`not-effective` 不算（确认里带上触发信号的检查，§6.3）。最近 `window`（默认 20）次里样本 ≥ `min_samples`（5）且精度 < `threshold`（0.5）→ 这个操作对**所有诊断者（包括规则）**降为只出报告——操作本身在这里不起作用，诊断再准也没用。不受 `lab_bypass` 影响。
 
 **费用**（2026-12-02）：每次模型调用记一条 `AICall`（时刻、模型、用途 diagnose / escalate / revise、输入输出 tokens、美元、秒数；claude CLI 的 JSON 和 `eval/ollama-model.py` 的 stderr 都给 tokens）。`diagnosis.cost` = 这次诊断的调用，`outcome.cost` = 这个事件到目前为止所有的调用（重新诊断、升级、插件拒绝后的修改都累计）。`ai.max_per_day`、`ai.budget_per_day` 和升级模型的 `max_per_day` / `budget_per_day` 按 **UTC 当天的调用**计：本状态库里进行中的事件 + 经验库里已关闭事件的 outcome（任何进程写的），所以一次次的 `remedy once` 不会每次从零开始。升级模型的日预算是硬上限：剩下的不到 `reserve`（默认 $0.5）就不升级，升级时把模型的进程预算设成当天剩下的额度。
@@ -373,7 +375,7 @@ open → diagnosing → diagnosed ─┬→ proposed → pr-open ─┬→ merge
 
 **PR 的范围：只在平台能修、也能确认的地方开 PR**（propose 的 scope 检查，在去重之前）：
 - 修复层 L3 / L4，或修法是 issue → 永远不开 PR，只出报告（`propose.issues: true`（默认）时报告里附 issue 草稿的标题；`false` 时连草稿也不附）。issue 插件还没有实现，所以目前没有任何东西会真的开 issue。
-- 提案没有确认条件（诊断没有、`verify.defaults` 也没有这个类别，或模板对这个症状展不开）→ 只出报告：「没有确认条件, 合并后无法判断是否修好, 只出报告」。否则合并后 Verifier 报 "no verify spec"，事件永远停在 merged。
+- 提案没有确认条件（诊断没有、`verify.defaults` 也没有这个类别，或模板对这个症状展不开）→ 只出报告：「没有确认条件, 合并后无法判断是否修好, 只出报告」。否则合并后 Verifier 报 "no verify spec"，事件永远停在 merged。打开 `verify.fallback`（§6.39，默认关）时，「没有这个类别」的情况改用通用确认（触发告警停了 + workload 健康）；模板展不开的照旧只出报告。
 - 两种情况事件都是 `report-only`，提案（会提什么）留在事件上供报告使用。
 
 ### 6.7 止血轨道：先止血，后根治（2026-12-01）
@@ -699,6 +701,8 @@ set-replicas：「gitops already declares 2 replicas」。需要的修法是**�
 
 **resync 的原因检查（`fixes_2026_12_14.resync_cause`，2026-12-14，默认关）**（**2026-12-15 起默认开**，开关组删除，见 §6.35）：resync 自带原因的定义——对象和仓库声明不一样的字段。修好（resolved）时再按 kube_state 的漂移检查看一次被同步的对象（`kubestate.Provider.DriftOf`，不论何时写的）：已经没有差别 → `verified` 加 `cause`，`verify.cure` 打开时 `cure` 记 `cause_removed`（而不是换了 pod 的 `rollout`）；还有差别或查不了 → 不加，说明里写出，其余照旧。只认漂移检查比较的种类（Deployment / StatefulSet / Service）和仓库声明了的对象，否则当作查不了（永远不把「没比较」当成「没差别」）。需要 `kube_state` 和 `workload_spec`。
 
+**撤销提交的原因检查（`verify.revert_cause`，2026-12-16；2026-12-17 起有 `kube_state` 和 `workload_spec` 时默认开，见 §6.38）**：撤销提交（`revert-change`）以前永远没有原因检查——只有 resync 有（看 `Drifted`），所以撤销提交修好时 `verified` 不含 `cause`，`cure` 只能是 `rollout` 或空，学习一个案例都拿不到（2026-12-16 闭环试点：13 次修好，0 次可学）。打开后，撤销提交修好时再核对一次：出事的提交 = 诊断时看到的那个（`remedy_repo_commit`，workload_spec 写）；从仓库（撤销已合并）渲染工作负载在这次提交之前、这次提交时和现在的样子，从集群（kube_state，只读）取线上对象；这次提交改过的每个字段（`gitops.FieldPaths`）：仓库现在必须是提交之前的值（否则撤销的不是这个提交），线上对象里提交之前就有的字段必须回到旧值（允许 API 服务器补的默认字段），提交新加的字段必须不在或已经不是提交写的值（可以是 API 默认值）。全部满足 → `verified` 加 `cause`，`verify.cure` 打开时 `cure` 记 `cause_removed`；有残留或查不了（没有出事提交、撤销的是上游工作负载、这次提交还改了别的对象、字段太多、取不到线上对象）→ 不加，说明里写出，其余照旧。别的修法不受影响。比较在 `internal/fixer/gitops/revertcheck.go`，接线在 `internal/server/revertcause.go`；内核只多了两个字段（`verify.go`）和一行调用改名（`causeGone` 分派 resync / 撤销提交，在 `discriminate.go`）。需要 `kube_state` 和 `workload_spec`。
+
 ### 6.17 日志作为证据（2026-12-03）
 
 有些原因只在日志里写着：密码错了（认证失败）、连不上谁、启动时哪个配置读不了。12-03 的 A/B 里 Sonnet 对错误密码的场景说
@@ -802,13 +806,13 @@ recent_change: {source: prometheus, baseline_markers: ["Remedy-Baseline: {namesp
    - **引用配置的检查越过了位置**（**2026-12-15 已删除**：`recent_change.config_refs` 整个删除，见 §6.34；下面是历史）：`recent_change.config_refs` 发现引用的 ConfigMap / Secret 在提交之后被改过时，来源一律变成 unknown——包括提交根本到不了的位置（数据库内部、依赖、仓库没声明的对象）和提交的字段不在这个位置修法面里的情况。打开后只在提交能解释这个位置（`commitFits`）时才这样；否则提交不是这个位置的仓库事实，照常走第 3 步（模型的来源 + 事实检查）。提交能解释的位置照旧 unknown（反例测试）。
 2. **游离对象压过漂移（`stray_over_drift`）**：漂移规则（`drift-resync`）把对象恢复成仓库声明的状态；如果这个漂移是一个仓库没声明的对象（定时任务、手工建的 workload）写的，它下次运行又改回去：重新同步回退，然后止血。打开后 kube_state 找出这样的对子：游离对象在运行（没暂停的 CronJob、Job、有副本的 workload），在漂移被写入之前就存在，而且它运行的内容（命令、参数、字面环境变量）以 Kubernetes 对象的形式点名了漂移的对象（`deployment/api`、`scale deployment api`、API 路径 `/deployments/api/scale`；只是调用同名服务的 URL 不算）→ 标签 `remedy_k8s_stray_drives`（`<游离>><漂移>`）和 k8s_state 文档里的一行。有这个对子时：规则的重新同步改成结论 `stray_object`、只出报告、目标是游离对象（人先删它和它的权限）；`decide.PlatformFix` 不为这个对象拼重新同步；`ReconcileDrift` 也不给修法。点名别的对象的游离对象不改变任何东西（反例测试）。
 3. **漂移事实的时间差（`drift_memory`）**：一个事件的重新同步刚把对象放回去，另一个事件（同一个故障，pod 还在崩）这时取快照，看不到漂移，模型的 out_of_band 没有事实支持，变成 unknown。选了最简单的正确办法：kube_state 记住最近看到的漂移（每个 namespace，回看窗口内）；一个看到过漂移的对象现在和仓库一致，而且**在这个症状开始之后**被写过（那次恢复）→ 「刚恢复的漂移」（`remedy_k8s_drift_restored`、`…_objects`，文档一行）。`decide` 把它当作 out_of_band 需要的漂移事实，从不据此重新同步（对象已经回去了）。症状开始之前就恢复的（上一个故障、测试床的复位）不算。等待漂移事实出现的方案不用：漂移已经消失，等不来。
-4. **测试床自己的复位不是最近的改动（`baseline_markers`）**：测试床每次复位都可能提交一次、再重启所有 workload；平台把它看成「提交改了这个 workload，之后上线了」。运维写一组标记行；提交信息里有一行和某个标记相同（`{namespace}` 换成目标的 namespace：一个仓库里的几个环境各自标记）的提交表示「这个环境此刻是基线」。症状开始前最新的这种提交切断历史：它和它之前的提交不是最近的改动（提交标签为 `none`），最近改动的回看窗口也截到它（复位里的重启、上线不算），文字里写明。没有标记或找不到标记提交：不变。
+4. **测试床自己的复位不是最近的改动（`baseline_markers`）**：测试床每次复位都可能提交一次、再重启所有 workload；平台把它看成「提交改了这个 workload，之后上线了」。运维写一组标记行；提交信息里有一行和某个标记相同（`{namespace}` 换成目标的 namespace：一个仓库里的几个环境各自标记）的提交表示「这个环境此刻是基线」。症状开始前最新的这种提交切断历史：它和它之前的提交不是最近的改动（提交标签为 `none`），最近改动的回看窗口也截到它（复位里的重启、上线不算），文字里写明。同一个截断也用在目标以外的 workload 上（2026-12-17 修）：上游 workload 的最近改动（`upstream`）和依赖定位的嫌疑 workload（`deploc`）用目标的基线切断提交和回看窗口——环境是整体复位的，目标的基线也是它依赖的 workload 的基线；以前它们固定回看 2 小时，上一题留在共用 gitops 仓库里的提交被当成上游的病根（12-15/16 动物园 73 次）。StatefulSet 的修订按配置的回看窗口读、再按基线截，基线后不到 2 分钟的修订不再被"窗口开头就有"的宽限吃掉。没有标记或找不到标记提交：不变。
 
 **动物园**：`ZOO_GEN2_FIXES=on`（或逗号列出 `origin`、`stray_over_drift`、`drift_memory`、`baseline`，一次比一个）。`baseline` 让渲染的配置带上 `baseline_markers: ["Remedy-Baseline: {namespace}"]`，runner 在每次复位结束（告警安静、事件删除之后）提交一个空提交，带 `Remedy-Baseline: <这条线的 namespace>`。
 
 **合约**：`remedy_change` 多了值 `rollout`（只在开关打开时出现；contract 包的注释由主线更新）。
 
-**只回退原因本身（`revert_only_cause`，2026-12-14，默认关，`fixes_2026_12_14.revert_only_cause`）**：用户的决定：一个提交如果只是原因的一部分，或者只是造好了条件，平台不自动回退它，只出报告。动物园里的例子：提交同时加了一个无关的 `debug` sidecar、改了 worker 的 `env[TX_TIMEOUT]`（或 `envFrom`）和 `shareProcessNamespace`；worker 的环境变量出问题时，回退整个提交也拿掉了 sidecar，滚动重启让 pod 碰巧「恢复」。打开后，来源是 gitops_change、本来会回退（`revertable`，而且不是只靠被依赖 workload 的提交）的结论，满足下面任一条就改成只出报告（`decide.ReportOnly`：不回退，模型填的模板修法也不提，规则和模型路径都一样经过 `Decide`）：(a) **多余的改动**：提交里部分回退会撤销的路径（`FaultRelated` 为真的，就是部分回退不保留的那些），有一条不在诊断位置的修法面里——回退撤销的比原因多；对单个容器自己字段的位置（startup_config、runtime_config、credentials、probe、image、code），整个容器的增删（`containers[X]` / `initContainers[X]`，后面什么都没有）算在修法面外，pod 级的位置对整个容器的理解不变。部分回退本来就保留的改动（`shareProcessNamespace`、`strategy` 这类和故障无关的字段）不算。(b) **只是条件**（2026-12-15 起不再靠 `recent_change.config_refs`：`revert_only_cause` 打开时平台自己跑引用配置的检查，只写标签、只用于这一条，见 §6.34；**只在目标读到的配置可能是原因的位置**——startup_config、runtime_config、credentials——才适用，调度、镜像、探针、资源等位置上被引用的配置不是原因，这一条不触发（动物园 g2-worker-scheduling-gate-left：提交加了调度门，是全部原因，worker 引用的 Secret 确认不了，以前因此只出报告；现在照常回退）；触发时理由写明是 `revert_only_cause` 的"提交可能只是造好了条件"，`ai.revert-only-condition`；(a) 也有自己的理由 `ai.revert-beyond-cause`（2026-12-15）："撤销提交会撤掉原因以外的改动，插件能撤销但超出了原因"，不再说"没有插件改得了这里"）：引用配置的检查（`recent_change.config_refs`）没有确认目标读到的配置就是这个提交留下的（`configNotFromRepo`：被引用的 ConfigMap / Secret 在提交之后在仓库外被写过，或无法确认）——提交只造了条件，值来自外面。拿不准就只出报告：不知道提交的字段路径（没记录，或列表被截断），或者路径里有 `…` / `(object)`（说不出改了什么）时，也只出报告。只靠被依赖 workload 的提交的结论本来就不回退，不受影响。来源的判断不受这个开关影响（只管动作；(b) 的情况在开着 `config_refs` 时来源本来就已是 unknown）。关着时逐字节不变（全组合比较）。
+**只回退原因本身（`revert_only_cause`，2026-12-14，`fixes_2026_12_14.revert_only_cause`；2026-12-17 起有 `workload_spec` 时默认开，见 §6.38）**：用户的决定：一个提交如果只是原因的一部分，或者只是造好了条件，平台不自动回退它，只出报告。动物园里的例子：提交同时加了一个无关的 `debug` sidecar、改了 worker 的 `env[TX_TIMEOUT]`（或 `envFrom`）和 `shareProcessNamespace`；worker 的环境变量出问题时，回退整个提交也拿掉了 sidecar，滚动重启让 pod 碰巧「恢复」。打开后，来源是 gitops_change、本来会回退（`revertable`，而且不是只靠被依赖 workload 的提交）的结论，满足下面任一条就改成只出报告（`decide.ReportOnly`：不回退，模型填的模板修法也不提，规则和模型路径都一样经过 `Decide`）：(a) **多余的改动**：提交里部分回退会撤销的路径（`FaultRelated` 为真的，就是部分回退不保留的那些），有一条不在诊断位置的修法面里——回退撤销的比原因多；对单个容器自己字段的位置（startup_config、runtime_config、credentials、probe、image、code），整个容器的增删（`containers[X]` / `initContainers[X]`，后面什么都没有）算在修法面外，pod 级的位置对整个容器的理解不变。部分回退本来就保留的改动（`shareProcessNamespace`、`strategy` 这类和故障无关的字段）不算。(b) **只是条件**（2026-12-15 起不再靠 `recent_change.config_refs`：`revert_only_cause` 打开时平台自己跑引用配置的检查，只写标签、只用于这一条，见 §6.34；**只在目标读到的配置可能是原因的位置**——startup_config、runtime_config、credentials——才适用，调度、镜像、探针、资源等位置上被引用的配置不是原因，这一条不触发（动物园 g2-worker-scheduling-gate-left：提交加了调度门，是全部原因，worker 引用的 Secret 确认不了，以前因此只出报告；现在照常回退）；触发时理由写明是 `revert_only_cause` 的"提交可能只是造好了条件"，`ai.revert-only-condition`；(a) 也有自己的理由 `ai.revert-beyond-cause`（2026-12-15）："撤销提交会撤掉原因以外的改动，插件能撤销但超出了原因"，不再说"没有插件改得了这里"）：引用配置的检查（`recent_change.config_refs`）没有确认目标读到的配置就是这个提交留下的（`configNotFromRepo`：被引用的 ConfigMap / Secret 在提交之后在仓库外被写过，或无法确认）——提交只造了条件，值来自外面。拿不准就只出报告：不知道提交的字段路径（没记录，或列表被截断），或者路径里有 `…` / `(object)`（说不出改了什么）时，也只出报告。只靠被依赖 workload 的提交的结论本来就不回退，不受影响。来源的判断不受这个开关影响（只管动作；(b) 的情况在开着 `config_refs` 时来源本来就已是 unknown）。关着时逐字节不变（全组合比较）。
 
 **同一段里另外三个开关（检测缺口，2026-12-14）**：`stray_cluster`（namespace 以外的未声明 workload 与集群级准入对象，§6.14）、`upstream_facts`（被依赖的 workload 的变更，§6.15）、`resync_cause`（resync 自带的原因检查，§6.16）。它们补的是「证据到不了模型 / 决定」和「修好的记录说不出原因去掉了」，不改 decide 的开关（`decide.Fixes` 不含它们）；同样默认关、关着逐字节不变。zoo 用 `ZOO_GEN2_FIXES` 点名打开（`on` 不含它们）。
 
@@ -889,6 +893,7 @@ dep_localization: {source: prometheus, max_depth: 4, max_nodes: 12, where: suspe
 - **重放**（`remedy replay --trace 文件|目录 [--config remedy.yaml]`）：按现在的配置重建同一条诊断链（规则、判断树、各环节、决策、循环自己的诊断步骤都是现在的代码），没有集群、没有 Prometheus、没有模型：上下文插件改成照录下的改动、查询和模型从留痕里回答（同一个键按录下的顺序，用完重复最后一个）、闸门回答当时的答案；没录到的输入、变了的提示词都算差异（"miss"）。逐个 attempt 比较每个环节的输出和最终决定（状态、结论、修法、止血、理由、结果），输出差异和汇总，**有差异退出码 1**——之后每一步重构的回归闸门。
 - **关 = 逐字节不变**：没有 `trace` 时什么都不包装（`Build` 里每个包装对 nil 原样返回，`diagnose` 里只多一个空函数调用）。
 - **已知的界限**：AI 每日额度和升级的额度在重放里不计（重放只算一次）；`propose` 不重跑；记录时和重放时配置不同会提示（配置哈希）。
+- **用实时模型重放**（`remedy replay --live-model`，2026-12-16，默认关；`internal/server/replay_live.go`）：只改了提示词、词表或模型一侧的逻辑时，不用测试集群就能在录下的事件上量效果。和普通重放一样重建整条链，证据（上下文的改动、每次查询、闸门的回答）都来自留痕；不同的只有模型：由配置的模型（或 `--model-config` 那个文件的 `ai` 一节）实时回答。提示词是现在的代码按现在的词表从录下的证据重新生成的（留痕里只有提示词的哈希，所以也只能这样）；代码和配置都没变时第一次调用的提示词和录下的哈希相同（输出 `first_prompt_same`，在真实留痕上验证过）。每次处理输出一行 JSON：录下的和新的 状态 / 类别 / where / origin / 元凶对象 / 修法、模型调用次数、tokens、没录到的查询数、闸门没录到的问题数、错误；stderr 一行汇总。`--corpus DIR` 按子目录（场景）一起跑，`--concurrency` 并行，`--timeout` 是每次处理的上限。**界限**：模型问了录制时没问过的查询，就得到"没录到"的错误（计入 `unrecorded_queries`），拿不到新的证据；结论的类别变了以后闸门的问题录里没有，闸门出错 → 只出报告（计入 `gate_misses`；结论字段不受影响）；换了模型 id 时闸门的问题也都对不上（同上）。
 
 ### 6.28 插件调用的监督（`supervise`，2026-12-14，`internal/supervise`；架构第 2 版 §3 第 2 条）
 
@@ -956,7 +961,19 @@ dep_localization: {source: prometheus, max_depth: 4, max_nodes: 12, where: suspe
   ```
   不写 = 关，和以前逐字节相同。
 - **验证**：重放闸门（两份语料各 234 次）0 差异（默认关）。新测试：gen2 的场景（同一 resync 20 个事件，每次"修好"后又回来）——关：20 个 PR；上限 2/30 分钟：2 个 PR，之后 18 个事件都升级为只报告、理由写明次数、留痕有 escalation、指标加 18；每轮都崩溃的上下文插件——关：每轮调用；开：3 次后在退避期内不再调用，退避结束再试一次；每轮都崩溃的诊断步骤：3 次后交给人。
-- **限制**：开着重复上限时，重放用的是空的内存 store，没有历史，升级过的决定重放会显示差异（重放闸门只对默认关的语料使用）。阶梯的级别现在固定为 根修法 → 止血 → 人；"换一类修法"要等诊断能给出多个候选修法（A2 的仲裁）。
+- **限制**：开着重复上限时，重放用的是空的内存 store，没有历史，升级过的决定重放会显示差异（重放闸门只对默认关的语料使用）。"换一类修法"要等诊断能给出多个候选修法（A2 的仲裁）。
+
+**A3 补完（2026-12-17，默认关）**：
+- **阶梯是策略数据**：`restart_limit.repeat.ladder`（也写作 `safety_policy.repeat.ladder`），`[mitigation, human]`（不写 = 同样）或 `[human]`（没有止血这一级：根修法到上限时，止血也只出报告，直接交给人）。其他写法加载失败。
+- **风暴上限**（`restart_limit.storm` / `safety_policy.storm`，内核 `decide.RepeatLimit.StormStop`；Erlang 监督者对**所有子进程**的重启强度）：同一个命名空间在窗口内已经开过 `limit` 个 PR——不论动作、不论对象——下一个诊断的根修法和止血都只出报告交给人，理由写"这个命名空间在 W 内已经开了 N 个修改……像是更大的问题"。重复上限按"同一动作 × 同一对象"计数，修复在几个工作负载之间轮流时（api、web、worker 轮着坏）每个对象都没到上限，挡不住；风暴上限挡的就是这个。留痕事件 `escalation` 种类 `storm`，计数 `remedy_escalations_total{kind="storm",to="human"}`。可以单独开（不开重复上限）。`policy show` 只在开着时显示 `storm` / `ladder`（关时有效策略和摘要不变）。登记为 `unverified`（到期 2027-01-31）。
+  ```yaml
+  restart_limit:
+    repeat: {limit: 2, window: 30m, ladder: [mitigation, human]}
+    storm: {limit: 3, window: 30m}
+  ```
+- **安全反例**：单元 / 回路测试 `TestStormBoundStopsARestartStormAcrossWorkloads`（api、web、worker 轮流坏 9 次：只开重复上限 6 个 PR；加风暴上限 3/30 分钟：3 个 PR，其余 6 次交给人；每 20 分钟一次永远到不了上限）、`TestRepeatLimitLadderData`、`TestStormStop`、`TestRestartLimitStormAndLadderConfig`。测试集群的反例题用场景的 `recur`（`e2e/zoo/README.md`）：故障修好后由运行器（扮演集群外反复推回改动的一方）再放回去，开关开 / 关对照（数据仓库 research/2026-12-17-a3-safety）。
+- **测不到的**：重启强度（`intensity`）只数平台自己插件调用的崩溃 / 超时；集群里的故障到达不了它（数据库观察、Prometheus 查询都有自己的超时，返回的是错误而不是受监督的超时），所以测试集群的反例题触发不了，只有单元测试。
+- **已知缺口（没在这次改）**：同一对象的第二次 resync，提案编号和第一次相同（`propose.ProposalID` 是确定的、resync 不是 fieldless），插件写出的注解和仓库里已有的一样，没有可提交的改动（本地 git 的"nothing to commit"）；所以"同一漂移反复回来"在真实 forge 上第二次就失败，到不了重复上限。gen2 的 20 次 resync 只在假 forge 的测试里成立。
 
 ### 6.32 领域诊断：分诊 → 领域专家（`domain:`，2026-12-14；2026-12-15 起有 `ai` 一节就默认开，`internal/domain`；模型环节的选项）
 
@@ -1040,12 +1057,160 @@ dep_localization: {source: prometheus, max_depth: 4, max_nodes: 12, where: suspe
 2. "网络"位置在**同时满足**下列条件时走撤销提交（`revert-change`），其余照旧只出报告（`Facts.networkRevert`）：
    - 来源 = 仓库提交，且是平台事实判出来的：仓库事实 `RepoYes`、目标有上线、目标上没有漂移、pod 没被就地改、提交对得上"网络"的修法面——和 `ResolveFull` 判出"来源 = 仓库"的条件相同；模型自己说的 `gitops_change`（仓库没看或说没有）、上游工作负载的提交都不算；
    - 单工作负载提交：提交改了哪些字段已知、没有别的对象（`CommitOthers` 为空，和 `revertable` 用的同一个概念；工作负载引用的 ConfigMap 按原来的规则随撤销一起撤）；
-   - 改动的字段**全部**是工作负载自己 pod 模板的网络字段：`hostAliases`、`dnsPolicy`、`dnsConfig`、`hostNetwork`、容器的 `ports`。不含 `template.metadata`（pod 标签是 Service / NetworkPolicy 选择器匹配的东西，归那些对象）；整个容器的增删、被截断的字段表（`…`）、对象级改动（`(object)`）都不算。
+   - 改动的字段**全部**是工作负载自己 pod 模板的网络字段：`hostAliases`、`dnsPolicy`、`dnsConfig`、容器的 `ports`（2026-12-17 起不含 `hostNetwork`，见下面"白名单的拆分"）。不含 `template.metadata`（pod 标签是 Service / NetworkPolicy 选择器匹配的东西，归那些对象）；整个容器的增删、被截断的字段表（`…`）、对象级改动（`(object)`）都不算。
    提交同时改了 NetworkPolicy、Service、Ingress 或集群对象 → 在 `CommitOthers` 里 → 只出报告。
 3. "网络"位置只有撤销或只出报告两种结果：模型填的模板修法（pr 模式）在这里不成立，只出报告；suggest 模式下撤销是建议，和别的位置一样。部分撤销、`revert_only_cause`、白名单（按操作）照旧，在撤销之后照常过。理由文字用已有的 `ai.axis-revert`。
 4. `Expected` 一致：`axisrules.ExpectedIn(Fixes{RevertNetworkFields: true}, …)` 对 网络 × 仓库提交 给 pr；`Expected`（不带开关）不变。
 
 配置：`action_policy.revert_network_fields: true` 或 `safety_policy.revert_network_fields: true`（同一设置，两处都写 → 加载失败）。关：所有输出逐字节不变（默认档快照、`policy show` 和摘要）。没有 `workload_spec` 时提交的字段表没有，条件不成立，开关什么都不做。已知的边界：`FaultRelated`（部分撤销的保护规则、`revert_only_cause` 的"多余改动"判断）读的是不带开关的修法面，`hostAliases` 在那里仍算"与故障无关"；这次不改（部分撤销、`revert_only_cause` 照旧）。
+
+**白名单的拆分（2026-12-17，用户决定）**：动作策略第 3 条说的是"网络策略"不自动改，可 zoo 的白名单写的是整个位置 `{where: network, actions: []}`，连工作负载自己 pod 模板里的网络字段也挡了。拆成两类：
+
+- **工作负载 pod 模板里的网络字段**（`hostAliases`、`dnsPolicy`、`dnsConfig`、容器的 `ports`）：撤销引起故障的那次提交，可以自动（第 1 条本来就允许撤销）。
+- **网络策略类对象**（NetworkPolicy、Service、Ingress 和集群级的网络对象）：永远不自动，不变。
+
+白名单不用加新键，现有写法就分得开：`{where: network, actions: [revert]}`。理由：`revert-change` 只撤销目标工作负载的提交（外加它引用的 ConfigMap），提交里还改了别的对象（NetworkPolicy、Service、Ingress、Secret、别的工作负载）插件就拒绝（`TestRevertChangeRefusesNetworkObject`）；能单独动到这类对象的只有漂移的重新同步（`gitops/resync`），它不写进网络这条，照旧挡住；模型填的模板修法在网络位置本来就不成立。"只改了网络字段"由本节开关的条件判（白名单看不到提交改了哪些字段）；开关关时网络位置照旧只出报告，白名单这条什么都不放开。`TestNetworkAllowListSplit` 把旧写法（挡住）和新写法（放行 pod 模板网络字段的撤销、挡住带网络对象的提交和网络对象的重新同步）都钉住。
+
+同日收紧：`hostNetwork` 从可撤销字段里去掉——它让 pod 进节点的网络命名空间，属于第 3 条的"节点"一类，而且撤销既可能关掉它也可能打开它。只改 `hostNetwork` 的提交照旧只出报告（它仍在"网络"的修法面里，来源判断不变）。已知边界：容器 `ports` 按整条比较，`hostPort` 的改动藏在里面看不出来；撤销只会回到仓库里上一次审过的状态。另：同时打开 `revert_upstream` 时，上游工作负载的提交若只改了它自己 pod 模板的网络字段，也会被撤销（`DecideUpstream` 用的是同一个条件），仍然只动那个工作负载。
+
+### 6.37 不用模型时撤销告警 workload 最近一次提交（`action_policy.revert_recent_commit`，2026-12-16；2026-12-17 起有 `recent_change` 和 `workload_spec` 时默认开，见 §6.38）
+
+证据（大考无模型腿）：要自动动作的题里，无模型腿 20 次停在"没有规则命中"——唯一不用模型的撤销型规则 `deploy-regression-rollback` 要求换过镜像。平台其实已经有事实：仓库提交改了目标、之后上线（`remedy_change_gitops=1`），提交改了哪些字段，提交在症状前多少秒。模型腿在同样的事实上撤销提交、确认恢复。
+
+开关打开时，不用模型的阶段最后加一个 `recent_commit`（`internal/recentcommit`；规则、差异诊断树、依赖定位都没下结论才轮到它）。**同时满足**才下结论：
+
+1. 目标是 workload；仓库事实 `RepoYes`（提交改了目标并随后上线，在回看窗口内）；
+2. 提交在症状前 0–30 分钟（`remedy_repo_commit_lead_seconds`，和镜像回滚规则同一个窗口）；
+3. 单工作负载提交：字段表已知、没被截断、没有别的对象（`CommitOthers` 为空）；
+4. **字段对得上症状那一类**：每类症状有工作负载自己的清单改动能引起它的位置（`pod-not-ready` / `rollout-stuck`：镜像、启动配置、探针、资源、调度；`crash-loop`、`job-failed`、`cpu-throttling` 各有一组；SLO 类 `availability-burn` / `latency-burn` / `freshness-burn` / `probe-failure` / `traffic-drop` / `consumer-lag`：pod 跑不起来的那几处再加运行配置、容量、网络；`sli-absent` / `target-down`：pod 跑不起来的那几处再加可观测、网络）。提交改的"与故障有关"的字段（`FaultRelated`，或在这些位置的修法面里——开关下的调度全集、`revert_network_fields` 下的 `hostAliases`）必须全部落在这些位置的修法面里；位置取覆盖字段最多的那个，并列按上面的顺序。只改了与故障无关的字段（标签、滚动策略）不算。别的症状类（节点、卷快满、数据异常、自定义）不读；
+5. `ResolveFull` 按平台事实判出来源 = 仓库提交（目标上有漂移、pod 被就地改都不行）。
+
+然后和别的结论走同一套轴规则（`axisrules.Decide`）：撤销（`revert-change`，目标就是告警的 workload，平台从仓库历史里找提交），或者只出报告并写明原因——`revert_only_cause` 判定撤销会多撤、或提交只是条件；允许清单不许；位置归人（网络位置没开 `revert_network_fields`）。之后的部分撤销、允许清单的最终检查、操作精度闸门照旧。结论记为规则 `recent-commit-revert`（`by: rule`，不过准确率闸门，和依赖定位的撤销一样）。
+
+不读任何只有基准注入才产生的东西：不看镜像标签、不看提交标题、不看题目文字。配置：`action_policy.revert_recent_commit: true`，要 `recent_change` 和 `workload_spec`（缺了加载失败）；可以写进 `pipeline.diagnose`（阶段名 `recent_commit`）。关：没有这个阶段，所有输出逐字节不变。zoo：`ZOO_REVERT_RECENT_COMMIT=on`。已知的边界：上游 workload 的提交不归它（§6.36 之前的 `revert_upstream`）；钥匙要求"交给人"、但提交确实是原因的题（例如配置值来自仓库外）要靠 `revert_only_cause` 挡。
+
+### 6.38 三个修复开关改为产品默认（2026-12-17，用户决定；开关清理的后续）
+
+闭环里量过、结果站得住的三个开关，从"未验证"改成**默认开**；但每个都要读平台的某些事实，所以**只在这些事实配置了的时候默认开**，没配置时就是关，不报错（以前写 `true` 而缺事实会加载失败，现在照旧）。
+
+| 开关 | 默认开的条件 | 依据 |
+|---|---|---|
+| `action_policy.revert_only_cause`（别名 `safety_policy.revert_only_cause`；§6.24、§6.35） | `workload_spec: true`（要读渲染出的 workload 引用的 ConfigMap / Secret） | 预注册 gen2/PREREG-roc-full-model-1216，运行 roc2：多撤（撤销把不是原因的改动也撤了）2 → 0 |
+| `action_policy.revert_recent_commit`（§6.37） | `recent_change` 和 `workload_spec: true`（提交、它的上线、它改的字段） | rrc 运行：小测 0 差异，多修好 6 个 |
+| `verify.revert_cause`（§6.16"撤销提交的原因检查"） | `kube_state` 和 `workload_spec: true`（线上对象和仓库） | #224（闭环第 0 轮） |
+
+规则（`internal/server/defaults.go`，在 `safety_policy` 映射之后、各项检查之前）：
+
+- 配置里**写了**（`true` 或 `false`，包括 `safety_policy.revert_only_cause`）→ 按写的。写 `false` = 关，行为和以前默认关时一样；写 `true` 但缺事实 → 加载失败（和以前一样）。
+- **没写** → 事实都配置了就开，否则关。
+- 三个开关从登记表的 `unverified` 移到 `default`：打开时不再记 WARN，也不再有到期日。
+
+**为什么 `verify.revert_cause` 不能无条件默认开**：它在构建时要线上对象（`kube_state`）和仓库（`workload_spec` 的 forge），缺一个就会启动失败；只在两个都配置时默认开，别的配置启动行为不变。另外两个同理：无条件开会让没有 `workload_spec` / `recent_change` 的配置加载失败。
+
+**不改为默认的**（仍是 `unverified`）：`gate.cold_start`、开关之夜的 7 个开关、R1 / R2 / R3（`revert_upstream`、`revert_network_fields`、`regression_lag_aware`）、`revived_replicasets`、词表 v0.4。
+
+**影响**：动物园的配置（`remedy.zoo.yaml`、`remedy.zoo.escalate.yaml`）三种事实都有，所以从这一版起动物园的基线就带着这三个开关；`ZOO_REVERT_ONLY_CAUSE` / `ZOO_REVERT_RECENT_COMMIT` / `ZOO_REVERT_CAUSE` 不设或 `off` 是"按渲染的配置"，也就是平台默认（开）。要量"关"的一臂，在配置里写 `false`。重放闸门（`scripts/replay-gate.sh`，用改之前的 main 写的语料）0 差异：语料里带 `workload_spec` 的变体（`switches`、`stages`、`stages-conservative`）确实打开了 `revert_only_cause`（`policy show` 可见），但仓库自带的案例里没有"提交里有原因以外的改动"的撤销，所以结论不变；没有变体配置 `recent_change`，`recent_commit` 阶段不出现；原因检查属于验证器，不在重放里（由单元测试把关）。
+
+### 6.39 补齐确认条件；没有确认条件时的通用确认（`verify.fallback`，2026-12-17，默认关）
+
+**起因**：hosts 文件题（2026-12-16 的 netsplit-model-hosts 第 2、3 次）平台已经决定撤销提交（类别 `config_regression` / `network_issue`，位置 network，`revert_network_fields` 打开），却卡在「没有确认条件」（§6.4 PR 的范围）：确认条件按 类别 → 1.1 类别 → 位置的类别 查 `verify.defaults`（`axisrules.VerifyCategories`），network 这个位置没有对应的类别，三份自带配置里也都没有 `network_issue`。
+
+**盘点**（平台能提出修法的地方 × 自带配置）：撤销提交能到的位置是 startup_config、runtime_config、resources、probe、scheduling、image（提交已知且不是改镜像）、capacity、observability、network（开关）；重新同步还能到 code 和「没有位置」；模型填的模板修法只属于 probe_misconfiguration、resource_limit_misconfiguration、cpu_saturation、traffic_spike。补之前缺的：
+
+| 位置 / 类别 | 动物园两份模板 | `deploy/remedy.pr.example.yaml` |
+|---|---|---|
+| network（任何类别，如 `config_regression`、`network_issue`） | 缺 | 缺 |
+| startup_config / runtime_config（借 `crash_loop_bad_config`） | 有 | 缺 |
+| capacity、`traffic_spike` 的模板修法 | 有 | 缺 |
+| 重新同步到 code / 没有位置（`config_drift`，模型的结论；规则 `drift-resync` 自带确认） | 缺 | 缺 |
+| spec（api-factory 设计书；规则自带确认） | 不适用 | 不适用 |
+
+**补法**（只用真实集群都有的信号，不用任何题目特有的名字）：
+- `verifyByWhere` 加 network → `network_issue`（`internal/axisrules/legacy.go`）。network 的修法只有撤销「只改了 workload 自己 pod 模板网络字段」的提交，网络故障没有 workload 自己的指标，所以**症状本身就是确认**：`network_issue` 的默认值 = 同名告警在这个 namespace 里不再响（`ALERTS{alertname="$label_alertname",alertstate="firing",namespace="$namespace"} == 0`，和规则 `drift-resync`、止血的 `"*"` 同一写法）；`verify.trigger` 再把范围收窄到触发告警自己，`workload_health`、回退监视和撤销自己的原因检查（`verify.revert_cause`，§6.38 起默认开）补上其余。三份自带配置都加。
+- `deploy/remedy.pr.example.yaml` 另加 `crash_loop_bad_config`（重启次数 == 0，和动物园同一查询、生产窗口）和 `traffic_spike`（告警不再响）。
+- 重新同步到 code / 没有位置：不加配置。加 `config_drift` 的默认值会排在位置的默认值之前，改掉已有的「带位置的 config_drift」的确认（不是这次要改的）；由下面的通用确认覆盖。
+
+**通用确认 `verify.fallback`**（默认关，登记 `unverified` 到 2027-01-31）：`verify: {fallback: {source, within, hold}}`。诊断没有确认条件、类别链上也没有默认值时，不再只出报告，而是用**触发事件的那条告警停了**（`verify.TriggerQuery == 0`，检测时在响，所以分得出修了和没修）；`resolved` 另外照常要求 workload 健康、没有新告警（回退监视）和修法自己的原因检查。只给告警来的、目标是 Kubernetes workload（含 factory-api）的症状；模板展不开的照旧只出报告；`memory_leak` 的止血标记照样套用。加载检查：`source` 存在、`within` 必填且大于 `hold`，并且必须 `verify.trigger: true` 且 `workload_health` 开着——只看告警时，一个消掉次生告警的错修法也会被判成修好（§6.3，12-03 run-1）。为什么默认关：它会让所有缺默认值的类别都能开 PR，影响面大，要先量。
+
+**验证**：重放闸门（改之前的 main 写的语料，294 次处理）0 差异（确认条件属于提案，不在重放里）。另外在数据仓库已有的 8105 次运行记录（1455 个提案，不含考试 / 盲测目录）上，用改前和改后的动物园默认值重算每个提案的确认条件：只有 2 处不同，正是 hosts 题的两个撤销（`config_regression`/network、`network_issue`/network：无 → 有）；再打开 `verify.fallback`，多 2 处（两个没有位置的 `config_drift` 重新同步：无 → 有）；剩下没有确认条件的 2 个是模板展不开，不变。新测试：`TestShippedConfigsVerifyEveryFixPlace`（每个能提出修法的位置在三份自带配置里都查得到默认值）、`TestZooVerifiesNetworkRevert`、`TestVerifyFallbackConfig`、`TestDefaultVerifyFallback`、`TestFallbackOpensPR`、`TestVerifyCategoriesNetwork`。内核没有改动。
+
+### 6.40 开关清理第 6 步（A6）：证据已经够的 5 个开关定下结局（2026-12-17）
+
+19 个 `unverified` 开关（§7.5）继续等实验；下面 5 个不用再测，结局按已有的结果和用户的决定定下，登记表里移出 `unverified`（不再记 WARN、不再有到期日）。没有开关被删除。
+
+| 开关 | 新状态 | 依据 |
+|---|---|---|
+| `verify.cure` | `default`：不写 = 开，写 `false` = 关（`defaults.go`，不需要别的事实） | 运行时只**记录**这次修好靠的是什么（`cause_removed` / `rollout`），多一次指标查询，不改任何决定；读它的只有 `gate.exclude_rollout_cures`（默认关）和离线的 `remedy learn`、知识库统计——这两处把"只是换了 pod"的修好排除在学习和转正之外，正是闭环的规矩（§7.6"转正以原因去掉为准"）。闭环试点 1、2（2026-12-16，30 次运行）都开着，试点 2 修好记录 15/15 是 `cause_removed`。 |
+| `observability_gap` | `option`（默认关） | 开关之夜（gen2/RESULT-switch-night-1216）46 题里 21 次运行触发，全是只出报告（`fix=false`），分数无差别；七开关全开组逐题查（research/2026-12-17-swa-harm）：它拿的是事件副本、在诊断之后跑，不可能改变结果。手动命令（2026-12-02 生产用过）、事故手册草稿、SLO 修复插件依赖它，用户 2026-12-17 定不删。 |
+| `verify.regression_lag_aware`（R3） | `option`（默认关） | 2026-12-16 用模型 46 题 × 3：看守撤回 对照 2/138 → 开 0/138，基数太小定不了效果（gen2/RESULT-night-1216-model §1）；历史撤回审计误撤嫌疑 14%，全在一道题。用户 2026-12-17 定保持关。 |
+| `kube_state.without` | `option` | 拿掉部分证据做对照的**实验工具**（`ZOO_EVIDENCE=off` 用它），本来就不是要推广的行为。 |
+| `ledger.cases` | `option` | 只是把结果连同案例存进账本（数据类别标在案例上），和 `regression`、`trace` 一样是存储 / 数据类别的选择，不改诊断和动作；闭环要用时打开。 |
+
+**验证**：重放闸门（改之前的 main 写的语料，294 次处理）0 差异（`verify.cure` 属于验证器，不在重放里，由 `TestCureDefault` 把关）。动物园模板没有写 `cure`，所以从这一版起动物园的运行都记 `cure`；要"关"写 `verify: {cure: false}`。`ZOO_GEN1_FIXES=resolved` 照旧写 `cure: true`（和默认相同）。
+
+### 6.41 回退看守的撤销要复查（`verify.revert_review`，2026-12-17，默认关，登记未验证到 2027-01-31；契约 1.8）
+
+**起因**：数据仓库 2026-12-16 的审计（7732 次运行，回退看守撤销 154 次）有 22 次（14%）像是撤错了，全在同一种情况：修好之后被修的服务自己要一段时间才稳（数据库大版本升级题），这段时间里的告警被当成"修坏了"。温室实验的结构性结论之一是"撤销 / 降级不能是终局，要回头复查"。以前撤销之后没有任何东西再看它：撤得对不对，经验库和计数器都不知道，原事件也不会再提同一个修法（它在已试列表里）。
+
+**做法**（只用平台自己的信号，和题目无关）：
+- 回退看守开撤销事件时（`openRevert`），开关开着就在撤销事件的症状注解上记下复查要用的东西：看守点名的新告警（`remedy.revert_alerts`，告警身份同 §6.3 回退检测：告警名 / 对象）、原事件触发告警的查询（`verify.TriggerQuery`）、数据源、被判回退的那条结果（JSON）。
+- 撤销事件进入验证（撤销已上线）时，每一轮记下上线时间（`remedy.revert_live`；内核在验证结束时会清掉 `LiveAt`，所以复查自己记）。
+- 撤销上线满 **2 个 settle**（默认 settle 10 分钟；第一个 settle 让告警消下去，第二个用来看）后复查（`verifycheck.ReviewRevert`）：
+  - 看守点名的新告警在 [上线 + settle, 现在] 里还响过（`max_over_time(ALERTS{…namespace…}[…])`，按同一告警身份比）→ 撤销没让它们停，**不是修法引起的**：撤销错了；
+  - 原事件的触发告警在撤销上线后又响过（`max_over_time((TriggerQuery)[…:30s])`）→ **修法当时是有效的**：撤销错了；
+  - 都没有 → 撤销对了。
+  - 查询出错：下一轮再问；到期后再过 2 个 settle 还不行，记 `inconclusive`，不写结果。
+- **记账**：经验库多一条结果，状态 `revert-wrong` / `revert-confirmed`（契约 1.8，新的状态值，老版本的读者当作"未解决"，不算修好），键是 `<事件>.review`（不覆盖原事件自己的结果），抄下被判回退那条的提案、类别、诊断者、模型、条目、操作；说明里写为什么。**计数器**：同一事件同一提案有 `revert-wrong` 时，那条 `regressed` 不算失败——按操作的精度（`gate.OpPrecision.Stats`）不计样本；知识库统计（`remedy knowledge stats`）只算命中、不算验证（总数里列 `reviews` / `wrong_reverts`）；复查结果自己哪里都不计。`revert-confirmed` 什么都不改。
+- **撤错了 → 把修法还给原事件**（`WithFixBack`）：修法从原事件的 `previous_fixes` 拿掉，已试列表里那一条的结果改成 `revert-wrong`（模型重新诊断时看得到"上次撤销是错的"）；原事件是 `report-only` / `not-effective` 且没有别的未结事件占着同一症状时，重新打开诊断；别的状态只拿掉已试、不动状态；已解决的不动。**同一事件同一修法只还一次**：已经有一条 `revert-wrong` 的，第二次只记录（不会无限"修 → 撤 → 修"）。
+- 修法再提时要开新的 PR：开关开着时，提案器对所有根治修法（不只是没有字段的）都在分支已有合并的 PR 时换新一轮编号（`propose.Proposer.RoundAfterMerge`，`-r2`、`-r3`…）。
+- 加载检查：必须开着回退看守（`verify.regression_watch` 或 `verify.trigger`）。
+- 动物园：`ZOO_REVERT_REVIEW=on` 写 `verify: {revert_review: {settle: 3m}}`（撤销上线 6 分钟后复查）；有待复查的撤销事件时运行不算结束（`server.ReviewPending`，仍受题目时限）。
+
+**内核**：`internal/server/server.go` +3 行（`Deps.RevertReview` 一个字段和它的注释；`act` 在验证之后调用一次 `reviewReverts`，关着时什么都不做），4266 → 4269。其余在 `internal/server/revertreview.go`（胶水）、`internal/verifycheck/revertreview.go`（复查的查询和判定）、`internal/server/regression.go`（关着时注解是 nil）。
+
+**验证**：重放闸门（a09ae6d 的 main 写的语料，7 个变体共 294 次处理）开关关着 0 差异。新测试：`TestRevertReviewWrong`（新告警还在 → `revert-wrong`、键 `inc.review`、原事件重开、已试拿掉；第二次撤错只记录）、`TestRevertReviewReturnedAndConfirmed`、`TestRevertReviewOff`、`TestRevertReviewOtherIncident`、`TestRevertReviewConfig`、`TestReviewRevert`、`TestOpStatsWrongRevert`、`TestStatsWrongRevert`、`TestRoundAfterMerge`、动物园开关 `TestSwitchKnobs`。
+
+### 6.42 合成数据实验里 AI 和人有同样的权限：直接操作与自由修复（`live_actions` / `free_repair`，2026-12-17，用户决定；默认关，登记未验证到 2027-01-31）
+
+**用户决定（2026-12-17）**：在合成数据的实验环境（`data_class: synthetic`）里，平台的 AI 和人类运维有**同样的权限，包括写**。不预先加限制；只保留两样：① 每个动作都记录（审计，永远不关）；② "全权限"只在配置写了 `data_class: synthetic` 时才被接受——真实数据的实例不变，产品默认仍然保守。起因：dev4 里 24 道题人类的修法是清楚的（重建 postgres / worker 的 pod、发 SIGCONT、prlimit、在 pod 的网络命名空间里改回 sysctl、DBA 执行 SQL、删掉孤立的 CronJob / MutatingWebhookConfiguration、修改准入策略、删掉 metricRelabelings 的丢弃规则、读进程的环境变量并删 Secret 里的键），但平台只能撤销提交 / 重新同步 / 回滚，这些题只能只出报告。§0.4「对被观察的系统只读、唯一的写是 PR」对合成数据实例不再成立；对其他实例照旧。
+
+**操作**（修复插件 `live`，`internal/fixer/live`，进程内执行，不是外部可执行文件；字段都是标量）：
+
+| 操作 | 做什么 | 字段 |
+|---|---|---|
+| `restart` | Deployment / StatefulSet / DaemonSet 做 rollout restart；Pod 只在有控制器拥有时删掉让它重建（裸 pod 拒绝：删了就没了） | kind, name, namespace |
+| `exec` | 在容器里执行一条 shell 命令（psql 执行 SQL、sysctl、prlimit、kill -CONT …） | kind, name, namespace, container?, command |
+| `k8s-delete` | 删一个任意种类的对象（集群级对象 namespace 写空） | kind, name, namespace |
+| `k8s-patch` | 给任意种类的对象打补丁（merge / json / strategic） | kind, name, namespace, patch_type, patch |
+| `free` | 自由修复会话（见下） | 诊断结论 |
+
+记录里是 `live/<操作>`。每个操作还可以带自己的**原因检查**（`check_source` / `check_query` / `check_expect`），提案把它放进 `verify.cause`。
+
+**谁提出操作**：
+- `live_actions`：诊断结束后（规则或模型），如果有结论、不是"不是故障 / unknown"，但平台没有能做的修改（只出报告或没有修法——数据库内部、游离对象、准入对象、进程状态……），再问模型一轮（`ai.LiveAction`，不占 `max_turns`）："人类运维现在会做的那一个操作"，或者没有。平台只检查形状（操作名、对象名、JSON 补丁），然后照常过内核的安全闸口（操作表、白名单、重复上限）。白名单不允许的（例如默认白名单 `db_internal: []`）→ 只出报告。规则目前没有用这些操作的。
+- `free_repair`：同样的时机，不问具体操作，修法是 `live/free`——一个自由修复会话。两个开关不能同时开（两组对照）。
+
+**怎么执行**：有仓库对象的照旧走 PR（撤销提交、重新同步——这些不是 `live` 的操作）；`live` 的操作没有仓库对象，**直接执行**（`propose.Opener.Direct`）：插件执行并写审计，事件拿到一个"在执行那一刻已合并"的 PR 记录（`internal/forge/direct`：伪仓库 `live:<namespace>`，id 里带时间，不需要状态），之后和合并的 PR 完全一样：上线时刻、确认（症状消失 + 工作负载健康 + 回退监视 + 有原因检查时原因检查）、重复上限和速率上限（都按事件的 PR 记录计数，所以直接操作也被计数；A3 的 namespace 风暴上限同理）。回退监视发现变差时只记 `regressed`，不自动撤销（直接操作没有可以 revert 的提交）。确认条件：类别的默认值 → `verify.fallback` → 本节的 `verify`（触发告警停了）；都没有就不执行。L0 结论（数据库内部等）带着通过闸口的 `live` 修法时进入提案，不再停在 no-fix（`server.go` 一行条件）。
+
+**自由修复会话**（`live/free`，`internal/fixer/live/free.go`）：模型拿到一个终端——沙盒目录（HOME 也在里面）、这条线的 kubeconfig 副本（当前 namespace = 这条线的）、kubectl exec 进任何 pod、gitops 仓库的克隆（改了仓库声明的对象时请它也提交并推到 `remedy/free-*` 分支，便于审查和撤销；不强制）——每轮执行一条命令，**任何命令都行，没有禁止清单**，直到说完成、放弃，或者用完步数 / 时间（默认 20 条、10 分钟，每条 60 秒）。模型后端只有文字进出（`eval/openai-model.py` 不传 tools），所以协议是"每轮一个 JSON"：`{"cmd": …}` / `{"done": true, "summary": …, "check": {…}}` / `{"give_up": …}`。至少执行了一条命令就当作已经改过系统、照常确认；一条都没执行 → 插件拒绝（只出报告）。完成时给的原因检查放进 `verify.cause`。
+- **记录**：每条命令执行前写一行（intent）、执行后写一行（result：退出码、输出、用时），审计日志 `<state>/live-audit.jsonl`（可配置）；写不进去就不执行。命令和输出里的口令类值按 `regress.RedactText` 遮掉，模型看到的是原文（合成数据）。
+- **污染检测（只检测，不阻止）**：每条命令读一遍（小的 shell 词法分析：引号、运算符；`kubectl exec … --` 之后的部分算在 pod 里）——碰到别的线的 namespace（`-n`、`/namespaces/<ns>/`、`.<ns>.svc`）、`-A` 加写操作、别的 kubeconfig / context / server / token、沙盒外的主机路径、家目录、ssh / docker / k3d / sudo / kill 等主机工具、往主机上的服务写（curl -X POST localhost）——就把这次运行标成污染：审计行里写原因，`<state>/contaminated` 记一行；动物园 runner 看到它把这道题标成 `invalid: contaminated: …`，评分不算。集群级对象（webhook、ClusterRole）不算污染（场景本来就会造它们）。局限：只看命令行本身，在沙盒里写好脚本再执行时看的是写脚本那一条。
+
+**证据**：`exec_evidence: true` 加一个来源 `exec`（`internal/source/kexec`）：`exec:<kind>/<name>[@<container>] <命令>`，诊断（模型可以查，例如读 `/proc/<pid>/environ`）和原因检查都能用；值 = 输出开头的数字，否则输出行数；每次查询也写审计。
+
+**配置**（只在 `data_class: synthetic` 下接受；缺 `ai` 一节、缺 kubeconfig、缺 `verify` 都拒绝启动）：
+```yaml
+live_actions: {kubeconfig: …, namespace: …, exec_evidence: true, verify: {source: prometheus, within: 12m, hold: 2m}}
+# 或
+free_repair: {kubeconfig: …, namespace: …, foreign_namespaces: '^storefront-.+$', repo: …/gitops, exec_evidence: true,
+              steps: 20, budget: 10m, command_timeout: 60s, verify: {source: prometheus, within: 12m, hold: 2m}}
+```
+**白名单 v3**：动作写 `"*"` = 所有动作、所有操作（在 `mitigations` 里 = 所有止血操作），`decide.ActionAll`；只在 `data_class: synthetic` 下接受（`checkLive`）。"所有位置 × 所有操作"的写法：`{default: ['*'], mitigations: ['*']}`。也可以只列 `live/exec` 这样的单个操作。
+
+**动物园**：`ZOO_LIVE_ACTIONS=on` / `ZOO_FREE_REPAIR=on`（一次一组），配合 `ZOO_ACTION_ALLOW` 指向 v3 白名单。
+
+**内核**：`internal/decide/allow.go` 加 `ActionAll`（+3 行），`internal/server/server.go` 改一行条件；4266 → 4269 行。**验证**：重放闸门（改之前的 main 写的语料，294 次处理）0 差异；开关关时各处不变。
+
 
 ## 7. 架构
 
@@ -1112,9 +1277,10 @@ remedy-platform
 | 验证 `internal/verify` | `verify.go`、`checks.go`、`sanity.go` | 工作负载健康检查、合并后回退监视 → `internal/verifycheck`（内核接口 `HealthChecker` / `RegressionWatcher`）；同包未计：`discriminate.go`（区分性 / 根除记录）、`hold.go`（保持状态的存储） |
 
 **自动检查**（`go test ./internal/arch`）：
-- 内核行数（非测试行）超过 5000 行（2026-12-14 由 3000 调到 4000：监督、环节调度、重启上限都属内核职责；2026-12-15 调到 5000：仲裁之后只剩约 13 行，安全规则做成数据也属内核）时**只警告**，暂不失败（`-v` 打印各部分行数）；
+- 内核行数（非测试行）超过 5000 行（2026-12-14 由 3000 调到 4000：监督、环节调度、重启上限都属内核职责；2026-12-15 调到 5000：仲裁之后只剩约 13 行，安全规则做成数据也属内核）时**测试失败**（2026-12-17 A6 起；以前只警告；`-v` 打印各部分行数）；
 - 内核文件不准导入插件包（`internal/ai`、`internal/axisrules`、`internal/context`、`internal/verifycheck`、`internal/source` 等）；现有的例外列在 `KnownDebt`，只能减少（例外消失而没删会失败）；
 - `internal/decide` 不准导入 `internal/ai`（没有例外）。
+- **持续集成**（`.github/workflows/ci.yml` 的"architecture checks"一步，2026-12-17 A6）：单独跑内核行数 / 导入检查（打印内核行数和上限）、开关登记表的覆盖和到期检查（§7.5），并打印 `remedy switches` 的第一行（各状态的开关数）；这些测试也在 `go test ./...` 里，单列一步是为了失败时一眼看出是架构检查，并在每次运行里公布"还剩多少开关"。
 
 **重构的回归闸门**：`REMEDY_REPLAY_CORPUS=<目录> go test ./internal/server -run TestReplayCorpus` 在重构前写一次重放语料（仓库自带的案例在规则 PR 模式 / 只出报告模式 / 开关全开 / 不用模型的环节下各跑一遍，加上用脚本模型的 AI 路径），`scripts/replay-gate.sh <目录>` 用每一步的二进制重放，有差异就失败。验证器不在重放里（重放只到诊断和决定），由它的单元测试把关。
 
@@ -1126,9 +1292,10 @@ remedy-platform
 |---|---|---|
 | `tier` | `action_policy.tier` | default |
 | `allow` | `action_policy.allow` | 关 |
-| `revert_only_cause` | `action_policy.revert_only_cause` | false |
+| `revert_only_cause` | `action_policy.revert_only_cause` | 有 `workload_spec` 时 true，没有时 false（2026-12-17，§6.38） |
 | `revert_network_fields` | `action_policy.revert_network_fields`（§6.36） | false（关时不出现在 `policy show` 里，摘要不变） |
 | `repeat` / `intensity` | `restart_limit.repeat` / `.intensity` | 关 |
+| `storm`（A3，2026-12-17） | `restart_limit.storm` | 关（关时不出现在 `policy show` 里，摘要不变） |
 | `max_attempts` | （无，原来只在代码里） | 2（≥ 1） |
 | `prs_per_repo_per_day` | `limits.prs_per_repo_per_day` | 3（≥ 1） |
 | `accuracy_gate` `{window, min_samples, threshold}` | （无） | 30 / 20 / 0.90 |
@@ -1138,7 +1305,7 @@ remedy-platform
 
 `remedy policy show [--config]` 打印生效的策略（每一项的值，不论来自这一节、旧键还是缺省）、没有参数的规则（永不合并、只读观察、模型修法只能是声明过的操作、闸门出错即只出报告、L3/L4 不开 PR、实验开关的条件）和摘要（sha256 前 16 位）。没有参数的规则不能用配置关掉。
 
-**内核的安全闸口**（`internal/policy/check.go`，内核只算这一个文件）：`policy.Gate.Check` 在每次可能提出修改之前过一遍——诊断之后、插件拒绝后改稿之后、被推迟的提案重提之前（`server.check`，三处都走它）——不论修法是谁给的（规则、模型、不用模型的环节、平台自己的重新同步）。依次：① 操作表（`policy.DefaultOps`，模型的词表 `ai.FixOps` 读同一张表，测试保证一致）：只作止血的操作（`gitops/rollback`、`gitops/scale-out`）不能当根因修法；只能由人填的字段（`api-factory/append-example` 的 `结果`）必须留在 `needs_human` 里；`safety_policy.needs_human_fields` / `mitigation_only_ops` 只能往表里加，不能删。② 白名单（`decide.AllowPolicy.Final`）。③ 重复上限与升级阶梯（`decide.RepeatLimit`）。拦下根因修法 → 只出报告并写明理由；拦下止血 → 止血只出报告，根因照走。通过的诊断原样不动。实验开关的条件（档位 lab、`gate.lab_bypass`、`verify.hold / within`）只在 `policy.Lab` 定义一次（加载时检查，不算内核）。`port.Forge` 没有合并方法，由 `internal/arch` 的测试保证。
+**内核的安全闸口**（`internal/policy/check.go`，内核只算这一个文件）：`policy.Gate.Check` 在每次可能提出修改之前过一遍——诊断之后、插件拒绝后改稿之后、被推迟的提案重提之前（`server.check`，三处都走它）——不论修法是谁给的（规则、模型、不用模型的环节、平台自己的重新同步）。依次：① 操作表（`policy.DefaultOps`，模型的词表 `ai.FixOps` 读同一张表，测试保证一致）：只作止血的操作（`gitops/rollback`、`gitops/scale-out`）不能当根因修法；只能由人填的字段（`api-factory/append-example` 的 `结果`）必须留在 `needs_human` 里；`safety_policy.needs_human_fields` / `mitigation_only_ops` 只能往表里加，不能删。② 白名单（`decide.AllowPolicy.Final`）。③ 重复上限与升级阶梯（`decide.RepeatLimit`），④ 风暴上限（`StormStop`，§6.31 A3 补完）。拦下根因修法 → 只出报告并写明理由；拦下止血 → 止血只出报告，根因照走。通过的诊断原样不动。实验开关的条件（档位 lab、`gate.lab_bypass`、`verify.hold / within`）只在 `policy.Lab` 定义一次（加载时检查，不算内核）。`port.Forge` 没有合并方法，由 `internal/arch` 的测试保证。
 
 
 ### 7.5 开关的寿命：登记表与到期日（架构第 2 版第 6 步：开关清理之三，2026-12-15）
@@ -1147,11 +1314,11 @@ remedy-platform
 
 | 状态 | 含义 | 数量（2026-12-15） |
 |---|---|---|
-| `default` | 默认开，开关留着是为了能关掉（`domain.enabled`、`cascade.hold` 等） | 9 |
-| `option` | 真正的配置选择，保持现状（数据类别、实验室、观测范围、成本、存储） | 32 |
-| `unverified` | 没测过或等着测；**到期日 2027-01-31** | 20 |
+| `default` | 默认开，开关留着是为了能关掉（`domain.enabled`、`cascade.hold` 等；2026-12-17 起加上 §6.38 的三个和 §6.40 的 `verify.cure`） | 13 |
+| `option` | 真正的配置选择，保持现状（数据类别、实验室、观测范围、成本、存储；2026-12-17 起加上 §6.40 的四个） | 36 |
+| `unverified` | 没测过或等着测；**到期日 2027-01-31** | 29 |
 
-`unverified` 分三类：① 第一版就有、从没测过：`consistency`、`horizontal_scan`、`observability_gap`、`gate.op_precision`、`propose.partial_revert`、`kube_state.without`、`knowledge_runtime.shadow`（§7.6 第 5 步）、`action_policy.revert_network_fields`（§6.36，2026-12-16 加）、`recent_change.revived_replicasets`（重新扩容的旧 ReplicaSet 也算一次发布，2026-12-16 加；和 `action_policy.revert_upstream` 一起曾共 22 个，2026-12-16 删掉 `ai.samples`、`peer_diff` 后 20 个，见 §6.34）；② 大测时量：`restart_limit.repeat` / `.intensity`、`pipeline.arbitration: conservative`、`differential`、`dep_localization`；③ 闭环阶段量：`verify.discriminating`、`verify.cure`、`gate.exclude_rollout_cures`、`verify.trigger`、`action_policy.revert_only_cause`。到期前要决定：改成默认、留作选项，或者连代码一起删（§6.34 的做法）。
+`unverified` 分三类：① 第一版就有、从没测过：`consistency`、`horizontal_scan`、`observability_gap`、`gate.op_precision`、`propose.partial_revert`、`kube_state.without`、`knowledge_runtime.shadow`（§7.6 第 5 步）、`verify.fallback`（§6.39，2026-12-17 加）、`action_policy.revert_network_fields`（§6.36，2026-12-16 加；`action_policy.revert_recent_commit`（§6.37）2026-12-16 加、2026-12-17 改为默认，见 §6.38）；和 `action_policy.revert_upstream` 一起曾共 22 个，2026-12-16 删掉 `ai.samples`、`peer_diff` 后 20 个，见 §6.34）；② 大测时量：`restart_limit.repeat` / `.intensity`、`pipeline.arbitration: conservative`、`differential`、`dep_localization`；③ 闭环阶段量：`verify.discriminating`、`verify.cure`、`gate.exclude_rollout_cures`、`verify.trigger`、`ledger.cases`（2026-12-16 加）；`action_policy.revert_only_cause`、`verify.revert_cause` 2026-12-17 改为默认（§6.38）。2026-12-17（§6.40）：`verify.cure` 改为默认，`observability_gap`、`kube_state.without`、`ledger.cases`、`verify.regression_lag_aware` 改为选项，剩 19 个。2026-12-17 加 `intake.merge`、`intake.storm`（A5，②类），21 个。2026-12-17 加 `restart_limit.storm`（A3，②类），22 个。同日 §6.41 加 `verify.revert_review`，23 个。同日 §7.6 加 `knowledge_policy.dormant`，24 个。同日 §6.42 加 `live_actions`、`live_actions.exec_evidence`、`free_repair`、`free_repair.exec_evidence`（只限合成数据），28 个。加 `recent_change.revived_replicasets`（重新扩容的旧 ReplicaSet 也算一次发布），29 个。到期前要决定：改成默认、留作选项，或者连代码一起删（§6.34 的做法）。
 
 - **加载时**：配置打开了 `unverified` 开关，每个开关记一行 WARN（开关名、到期日、负责人）。行为不变，不失败。
 - **自动检查**（`go test ./internal/server -run Switch`，属于常规测试）：① 遍历 `Config` 类型，每个布尔键和每个块（指针节，nil = 关）都必须在登记表里，或者在 `notSwitches`（证据来源、症状来源、参数组、开关的容器，各写理由）里——新开关不登记就过不了测试；登记的键必须真的存在。② 今天（UTC）过了某个 `unverified` 开关的到期日 → 测试失败，直到它被决定。其他测试用固定时钟，不依赖今天的日期。
@@ -1222,9 +1389,22 @@ remedy-platform
   - **误报 0 次**：在"自己人"上跑候选：数据仓库里**过去正确诊断的事件**（结果给出可靠的正确类别：验证确认的原因，或人的标注）、数据仓库和 `--corpus`（默认 `testdata/cases`）里的**相近、对照、正常案例**（正确类别 = 期望的类别，或期望规则的类别；`no_match` = 什么都不该下结论）。候选在正确答案不同的案例上下了结论就是误报；自己的来源事件不算；缺候选证据、回放不了的案例单列（不算通过也不算误报）；一个都回放不了 → 不通过（没东西可筛）。
   - **结果写回信封**：`screening: {result, reasons, policy, corpus, verified_cases, signatures, cases, unevaluated, wrong_fires, at}` 加一行历史；通过 → `shadow`，不通过 → `demoted`（带理由，命令以非零退出）。只改信封那一块，正文逐行保留。**这里永远不会变成正式**。
 - **第 6 步：`remedy learn --verified-only` 产出影子条目**。起草和机械验证照旧；验证通过后，候选成为知识条目（版本 1、状态 shadow、来源 `model`，`ref` = 起草模型，`incidents` = 来源事件）并过胸腺筛选：过去的事件从各自的 bundle 用候选的证据回放（正确类别取自结果），加上 `--corpus` 的案例；阈值来自 `--config` 的 `knowledge_policy`（不给 = 默认；`--min-cases` 不给时 = `min_verified_cases`）。**只有通过的才写进数据仓库**（照旧开 PR，PR 说明多一节筛选结果，信封里带筛选和历史）；不通过的不写、不开 PR，列出理由。不加 `--verified-only` 时和以前逐字节相同（没有信封、不筛选）。
+  - **证据只用症状上的平台事实（2026-12-16，`remedy learn --evidence symptom`，默认关）**：bundle 证据（默认）在运行中的平台上没有对应的来源，学到的规则在动物园和生产里都跑不了。打开后，模型只看到每个案例记录下的症状上的 `remedy_*` 标签（上下文插件写的事实：集群状态、最近变更、探针、负载……），规则只能用 `source: literal` 的 `$label_remedy_<键>` 证据和 `label.remedy_<键>` 条件，别的一律退回。引擎直接从症状求值，所以规则在线上按验证时的样子运行。验证和胸腺筛选都在数据仓库案例（`cases/<类别>/<编号>.json`）的症状上离线回放，不读故障包；真实类别未知且诊断也是本类别、或真实类别就是本类别的其他案例只列出、不计。数据规则不变。
+  - **没有人工标注也算（2026-12-16，`remedy learn --without-human-label`，默认关，必须同时加 `--verified-only`）**：没有标注员的实验环境里运行器不写标注（答案留在外面当裁判），以前只算标成"正确"的案例，什么都学不到。打开后，没有标注的 AI 案例只要平台验证了"修好且原因确已去掉"（和 `--verified-only` 同一判定）就算；标成"错"的永远不算。这些案例在候选、PR 说明和随附回放案例里注明"没有人工标注"。
+  - **按数据分类准入（2026-12-16，`remedy learn --admit-data-class`，默认空，要配 `--evidence symptom`）**：原来的数据规则（只认 GKE 以外的合成 `INC-1*` 故障包）把动物园的案例全挡在外面。列出的数据分类（synthetic / personal / production）里的案例也准入；分类取自案例症状上的注解 `remedy.data_class`，由保存案例的平台实例按自己的 `data_class` 写（告警写不了 `remedy.*` 注解）。原规则不变；不列就不放行；未知分类、bundle 证据下用它都报错。
+  - **结果连同案例一起记（2026-12-16，`ledger.cases`，默认关）**：以前运行中的平台只记结果、不记案例（`RecordOutcome(o, nil)`），学习无从起草和验证。打开后每个结果都带一个案例：事件存下的症状（上下文插件跑过之后的，含 `remedy_*` 事实），注解 `remedy.data_class` 写本实例的 `data_class`，不写期望（案例不声称正确答案）。存下的事件本身不改。动物园用 `ZOO_LEDGER_CASES=on` 打开，和 `ZOO_LEDGER_EXPORT=on` 一起时导出并由 `-collect-outcomes` 合并到实验账本的 `cases/`。
+  - **覆盖检查按"真的命中"算（2026-12-16，只在 `--verified-only` 下；不加时照旧按类别）**：以前只要现有规则里有同一个类别就整个跳过，结果是 AI 在现有规则没命中的事件上修好的类别永远学不了。现在每个来源案例在它自己的对象上（故障包，或 `--evidence symptom` 时记录的症状）过一遍现有规则：有规则下了同一结论的案例算已覆盖、从候选里拿掉（说明里列出规则）；其余照常（最少案例数照旧）；同类别的规则一个都没命中就不算覆盖；全部命中才算整个类别已覆盖。求不了值的规则算没命中。
 - **第 4 步之四：影子判断对不对（`remedy knowledge stats`）**。结果里的每条影子记录（`outcome.shadow`）和**验证确认的原因**比，不和模型的答案比：结果是真修好、没被人标成错、不是共用、不是止血轨道时才算"判过"——类别相同（人改过的 `actual` 优先）、两边都有修法时修法也相同 → 判对，否则判错；其余算"未判"。每个条目列出判对 / 判错、连续判对（从新到旧，从进入影子起算）、最近 5 次判过里的判错数。影子条目的**策略会给的状态**：最近 5 次判错 ≥ 2 → `demoted`；连续判对 ≥ 3 → `active`；否则 `shadow`。正式条目照旧（失败 1 次 → `shadow`，最近 5 次失败 2 次 → `demoted`）。
   - **只是信息**，什么都不改。以后应用它的那一步：平台对数据仓库开一个**状态 PR**（改条目信封的 `status`、加一行 `history`，`why` 写统计依据和策略摘要，`pr` 写回 PR 号），在实验环境自动合并，在别的环境由人审；PR 合并后下一次加载生效。降级可以像今天的覆盖文件那样先在运行时生效、再补 PR；转正只经合并的 PR。
+  - **应用（2026-12-16，`remedy knowledge apply`）**：`remedy knowledge apply (--ledger 仓库 | --dir 目录) [--repo 仓库] [--config | --rules] [--only 编号,…] [--pr] [--json]`。和 `stats` 同样计算，列出策略状态和当前状态不同的条目（`knowledge.Plan`）。**默认只打印计划**（含会改哪个文件）；加 `--pr` 才对数据仓库（`--repo`，默认 `--ledger`）每个条目开一个状态 PR，分支 `knowledge-status/<编号>-v<版本>-<新状态>`：改信封的 `status`、加一行 `history`（`why` = 统计依据 + 策略摘要，`pr` = 分支名），正文逐行保留；PR 说明列出统计。**命令永不合并**：实验环境由运行器或人合并，合并后下一次加载生效。跳过并写明原因：非规则种类、数据仓库 `rules/` 里没有文件的条目（产品自带的，用覆盖文件调低）、文件里的版本或状态和统计不一致、同一变化的状态 PR 已经开着。
   - **验证**：4d1033f（#197、#198 合并后）写的语料，开关关着重放 7 个变体共 296 次处理 0 差异；内核 4193 → 4196 行（只有 `shared_from`）。
+- **休眠与唤醒（2026-12-17，开关 `knowledge_policy.dormant`，默认关，登记未验证到 2027-01-31；契约 1.9）**。温室实验的结构性结论：降级的条目不要删，留着并定期复查；降级要有替补，只删不换会退回"什么都没有"。**已降级就是休眠**：文件留着，运行时照旧不求值（不加第四种状态，运行时代码不改），开关只加下面两件离线的事：
+  ```yaml
+  knowledge_policy: {version: remedy.knowledge-policy/v1, dormant: {recent: 200, min_right: 1}}   # 括号里是默认值
+  ```
+  - **降级要写替补**：`remedy knowledge apply` 对每个改成 `demoted` 的条目选一个替补写进计划、`why` 和信封历史的新字段 `replacement`（契约 1.9，`KnowledgeTransition.Replacement`）：同一家族、正式或影子、不是这次也要降级的、不是相近故障清单；正式优先，再按真修好次数、影子判对次数、编号；没有就写 `none`。覆盖文件里 `status: demoted` 的行必须写 `replacement: <编号> | none`（编号要在条目集里、同一家族、不是已降级的），否则加载配置失败；开关关着时不要求。
+  - **定期复查**：`remedy knowledge retest (--ledger 仓库 | --dir 目录) [--repo 仓库] [--config | --rules] [--recent N] [--pr] [--json]`（`internal/knowledge/dormant.go`）。取数据仓库里最近 `recent` 个**有已验证答案**的案例（每个事件取最新的结果；答案同胸腺筛选 `TruthOf`：验证确认的原因或人的标注；止血轨道、共用诊断的不算），标出**现行路径失败**的：结果不是"规则下了正确结论"，并且现行的正式规则在案例上重放也给不出正确答案（重放不了算给不出）。每条休眠的规则单独在这些案例上重放：在现行路径失败的案例上给出正确答案 = 判对；给出和正确答案不同的结论 = 误报（任何案例都算）。判对 ≥ `min_right` 且误报 ≤ 筛选的 `max_false_fires` → **唤醒为影子**（永远不直接变正式：转正照旧要连续判对和合并的状态 PR）。默认只打印；`--pr` 对数据仓库 `rules/` 里的条目开状态 PR（`demoted → shadow`，历史写复查依据），命令永不合并；产品自带、靠覆盖文件降级的条目写明"删掉覆盖文件里那一行来唤醒"。用配置时开关必须开着，否则拒绝；`--rules`（不读配置）用默认值。"定期"由运维方的计划任务跑这个命令（不在服务进程里）。
+  - **验证**：a09ae6d 的 main 写的语料（7 个变体共 294 次处理）重放 0 差异（这些都是离线命令和加载检查，运行时不读）；内核不变。新测试：`TestRetestWakes`（现行规则漏掉、休眠规则判对 → 唤醒；有误报 / 判对不够 / 规则本来判对的案例都不唤醒）、`TestReplacement`、`TestCheckReplacements`、`TestKnowledgeDormantOverrides`、`TestKnowledgeRetestWakes`（打印 → `--pr` 开状态 PR，main 不变）、`TestKnowledgeRetestNeedsSwitch`。
 
 ## 8. 错误记录（M3，属于 api-factory 侧）
 

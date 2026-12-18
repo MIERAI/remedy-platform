@@ -20,10 +20,16 @@ import "time"
 //	1.5  diagnosis.shadow, outcome.shadow (what shadow knowledge entries would have concluded; informational)
 //	1.6  outcome.shared_from (the incident whose diagnosis an incident shares), knowledge provenance.incidents and the
 //	     screening's result fields (remedy knowledge screen)
+//	1.7  diagnosis.gate_tier, outcome.data_class / gate_bypassed / label_source / merge_verdict (the accuracy gate's
+//	     cold start, design §5)
+//	1.8  outcome states "revert-wrong" / "revert-confirmed" (the revert review, verify.revert_review, design §6.41),
+//	     recorded under their own ledger key <incident>.review
+//	1.9  knowledge history[].replacement (the entry that stands in for a demoted one, knowledge_policy.dormant,
+//	     design §7.6)
 //
 // A consumer built against an older minor version ignores unknown fields and treats an unknown outcome state as
 // unresolved: the incident is not closed, the fix is not counted as effective (design §0「版本化契约」).
-const ContractVersion = "1.6"
+const ContractVersion = "1.9"
 
 // Schema identifiers. Every top-level document carries one in its "schema" field.
 const (
@@ -344,7 +350,17 @@ type Diagnosis struct {
 	Reason     string    `json:"reason,omitempty"`      // why report-only / why no conclusion
 	Cost       *Cost     `json:"cost,omitempty"`        // AI: the model calls of this diagnosis
 	At         time.Time `json:"at"`
+	// GateTier: how the accuracy gate let this diagnosis through, when not by its record (contract 1.7):
+	// GateTierLabBypass (gate.lab_bypass turned its report-only answer into a PR) or GateTierColdStart (a low-trust
+	// draft PR because the category has too few samples, gate.cold_start). "" = the gate's own answer (or not gated).
+	GateTier string `json:"gate_tier,omitempty"`
 }
+
+// Diagnosis.GateTier values.
+const (
+	GateTierLabBypass = "lab_bypass"
+	GateTierColdStart = "cold_start"
+)
 
 // Shadow: the conclusion a shadow knowledge entry would have given, in summary (contract 1.5).
 type Shadow struct {
@@ -413,7 +429,37 @@ const (
 	// OutcomeRegressed: after the fix went live the namespace got worse (new alerts held for the hold window): the
 	// incident is re-diagnosed and a revert of the fix is proposed (design §6.3「合并后的回退检测」).
 	OutcomeRegressed = "regressed"
+	// OutcomeRevertWrong / OutcomeRevertConfirmed: the revert review (verify.revert_review, design §6.41) of a fix the
+	// regression watch reverted, a settle period after the revert went live. Wrong: the new alerts went on after the
+	// revert, or the incident's own symptom came back — the regression was not the fix's doing. Confirmed: the new
+	// alerts stopped with the revert and the symptom stayed away. Recorded besides the regressed outcome, under
+	// <incident>.review (LedgerKey); the statistics read a wrong one as "this regressed outcome is no failure".
+	OutcomeRevertWrong     = "revert-wrong"
+	OutcomeRevertConfirmed = "revert-confirmed"
 )
+
+// IsRevertReview: the state is a revert review's (OutcomeRevertWrong / OutcomeRevertConfirmed).
+func IsRevertReview(state string) bool {
+	return state == OutcomeRevertWrong || state == OutcomeRevertConfirmed
+}
+
+// ReviewKey: the incident and proposal a revert review is about ("<incident> <proposal>").
+func (o Outcome) ReviewKey() string { return o.Incident + " " + o.Proposal }
+
+// WrongReverts: the ReviewKeys of the revert reviews among outs that found the revert wrong. A regressed outcome with
+// one of these keys was not the fix's failure: counters skip it.
+func WrongReverts(outs []Outcome) map[string]bool {
+	var w map[string]bool
+	for _, o := range outs {
+		if o.State == OutcomeRevertWrong {
+			if w == nil {
+				w = map[string]bool{}
+			}
+			w[o.ReviewKey()] = true
+		}
+	}
+	return w
+}
 
 // Outcome: how an incident ended. Accumulated outcomes are the accuracy ledger (design §5, §6.3).
 type Outcome struct {
@@ -455,7 +501,29 @@ type Outcome struct {
 	// itself held: VerifiedCause) or CureRollout (the fix replaced the target's pods / changed their template, and no
 	// check of the cause held: the symptom may have gone with the old pods, whatever the cause was).
 	Cure string `json:"cure,omitempty"`
+
+	// The accuracy gate's cold start (gate.cold_start, design §5; contract 1.7). Written only by an instance with
+	// gate.cold_start or gate.lab_bypass on; absent otherwise.
+	// DataClass: the data class of the instance that recorded the outcome (synthetic | personal | production). With
+	// cold start on, the gate counts only outcomes of its own class.
+	DataClass string `json:"data_class,omitempty"`
+	// GateBypassed: the diagnosis passed the gate by gate.lab_bypass (Diagnosis.GateTier). Never a gate sample.
+	GateBypassed bool `json:"gate_bypassed,omitempty"`
+	// LabelSource: where Human came from when not typed by a labeler: LabelMerge (a human merged the cold-start PR and
+	// the platform verified the cause gone; or a merged one that did not resolve), LabelReject (a human closed it as a
+	// wrong diagnosis / wrong fix), LabelAudit (a spot check: the platform did not fill Human, the human must choose).
+	LabelSource string `json:"label_source,omitempty"`
+	// MergeVerdict: what the merge alone said (correct | incorrect) — kept on audited outcomes to compare with the
+	// human's answer (more than 10% disagreement voids the category's merge labels).
+	MergeVerdict string `json:"merge_verdict,omitempty"`
 }
+
+// Outcome.LabelSource values.
+const (
+	LabelMerge  = "merge"
+	LabelReject = "reject"
+	LabelAudit  = "audit"
+)
 
 // Outcome.Verified checks.
 const (
@@ -473,8 +541,11 @@ const (
 )
 
 // LedgerKey: the outcome's identity in the experience library — the incident, plus ".mitigation" for the
-// mitigation track (an incident can have one outcome per track).
+// mitigation track (an incident can have one outcome per track) and ".review" for a revert review (contract 1.8).
 func (o Outcome) LedgerKey() string {
+	if IsRevertReview(o.State) {
+		return o.Incident + ".review"
+	}
 	if o.Track == TrackMitigation {
 		return o.Incident + "." + TrackMitigation
 	}

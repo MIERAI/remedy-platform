@@ -100,6 +100,27 @@ verify:
       expect: '>= 1'
       within: 3d
       hold: 6h
+    crash_loop_bad_config:         # env / args / volumes (startup / runtime configuration) reverted: the containers stop restarting
+      source: prometheus
+      query: 'sum(increase(kube_pod_container_status_restarts_total{namespace="$namespace",pod=~"$name-.*"}[1h])) or vector(0)'
+      expect: '== 0'
+      within: 3d
+      hold: 6h
+    # The places below have no workload-local metric of their own: the symptom is the check — no alert of the
+    # triggering name still firing in the namespace (verify.trigger narrows to the alert itself; workload_health, the
+    # regression watch and a revert's own cause check, verify.revert_cause, do the rest).
+    traffic_spike:                 # set-replicas / a replicas change reverted (capacity)
+      source: prometheus
+      query: 'max(ALERTS{alertname="$label_alertname",alertstate="firing",namespace="$namespace"}) or vector(0)'
+      expect: '== 0'
+      within: 3d
+      hold: 6h
+    network_issue:                 # also any category whose where is network: hostAliases / dnsConfig / ports reverted
+      source: prometheus           # (action_policy.revert_network_fields)
+      query: 'max(ALERTS{alertname="$label_alertname",alertstate="firing",namespace="$namespace"}) or vector(0)'
+      expect: '== 0'
+      within: 3d
+      hold: 6h
     # memory_leak 在词表里是 L3(代码): 根因只出报告(不开 PR)。「先调大 limit 止血」现在走止血轨道
     # (design §6.7, 下面的 verify.mitigation); 这里的默认值只给把调大 limit 当成 fix 的旧规则用:
     # 调大 limits.memory 会自动标 mitigation(最好的结果是 mitigated, 之后重新诊断根因);
@@ -115,7 +136,11 @@ verify:
     #     source: prometheus
     #     query: 'max(deriv(container_memory_working_set_bytes{namespace="$namespace",pod=~"$name-.*",container!=""}[6h]))'
     #     expect: '< 1000'           # 字节/秒: 不再持续增长
-    # traffic_spike / db_connection_exhaustion / disk_pressure 等没有默认值 → 只出报告。
+    # 上面没有、也借不到(类别 → 1.1 类别 → 位置的类别)的 → 只出报告, 除非打开下面的 fallback。
+  # fallback: 诊断和上面都没有确认条件时的通用确认(默认关): 触发事件的那条告警停了 + workload 健康
+  # (需要 trigger: true 和 workload_health 开着) + 修法自己的原因检查(撤销提交的 revert_cause、重新同步的漂移检查)。
+  # 只给告警来的、目标是 Kubernetes workload 的症状; 其他照旧只出报告。
+  # fallback: {source: prometheus, within: 3d, hold: 6h}
   # 止血(design §6.7)的确认条件: 诊断自己没有时(AI)按操作取, "*" = 任何止血操作。永远是 mitigation:
   # 最好的结果是「止血」, 不会「修好」; within / hold 不写时是短窗口 2h / 15m。没有 → 不开止血 PR。
   mitigation:

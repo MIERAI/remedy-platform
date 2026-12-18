@@ -118,6 +118,15 @@ func (f *Forge) defaultBranch(ctx context.Context, repo string) (string, error) 
 // Open commits workdir's changes on branch, pushes it and creates the PR (body via stdin).
 // When pushing succeeded but creating the PR failed, the remote branch is deleted again.
 func (f *Forge) Open(ctx context.Context, repo, branch, title, body, workdir string) (port.PR, error) {
+	return f.open(ctx, repo, branch, title, body, workdir, false)
+}
+
+// OpenDraft: Open as a draft PR (gh pr create --draft; propose.DraftOpener).
+func (f *Forge) OpenDraft(ctx context.Context, repo, branch, title, body, workdir string) (port.PR, error) {
+	return f.open(ctx, repo, branch, title, body, workdir, true)
+}
+
+func (f *Forge) open(ctx context.Context, repo, branch, title, body, workdir string, draft bool) (port.PR, error) {
 	if err := checkRepo(repo); err != nil {
 		return port.PR{}, err
 	}
@@ -131,8 +140,11 @@ func (f *Forge) Open(ctx context.Context, repo, branch, title, body, workdir str
 	if err := f.commitPush(ctx, branch, title, workdir); err != nil {
 		return port.PR{}, err
 	}
-	out, err := f.Run.Run(ctx, workdir, []byte(body), "gh", "pr", "create", "--repo", repo, "--base", base, "--head", branch,
-		"--title", title, "--body-file", "-")
+	args := []string{"pr", "create", "--repo", repo, "--base", base, "--head", branch, "--title", title, "--body-file", "-"}
+	if draft {
+		args = append(args, "--draft")
+	}
+	out, err := f.Run.Run(ctx, workdir, []byte(body), "gh", args...)
 	if err != nil {
 		_, _ = f.git(context.WithoutCancel(ctx), workdir, "push", "--quiet", "origin", "--delete", branch)
 		return port.PR{}, err

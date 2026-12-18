@@ -143,13 +143,15 @@ func (l *Ledger) RecordOutcome(ctx context.Context, o contract.Outcome, c *contr
 }
 
 var stateNames = map[string]string{
-	contract.OutcomeResolved:     "已解决(效果确认通过)",
-	contract.OutcomeNotEffective: "修法无效",
-	contract.OutcomeRejected:     "提案被拒绝",
-	contract.OutcomeNoFix:        "不修(外部原因)",
-	contract.OutcomeReportOnly:   "只出了报告",
-	contract.OutcomeMitigated:    "止血(症状暂时消失, 根因未除)",
-	contract.OutcomeRegressed:    "回退(上线后变差, 已提撤销)",
+	contract.OutcomeResolved:        "已解决(效果确认通过)",
+	contract.OutcomeNotEffective:    "修法无效",
+	contract.OutcomeRejected:        "提案被拒绝",
+	contract.OutcomeNoFix:           "不修(外部原因)",
+	contract.OutcomeReportOnly:      "只出了报告",
+	contract.OutcomeMitigated:       "止血(症状暂时消失, 根因未除)",
+	contract.OutcomeRegressed:       "回退(上线后变差, 已提撤销)",
+	contract.OutcomeRevertWrong:     "复查: 撤销错了(撤销后新告警还在或原症状回来, 不是修法引起)",
+	contract.OutcomeRevertConfirmed: "复查: 撤销对了(撤销后新告警停了, 原症状没回来)",
 }
 
 // Title of a ledger PR.
@@ -160,6 +162,19 @@ func Title(o contract.Outcome) string {
 func stateText(s string) string {
 	if t := stateNames[s]; t != "" {
 		return t
+	}
+	return s
+}
+
+// labelSourceText: Outcome.LabelSource for the PR body (the accuracy gate's cold start).
+func labelSourceText(s string) string {
+	switch s {
+	case contract.LabelMerge:
+		return "合并(人合并了冷启动 PR, 由平台的验证结果定对错)"
+	case contract.LabelReject:
+		return "拒绝(人关闭冷启动 PR 时写了诊断错 / 修法错)"
+	case contract.LabelAudit:
+		return "抽查: 请人在 human 里选 correct 或 incorrect, 平台没有代填"
 	}
 	return s
 }
@@ -188,6 +203,11 @@ func Body(o contract.Outcome, files []string) string {
 		row("确认时的观测值", fmt.Sprint(*o.Observed))
 	}
 	row("人的判断", o.Human)
+	row("标签来源", labelSourceText(o.LabelSource))
+	row("数据分类", o.DataClass)
+	if o.GateBypassed {
+		row("闸门", "实验室旁路放行(gate.lab_bypass): 永远不算准确率样本")
+	}
 	row("备注", o.Note)
 	b.WriteString("\n文件:\n\n")
 	for _, f := range files {

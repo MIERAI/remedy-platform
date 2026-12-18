@@ -2,8 +2,8 @@
 // may grow, and which way its imports may point. The kernel is defined here and nowhere else.
 package arch
 
-// KernelLimit: the kernel's size budget in non-test lines (architecture v2 §11: 5000; 3000 → 4000 on 2026-12-14, → 5000 on 2026-12-15). Over it the size check warns;
-// it does not fail yet.
+// KernelLimit: the kernel's size budget in non-test lines (architecture v2 §11: 5000; 3000 → 4000 on 2026-12-14, → 5000
+// on 2026-12-15). Over it the size check fails (2026-12-17, A6); CI runs it as a named step.
 const KernelLimit = 5000
 
 // Module: the module path.
@@ -37,9 +37,11 @@ var Plugins = []string{
 	"internal/ai",
 	"internal/axisrules",
 	"internal/cascade",
+	"internal/deadletter",
 	"internal/context",
 	"internal/deploc",
 	"internal/diffdx",
+	"internal/recentcommit",
 	"internal/fixer",
 	"internal/forge",
 	"internal/source",

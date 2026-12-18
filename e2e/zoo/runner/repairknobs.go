@@ -8,6 +8,10 @@ package main
 //	                              workload's own network fields, R2)
 //	ZOO_REGRESSION_LAG=on         verify.regression_lag_aware: true (the regression watch waits out the original
 //	                              fault's lag, R3)
+//	ZOO_REVERT_CAUSE=on           verify.revert_cause: true (a resolved revert-change records a cause check when the
+//	                              culprit commit's change is gone from the live workload; closed loop round 0)
+//	ZOO_REVERT_RECENT_COMMIT=on   action_policy.revert_recent_commit: true (model-free stage recent_commit: revert the
+//	                              alerting workload's most recent commit when its fields fit the symptom)
 //	ZOO_REVIVED_RS=on             recent_change.revived_replicasets: true (a ReplicaSet scaled up again is a rollout)
 
 import (
@@ -21,6 +25,8 @@ var repairKnobs = []struct{ env, section, key string }{
 	{"ZOO_REVERT_UPSTREAM", "action_policy", "revert_upstream"},
 	{"ZOO_REVERT_NETWORK_FIELDS", "action_policy", "revert_network_fields"},
 	{"ZOO_REGRESSION_LAG", "verify", "regression_lag_aware"},
+	{"ZOO_REVERT_CAUSE", "verify", "revert_cause"},
+	{"ZOO_REVERT_RECENT_COMMIT", "action_policy", "revert_recent_commit"},
 	{"ZOO_REVIVED_RS", "recent_change", "revived_replicasets"},
 }
 

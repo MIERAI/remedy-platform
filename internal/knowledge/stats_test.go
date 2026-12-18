@@ -300,3 +300,19 @@ func TestStatsSkipsSharedDiagnoses(t *testing.T) {
 		t.Errorf("totals %+v", r.Totals)
 	}
 }
+
+// A wrong revert review turns its regressed outcome into a hit without a verification; reviews are not hits.
+func TestStatsWrongRevert(t *testing.T) {
+	reg := out("w1", "r-fail@1", contract.OutcomeRegressed, 1, nil, "")
+	reg.Proposal = "p1"
+	r := Stats(statsSet(t), []contract.Outcome{reg}, DefaultPolicy, statsNow)
+	if e := entryOf(t, r, "r-fail@1"); e.Hits != 1 || e.Failures != 1 {
+		t.Fatalf("%+v", e)
+	}
+	rev := reg
+	rev.State, rev.At = contract.OutcomeRevertWrong, reg.At.Add(time.Hour)
+	r = Stats(statsSet(t), []contract.Outcome{reg, rev}, DefaultPolicy, statsNow)
+	if e := entryOf(t, r, "r-fail@1"); e.Hits != 1 || e.Verifications != 0 || e.Failures != 0 || r.Totals.Reviews != 1 || r.Totals.WrongReverts != 1 {
+		t.Fatalf("%+v %+v", e, r.Totals)
+	}
+}

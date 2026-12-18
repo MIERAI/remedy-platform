@@ -17,6 +17,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/MIERAI/remedy-platform/internal/axisrules"
+	"github.com/MIERAI/remedy-platform/internal/cascade"
 	"github.com/MIERAI/remedy-platform/internal/context/activity"
 	"github.com/MIERAI/remedy-platform/internal/context/alertrule"
 	"github.com/MIERAI/remedy-platform/internal/context/dbstate"
@@ -29,10 +30,10 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/context/upstream"
 	"github.com/MIERAI/remedy-platform/internal/context/workloadspec"
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/deadletter"
 	"github.com/MIERAI/remedy-platform/internal/deploc"
 	"github.com/MIERAI/remedy-platform/internal/diagnose"
 	"github.com/MIERAI/remedy-platform/internal/fixer/gitops"
-	"github.com/MIERAI/remedy-platform/internal/gate"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/intake"
 	"github.com/MIERAI/remedy-platform/internal/port"
@@ -133,6 +134,10 @@ type Config struct {
 	Supervise *SuperviseConfig `yaml:"supervise,omitempty"`
 	// HorizontalScan: after a verified fix, check the other workloads for the same defect (design §6.9; nil = off).
 	HorizontalScan *HorizontalScanConfig `yaml:"horizontal_scan,omitempty"`
+	// LiveActions / FreeRepair: the AI acts with an operator's permissions (synthetic data only; liveops.go, design
+	// §6.42). nil = off.
+	LiveActions *LiveActionsConfig `yaml:"live_actions,omitempty"`
+	FreeRepair  *FreeRepairConfig  `yaml:"free_repair,omitempty"`
 	// ObsGap: which side an absent SLI is wrong on; definition-side changes (design §6.11; nil = off).
 	ObsGap *ObsGapConfig `yaml:"observability_gap,omitempty"`
 	// Mode (required, no default): "report-only" = intake + diagnosis + record only: the proposer, the
@@ -251,6 +256,10 @@ type SourceConfig struct {
 type IntakeConfig struct {
 	Alerts *AlertsConfig `yaml:"alerts"`
 	Review *ReviewConfig `yaml:"review"`
+	// Merge: re-flap merge (storm.go; A5 step 4; nil = off).
+	Merge *IntakeMergeConfig `yaml:"merge,omitempty"`
+	// Storm: batching under an alert storm (storm.go; A5 step 5; nil = off).
+	Storm *IntakeStormConfig `yaml:"storm,omitempty"`
 }
 
 type AlertsConfig struct {
@@ -481,6 +490,10 @@ type RepoConfig struct {
 // LedgerConfig: the experience data repo (forge repo id: absolute path = local git, owner/name = GitHub).
 type LedgerConfig struct {
 	Repo string `yaml:"repo"`
+	// Cases: every outcome is recorded with its case — the symptom as the diagnoser saw it (with the context
+	// providers' facts), marked with the instance's data_class — so experience migration can draft and validate rules
+	// offline from the platform's own facts (remedy learn --evidence symptom). Default off: outcomes only.
+	Cases bool `yaml:"cases,omitempty"`
 }
 
 type Limits struct {
@@ -494,6 +507,9 @@ type VerifyConfig struct {
 
 	// Defaults: per-category verify spec templates for proposals whose diagnosis has none (scope.go).
 	Defaults map[string]contract.VerifySpec `yaml:"defaults,omitempty"`
+	// Fallback: the generic check for a proposal that has no verify spec from its diagnosis or Defaults — the
+	// triggering alert stops firing, plus the workload health check (scope.go). nil = off: no PR, as before.
+	Fallback *VerifyFallback `yaml:"fallback,omitempty"`
 	// Mitigation: verify spec templates for mitigations whose diagnosis has none (AI), keyed by op
 	// (rollback, scale-out, set-resources) or "*" for any op (design §6.7). Always Mitigation: true;
 	// within / hold default to the short mitigation window.
@@ -515,6 +531,17 @@ type VerifyConfig struct {
 	// own too, and a new SLO burn alert waits out RegressionLag after the fix went live (not resolved meanwhile)
 	// before it counts. Default off.
 	RegressionLagAware bool `yaml:"regression_lag_aware,omitempty"`
+	// RevertCause: a resolved revert-change records a check of the cause (verified cause, cure cause_removed) when the
+	// culprit commit's change is gone from the live workload, field by field (revertcause.go). Needs kube_state and
+	// workload_spec. Default: on when both are configured (2026-12-17, defaults.go); false turns it off. Off = as
+	// before: a revert-change never has a cause check.
+	RevertCause bool `yaml:"-"`
+	// RevertCauseSet: revert_cause as written (nil = not written: the default above).
+	RevertCauseSet *bool `yaml:"revert_cause,omitempty"`
+	// RevertReview: the regression watch's reverts are reviewed a settle period after the revert went live (design
+	// §6.41, revertreview.go): new alerts still firing or the incident's own symptom back → the revert was wrong, the
+	// verdict goes to the ledger and the fix may be proposed again (once). nil = off. Needs the regression watch.
+	RevertReview *RevertReviewConfig `yaml:"revert_review,omitempty"`
 	// RegressionLag: that lag period (default 6m; only with regression_lag_aware).
 	RegressionLag Duration `yaml:"regression_lag,omitempty"`
 	// Discriminating: a verify query that already held at detection (before the fix went live) is not counted as
@@ -524,8 +551,17 @@ type VerifyConfig struct {
 	// borrowed default's source / within / hold). A category's own default still wins. Default off.
 	Discriminating bool `yaml:"discriminating,omitempty"`
 	// Cure: a resolution records what it rests on (outcome cure): cause_removed (a cause check held) or rollout (the
-	// fix replaced the target's pods, nothing checked the cause). Default off.
-	Cure bool `yaml:"cure,omitempty"`
+	// fix replaced the target's pods, nothing checked the cause). Default: on (2026-12-17, defaults.go); false turns it
+	// off (no cure recorded, as before).
+	Cure bool `yaml:"-"`
+	// CureSet: cure as written (nil = not written: the default above).
+	CureSet *bool `yaml:"cure,omitempty"`
+}
+
+// RevertReviewConfig: verify.revert_review. Settle: how long the revert is live before the alerts are watched, and
+// how long they are watched (default 10m: the review decides two settle periods after the revert went live).
+type RevertReviewConfig struct {
+	Settle Duration `yaml:"settle,omitempty"`
 }
 
 // RegressionOn: the regression watch is on (explicit, else with the trigger check).
@@ -565,6 +601,10 @@ type GateConfig struct {
 	ExcludeRolloutCures bool `yaml:"exclude_rollout_cures,omitempty"`
 	// OpPrecision: per-op precision (gate.OpPrecision); nil = off. Needs the ledger.
 	OpPrecision *OpPrecisionConfig `yaml:"op_precision,omitempty"`
+	// ColdStart: the accuracy gate's cold start (coldstart.go; alias safety_policy.accuracy_gate.cold_start): a model
+	// conclusion stopped only for too few samples whose fix reverts the platform-found commit becomes a low-trust draft
+	// PR. Off = as before.
+	ColdStart bool `yaml:"cold_start,omitempty"`
 }
 
 type OpPrecisionConfig struct {
@@ -710,6 +750,7 @@ func (c *Config) check() error {
 	if err := c.applySafetyPolicy(); err != nil { // policycfg.go: first, the rest checks the mapped fields
 		return err
 	}
+	c.applyDefaults() // defaults.go: after the mapping (safety_policy.revert_only_cause), before the checks
 	if _, err := i18n.Parse(c.Language); err != nil {
 		return err
 	}
@@ -726,6 +767,9 @@ func (c *Config) check() error {
 		return fmt.Errorf("verify.regression_lag: %s: needs regression_lag_aware: true and a positive duration", time.Duration(c.Verify.RegressionLag))
 	}
 	if err := c.checkDomain(); err != nil {
+		return err
+	}
+	if err := c.checkLive(); err != nil { // liveops.go
 		return err
 	}
 	for n, s := range c.Sources {
@@ -911,6 +955,15 @@ func (c *Config) check() error {
 	if err := c.checkRestartLimit(); err != nil { // restartcfg.go
 		return err
 	}
+	if err := c.checkIntakeBatching(); err != nil { // storm.go
+		return err
+	}
+	if err := c.checkDeadLetter(); err != nil { // intakedl.go
+		return err
+	}
+	if err := c.checkRecentCommit(); err != nil { // recentcommit.go
+		return err
+	}
 	if err := c.checkDepLoc(); err != nil { // deploc.go
 		return err
 	}
@@ -1001,7 +1054,11 @@ type Built struct {
 	Store   port.Store
 	// DeadLetters: the intake's dead letters and unmapped counts (dead_letter; nil = off).
 	DeadLetters *intake.DeadLetters
-	closers     []func() error
+	// Parked: the incidents' dead-letter policy (dead_letter.max_failures; nil = off).
+	Parked *deadletter.Policy
+	// Storm: the storm state (intake.storm; nil = off).
+	Storm   *cascade.Storm
+	closers []func() error
 }
 
 // Close releases the store and the model's temp directory.
@@ -1025,6 +1082,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.liveSources(srcs) // liveops.go: the exec source (synthetic only)
 	b := &Built{}
 	fail := func(err error) (*Built, error) { _ = b.Close(); return nil, err }
 	var d Deps
@@ -1166,16 +1224,20 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 				eng.Fallback = aiFB
 				d.Reviser = aiFB
 				if d.Ledger != nil {
-					eng.Gate = c.gate(traceGate(tr, &gate.Accuracy{Ledger: d.Ledger, ExcludeRolloutCures: c.Gate.ExcludeRolloutCures,
-						Window: c.accuracyGate().Window, MinSamples: c.accuracyGate().MinSamples, Threshold: c.accuracyGate().Threshold}), log) // lab.go: lab_bypass; trace.go
+					acc := c.accuracy(d.Ledger)
+					eng.Gate = c.gate(c.coldStartGate(traceGate(tr, acc), acc.VerdictModel), log) // lab.go: lab_bypass; coldstart.go; trace.go
 				} // no ledger: the engine makes every AI conclusion report-only
 			}
 		}
 		if err == nil {
-			d.Diagnoser = c.traceDiagnoser(tr, eng, aiFB) // trace.go: eng itself when off
+			d.Diagnoser = c.gateTierDiagnoser(c.traceDiagnoser(tr, eng, aiFB)) // trace.go: eng itself when off; coldstart.go
+			d.Diagnoser = c.liveDiagnoser(d.Diagnoser, aiFB, srcs)             // liveops.go: itself when off
 		}
 	}
 	d.Trace = tr
+	if b.Parked = c.deadLetterPolicy(); b.Parked != nil { // intakedl.go: nil = off (an interface holding a nil pointer would not be)
+		d.DeadLetters = b.Parked
+	}
 	if err != nil {
 		return fail(fmt.Errorf("diagnoser: %w", err))
 	}
@@ -1183,13 +1245,15 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		return fail(fmt.Errorf("store: %w", err))
 	}
 	b.Store = d.Store
-	if aiFB != nil { // the day's AI usage across processes: this store + the ledger (usage.go)
+	d.Ledger = c.gateLedger(d.Ledger, d.Store) // coldstart.go: d.Ledger itself unless gate.cold_start / lab_bypass
+	if aiFB != nil {                           // the day's AI usage across processes: this store + the ledger (usage.go)
 		aiFB.Usage = &Usage{Store: d.Store, Ledger: d.Ledger}
 	}
 	b.closers = append(b.closers, d.Store.Close)
 
 	opts := Options{Interval: time.Duration(c.Interval), ReportOnly: reportOnly, PolicyTier: c.PolicyTier(), Allow: c.AllowPolicy(), Repeat: c.repeatLimit(), Ops: c.policyOps(), Workers: c.Diagnosis.Workers, Cascade: c.Cascade.options(),
-		Rescan: time.Duration(c.Diagnosis.Rescan), PassMax: time.Duration(c.Diagnosis.PassMax), Timeouts: c.timeouts()}
+		Rescan: time.Duration(c.Diagnosis.Rescan), PassMax: time.Duration(c.Diagnosis.PassMax), Timeouts: c.timeouts(),
+		LedgerCases: c.Ledger.Cases, DataClass: c.dataClass()}
 	if a := c.Intake.Alerts; a != nil {
 		opts.Settle = time.Duration(a.Settle)
 	}
@@ -1212,6 +1276,9 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		if d.Proposer, err = w.Proposer(c, d.Store, d.Forge, srcs); err != nil {
 			return fail(fmt.Errorf("proposer: %w", err))
 		}
+		if d.Proposer, d.Forge, err = c.wireLive(d.Proposer, d.Forge, aiFB, srcs); err != nil { // liveops.go: themselves when off
+			return fail(err)
+		}
 		d.Proposer = traceProposer(tr, d.Proposer) // trace.go
 		var hold verify.HoldState = verify.NewMemHold()
 		hp := c.Verify.HoldState
@@ -1228,11 +1295,23 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		if c.Verify.RegressionOn() {
 			d.Verifier.Regression = c.Verify.regressionWatch()
 		}
+		if rr := c.Verify.RevertReview; rr != nil { // revertreview.go
+			if !c.Verify.RegressionOn() {
+				return fail(fmt.Errorf("verify.revert_review needs the regression watch (verify.regression_watch or verify.trigger)"))
+			}
+			d.RevertReview = &RevertReview{Settle: time.Duration(rr.Settle)}
+		}
 		if ksProv != nil && ksProv.Desired != nil { // a resync that had to remove fields: are they gone? (design §6.16)
 			d.Verifier.Remaining = remainingFields(ksProv)
 			if c.driftParts() { // a resync whose object no longer differs: its cause is gone (fixparts.go)
 				d.Verifier.ResyncCause, d.Verifier.Drifted = true, driftedFields(ksProv)
 			}
+		}
+		if c.Verify.RevertCause { // a revert-change whose culprit's change is gone from the live object (revertcause.go)
+			if ksProv == nil || upstreamForge == nil {
+				return fail(fmt.Errorf("verify.revert_cause needs kube_state and workload_spec (the live object and the repository)"))
+			}
+			d.Verifier.RevertCause, d.Verifier.Reverted = true, revertedFields(upstreamForge, ksProv.Get)
 		}
 		if c.Verify.HealthOn() {
 			d.Verifier.Health = &verifycheck.Health{Window: time.Duration(c.Verify.HealthWindow)}
@@ -1275,6 +1354,9 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 			return fail(err)
 		}
 	}
+	if p := c.batchingPolicy(opts); p != nil && d.Admission == nil { // storm.go: nil = off
+		d.Admission, b.Storm = p, p.Storm
+	}
 	s, err := New(d, opts)
 	if err != nil {
 		return fail(err)
@@ -1282,6 +1364,9 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	b.Server = s
 	if mapper != nil {
 		b.Webhook = &intake.Webhook{Mapper: mapper, Sink: s.Accept, Log: log, DeadLetters: b.DeadLetters}
+		if b.Storm != nil {
+			b.Webhook.Sink = s.AcceptMerged(b.Storm) // storm.go: repeated deliveries merged in the inbox
+		}
 	}
 	return b, nil
 }

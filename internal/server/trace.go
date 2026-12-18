@@ -16,8 +16,10 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/diagnose"
 	"github.com/MIERAI/remedy-platform/internal/port"
+	"github.com/MIERAI/remedy-platform/internal/recentcommit"
 	"github.com/MIERAI/remedy-platform/internal/store"
 	"github.com/MIERAI/remedy-platform/internal/trace"
 	"github.com/MIERAI/remedy-platform/internal/verify"
@@ -73,6 +75,9 @@ func (c *Config) modelFreeStageNames() []string {
 	}
 	if c.DepLocalization != nil {
 		out = append(out, "dep_localization")
+	}
+	if c.ActionPolicy.RevertRecentCommit {
+		out = append(out, recentcommit.StageName)
 	}
 	return out
 }
@@ -196,6 +201,23 @@ func Replay(ctx context.Context, c *Config, attempts []trace.Attempt) ([]ReplayR
 
 // ReplayAttempt replays one attempt.
 func ReplayAttempt(ctx context.Context, c *Config, a trace.Attempt) (ReplayResult, error) {
+	return replayAttempt(ctx, c, a, nil)
+}
+
+// liveRun: what a replay with the configured model (live != nil, replay_live.go) collects besides the comparison.
+type liveRun struct {
+	replayed []trace.Event // the replay's own events (model calls with their prompt hashes, the decision)
+	misses   []string      // inputs the trace does not hold (queries the model asked that the recording did not)
+	calls    []contract.AICall
+
+	answer               []string       // sources whose unrecorded queries the configured source answers
+	unrecorded, answered map[string]int // per source (trace.Player.Unrecorded / Answered)
+}
+
+// replayAttempt replays one attempt. live nil: every model answers from the trace (remedy replay). live non-nil:
+// the configured model(s) of c answer, the prompts built by today's code from the recorded evidence; the calls and the
+// replay's events are left in live.
+func replayAttempt(ctx context.Context, c *Config, a trace.Attempt, live *liveRun) (ReplayResult, error) {
 	res := ReplayResult{Incident: a.Incident, Attempt: a.N}
 	for _, e := range a.Of(trace.KindPropose) {
 		p := e.Propose
@@ -210,6 +232,9 @@ func ReplayAttempt(ctx context.Context, c *Config, a trace.Attempt) (ReplayResul
 		res.Config = b.Config
 	}
 	player := trace.NewPlayer(a)
+	if live != nil && len(live.answer) > 0 {
+		player.AnswerUnrecorded(live.answer, b.Now)
+	}
 	var replayed []trace.Event
 	tr := &trace.Tracer{Sink: func(e trace.Event) { replayed = append(replayed, e) }, Now: func() time.Time { return b.Now }}
 
@@ -228,15 +253,30 @@ func ReplayAttempt(ctx context.Context, c *Config, a trace.Attempt) (ReplayResul
 			return res, err
 		}
 		defer func() { _ = closeModel() }()
-		aiFB.D.Model, aiFB.D.Sources = player.Model(aiFB.D.Model.ID()), player.Sources(aiFB.D.Sources)
-		if aiFB.Escalate != nil {
-			aiFB.Escalate.Model, aiFB.Escalate.Sources = player.Model(aiFB.Escalate.Model.ID()), player.Sources(aiFB.Escalate.Sources)
+		if live == nil {
+			aiFB.D.Model, aiFB.D.Sources = player.Model(aiFB.D.Model.ID()), player.Sources(aiFB.D.Sources)
+			if aiFB.Escalate != nil {
+				aiFB.Escalate.Model, aiFB.Escalate.Sources = player.Model(aiFB.Escalate.Model.ID()), player.Sources(aiFB.Escalate.Sources)
+			}
+		} else { // the configured models answer; the evidence still comes from the trace
+			models := []port.Model{aiFB.D.Model}
+			aiFB.D.Sources = player.Sources(aiFB.D.Sources)
+			if aiFB.Escalate != nil {
+				models = append(models, aiFB.Escalate.Model)
+				aiFB.Escalate.Sources = player.Sources(aiFB.Escalate.Sources)
+			}
+			defer func() {
+				for _, m := range models {
+					live.calls = append(live.calls, callsSince(m, 0, "")...)
+				}
+			}()
 		}
 		aiFB.RunsDir, aiFB.MaxPerDay, aiFB.BudgetPerDay, aiFB.Usage = "", 0, 0, nil
 		aiFB.Now = func() time.Time { return b.Now }
 		eng.Fallback = aiFB
 		if len(a.Of(trace.KindGate)) > 0 { // the live engine had a gate (a ledger): what it answered is replayed
-			eng.Gate = c.gate(traceGate(tr, player.Gate()), slog.New(slog.DiscardHandler))
+			// coldstart.go: the kind of the gate's decision as on a freshly installed instance (an empty ledger)
+			eng.Gate = c.gate(c.coldStartGate(traceGate(tr, player.Gate()), c.accuracy(emptyLedger{}).VerdictModel), slog.New(slog.DiscardHandler))
 		}
 	}
 	st, err := store.Open(ctx, ":memory:")
@@ -244,7 +284,7 @@ func ReplayAttempt(ctx context.Context, c *Config, a trace.Attempt) (ReplayResul
 		return res, err
 	}
 	defer st.Close()
-	d := Deps{Context: player.Contexts(), Diagnoser: c.traceDiagnoser(tr, eng, aiFB), Store: st, Trace: tr,
+	d := Deps{Context: player.Contexts(), Diagnoser: c.gateTierDiagnoser(c.traceDiagnoser(tr, eng, aiFB)), Store: st, Trace: tr,
 		Reporter: discardReporter{}, Proposer: replayOnly{}, Forge: replayOnly{}, Verifier: nil,
 		Log: slog.New(slog.DiscardHandler), Now: func() time.Time { return b.Now }}
 	if !b.ReportOnly {
@@ -257,6 +297,10 @@ func ReplayAttempt(ctx context.Context, c *Config, a trace.Attempt) (ReplayResul
 	var r Report
 	srv.diagnose(ctx, &r, b.Incident, b.Now)
 	res.Diffs = trace.Compare(a, replayed, player.Misses())
+	if live != nil {
+		live.replayed, live.misses = replayed, player.Misses()
+		live.unrecorded, live.answered = player.Unrecorded(), player.Answered()
+	}
 	return res, nil
 }
 

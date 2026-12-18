@@ -17,6 +17,9 @@ type BodyInput struct {
 	Symptom    contract.Symptom
 	FixSummary string     // the fixer plugin's one-line summary (business language)
 	Rejection  *Rejection // an earlier rejection of the same proposal id (proposed again: evidence changed)
+	// ColdStart: a low-trust draft PR of the accuracy gate's cold start (coldstart.go): the body opens with the
+	// warning paragraph.
+	ColdStart bool
 }
 
 // symptomKind / layerName / layerWhy / knownExclude: catalog lookups ("" when the catalog has none).
@@ -247,6 +250,9 @@ func Body(p contract.Proposal, in BodyInput) string {
 	var b strings.Builder
 	w := func(format string, a ...any) { fmt.Fprintf(&b, format, a...) }
 
+	if in.ColdStart {
+		w("%s\n\n", i18n.T("pr.coldstart.lead"))
+	}
 	writeWhat(&b, p, in)
 
 	w("## %s\n\n", i18n.T("pr.h.why"))

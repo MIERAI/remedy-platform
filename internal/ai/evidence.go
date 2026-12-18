@@ -37,6 +37,7 @@ var DocMarkers = map[string][]string{
 	"logs":              {"Recent log lines of"},
 	"siblings":          {"Other workloads in namespace"},
 	"external_actors":   {"Objects that act on namespace"},
+	"node_components":   {"Node and control-plane components"},
 	"k8s_state":         {"Kubernetes API state of namespace", "Drift:"},
 	"workload_activity": {"Work done by"},
 	"db_state":          {"Database internals near", "remedy_pg_lock_wait_seconds", "remedy_pg_long_tx_seconds"},

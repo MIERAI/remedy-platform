@@ -14,6 +14,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/forge/direct"
 	"github.com/MIERAI/remedy-platform/internal/forge/localgit"
 	"github.com/MIERAI/remedy-platform/internal/ledger"
 	"github.com/MIERAI/remedy-platform/internal/port"
@@ -81,6 +82,8 @@ type Result struct {
 	Scans       []string         `json:"scans,omitempty"` // horizontal scan reports remedy wrote (design §6.9)
 	Notes       []string         `json:"notes,omitempty"`
 	Validate    *Validation      `json:"validate,omitempty"` // validation mode (validate.go)
+	// Recurred: when each recur round went in (s after the injection; recur.go).
+	Recurred []float64 `json:"recurred,omitempty"`
 
 	// Merged (ZOO_NO_MERGE=on only; nil = off, the runner merged every PR): whether the primary incident's PR was
 	// merged. The runner does not merge with the switch on, so a PR opened and not merged is pr_opened true, merged false.
@@ -120,6 +123,12 @@ type IncidentResult struct {
 	TokensIn  int     `json:"tokens_in,omitempty"`
 	TokensOut int     `json:"tokens_out,omitempty"`
 	AICalls   int     `json:"ai_calls,omitempty"`
+	// ColdStart: the incident's diagnosis is of the accuracy gate's cold-start tier (ZOO_GATE_COLDSTART); Merger: what
+	// the runner as merger did with its cold-start PR (ZOO_COLDSTART_MERGER: merged / closed: <reason>).
+	ColdStart bool   `json:"cold_start,omitempty"`
+	Merger    string `json:"merger,omitempty"`
+	// MergerNote: the evidence merger's reason for a merge, or the error-rate flip (evidencemerger.go; "" otherwise).
+	MergerNote string `json:"merger_note,omitempty"`
 }
 
 func sec(t, t0 time.Time) *float64 {
@@ -216,12 +225,14 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 	var recoveredAt time.Time
 	seen := map[string]map[string]time.Time{} // incident → state → first seen
 	merged := map[string]bool{}
+	mergerDid := map[string]string{} // incident → what the cold-start merger did (ZOO_COLDSTART_MERGER)
 	errs := map[string]bool{}
 	var lastNew time.Time
 	snappedDetect := false
 	snapTaken := false
 	var passes []remedyPass // remedy's own health (remedyhealth.go, 2026-12-09)
 	noMerge := noMergeOn()  // review.go
+	rc := &recurrer{s: s}   // recur.go: inert without recur
 	exit := "done"          // how the loop ended: done | remedy-down | invalid (only the invalid endings are acted on below)
 loop:
 	for {
@@ -328,7 +339,23 @@ loop:
 				m[inc.State] = time.Now()
 				log.Printf("%s: %s → %s%s", s.ID, inc.ID, inc.State, diagText(inc))
 			}
-			if inc.State == server.StatePROpen && inc.PR != nil && !merged[inc.PR.Branch] && shouldMerge(noMerge) {
+			if inc.State == server.StatePROpen && coldStartPR(inc) && !merged[inc.PR.Branch] && coldStartMerger() != "" {
+				merged[inc.PR.Branch] = true // coldstartknobs.go: the runner as the human reviewing cold-start PRs
+				r.prs[inc.ID] = append(r.prs[inc.ID], inc.PR.Branch)
+				did, err := r.reviewColdStart(ctx, dir, s, inc)
+				if err != nil {
+					errs["cold start: "+err.Error()] = true
+					log.Printf("%s: cold start: %v", s.ID, err)
+				}
+				mergerDid[inc.ID] = did
+				log.Printf("%s: cold-start PR %s %s", s.ID, inc.PR.Branch, did)
+				event("cold-start-review", did)
+			} else if inc.State == server.StatePROpen && inc.PR != nil && direct.IsRepo(inc.PR.Repo) && !merged[inc.PR.Branch] {
+				merged[inc.PR.Branch] = true // a live op (§6.42): applied directly, nothing to merge; remedy reads it merged
+				r.prs[inc.ID] = append(r.prs[inc.ID], inc.PR.Branch)
+				log.Printf("%s: applied directly %s", s.ID, inc.PR.ID)
+				event("applied-directly", inc.PR.ID)
+			} else if inc.State == server.StatePROpen && inc.PR != nil && !merged[inc.PR.Branch] && shouldMerge(noMerge) {
 				merged[inc.PR.Branch] = true
 				r.prs[inc.ID] = append(r.prs[inc.ID], inc.PR.Branch)
 				if err := r.mergePR(ctx, dir, inc); err != nil {
@@ -345,9 +372,24 @@ loop:
 				log.Printf("%s: PR %s left open (ZOO_NO_MERGE=on)", s.ID, inc.PR.Branch)
 				event("pr-left-open", inc.PR.Branch)
 			}
-			if !runTerminal(inc.State, healPending || (!healedAt.IsZero() && time.Since(healedAt) < 5*time.Minute), noMerge) {
+			if !runTerminal(inc.State, healPending || (!healedAt.IsZero() && time.Since(healedAt) < 5*time.Minute), noMerge) ||
+				server.ReviewPending(inc) { // ZOO_REVERT_REVIEW: a revert whose review has not decided yet
 				allTerminal = false
 			}
+		}
+		due, recurPending := rc.poll(time.Now(), incs, allTerminal, lastNew, detectBy.Sub(t0))
+		if due {
+			if err := r.recur(ctx, rc, incs); err != nil {
+				errs[err.Error()] = true
+				log.Printf("%s: %v", s.ID, err)
+			} else {
+				log.Printf("%s: recur round %d", s.ID, rc.done)
+				res.Recurred = append(res.Recurred, *sec(time.Now(), t0))
+				event("recur", rc.done)
+			}
+		}
+		if recurPending {
+			allTerminal = false
 		}
 		settled := !lastNew.IsZero() && time.Since(lastNew) > 90*time.Second
 		down := remedyDown(passes, time.Now(), remedyDownFails, remedyDownGrace)
@@ -427,6 +469,14 @@ loop:
 		res.Notes = append(res.Notes, i18n.T("zoo.run.gate-bypassed"))
 	}
 	r.score(ctx, s, &res, incs, seen, t0, cfg)
+	if why := contamination(filepath.Join(dir, "state")); why != "" && res.Invalid == "" { // fullpowerknobs.go: free repair left its lane
+		res.Invalid = "contaminated: " + why
+		log.Printf("%s: INVALID %s", s.ID, res.Invalid)
+	}
+	for i := range res.Incidents {
+		res.Incidents[i].Merger = mergerDid[res.Incidents[i].ID]
+		res.Incidents[i].MergerNote = mergerNote(res.Incidents[i].ID)
+	}
 	for e := range errs {
 		res.Errors = append(res.Errors, e)
 	}
@@ -648,6 +698,13 @@ func outcomeOf(inc port.Incident, p IncidentResult) string {
 // the platform has not recorded yet — still verifying, no-fix still open — is recorded by the runner first, marked
 // as such). The labels are zoo/synthetic: they go to the zoo's own ledger only.
 func (r *runner) label(ctx context.Context, s *Scenario, res *Result, incs []port.Incident, cfg string) {
+	defer r.exportLedger(ctx, s, res, incs) // knowledgeknobs.go: after the labels, so an exported outcome carries them
+	if ledgerLabelOff() {
+		if coldStartMerger() != "" {
+			r.mergeLedger(ctx, s, res, incs) // coldstartknobs.go: the merger merges what the platform recorded
+		}
+		return // ZOO_LEDGER_LABEL=off: the ledger holds only what the platform recorded
+	}
 	repo := filepath.Join(r.work, "ledger")
 	l := ledger.New(localgit.New(), repo)
 	entries, err := l.Entries(ctx)
@@ -703,6 +760,7 @@ func incidentResult(s *Scenario, inc port.Incident, seen map[string]map[string]t
 	}
 	if d := inc.Diagnosis; d != nil {
 		ir.By, ir.Rule, ir.Model = d.By, d.Rule, d.Model
+		ir.ColdStart = d.GateTier == contract.GateTierColdStart
 		if d.Conclusion != nil {
 			ir.Category, ir.Layer = d.Conclusion.Category, string(d.Conclusion.Layer)
 			ir.CulpritObject = d.Conclusion.CulpritObject

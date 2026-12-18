@@ -154,6 +154,9 @@ type Job struct {
 	Disabled   bool              `yaml:"disabled" json:"disabled,omitempty"`
 	Note       string            `yaml:"note" json:"note,omitempty"`
 	Exp        *JobExp           `yaml:"exp" json:"exp,omitempty"` // set when the job came out of an experiment (experiment.go)
+	// Knowledge: a controller directory of learned knowledge entries (rules/*.yaml, optional overrides.yaml), shipped to
+	// the machine before each batch; the runner gets it as ZOO_KNOWLEDGE_DIR (knowledge_runtime.shadow on).
+	Knowledge string `yaml:"knowledge" json:"knowledge,omitempty"`
 }
 
 // Arm is the model configuration of a job; `none` (a bare scalar) runs the zoo config without an ai: section.
@@ -518,6 +521,14 @@ func (c *Config) CheckJob(j Job, ledger *Ledger) error {
 		}
 		if c.Denied(j.Arm.Model) {
 			return fmt.Errorf("model %s is on the deny list", j.Arm.Model)
+		}
+	}
+	if j.Knowledge != "" {
+		if _, set := j.Env["ZOO_KNOWLEDGE_DIR"]; set {
+			return fmt.Errorf("knowledge and env ZOO_KNOWLEDGE_DIR together")
+		}
+		if st, err := os.Stat(filepath.Join(expandHome(j.Knowledge), "rules")); err != nil || !st.IsDir() {
+			return fmt.Errorf("knowledge %s: no rules/ directory", j.Knowledge)
 		}
 	}
 	if d, ok := c.Sets[j.Set]; ok && d.Blind {

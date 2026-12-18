@@ -41,8 +41,13 @@ func TestZooConfigBaselineAndParts(t *testing.T) {
 	if c.RecentChange == nil || len(c.RecentChange.BaselineMarkers) != 1 || c.RecentChange.BaselineMarkers[0] != gen2BaselineMarker || !c.WorkloadSpec || c.KubeState == nil {
 		t.Errorf("recent_change %+v", c.RecentChange)
 	}
-	if c.FixesOf() != (axisrules.Fixes{Origin: true, StrayOverDrift: true, DriftMemory: true}) {
+	// revert_only_cause is a platform default with workload_spec (2026-12-17), so the zoo baseline has it
+	if c.FixesOf() != (axisrules.Fixes{Origin: true, StrayOverDrift: true, DriftMemory: true, RevertOnlyCause: true}) {
 		t.Errorf("fixes %+v", c.FixesOf())
+	}
+	// so are revert_recent_commit (recent_change + workload_spec) and verify.revert_cause (kube_state + workload_spec)
+	if !c.ActionPolicy.RevertRecentCommit || !c.Verify.RevertCause {
+		t.Errorf("revert_recent_commit %v revert_cause %v, want both on", c.ActionPolicy.RevertRecentCommit, c.Verify.RevertCause)
 	}
 }
 

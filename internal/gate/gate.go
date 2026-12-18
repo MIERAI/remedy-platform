@@ -33,6 +33,13 @@ type Accuracy struct {
 	// (Outcome.Cure rollout, no VerifiedCause) is a sample but not accurate (AccurateStrict): the pods were replaced and
 	// the symptom went, which does not show that the diagnosed cause was the one. Off = Accurate as before.
 	ExcludeRolloutCures bool
+	// DataClass (gate.cold_start, coldstart.go): only outcomes recorded by an instance of this data class
+	// (Outcome.DataClass; one without a class is not counted: where it came from is unknown) and not passed by the lab bypass (Outcome.GateBypassed) are samples.
+	// "" = every outcome, as before.
+	DataClass string
+	// AuditVoid (gate.cold_start): a category whose spot checks disagree with its merges more than 10% of the time
+	// (MergeLabelsVoid) loses its merge labels (Outcome.LabelSource merge are not samples). Off = as before.
+	AuditVoid bool
 }
 
 func (g *Accuracy) params() (int, int, float64) {
@@ -134,26 +141,36 @@ func (g *Accuracy) Allow(ctx context.Context, category string, layer contract.La
 // model, nor the other way round (design §5). Outcomes without a model (written before 2026-12-01) count
 // only for model "".
 func (g *Accuracy) AllowModel(ctx context.Context, category string, layer contract.Layer, by, model string) (bool, string, error) {
+	v, why, err := g.VerdictModel(ctx, category, layer, by, model)
+	return v == VerdictOpen || v == VerdictNotGated, why, err
+}
+
+// VerdictModel: AllowModel's answer with the kind of decision (coldstart.go): the same reason text.
+func (g *Accuracy) VerdictModel(ctx context.Context, category string, layer contract.Layer, by, model string) (Verdict, string, error) {
 	gated := g.Gated
 	if gated == nil {
 		gated = map[string]bool{"ai": true}
 	}
 	if !gated[by] {
-		return true, i18n.T("gate.not-gated", by), nil
+		return VerdictNotGated, i18n.T("gate.not-gated", by), nil
 	}
 	if layer != contract.L0NoFix && layer != contract.L1Config && layer != contract.L2Spec {
-		return false, i18n.T("gate.layer", layer), nil
+		return VerdictLayer, i18n.T("gate.layer", layer), nil
 	}
 	w, minN, th := g.params()
 	// Ask for more than the window: outcomes of other layers of the same category are skipped.
 	all, err := g.Ledger.Outcomes(ctx, category, by, w*10)
 	if err != nil {
-		return false, "", fmt.Errorf("gate: ledger: %w", err)
+		return "", "", fmt.Errorf("gate: ledger: %w", err)
 	}
+	voidMerge := g.AuditVoid && MergeLabelsVoid(all, category)
 	var mine []contract.Outcome
 	for _, o := range all {
 		if o.Track == contract.TrackMitigation {
 			continue // mitigations have their own key (AllowMitigation)
+		}
+		if !g.counts(o) || (voidMerge && o.LabelSource == contract.LabelMerge) {
+			continue
 		}
 		if o.Category == category && (o.By == "" || o.By == by) && (model == "" || o.Model == model) {
 			mine = append(mine, o)
@@ -165,7 +182,7 @@ func (g *Accuracy) AllowModel(ctx context.Context, category string, layer contra
 		key += i18n.T("gate.model", model)
 	}
 	if now.Samples >= minN && now.Accuracy >= th {
-		return true, i18n.T("gate.open",
+		return VerdictOpen, i18n.T("gate.open",
 			key, now.Samples, now.Accuracy*100, now.Correct, now.Samples, th*100, minN), nil
 	}
 	// Was it open one outcome ago? Then this is an automatic downgrade.
@@ -176,12 +193,12 @@ func (g *Accuracy) AllowModel(ctx context.Context, category string, layer contra
 	}
 	switch {
 	case downgraded:
-		return false, i18n.T("gate.downgraded",
+		return VerdictDowngraded, i18n.T("gate.downgraded",
 			key, now.Accuracy*100, now.Correct, now.Samples, th*100), nil
 	case now.Samples < minN:
-		return false, i18n.T("gate.few", key, now.Samples, minN), nil
+		return VerdictFew, i18n.T("gate.few", key, now.Samples, minN), nil
 	default:
-		return false, i18n.T("gate.low",
+		return VerdictLow, i18n.T("gate.low",
 			key, now.Samples, now.Accuracy*100, now.Correct, now.Samples, th*100), nil
 	}
 }
@@ -229,7 +246,7 @@ func (g *Accuracy) AllowMitigationModel(ctx context.Context, op, by, model strin
 		if s.Samples >= w {
 			break
 		}
-		if o.Track != contract.TrackMitigation || o.Op != op || (o.By != "" && o.By != by) || (model != "" && o.Model != model) {
+		if o.Track != contract.TrackMitigation || o.Op != op || (o.By != "" && o.By != by) || (model != "" && o.Model != model) || !g.counts(o) {
 			continue
 		}
 		acc, sample := AccurateMitigation(o)

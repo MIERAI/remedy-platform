@@ -911,6 +911,11 @@ func replayMain(r *runner, mkFix string, doReplay bool, fixtures, replayDir, tsd
 		if d = strings.TrimSpace(d); d == "" {
 			continue
 		}
+		if ids, err := unpackFixtureTSDB(ctx, d, replayDir); err != nil { // collected TSDB packs (fixturepack.go)
+			return err
+		} else if len(ids) > 0 {
+			log.Printf("unpacked tsdb %s into %s", strings.Join(ids, ", "), filepath.Join(replayDir, "tsdb-keep"))
+		}
 		some, err := loadFixtures(d)
 		if err != nil {
 			return err
@@ -1032,6 +1037,14 @@ func (r *runner) recordFixtures(ctx context.Context, catalog []*Scenario) {
 	}
 	pt.mark("make")
 	log.Printf("record fixtures: %d fixtures in %s", len(made), filepath.Join(r.out, "fixtures"))
+	if id != "" && len(made) > 0 && fixtureTSDBOn() { // the copy packed with the fixtures (fixturepack.go): collected with the results
+		if p, err := packRunTSDB(ctx, filepath.Join(r.work, "replay"), filepath.Join(r.out, "fixtures"), id, made); err != nil {
+			log.Printf("record fixtures: tsdb pack: %v (the fixtures name a copy left on this machine)", err)
+		} else if fi, err := os.Stat(p); err == nil {
+			log.Printf("record fixtures: tsdb pack %s (%d MB)", p, fi.Size()>>20)
+		}
+		pt.mark("pack")
+	}
 	if id != "" {
 		r.captureMisses(ctx, catalog)
 	}

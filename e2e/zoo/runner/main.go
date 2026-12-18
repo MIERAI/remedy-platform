@@ -117,6 +117,8 @@ func main() {
 	integBase := flag.Bool("integrity-baseline", false, "write the cluster integrity baseline from the cluster as it is now (it must be clean), then exit")
 	integCheck := flag.Bool("integrity-check", false, "print what differs from the cluster integrity baseline (exit 1 when something does), then exit")
 	checkOnly := flag.Bool("check", false, "only run the clean gate on lane zoo as it is (no reset; exit 1 when not clean), then exit")
+	collectGit := flag.Bool("collect-git", false, "-collect-outcomes: make the directory a local git repository (init -b main when none) and commit the collected outcomes (and cases) on main, for learn / knowledge apply --ledger; nothing is pushed")
+	collect := flag.String("collect-outcomes", "", "merge the outcomes (and, with ZOO_LEDGER_CASES=on, the cases) exported by ZOO_LEDGER_EXPORT=on under the run directories given as arguments into this experiment ledger directory (<dir>/outcomes/…, <dir>/cases/…), then exit")
 	cmp := flag.String("compare", "", "write a stability table of the run directories given as arguments to this file, then exit")
 	mkFix := flag.String("make-fixtures", "", "replay: make fixtures from this live run directory (into -fixtures), then exit")
 	replay := flag.Bool("replay", false, "replay: re-run the post-alert pipeline from the fixtures in -fixtures (scenario ids as arguments filter), then exit")
@@ -170,6 +172,21 @@ func main() {
 		ro := replayOpts{deadline: *replayDeadline, capture: *capReg, regression: *regDir, origin: *origin}
 		if err := replayMain(r, *mkFix, *replay, *fixtures, *replayDir, *tsdbID, *label, *nRep, *jobs, *maxPer, flag.Args(), ro); err != nil {
 			log.Fatal(err)
+		}
+		return
+	}
+	if *collect != "" {
+		n, err := collectOutcomes(*collect, flag.Args())
+		if err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("%d outcome(s) collected into %s", n, *collect)
+		if *collectGit {
+			head, err := ledgerGit(*collect, fmt.Sprintf("collect %d outcome(s) from %d run dir(s)", n, flag.NArg()))
+			if err != nil {
+				log.Fatal(err)
+			}
+			log.Printf("ledger repository %s at %s", *collect, head)
 		}
 		return
 	}
@@ -305,6 +322,9 @@ func main() {
 		pick = p
 		log.Printf("only failing in %s: %d scenarios", *onlyFailing, len(pick))
 	}
+	if mergeKey, err = loadMergeKey(os.Getenv, scenarioDir(r.zoo, *set), pick); err != nil { // coldstartknobs.go
+		log.Fatal(err)
+	}
 	if *nLanes < 1 || *nLanes > len(lanes) {
 		log.Fatalf("-lanes 1..%d", len(lanes))
 	}
@@ -331,6 +351,9 @@ func main() {
 		log.Fatalf("KUBECONFIG must point at the zoo cluster (%s), got %q %v", wantContext, cur, err)
 	}
 	defer r.stopPF()
+	if err := r.seedLedger(ctx); err != nil { // coldstartknobs.go: ZOO_LEDGER_SEED
+		log.Fatal(err)
+	}
 	run := Run{Started: time.Now().UTC(), Model: r.model, Tag: r.tag}
 	run.Remedy, _ = gitOut(ctx, r.repo, "rev-parse", "--short", "HEAD")
 	resultsPath := filepath.Join(r.out, "results.json")
@@ -933,7 +956,16 @@ func (r *runner) renderConfig(state string) (string, error) {
 	if s, err = repairKnobsOn(s, os.Getenv); err != nil { // after it: they join the same action_policy
 		return "", err
 	}
+	if s, err = coldStartOn(s, os.Getenv); err != nil { // coldstartknobs.go: after ZOO_REVERT_ONLY_CAUSE
+		return "", err
+	}
 	if s, err = switchKnobsOn(s, os.Getenv); err != nil { // switchknobs.go
+		return "", err
+	}
+	if s, err = fullPowerOn(s, os.Getenv, r.work, r.ns); err != nil { // fullpowerknobs.go
+		return "", err
+	}
+	if s, err = knowledgeOn(s, os.Getenv); err != nil { // knowledgeknobs.go
 		return "", err
 	}
 	if s, err = traceOn(s, os.Getenv, filepath.Clean(filepath.Join(state, ".."))); err != nil {

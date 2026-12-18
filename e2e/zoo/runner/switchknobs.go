@@ -6,7 +6,21 @@ package main
 //
 //	ZOO_RESTART_REPEAT=on     restart_limit.repeat: {limit: 2, window: 30m}
 //	ZOO_RESTART_INTENSITY=on  restart_limit.intensity: {limit: 3, window: 30m, backoff: 10m}
+//	ZOO_RESTART_STORM=on      restart_limit.storm: {limit: 3, window: 30m} — PRs of the lane's namespace, any action on any
+//	                          object (A3, 2026-12-17)
 //	ZOO_PARTIAL_REVERT=on     propose.partial_revert: true
+//	ZOO_DEAD_LETTER=on        dead_letter: {max_failures: 5} — an incident whose steps failed 5 times within 2h is
+//	                          parked report-only (A5 step 3); the block also turns the intake part (switch
+//	                          dead_letter: unparseable pushes to <state>/dead-letters.jsonl, unmapped counts) on
+//	ZOO_INTAKE_MERGE=on       intake.merge: {reflap_window: 15m} — a re-fire within 15m of its previous incident's end
+//	                          borrows that incident's diagnosis when it had no fix (A5 step 4)
+//	ZOO_INTAKE_STORM=on       intake.storm: {threshold: 20, window: 2m, collect: 30s, max_per_round: 10} — batching under
+//	                          an alert storm, repeated webhook deliveries merged in the inbox (A5 step 5)
+//	ZOO_INTAKE_STORM=low      intake.storm: {threshold: 3, window: 2m, collect: 30s, max_per_round: 2} — the same with a
+//	                          threshold a single zoo scenario reaches (one scenario opens 1–5 incidents), so the storm
+//	                          path runs on real alerts
+//	ZOO_REVERT_REVIEW=on      verify.revert_review: {settle: 3m} — the regression watch's reverts are reviewed 6m after
+//	                          the revert went live (zoo-scaled; the run waits for a pending review)
 //	ZOO_OBS_GAP=on            observability_gap: {source: prometheus, definitions: {dir: obsgap-defs}} — the zoo has
 //	                          no SLO definition repository: the directory (next to the rendered config) is empty, so
 //	                          the check reads the selector from the alerting rule's absent() expression and is report
@@ -32,8 +46,16 @@ import (
 var switchKnobs = []struct{ env, section, key, value string }{
 	{"ZOO_RESTART_REPEAT", "restart_limit", "repeat", "{limit: 2, window: 30m}"},
 	{"ZOO_RESTART_INTENSITY", "restart_limit", "intensity", "{limit: 3, window: 30m, backoff: 10m}"},
+	{"ZOO_RESTART_STORM", "restart_limit", "storm", "{limit: 3, window: 30m}"},
 	{"ZOO_PARTIAL_REVERT", "propose", "partial_revert", "true"},
+	{"ZOO_DEAD_LETTER", "dead_letter", "max_failures", "5"},
+	{"ZOO_INTAKE_MERGE", "intake", "merge", "{reflap_window: 15m}"},
+	{"ZOO_INTAKE_STORM", "intake", "storm", "{threshold: 20, window: 2m, collect: 30s, max_per_round: 10}"},
+	{"ZOO_REVERT_REVIEW", "verify", "revert_review", "{settle: 3m}"},
 }
+
+// stormLow: ZOO_INTAKE_STORM=low.
+const stormLow = "{threshold: 3, window: 2m, collect: 30s, max_per_round: 2}"
 
 // presentKnobs: switches the zoo templates already turn on. key "" = the whole top-level section is the switch.
 var presentKnobs = []struct{ env, section, key, value string }{
@@ -60,7 +82,11 @@ var promSourceRe = regexp.MustCompile(`(?m)^sources:\s*\n(?:[ \t#].*\n|\n)*?  pr
 func switchKnobsOn(rendered string, getenv func(string) string) (string, error) {
 	var err error
 	for _, k := range switchKnobs {
-		if rendered, err = sectionValueOn(rendered, getenv, k.env, k.section, k.key, k.value); err != nil {
+		get, value := getenv, k.value
+		if k.env == "ZOO_INTAKE_STORM" && strings.TrimSpace(getenv(k.env)) == "low" {
+			get, value = func(string) string { return "on" }, stormLow
+		}
+		if rendered, err = sectionValueOn(rendered, get, k.env, k.section, k.key, value); err != nil {
 			return "", err
 		}
 	}

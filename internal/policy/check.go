@@ -39,11 +39,14 @@ type Gate struct {
 // Tried: proposals (opened PRs) of f's action on f's object within window before now — the repeat limit's history.
 type Tried func(f contract.FixSpec, window time.Duration) int
 
+// Opened: PRs opened in the incident's namespace within window before now — the storm bound's history.
+type Opened func(window time.Duration) int
+
 // Check: the diagnosis as the policy lets it stand, in place: the op table, the allow-list (decide.AllowPolicy.Final),
-// the repeat-fix limit and its escalation ladder (decide.RepeatLimit). A root fix it stops is dropped (report only,
-// the reason says why); a mitigation it stops is report only. Returns what the repeat limit stopped, for the caller's
-// reason text and trace. A diagnosis that passes is left as it was.
-func (g *Gate) Check(d *contract.Diagnosis, tried Tried) []decide.Escalation {
+// the repeat-fix limit and its escalation ladder, then the storm bound (decide.RepeatLimit). A root fix it stops is
+// dropped (report only, the reason says why); a mitigation it stops is report only. Returns what the limits stopped,
+// for the caller's reason text and trace. A diagnosis that passes is left as it was.
+func (g *Gate) Check(d *contract.Diagnosis, tried Tried, opened Opened) []decide.Escalation {
 	if d == nil {
 		return nil
 	}
@@ -78,7 +81,13 @@ func (g *Gate) Check(d *contract.Diagnosis, tried Tried) []decide.Escalation {
 	if g.Repeat == nil || tried == nil {
 		return nil
 	}
-	return g.Repeat.Apply(d, tried)
+	out := g.Repeat.Apply(d, tried)
+	if opened != nil {
+		if e := g.Repeat.StormStop(d, opened); e != nil {
+			out = append(out, *e)
+		}
+	}
+	return out
 }
 
 // deny: why the op table does not let change f be proposed ("" = it does); mitigation: f is a mitigation.

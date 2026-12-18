@@ -102,6 +102,8 @@ func AxesOf(category string) (decide.Axes, bool) {
 }
 
 // verifyByWhere: the 1.1 category whose verify default (user config verify.defaults) checks a fix of that place.
+// Network (2026-12-17): the only fix of a network fault is the revert of a commit that changed the workload's own pod
+// template network fields (action_policy.revert_network_fields); the network_issue default checks it.
 var verifyByWhere = map[decide.Where]string{
 	decide.StartupConfig: "crash_loop_bad_config",
 	decide.RuntimeConfig: "crash_loop_bad_config",
@@ -111,6 +113,7 @@ var verifyByWhere = map[decide.Where]string{
 	decide.Capacity:      "traffic_spike",
 	decide.Image:         "image_config_error",
 	decide.Observability: "observability_gap",
+	decide.Network:       "network_issue",
 }
 
 // VerifyCategories: the categories whose verify default applies to a proposal, in order: the category itself, its

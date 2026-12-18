@@ -10,11 +10,24 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/server"
 )
 
+// optionOn: whether c turns on an option-status switch a knob of this file still writes (options have no On check in
+// the registry: observability_gap became an option on 2026-12-17).
+var optionOn = map[string]func(*server.Config) bool{
+	"observability_gap": func(c *server.Config) bool { return c.ObsGap != nil },
+}
+
 // switchOn: the registry's own test of whether c turns the switch key on (server.Switches).
 func switchOn(t *testing.T, c *server.Config, key string) bool {
 	t.Helper()
 	for _, s := range server.Switches {
 		if s.Key == key {
+			if s.On == nil {
+				on, ok := optionOn[key]
+				if !ok {
+					t.Fatalf("switch %s has no On check and no optionOn entry", key)
+				}
+				return on(c)
+			}
 			return s.On(c)
 		}
 	}
@@ -35,7 +48,7 @@ func loadRendered(t *testing.T, dir, s string) *server.Config {
 	return c
 }
 
-// Every knob of the switch measurement (the 6 of switchknobs.go and the older ones for differential, dep_localization
+// Every knob of the switch measurement (the 7 of switchknobs.go and the older ones for differential, dep_localization
 // and arbitration): on the zoo template, the knob
 // turns its registry switch on (as `remedy switches` decides it) and no other unverified switch changes; unset leaves
 // the template byte for byte; the two switches the template already has go off with off.
@@ -55,7 +68,7 @@ func TestSwitchKnobsRender(t *testing.T) {
 		t.Fatalf("unset changed the config (%v)", err)
 	}
 	for _, v := range []string{"", "off"} {
-		m := map[string]string{"ZOO_RESTART_REPEAT": v, "ZOO_RESTART_INTENSITY": v, "ZOO_PARTIAL_REVERT": v, "ZOO_OBS_GAP": v}
+		m := map[string]string{"ZOO_RESTART_REPEAT": v, "ZOO_RESTART_INTENSITY": v, "ZOO_RESTART_STORM": v, "ZOO_PARTIAL_REVERT": v, "ZOO_OBS_GAP": v, "ZOO_DEAD_LETTER": v, "ZOO_INTAKE_MERGE": v, "ZOO_INTAKE_STORM": v, "ZOO_REVERT_REVIEW": v}
 		if got, err := switchKnobsOn(cfg, env(m)); err != nil || got != cfg {
 			t.Fatalf("%q changed the config (%v)", v, err)
 		}
@@ -72,12 +85,19 @@ func TestSwitchKnobsRender(t *testing.T) {
 			t.Errorf("the zoo template no longer turns %s on: its knob's off arm compares nothing", k)
 		}
 	}
+	also := map[string]string{"ZOO_DEAD_LETTER": "dead_letter"} // the block of dead_letter.max_failures is the intake part's switch too
 	for _, tc := range []struct {
 		env, val, key string
 	}{
+		{"ZOO_DEAD_LETTER", "on", "dead_letter.max_failures"},
+		{"ZOO_INTAKE_MERGE", "on", "intake.merge"},
+		{"ZOO_INTAKE_STORM", "on", "intake.storm"},
+		{"ZOO_INTAKE_STORM", "low", "intake.storm"},
 		{"ZOO_RESTART_REPEAT", "on", "restart_limit.repeat"},
 		{"ZOO_RESTART_INTENSITY", "on", "restart_limit.intensity"},
+		{"ZOO_RESTART_STORM", "on", "restart_limit.storm"},
 		{"ZOO_PARTIAL_REVERT", "on", "propose.partial_revert"},
+		{"ZOO_REVERT_REVIEW", "on", "verify.revert_review"},
 		{"ZOO_OBS_GAP", "on", "observability_gap"},
 		{"ZOO_OP_PRECISION", "on", "gate.op_precision"},
 		{"ZOO_HORIZONTAL_SCAN", "on", "horizontal_scan"},
@@ -96,7 +116,7 @@ func TestSwitchKnobsRender(t *testing.T) {
 			t.Errorf("%s=%s: %s on = %v\n%s", tc.env, tc.val, tc.key, !want, got)
 		}
 		for _, s := range server.Switches {
-			if s.Status == server.SwitchUnverified && s.Key != tc.key && s.On(c) != baseOn[s.Key] {
+			if s.Status == server.SwitchUnverified && s.Key != tc.key && s.Key != also[tc.env] && s.On(c) != baseOn[s.Key] {
 				t.Errorf("%s=%s also changed %s", tc.env, tc.val, s.Key)
 			}
 		}
@@ -105,7 +125,10 @@ func TestSwitchKnobsRender(t *testing.T) {
 		}
 	}
 	// the values: the documented defaults
-	c := loadRendered(t, dir, must2(switchKnobsOn(cfg, env(map[string]string{"ZOO_RESTART_REPEAT": "on", "ZOO_RESTART_INTENSITY": "on", "ZOO_OBS_GAP": "on"}))))
+	c := loadRendered(t, dir, must2(switchKnobsOn(cfg, env(map[string]string{"ZOO_RESTART_REPEAT": "on", "ZOO_RESTART_INTENSITY": "on", "ZOO_RESTART_STORM": "on", "ZOO_OBS_GAP": "on"}))))
+	if b := c.RestartLimit.Storm; b == nil || b.Limit != 3 || time.Duration(b.Window) != 30*time.Minute {
+		t.Errorf("storm %+v", b)
+	}
 	if r := c.RestartLimit.Repeat; r.Limit != 2 || time.Duration(r.Window) != 30*time.Minute {
 		t.Errorf("repeat %+v", r)
 	}
@@ -114,6 +137,20 @@ func TestSwitchKnobsRender(t *testing.T) {
 	}
 	if g := c.ObsGap; g.Source != "prometheus" || g.Definitions.Dir != "obsgap-defs" || g.OpenPRs {
 		t.Errorf("obsgap %+v", g)
+	}
+	both := loadRendered(t, dir, must2(switchKnobsOn(cfg, env(map[string]string{"ZOO_INTAKE_MERGE": "on", "ZOO_INTAKE_STORM": "on"}))))
+	if m, s := both.Intake.Merge, both.Intake.Storm; m == nil || time.Duration(m.ReflapWindow) != 15*time.Minute || s == nil ||
+		s.Threshold != 20 || time.Duration(s.Window) != 2*time.Minute || time.Duration(s.Collect) != 30*time.Second || s.MaxPerRound != 10 || both.Intake.Alerts == nil {
+		t.Errorf("intake merge %+v storm %+v alerts %v", m, s, both.Intake.Alerts != nil)
+	}
+	if s := loadRendered(t, dir, must2(switchKnobsOn(cfg, env(map[string]string{"ZOO_INTAKE_STORM": "low"})))).Intake.Storm; s == nil || s.Threshold != 3 || s.MaxPerRound != 2 {
+		t.Errorf("intake storm low %+v", s)
+	}
+	if d := loadRendered(t, dir, must2(switchKnobsOn(cfg, env(map[string]string{"ZOO_DEAD_LETTER": "on"})))).DeadLetter; d == nil || d.MaxFailures != 5 || d.Window != 0 || d.File != "" {
+		t.Errorf("dead_letter %+v", d)
+	}
+	if rr := loadRendered(t, dir, must2(switchKnobsOn(cfg, env(map[string]string{"ZOO_REVERT_REVIEW": "on"})))).Verify.RevertReview; rr == nil || time.Duration(rr.Settle) != 3*time.Minute {
+		t.Errorf("revert_review %+v", rr)
 	}
 }
 

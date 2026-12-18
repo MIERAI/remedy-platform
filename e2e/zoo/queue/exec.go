@@ -56,6 +56,26 @@ func (shellTransport) Run(ctx context.Context, m *Machine, script string) (strin
 	return out.String(), nil
 }
 
+// Stream runs script on the machine with its stdout copied into w (a TSDB pack: tens of MB, not held in memory);
+// up to 20 minutes.
+func (shellTransport) Stream(ctx context.Context, m *Machine, script string, w io.Writer) error {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
+	defer cancel()
+	var cmd *exec.Cmd
+	if m.SSH == "" {
+		cmd = exec.CommandContext(ctx, "bash", "-s")
+	} else {
+		cmd = exec.CommandContext(ctx, "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=30", m.SSH, m.Shell)
+	}
+	cmd.Stdin = strings.NewReader(machinePrelude(m) + script)
+	var errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = w, &errb
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%s: %v: %s", m.Label, err, redact(strings.TrimSpace(errb.String())))
+	}
+	return nil
+}
+
 func machinePrelude(m *Machine) string {
 	p := ""
 	if m.Prelude != "" {
@@ -91,6 +111,8 @@ type Plan struct {
 	IDs     []string
 	Lanes   int
 	SetDir  string // local dir shipped to the machine ("" = built-in set)
+	// KnowledgeDir: the job's knowledge directory on the controller ("" = none), shipped to <work>/queue-knowledge/<job>
+	KnowledgeDir string
 
 	FeedIdleSec int // ZOO_FEED_IDLE_TIMEOUT of a feed batch (seconds)
 }
@@ -106,6 +128,9 @@ func (p Plan) BatchEnv() (map[string]string, error) {
 	}
 	if p.SetDir != "" {
 		e["ZQ_SETDIR"] = p.Cluster.WorkDir + "/queue-sets/" + j.Set
+	}
+	if p.KnowledgeDir != "" {
+		e["ZQ_KNOWLEDGEDIR"] = p.Cluster.WorkDir + "/queue-knowledge/" + batchSafe.ReplaceAllString(j.ID, "_")
 	}
 	var lines, keys []string
 	for _, k := range sortedKeys(j.Env) {
@@ -156,6 +181,14 @@ func (p Plan) LaunchScript() (string, error) {
 		fmt.Fprintf(&b, "S=$(x %s)/queue-sets/%s; rm -rf \"$S\"; mkdir -p \"$S\"\nbase64 -d <<'ZQ_EOF_SET' | tar -xz -C \"$S\"\n%s\nZQ_EOF_SET\n",
 			shq(p.Cluster.WorkDir), p.Job.Set, tgz)
 	}
+	if p.KnowledgeDir != "" {
+		tgz, err := tarGzKnowledge(p.KnowledgeDir)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&b, "K=$(x %s)/queue-knowledge/%s; rm -rf \"$K\"; mkdir -p \"$K\"\nbase64 -d <<'ZQ_EOF_KNOW' | tar -xz -C \"$K\"\n%s\nZQ_EOF_KNOW\n",
+			shq(p.Cluster.WorkDir), batchSafe.ReplaceAllString(p.Job.ID, "_"), tgz)
+	}
 	b.WriteString(`if command -v setsid >/dev/null 2>&1; then setsid -f bash "$B/run.sh" "$B" >/dev/null 2>&1 </dev/null; else nohup bash "$B/run.sh" "$B" >/dev/null 2>&1 </dev/null & fi
 sleep 1; echo started
 `)
@@ -169,15 +202,42 @@ func tarGz(dir string) (string, error) {
 		return "", fmt.Errorf("no *.yaml in %s", dir)
 	}
 	sort.Strings(files)
+	names := make([]string, len(files))
+	for i, f := range files {
+		names[i] = filepath.Base(f)
+	}
+	return tarGzFiles(files, names)
+}
+
+// tarGzKnowledge packs a knowledge directory: rules/*.yaml (at least one) and overrides.yaml when present.
+func tarGzKnowledge(dir string) (string, error) {
+	files, err := filepath.Glob(filepath.Join(dir, "rules", "*.yaml"))
+	if err != nil || len(files) == 0 {
+		return "", fmt.Errorf("no rules/*.yaml in %s", dir)
+	}
+	sort.Strings(files)
+	names := make([]string, len(files))
+	for i, f := range files {
+		names[i] = "rules/" + filepath.Base(f)
+	}
+	ov := filepath.Join(dir, "overrides.yaml")
+	if _, err := os.Stat(ov); err == nil {
+		files, names = append(files, ov), append(names, "overrides.yaml")
+	}
+	return tarGzFiles(files, names)
+}
+
+// tarGzFiles packs files under the given names, base64 (wrapped).
+func tarGzFiles(files, names []string) (string, error) {
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
-	for _, f := range files {
+	for i, f := range files {
 		data, err := os.ReadFile(f)
 		if err != nil {
 			return "", err
 		}
-		if err := tw.WriteHeader(&tar.Header{Name: filepath.Base(f), Mode: 0o644, Size: int64(len(data))}); err != nil {
+		if err := tw.WriteHeader(&tar.Header{Name: names[i], Mode: 0o644, Size: int64(len(data))}); err != nil {
 			return "", err
 		}
 		if _, err := tw.Write(data); err != nil {
@@ -556,14 +616,16 @@ func quoteAll(ss []string) []string {
 }
 
 // ArchiveScript prints the small result files of a batch as base64 tar.gz: everything except the bulky parts (the
-// remedy database, the regression fixtures, the replay fixtures, TSDB copies). state/ai-runs stays: what the model was
+// remedy database, the regression fixtures, TSDB copies and packs). state/ai-runs stays: what the model was
 // shown and asked, turn by turn, is what a diagnosis is analysed from (2026-12-11: a controller that dropped the whole
-// state dir left the evidence of 89 runs on the machines).
+// state dir left the evidence of 89 runs on the machines). The replay fixtures stay too (2026-12-17: tens of KB per
+// scenario, and without them a run cannot be replayed away from its machine); their TSDB pack (*.tsdb.tar.*, tens of
+// MB) comes separately, streamed (PackListScript).
 func ArchiveScript(cl *Cluster, batch string) string {
 	return exports(map[string]string{"ZQ_BATCH": cl.WorkDir + "/queue/" + batch}) + `B=$(x "$ZQ_BATCH")
 cd "$B" || exit 1
 echo "@@ARCHIVE"
-tar -czf - --exclude=regression --exclude='*.db' --exclude='*.db-*' --exclude=fixtures --exclude='*.tsdb' --exclude=tsdb . 2>/dev/null | base64
+tar -czf - --exclude=regression --exclude='*.db' --exclude='*.db-*' --exclude='*.tsdb.tar.*' --exclude='*.tsdb' --exclude=tsdb . 2>/dev/null | base64
 echo "@@END"
 `
 }

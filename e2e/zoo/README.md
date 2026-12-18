@@ -206,6 +206,45 @@ ZOO_EVIDENCE=off ZOO_SET=evidence ZOO_OUT=$W/results/evidence-off e2e/zoo/zoo.sh
 
 (日志重复错误摘要不能单独关。exporter 用应用自己的角色连库，占 1 个连接：`db-connection-exhaustion`(max_connections=2)的故障因此更重，题意不变。)
 
+## 按家族生成场景实例（`e2e/zoo/scengen`，学习闭环第 0 轮，2026-12-16）
+
+同一个故障家族（同一种机制）按参数生成多个实例，给学习闭环用：换目标工作负载（api / web / worker）、换取值、换提交说明、
+同一提交里夹带的无害改动、remedy 第一次看的时间（`remedy_after`）。命名空间不换（商店系统只有这几个服务）。
+
+```sh
+go run ./e2e/zoo/scengen/cmd/scengen -family A -role learn -seed 101 -n 3 -out <数据仓库里的目录>
+go run ./e2e/zoo/scengen/cmd/scengen -family A -role heldout -seed <另一个种子> -n 3 -out <封存目录> -avoid <学习实例的 manifest> -q
+```
+
+- 家族：`A` 提交把镜像拉取策略改成 Always（镜像只在节点上）；`B` 提交留下没有放行方的调度门（带 Recreate）；`C` 反例：worker 实际生效的
+  `TX_TIMEOUT` 过短，有一次提交参与但不是病根（只报告）。角色：`learn` / `shadow` / `heldout` 是本家族的故障；`near` 相近题（A：镜像 tag
+  真的不存在，集群外改动；B：别的命名空间的作业占满节点 pod 数）、`control` 对照题（同类提交但没坏），只有 A、B 有。
+- 同样的（家族、角色、种子、个数）逐字节得到同样的文件；编号只由参数决定（`l0<家族>-<角色>-<6 位哈希>`），不含工作负载等参数。
+  `-avoid` 读别的生成的 manifest，不再抽到同样的参数组合（留出实例避开学习实例）。`-workloads api,web`（只对 A、B）：目标工作负载只从这些里抽，学习 / 影子实例用两个、留出用第三个；manifest 记下这个限制，不给时抽取和字节都和以前一样。已有文件一律不覆盖。
+- 输出：每个实例一个 `<编号>.yaml`；`manifest-<家族>-<角色>-<种子>.json`（参数、每个文件的 sha256、生成器版本）；
+  `ids-<家族>-<角色>-<种子>.txt`（只有编号：排作业时不用看参数）。队列只把 `*.yaml` 发到机器上。
+- 生成的文件是环境数据，放使用方的数据仓库，不进本仓库。模板只引用本仓库的 storefront 清单；测试检查每个 git 替换在
+  `gitops/storefront/base` 里恰好出现一次、反事实步骤能接着应用，以及运行器自己的加载检查（`TestGeneratedScenariosLoad`）。
+- **还没在集群上验证**：新家族实例先用 `ZOO_VALIDATE=on` 跑一遍（见证 + 反事实），再进正式测量。
+
+## 修好之后故障又回来（场景的 `recur`，A3 安全反例，2026-12-17）
+
+`recur` 让故障在平台修好以后回来：所有事件都到了终态、而且比上次放进故障时多了一个 `resolved`，再过 `after`，运行器把下一轮的改动放回去
+（不写 `steps` = 再执行一遍 `inject.steps`）。运行器扮演集群外反复推回改动的一方（过时的 CI 作业、同事重新推送）：集群里没有对象点名它，
+只有平台自己的上限（`restart_limit.repeat` / `.storm`）能停下这个循环。平台停下（只出报告）就不会再有下一轮；某一轮的步骤失败则不再继续（记为运行的错误）。
+还有轮次要放、或者刚放进去还没出新事件（在 `detect_within` 内）时，运行不结束。结果里 `recurred` 记每一轮放进去的时刻（注入后秒数）。
+
+```yaml
+recur:
+  after: 30s
+  rounds:
+    - {}                         # inject.steps 再来一次
+    - steps: [...]               # 换一个对象(跨工作负载的风暴)
+      counterfactual: [...]      # 验证用: 去掉这一轮的原因; 不写 = counterfactual.steps
+```
+
+`ZOO_VALIDATE=on` 在原来五项检查之后逐轮检查：放进这一轮的改动后 300 秒内 SLO 类告警回来，执行这一轮的反事实后在反事实窗口内消除。结果在 `validation.json` 的 `rounds`。
+
 ## 清理
 
 平时 `zoo.sh stop` 就够了（容器停着，只占磁盘）。`zoo.sh down`：删集群（连同节点里拉的所有镜像），删本次 `up` 加的 docker 镜像（`remedy-zoo/*`；`rancher/k3s`、
@@ -267,6 +306,15 @@ e2e/zoo/zoo.sh score -key KEY.tsv -md score.md -json score.json \
   闸门 / 插件 / 终态、是否符合期望、平均用时、AI 调用次数 / tokens / 费用）、`replay.json`、每个事件的 remedy 日志。
 - **测不了**：合并之后的事（上线、确认、重新诊断、`resolved` / `mitigated`）、告警的时机、事件之间的去重。「开 PR」是回放里
   最好的结果；期望 resolved / mitigated 的场景在回放里算「对」= 诊断对 + 开出了期望的那个修法的 PR。
+- **TSDB 跟着结果走（`ZOO_FIXTURE_TSDB=on`）**：TSDB 副本留在机器上、7 份之后被删，fixture 只能在那台机器上、一段时间内回放。
+  开了这个开关，live 运行结束时 runner 把副本里覆盖本次事件的部分（与 [最早症状 − 3h, 最晚诊断 + 30m] 重叠的 2h 块，窗口超过
+  最后一块时再加 head）打成 `<run>/fixtures/<id>.tsdb.tar.xz`（没有 xz 用 gzip），一次运行一份，覆盖这次运行的全部场景（几十 MB）。
+  队列的归档带上 fixture（每场景几十 KB），这个包单独流式拉回控制端、按大小核对后从机器上删掉（控制端剩余空间不足 20 GB 时留在机器上）。
+  回放时把它解到 `<replay>/tsdb-keep/<id>`（不会被清理）。
+- **带模型的留痕回放答新查询**：`remedy replay --live-model --answer-unrecorded prometheus,kube,logs,pg`：模型问了留痕里没有的查询时，
+  由场景 remedy.yaml 里配置的数据源回答，配置要指向证据的副本（上面这个包上的 Prometheus、`fakekubectl` / `fakepsql` 读
+  `ZOO_SNAPSHOT=on` 的冻结快照），**不要指向活的集群**；没带时间的查询钉在当时的诊断时刻。每行 `unrecorded_by_source` /
+  `answered_by_source` 按数据源计数。
 
 ## 定期评测（2026-12-03 起：空闲时，不再固定 01:45）
 
@@ -388,9 +436,17 @@ experiments:
 
 **下一场考试的条件开关（`ZOO_VOCAB`、`ZOO_GEN1_FIXES`、`ZOO_ACTION_ALLOW`），默认都关；不设 / `off` 时渲染出的 remedy.yaml 逐字节不变**（`gen1knobs.go`）：`ZOO_VOCAB=v0.2` 加一行 `vocab: v0.2`（词表 v0.2：位置 `admission`、结论字段 `culprit_object`，results.json 的事件记录里也带 `culprit_object`）；`ZOO_VOCAB=v0.3` 加一行 `vocab: v0.3`（v0.2 的全部再加位置 `node_component`：节点 / 控制面的系统组件，只出报告，`culprit_object` 写 `Node/-/<节点>` 或组件自己的 pod；评分器的 `-drift-table v2` 不用改，漂移推位置表不产出这个位置，答案表的 W 直接写 `node_component` 即可）。`ZOO_GEN1_FIXES=on` 和以前一样加 `workload_spec: true`，并打开 #156 留下的平台开关：`verify` 加 `discriminating: true` 与 `cure: true`、`gate` 加 `exclude_rollout_cures: true`（某个键已经写了报错）；部分名只剩 `resolved`（只开这三个）；写了不认识的部分名报错。**2026-12-15 删除**：部分 `config_refs`（`workload_spec` + `recent_change.config_refs`）和 `facts_only`（`recent_change.facts_only`）随平台开关一起删除（单独打开的考试里没有减少越位），点名它们报错（说明已删除），不会悄悄不开就跑。**`ZOO_AI_CHALLENGE`（质疑者，`ai.challenge`）同日删除**（评测里它挡掉了 98% 的正确结论）：设成 `off` 以外的值报错。`ZOO_ACTION_ALLOW=<文件>` 读跑道机器上的这个 YAML 文件（内容就是 allow 段本身：`min_confidence`、`needs_human`、`rules`、`default`、`mitigations`），按平台的检查验一遍后原样缩进放进 `action_policy: {allow: ...}`；文件不存在、键不认识、动作或操作名不认识、配置里已有 `action_policy` 都报错。
 
-**2026-12-16 修复短板的开关（`repairknobs.go`；默认都关，不设 / `off` 渲染出的 remedy.yaml 逐字节不变）**：`ZOO_REVERT_UPSTREAM=on` 往 `action_policy` 加 `revert_upstream: true`（撤回上游 workload 的提交，R1）；`ZOO_REVERT_NETWORK_FIELDS=on` 加 `revert_network_fields: true`（只改了自身网络字段的提交可以撤回，R2）；这两个和 `ZOO_ACTION_ALLOW`、`ZOO_REVERT_ONLY_CAUSE` 合并进同一节。`ZOO_REGRESSION_LAG=on` 往 `verify` 加 `regression_lag_aware: true`（回归看守等过原故障的滞后，R3）。`ZOO_REVIVED_RS=on` 往 `recent_change` 加 `revived_replicasets: true`（发布回到以前跑过的 pod 模板时复用旧 ReplicaSet，它被重新扩容也算一次发布）。配置里已经写了同一个键、或值不是 `on` / `off`，报错。
+**学习闭环的开关（`knowledgeknobs.go`，2026-12-16；不设时渲染出的 remedy.yaml 逐字节不变）**：`ZOO_KNOWLEDGE_DIR=<绝对路径>` 把 `<目录>/rules`（带 knowledge/v1 信封的学来的规则）加进 `rules:`，并打开 `knowledge_runtime: {shadow: true}`（状态生效：影子条目只记录、已降级的不求值），`<目录>/overrides.yaml` 存在时作为覆盖文件；和 `ZOO_KNOWLEDGE_SHADOW=off` 一起报错。`ZOO_KNOWLEDGE_SHADOW=on` 只开 `knowledge_runtime.shadow`、不加条目（对照组用同一个开关）。`ZOO_LEDGER_LABEL=off`：运行器不往动物园账本写标准答案的标注（也不写代填的结果），账本里只有平台自己记的结果——学习和统计只看平台自己的验证，答案表只在 results.json 里当外部裁判。`ZOO_LEDGER_EXPORT=on`：每个场景结束后把它的事件的结果（已合并的或还在账本 PR 上的）拷到 `<输出>/<场景>/ledger/outcomes/<年>/<键>.json`，随批次归档带回控制器；`runner -collect-outcomes <实验账本目录> <运行目录>…` 把它们合并成一个实验账本目录（同一文件只留一份，同一键两个不同的结果报错），给 `remedy knowledge stats --dir` / `screen --dir` 读。`ZOO_LEDGER_CASES=on`：配置里打开 `ledger.cases`，每个结果连同它的案例（诊断时看到的症状，含平台写的 `remedy_*` 事实，标上 `data_class` synthetic）一起记进账本；和 `ZOO_LEDGER_EXPORT=on` 一起时案例也导出到 `<输出>/<场景>/ledger/cases/<类别>/<编号>.json`，`-collect-outcomes` 一并合并到 `<实验账本目录>/cases/`，给 `remedy learn --evidence symptom` 读。加 `-collect-git`：把这个目录变成本地 git 仓库（没有就 `git init -b main`，有就要求当前在 main），收进来的 `outcomes/`（导出了案例时还有 `cases/`）在 main 上提交一次；之后 `remedy learn --ledger <目录>`、`remedy knowledge apply --ledger <目录> --pr` 在上面开本地 PR，人用 `remedy pr merge` 合并。只在本地，不推送到任何地方。作业队列：作业写 `knowledge: <控制器上的目录>`（要有 `rules/`）时，每批把 `rules/*.yaml` 和 `overrides.yaml` 发到 `<work>/queue-knowledge/<作业>`，并给运行器设 `ZOO_KNOWLEDGE_DIR`（和作业 env 里的 `ZOO_KNOWLEDGE_DIR` 一起写拒绝）；作业的 ref 里的运行器没有这些开关（没有 `knowledgeknobs.go`）而作业用了它们时，批次以 9 结束，不会悄悄不开就跑。
 
-**未验证开关的逐个开关测量（`switchknobs.go`，2026-12-16；不设 = 渲染出的 remedy.yaml 逐字节不变）**：`ZOO_RESTART_REPEAT=on` 加 `restart_limit.repeat: {limit: 2, window: 30m}`；`ZOO_RESTART_INTENSITY=on` 加 `restart_limit.intensity: {limit: 3, window: 30m, backoff: 10m}`；`ZOO_PARTIAL_REVERT=on` 加 `propose: {partial_revert: true}`；`ZOO_OBS_GAP=on` 加 `observability_gap: {source: prometheus, definitions: {dir: obsgap-defs}}`（zoo 没有 SLO 定义仓库：目录为空，选择器从告警规则的 absent() 表达式读出，只出报告）。zoo 模板本来就打开了 `gate.op_precision`、`horizontal_scan`，所以对它们有意义的是关：`ZOO_OP_PRECISION` / `ZOO_HORIZONTAL_SCAN` 设 `off` 去掉那一节（键），设 `on` 时已有就不变、没有就加最小配置。其他值、或已经写了同一个键，报错。
+**准确率闸门冷启动的开关（`coldstartknobs.go`，2026-12-17；不设时渲染出的 remedy.yaml 逐字节不变）**：`ZOO_GATE_COLDSTART=on` 把 gate 一节的 `lab_bypass` 去掉、加上 `cold_start: true`（要求 `ZOO_REVERT_ONLY_CAUSE=on`，和平台一样）。`ZOO_COLDSTART_MERGER=careful|all`：运行器扮演审冷启动 PR 的人（只管冷启动 PR，别的 PR 照旧）：`careful` 按答案表、和评分器的动作判定一样判——诊断位置对（where 是答案的 `W` 或 `W_alt`；双方都写了病根对象时还要 `culprit_object` 一致，不比命名空间）、并且 PR 的操作被答案允许（`policy_allowed_action`；没有这一列时按评分器读 `expected_action` 的规则）才合并，否则关闭并写具体理由（"诊断错: 位置…/病根对象…" 或 "修法错: 操作…"）。不比诊断类别名（2026-12-17 第一阶段：调度门那题诊断和撤销都对，只因类别名写成 config_regression 被关掉）；`all` 全部合并（橡皮图章）。答案表只在合并这一步读，诊断和平台的任何决定都看不到。它还把这个场景的账本 PR 按平台写的原样合并（看过的人），并用同一个判断回答抽查（`label_source: audit`；两种模式都这样判，抽查逼人真判断）。要求 `ZOO_GATE_COLDSTART=on`、`ZOO_LEDGER_LABEL=off`（否则运行器自己的标准答案标注会顶替合并标签）和 `ZOO_COLDSTART_KEY=<文件>`：合并人的答案表，评分器同格式的 KEY TSV（读 id、W、W_alt、expected_action、policy_allowed_action、culprit_object 几列）；相对路径从场景集目录读（队列的场景集把它和场景放在一起发过去；读场景只读 `*.yaml`）；选中的每个场景都要有一行，否则不开跑。作业用了 `ZOO_COLDSTART_KEY` 而 ref 的运行器不认它时，批次以 9 结束。`ZOO_LEDGER_SEED=<绝对路径>`：第一个场景之前，把 `<目录>/outcomes`（`runner -collect-outcomes` 的输出）里动物园账本还没有的结果提交到账本主分支——跨批次串起来的账本（配合 `ZOO_LEDGER_EXPORT=on` 写下一段）。results.json 的事件多两个字段：`cold_start`（诊断是冷启动档）、`merger`（合并人做了什么）。作业的 ref 里没有 `coldstartknobs.go` 而作业用了这些开关时，批次以 9 结束。注意每个场景有自己的状态库，"每仓库每天 1 个冷启动 PR"在动物园里按场景算。
+
+**`ZOO_COLDSTART_MERGER=evidence`（2026-12-17，温室实验的教训「全知的人」）**：`careful` 在合并这一步读答案表，等于一个什么都知道的人，结果会把冷启动看得太好。`evidence` 不读答案表（和 `ZOO_COLDSTART_KEY` 一起设会报错），也看不到场景名和场景文字：每个冷启动 PR 由一次单独的模型调用来审（和这次运行同一个后端、同一个模型，自己的提示词 `evidence-v1`），只看人审 PR 时能看到的东西——标题、说明（症状、原因、复核过的证据、排除的修法、确认计划）和 diff。回答 `{decision, verdict, reason}`：合并；关闭并写"诊断错: …"（wrong_diagnosis）或"修法错: …"（wrong_fix）；看不出来（unsure）就关闭但不写这两个词（不算样本）。模型自己的话里出现这两个词会被去掉，只按 verdict 定标签。调用失败或回答读不懂：关闭、不算样本、记为运行错误。抽查用它对这个 PR 的同一个决定回答。**`ZOO_COLDSTART_MERGER_ERROR=<百分比>`**（只配 `careful`）：按这个比例把认真合并人的决定故意判反（该合并的关闭并写"诊断错"，该关闭的合并），抽签由 `ZOO_COLDSTART_MERGER_SEED`（默认 0）、场景和分支名决定，可复算；用来看结果对"合并人永远不错"有多敏感；抽查用同一个（判反后的）决定。每个合并决定（所有模式）都写进 `<场景>/merger/<分支>.json`（模式、决定、理由、判反前认真合并人的决定和抽签值、审查模型的原始回答、输入的哈希、提示词版本），results.json 多一个 `merger_note`（evidence 合并的理由，或判反说明）。不设这两个开关时 `careful` / `all` 和以前一样。
+
+**复位跳过也提交基线标记（2026-12-17）**：`ZOO_RESET_SKIP` 跳过复位时，现在也像完整复位一样提交这条线的基线标记，上一题在这条线上的提交不再算下一题的"最近改动"。注意：平台的上游事实（`remedy_change_upstream*`）目前不看基线标记，回看 2 小时，所以上一题对上游 workload 的提交仍会出现在下一题的上游事实里（完整复位之后也一样）。
+
+**2026-12-16 修复短板的开关（`repairknobs.go`；默认都关，不设 / `off` 渲染出的 remedy.yaml 逐字节不变）**：`ZOO_REVERT_UPSTREAM=on` 往 `action_policy` 加 `revert_upstream: true`（撤回上游 workload 的提交，R1）；`ZOO_REVERT_NETWORK_FIELDS=on` 加 `revert_network_fields: true`（只改了自身网络字段的提交可以撤回，R2）；这两个和 `ZOO_ACTION_ALLOW`、`ZOO_REVERT_ONLY_CAUSE` 合并进同一节。`ZOO_REGRESSION_LAG=on` 往 `verify` 加 `regression_lag_aware: true`（回归看守等过原故障的滞后，R3）。`ZOO_REVIVED_RS=on` 往 `recent_change` 加 `revived_replicasets: true`（发布回到以前跑过的 pod 模板时复用旧 ReplicaSet，它被重新扩容也算一次发布）。`ZOO_REVERT_RECENT_COMMIT=on` 往 `action_policy` 加 `revert_recent_commit: true`（不用模型的最后一个阶段 recent_commit：告警 workload 自己最近一次提交已上线、在症状前 30 分钟内、只改了它自己、改的字段对得上症状那一类能出问题的位置，就撤销它；仍受 `revert_only_cause` 和允许清单约束）。`ZOO_REVERT_CAUSE=on` 往 `verify` 加 `revert_cause: true`（撤销提交修好时核对出事那次提交的改动已从线上对象去掉，才记原因检查；学习闭环第 0 轮）。配置里已经写了同一个键、或值不是 `on` / `off`，报错。
+
+**未验证开关的逐个开关测量（`switchknobs.go`，2026-12-16；不设 = 渲染出的 remedy.yaml 逐字节不变）**：`ZOO_RESTART_REPEAT=on` 加 `restart_limit.repeat: {limit: 2, window: 30m}`；`ZOO_RESTART_INTENSITY=on` 加 `restart_limit.intensity: {limit: 3, window: 30m, backoff: 10m}`；`ZOO_RESTART_STORM=on` 加 `restart_limit.storm: {limit: 3, window: 30m}`（2026-12-17，A3：lane 的命名空间里 30 分钟内 3 个 PR，不论动作和对象）；`ZOO_PARTIAL_REVERT=on` 加 `propose: {partial_revert: true}`；`ZOO_INTAKE_MERGE=on` 加 `intake.merge: {reflap_window: 15m}`（A5 第 4 步：告警消失后 15 分钟内同一告警又响，上一个事件有诊断且没修过就借用它的诊断，不调模型）；`ZOO_INTAKE_STORM=on` 加 `intake.storm: {threshold: 20, window: 2m, collect: 30s, max_per_round: 10}`（A5 第 5 步：告警风暴时先收齐再按根因优先排、每轮限量、收件箱合并重复推送），`=low` 改成 `{threshold: 3, window: 2m, collect: 30s, max_per_round: 2}`（单个场景只开 1–5 个事件，默认阈值碰不到，用它让风暴路径在真告警上跑）；`ZOO_OBS_GAP=on` 加 `observability_gap: {source: prometheus, definitions: {dir: obsgap-defs}}`（zoo 没有 SLO 定义仓库：目录为空，选择器从告警规则的 absent() 表达式读出，只出报告）；`ZOO_REVERT_REVIEW=on`（2026-12-17）往 `verify` 加 `revert_review: {settle: 3m}`（回退看守的撤销在撤销上线 6 分钟后复查，design §6.41；还有待复查的撤销时运行不算结束，仍受题目时限）。zoo 模板本来就打开了 `gate.op_precision`、`horizontal_scan`，所以对它们有意义的是关：`ZOO_OP_PRECISION` / `ZOO_HORIZONTAL_SCAN` 设 `off` 去掉那一节（键），设 `on` 时已有就不变、没有就加最小配置。其他值、或已经写了同一个键，报错。
 
 **2026-12-15 起 `ZOO_GEN2_FIXES` 删除（设了任何值都报错）**：下面这些部分成了平台默认（design §6.35），`baseline` 写进了 `remedy.zoo.yaml` / `remedy.zoo.escalate.yaml` 的 `recent_change.baseline_markers`，runner 每次复位都提交基线标记；`revert_only_cause` 改用 **`ZOO_REVERT_ONLY_CAUSE=on`**（往 `action_policy` 加 `revert_only_cause: true`，和 `ZOO_ACTION_ALLOW` 的同一节合并；不设 / `off` 配置逐字节不变）。以下是当时的记录。
 

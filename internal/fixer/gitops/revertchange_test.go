@@ -112,6 +112,27 @@ const apiFile = "storefront/base/api.yaml"
 
 // A commit that changes api and the ConfigMap api references (volume storefront-faults) is undone as a whole; one
 // that also changes an unreferenced ConfigMap, or any Secret (even one api references), is left to a human.
+// A commit that changed the workload together with a network policy object (NetworkPolicy, Service, Ingress) is never
+// undone by revert-change: the allow-list's network rule (revert only) relies on it to keep those objects a human's.
+func TestRevertChangeRefusesNetworkObject(t *testing.T) {
+	if kustomizeBin() == nil {
+		t.Skip("no kustomize / kubectl: revert-change renders the history")
+	}
+	tgt := target("storefront-prod", "api")
+	for _, obj := range []string{
+		"---\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata: { name: allow-api }\nspec: { podSelector: {}, policyTypes: [Ingress] }\n",
+		"---\napiVersion: v1\nkind: Service\nmetadata: { name: api-extra }\nspec: { ports: [{ port: 80 }] }\n",
+		"---\napiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: { name: api }\nspec: { defaultBackend: { service: { name: api, port: { number: 80 } } } }\n",
+	} {
+		kind := strings.TrimPrefix(strings.Split(obj, "\n")[2], "kind: ")
+		wd := gitRepo(t)
+		commitEdits(t, wd, "api + "+kind, [3]string{apiFile, apiEnvGood, "env: [{ name: FAULTS_DIR, value: /tmp }]"}, [3]string{apiFile, "", obj})
+		if _, _, err := Apply(wd, tgt, revertChangeSpec()); err == nil || !strings.Contains(err.Error(), kind) {
+			t.Errorf("%s: %v", kind, err)
+		}
+	}
+}
+
 func TestRevertChangeWithReferencedConfigMap(t *testing.T) {
 	if kustomizeBin() == nil {
 		t.Skip("no kustomize / kubectl: revert-change renders the history")

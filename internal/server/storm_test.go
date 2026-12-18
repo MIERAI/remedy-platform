@@ -19,7 +19,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MIERAI/remedy-platform/internal/cascade"
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/deadletter"
 	"github.com/MIERAI/remedy-platform/internal/intake"
 	"github.com/MIERAI/remedy-platform/internal/port"
 	"github.com/MIERAI/remedy-platform/internal/source/prometheus"
@@ -92,6 +94,7 @@ type stormScript struct {
 	inputs []stormInput
 	errs   map[string]bool // owner names whose diagnosis errors
 	panics map[string]bool // owner names whose diagnosis panics
+	l0     map[string]bool // workload names whose diagnosis is L0 (nothing to fix)
 	mapper *intake.Mapper
 }
 
@@ -110,9 +113,12 @@ func roundUp(d time.Duration) time.Duration {
 	return d
 }
 
-// newStormScript: the storm at scale k (1 = 200 alerts).
-func newStormScript(t testing.TB, k int) *stormScript {
-	sc := &stormScript{errs: map[string]bool{}, panics: map[string]bool{}, mapper: stormMapper(t)}
+// newStormScript: the storm at scale k (1 = 200 alerts). l0Flaps: the re-flap variant (A5 step 4) — 3 × k more
+// workloads of ns-b whose pods flap not-ready (40 s cycles, 10 s clear, like the probes) and whose diagnosis is
+// "nothing to fix" (L0): the incident ends no-fix when the alert clears, so every re-fire is a new incident and a new
+// diagnosis (the probes' re-fires are correlated already).
+func newStormScript(t testing.TB, k int, l0Flaps ...bool) *stormScript {
+	sc := &stormScript{errs: map[string]bool{}, panics: map[string]bool{}, l0: map[string]bool{}, mapper: stormMapper(t)}
 	scan := func(labels map[string]string, on ...span) {
 		sc.series = append(sc.series, stormSeries{labels: labels, on: on})
 		for _, sp := range on {
@@ -138,6 +144,18 @@ func newStormScript(t testing.TB, k int) *stormScript {
 			sc.errs[owner] = true
 		}
 		scan(map[string]string{"alertname": "KubeJobFailuresRepeated", "namespace": "ns-c", "owner_name": owner}, whole(10*time.Second))
+	}
+
+	if len(l0Flaps) > 0 && l0Flaps[0] {
+		for i := range 3 * k {
+			w := fmt.Sprintf("edge%02d", i)
+			sc.l0[w] = true
+			on := []span{{5 * time.Second, 40 * time.Second}}
+			for f := 50 * time.Second; f < stormClear; f += 40 * time.Second {
+				on = append(on, span{f, min(f+30*time.Second, stormClear)})
+			}
+			scan(map[string]string{"alertname": "KubePodNotReady", "namespace": "ns-b", "pod": w + "-5f6d7c8b9a-k2j4m"}, on...)
+		}
 	}
 
 	// the callers' burn alerts (scanner) and RED alerts (push)
@@ -353,6 +371,9 @@ func (d *stormDiag) Diagnose(_ context.Context, s contract.Symptom) (contract.Di
 		return contract.Diagnosis{}, errors.New("model: upstream error")
 	case d.sc.panics[name]:
 		panic("diagnoser plugin bug")
+	case d.sc.l0[name]:
+		return contract.Diagnosis{Schema: contract.SchemaDiagnosis, Symptom: s.ID, By: "ai",
+			Conclusion: &contract.Conclusion{Category: "transient", Layer: contract.L0NoFix, Confidence: 0.8}}, nil
 	case root:
 		return contract.Diagnosis{Schema: contract.SchemaDiagnosis, Symptom: s.ID, By: "ai",
 			Conclusion: &contract.Conclusion{Category: "resource_limit_misconfiguration", Layer: contract.L1Config, Confidence: 0.9},
@@ -411,15 +432,46 @@ type stormResult struct {
 	UnseenMetric     int // sum of remedy_intake_unseen_total
 	UnseenListed     int // sum of the counts the rounds' unseen lines listed
 	PromQueries      int // queries to the (fake) Prometheus over the whole run
+	// intake.merge / intake.storm
+	Reflaps      int            // incidents closed with a re-flap's borrowed diagnosis (no model call)
+	L0Calls      int            // diagnoser calls for the flapping L0 workloads (re-flap variant)
+	PRs          int            // PRs opened (the root's fix is the only landable one)
+	PRsNotRoot   int            // PRs of any incident but the root (parked, correlated, re-flap: must be 0)
+	StormPasses  int            // passes in a storm
+	MaxWaiting   int            // most incidents waiting in one round
+	StormLines   []string       // the operator's lines
+	StormMetrics string         // /metrics of the storm at the end
+	ByOwner      map[string]int // diagnoser calls per target name
 }
 
-func runStorm(t *testing.T, k int, deadLetter bool) stormResult {
+// runStorm: maxFailures > 0 turns the incidents' dead letters on (dead_letter.max_failures).
+func runStorm(t *testing.T, k int, deadLetter bool, maxFailures ...int) stormResult {
 	t.Helper()
+	r := stormRun{k: k, deadLetter: deadLetter}
+	if len(maxFailures) > 0 {
+		r.maxFailures = maxFailures[0]
+	}
+	return runStormWith(t, r)
+}
+
+// stormRun: one run's script and switches.
+type stormRun struct {
+	k           int
+	deadLetter  bool
+	maxFailures int
+	l0Flaps     bool               // the re-flap variant of the script
+	merge       *IntakeMergeConfig // intake.merge (nil = off)
+	storm       *IntakeStormConfig // intake.storm (nil = off)
+}
+
+func runStormWith(t *testing.T, run stormRun) stormResult {
+	t.Helper()
+	k, deadLetter := run.k, run.deadLetter
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil))) // the panicking diagnoser logs a stack every pass
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
-	sc := newStormScript(t, k)
+	sc := newStormScript(t, k, run.l0Flaps)
 	clk := &clock{t: t0}
 	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "storm.db"))
 	if err != nil {
@@ -435,14 +487,26 @@ func runStorm(t *testing.T, k int, deadLetter bool) stormResult {
 		dl = &intake.DeadLetters{File: dlFile, Now: clk.now}
 	}
 	prom := &stormProm{sc: sc}
-	s, err := New(Deps{Scanners: []intake.Scanner{&intake.Alerts{Q: prom, Mapper: sc.mapper, DeadLetters: dl}}, Diagnoser: diag,
+	opts := Options{Cascade: CascadeConfig{}.options()} // PR mode, the config's defaults (hold + correlate, one worker)
+	deps := Deps{Scanners: []intake.Scanner{&intake.Alerts{Q: prom, Mapper: sc.mapper, DeadLetters: dl}}, Diagnoser: diag,
 		Store: st, Ledger: &unsafeLedger{}, Reporter: &nopReporter{}, Proposer: &fakeProposer{forge: forge}, Forge: forge,
-		Verifier: verifierStub(), Now: clk.now, Log: slog.New(slog.NewTextHandler(io.Discard, nil))},
-		Options{Cascade: CascadeConfig{}.options()}) // PR mode, the config's defaults (hold + correlate, one worker)
+		Verifier: verifierStub(), Now: clk.now, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	cfg := &Config{Intake: IntakeConfig{Merge: run.merge, Storm: run.storm}}
+	var storm *cascade.Storm
+	if p := cfg.batchingPolicy(opts); p != nil { // as Build wires it (storm.go)
+		deps.Admission, storm = p, p.Storm
+	}
+	s, err := New(deps, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if run.maxFailures > 0 {
+		s.d.DeadLetters = &deadletter.Policy{MaxFailures: run.maxFailures, Window: 2 * time.Hour}
+	}
 	hook := &intake.Webhook{Mapper: sc.mapper, Sink: s.Accept, DeadLetters: dl}
+	if storm != nil {
+		hook.Sink = s.AcceptMerged(storm)
+	}
 
 	ctx := context.Background()
 	res := stormResult{Fates: map[string]int{}, FatesInWindow: map[string]int{}, States: map[string]int{}, FailingCalls: map[string]int{}}
@@ -503,6 +567,11 @@ func runStorm(t *testing.T, k int, deadLetter bool) stormResult {
 		}
 		for _, nc := range dl.RoundUnseen() {
 			res.UnseenListed += nc.Count
+		}
+		res.StormLines = append(res.StormLines, storm.Lines()...)
+		if c, on := storm.Current(); on {
+			res.StormPasses++
+			res.MaxWaiting = max(res.MaxWaiting, c.Waiting)
 		}
 		if top := dl.Round(); len(top) > 0 {
 			res.RoundLines++
@@ -585,6 +654,15 @@ func runStorm(t *testing.T, k int, deadLetter bool) stormResult {
 		if inc.State != StateResolved && inc.State != StateRejected {
 			res.StillOpen++
 		}
+		if inc.PR != nil {
+			res.PRs++
+			if inc.Symptom.Target.Name != "db" || inc.Symptom.Kind != intake.KindCrashLoop {
+				res.PRsNotRoot++
+			}
+		}
+		if inc.Symptom.Annotations[cascade.AnnotationReflapOf] != "" {
+			res.Reflaps++
+		}
 		switch {
 		case inc.Diagnosis != nil && strings.HasPrefix(inc.Diagnosis.Source, "correlated:"):
 			res.Correlated++
@@ -627,7 +705,18 @@ func runStorm(t *testing.T, k int, deadLetter bool) stormResult {
 		}
 	}
 	res.PromQueries = prom.queries
+	for name := range sc.l0 {
+		res.L0Calls += diag.byOwner[name]
+	}
+	if storm != nil {
+		var m strings.Builder
+		if err := storm.WriteMetrics(&m); err != nil {
+			t.Fatal(err)
+		}
+		res.StormMetrics = m.String()
+	}
 	res.DiagnoserCalls = diag.calls
+	res.ByOwner = diag.byOwner
 	if !diag.rootAt.IsZero() {
 		res.RootFirstAt, res.RootCallIndex = diag.rootAt.Sub(t0), diag.rootIndex
 	}
@@ -658,6 +747,20 @@ func (r stormResult) log(t *testing.T) {
 	if r.Letters != nil || r.UnmappedMetric > 0 {
 		fmt.Fprintf(&b, "dead letters %d (file %d bytes); unmapped metric %d; round lines %d listing %d (most names %d); unseen metric %d (listed %d)\n",
 			len(r.Letters), r.LettersFileBytes, r.UnmappedMetric, r.RoundLines, r.RoundListed, r.RoundMaxNames, r.UnseenMetric, r.UnseenListed)
+	}
+	if r.Reflaps > 0 || r.L0Calls > 0 || r.StormPasses > 0 || r.StormMetrics != "" {
+		fmt.Fprintf(&b, "re-flaps %d; L0 flapping workloads' calls %d; PRs %d (not the root's %d); passes in a storm %d, most waiting %d\n",
+			r.Reflaps, r.L0Calls, r.PRs, r.PRsNotRoot, r.StormPasses, r.MaxWaiting)
+		for i, l := range r.StormLines { // the first three and the last
+			if i < 3 || i == len(r.StormLines)-1 {
+				fmt.Fprintf(&b, "  storm line %d/%d: %s\n", i+1, len(r.StormLines), l)
+			}
+		}
+		for _, l := range strings.Split(strings.TrimSpace(r.StormMetrics), "\n") {
+			if l != "" && !strings.HasPrefix(l, "#") {
+				fmt.Fprintf(&b, "  metric: %s\n", l)
+			}
+		}
 	}
 	fmt.Fprintf(&b, "prometheus queries %d (%.2f a pass)\n", r.PromQueries, float64(r.PromQueries)/float64(r.Rounds))
 	fmt.Fprintf(&b, "passes %d; pass wall time max %s mean %s; heap peak %.1f MB", r.Rounds, r.RoundMax, r.RoundMean, float64(r.HeapPeak)/(1<<20))
@@ -753,6 +856,23 @@ func TestStormLarge(t *testing.T) {
 	}
 }
 
+// Scale 10 with every switch of the storm on (A5 steps 3–5: dead_letter with max_failures 5, intake.merge, intake.storm)
+// against every switch off: memory bounded (< 200 MB), nothing lost, no PR but the root's, the root earlier in the
+// diagnoser's order, diagnoser calls ≤ 30% of off. Skipped with -short, and with -race (two large runs: too slow).
+func TestStormLargeAllSwitches(t *testing.T) {
+	if testing.Short() || raceDetector {
+		t.Skip("large storm: -short / -race")
+	}
+	off := runStorm(t, 10, false)
+	all := runStormWith(t, stormRun{k: 10, deadLetter: true, maxFailures: 5, merge: &IntakeMergeConfig{}, storm: &IntakeStormConfig{}})
+	all.log(t)
+	if all.Fates[fateLost] != 0 || all.PRsNotRoot != 0 || all.HeapPeak > 200<<20 || all.RootCallIndex >= off.RootCallIndex ||
+		10*all.DiagnoserCalls > 3*off.DiagnoserCalls {
+		t.Errorf("all switches: lost %d, PRs not the root's %d, heap %d MB, root call #%d (off #%d), calls %d (off %d)", all.Fates[fateLost],
+			all.PRsNotRoot, all.HeapPeak>>20, all.RootCallIndex, off.RootCallIndex, all.DiagnoserCalls, off.DiagnoserCalls)
+	}
+}
+
 // Switch dead_letter on (A5 step 2): the 2 unparseable pushes are in the dead-letter file (metadata and a redacted
 // excerpt, not the body), the 32 unmapped alerts are counted and listed (the Watchdog is dropped by its ignore rule, on
 // purpose); nothing else changes — every other number is the baseline. What still leaves no record: the 16 swallowed
@@ -775,5 +895,120 @@ func TestStormDeadLetters(t *testing.T) {
 	if r.UnmappedMetric != 32 || r.RoundListed != 32 || r.RoundMaxNames > 10 || r.RoundLines == 0 {
 		t.Errorf("unmapped: metric %d, listed %d in %d lines (most names %d); want 32, 32, ≤ 10 names a line",
 			r.UnmappedMetric, r.RoundListed, r.RoundLines, r.RoundMaxNames)
+	}
+}
+
+// Switch dead_letter.max_failures (A5 step 3) on, max 5: the 4 failing batch owners (3 erroring, 1 panicking) are
+// diagnosed 5 times each and parked, instead of in every pass while their alert fires (59). A side effect, pinned:
+// the owners are root candidates (job failed) of ns-c, and while they stayed open / diagnosing they held ns-c's
+// service-level incidents until their alerts cleared (closed without a diagnosis); parked, they hold nothing, so those
+// incidents are admitted and share a lead's diagnosis (correlated, no model call) — 268 → 50 diagnoser calls, report
+// errors 236 → 20 (the 20 failures counted), and 3 fewer re-fires swallowed (the released ones closed when cleared).
+func TestStormParksFailingIncidents(t *testing.T) {
+	r := runStorm(t, 1, true, 5)
+	r.log(t)
+	if len(r.FailingCalls) != 4 {
+		t.Fatalf("failing owners %v, want 4", r.FailingCalls)
+	}
+	for name, n := range r.FailingCalls {
+		if n != 5 {
+			t.Errorf("failing owner %s diagnosed %d times, want 5 (then parked)", name, n)
+		}
+	}
+	got := map[string]int{"lost": r.Fates[fateLost], "calls": r.DiagnoserCalls, "report-errors": r.ReportErrors,
+		"correlated": r.Correlated, "closed-unseen": r.ClosedUnseen, "swallowed": r.Fates[fateSwallowed],
+		"incidents": r.Incidents, "still-open": r.StillOpen, "root-call-index": r.RootCallIndex, "pr-open": r.States[StatePROpen]}
+	want := map[string]int{"lost": 0, "calls": 50, "report-errors": 20, "correlated": 202, "closed-unseen": 50, "swallowed": 13,
+		"incidents": 282, "still-open": 30, "root-call-index": 13, "pr-open": 1}
+	for k, w := range want {
+		if got[k] != w {
+			t.Errorf("%s = %d, want %d", k, got[k], w)
+		}
+	}
+}
+
+// Switch intake.merge (A5 step 4), on the re-flap variant: 3 workloads whose pods flap not-ready with a "nothing to
+// fix" (L0) diagnosis — off, every re-fire is a new incident and a new diagnosis (15 each: 45 calls); on, each workload
+// is diagnosed once and its re-fires borrow that diagnosis (no call, report only, closed when cleared). On the default
+// storm the switch changes no count but who shares: the probes' re-fires borrow from their own previous incident
+// instead of the workload's lead (83 re-flaps, still 140 shared diagnoses, still 268 calls).
+func TestStormReflapMerge(t *testing.T) {
+	off := runStormWith(t, stormRun{k: 1, l0Flaps: true})
+	on := runStormWith(t, stormRun{k: 1, l0Flaps: true, merge: &IntakeMergeConfig{}})
+	off.log(t)
+	on.log(t)
+	got := map[string]int{"off-l0-calls": off.L0Calls, "on-l0-calls": on.L0Calls, "off-calls": off.DiagnoserCalls, "on-calls": on.DiagnoserCalls,
+		"on-reflaps": on.Reflaps, "off-lost": off.Fates[fateLost], "on-lost": on.Fates[fateLost], "on-prs-not-root": on.PRsNotRoot, "on-prs": on.PRs,
+		"on-root-call-index": on.RootCallIndex}
+	want := map[string]int{"off-l0-calls": 45, "on-l0-calls": 3, "off-calls": 314, "on-calls": 270,
+		"on-reflaps": 123, "off-lost": 0, "on-lost": 0, "on-prs-not-root": 0, "on-prs": 1, "on-root-call-index": 15}
+	for k, w := range want {
+		if got[k] != w {
+			t.Errorf("%s = %d, want %d", k, got[k], w)
+		}
+	}
+	def := runStormWith(t, stormRun{k: 1, merge: &IntakeMergeConfig{}})
+	checkBaseline(t, def, map[string]int{"unmapped": 33, "unparseable": 2})
+	if def.Reflaps != 83 {
+		t.Errorf("default storm: re-flaps %d, want 83", def.Reflaps)
+	}
+}
+
+// Switch intake.storm (A5 step 5) on the default storm, defaults (threshold 20 within 2m, collect 30s, 10 a round):
+// the storm starts at the second pass (27 incidents); new incidents wait 30 s, the first tries go before the failing
+// owners' retries, so the root is the 7th diagnoser call instead of the 13th (6 downstream diagnoses before it instead
+// of 12; in the fake clock it is diagnosed at +50 s instead of +20 s: the collect delay — with real diagnoses of a minute
+// each, 6 calls ahead instead of 12 is the earlier root). 10 repeated webhook deliveries are merged in the inbox. The
+// cost, pinned: 259 calls (268 off): the failing owners lose 3 passes each to the collect delay (−12), and 3 ns-a
+// callers' push incidents that waited past the root's opening are held by it until the hold timeout and then diagnosed
+// although their alert was resolved meanwhile (+3; a push "resolved" does not close an undiagnosed incident — gap 4 of
+// the A5 design, not this switch's).
+func TestStormBatching(t *testing.T) {
+	r := runStormWith(t, stormRun{k: 1, storm: &IntakeStormConfig{}})
+	r.log(t)
+	got := map[string]int{"lost": r.Fates[fateLost], "calls": r.DiagnoserCalls, "calls-others": r.CallsOthers, "root-call-index": r.RootCallIndex,
+		"root-first-at-s": int(r.RootFirstAt / time.Second), "prs": r.PRs, "prs-not-root": r.PRsNotRoot, "incidents": r.Incidents,
+		"max-waiting": r.MaxWaiting, "storm-passes": r.StormPasses}
+	want := map[string]int{"lost": 0, "calls": 259, "calls-others": 35, "root-call-index": 7, "root-first-at-s": 50, "prs": 1, "prs-not-root": 0,
+		"incidents": 279, "max-waiting": 9, "storm-passes": 90}
+	for k, w := range want {
+		if got[k] != w {
+			t.Errorf("%s = %d, want %d", k, got[k], w)
+		}
+	}
+	for _, m := range []string{"remedy_intake_storm 1\n", "remedy_intake_storms_total 1\n", "remedy_intake_inbox_merged_total 10\n"} {
+		if !strings.Contains(r.StormMetrics, m) {
+			t.Errorf("metrics lack %q:\n%s", m, r.StormMetrics)
+		}
+	}
+	if len(r.StormLines) != r.StormPasses || !strings.Contains(r.StormLines[0], "2026-12-15T10:00:10Z") {
+		t.Errorf("storm lines %d for %d passes in a storm; first %q", len(r.StormLines), r.StormPasses, r.StormLines[0])
+	}
+}
+
+// Every switch of the storm on (dead_letter with max_failures 5, intake.merge, intake.storm) against every switch off,
+// on the re-flap variant — the A5 design's pass criteria (§3): nothing lost; no PR but the root's (parked, shared and
+// re-flap incidents never propose); diagnoser calls ≤ 30% of off (55 of 314: 18%); the failing owners parked after 5
+// calls; the flapping L0 workloads diagnosed no more than once each; the root earlier in the diagnoser's order.
+func TestStormAllSwitches(t *testing.T) {
+	off := runStormWith(t, stormRun{k: 1, l0Flaps: true})
+	on := runStormWith(t, stormRun{k: 1, l0Flaps: true, deadLetter: true, maxFailures: 5, merge: &IntakeMergeConfig{}, storm: &IntakeStormConfig{}})
+	on.log(t)
+	if on.Fates[fateLost] != 0 || on.PRsNotRoot != 0 || on.PRs != 1 {
+		t.Errorf("lost %d, PRs %d (not the root's %d)", on.Fates[fateLost], on.PRs, on.PRsNotRoot)
+	}
+	if on.DiagnoserCalls != 55 || off.DiagnoserCalls != 314 || 10*on.DiagnoserCalls > 3*off.DiagnoserCalls {
+		t.Errorf("diagnoser calls on %d, off %d; want 55 and 314 (≤ 30%%)", on.DiagnoserCalls, off.DiagnoserCalls)
+	}
+	for name, n := range on.FailingCalls {
+		if n != 5 {
+			t.Errorf("failing owner %s diagnosed %d times, want 5", name, n)
+		}
+	}
+	if on.L0Calls > 3 {
+		t.Errorf("flapping L0 workloads diagnosed %d times, want ≤ 3", on.L0Calls)
+	}
+	if on.RootCallIndex != 6 || off.RootCallIndex != 15 {
+		t.Errorf("root call index on %d, off %d; want 6, 15", on.RootCallIndex, off.RootCallIndex)
 	}
 }

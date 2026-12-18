@@ -40,7 +40,8 @@ func DefaultWiring() Wiring {
 		Proposer: func(c *Config, st port.Store, f port.Forge, srcs port.Sources) (Proposer, error) {
 			p := &propose.Proposer{Store: st, Forge: f, Fixer: fixer.New(c.Path(c.FixersDir)), MaxPRsPerDay: c.Limits.PRsPerRepoPerDay,
 				VerifyDefaults: c.Verify.Defaults, MitigationDefaults: c.Verify.Mitigation, NoIssues: !c.Propose.IssuesOn(), PartialRevert: c.Propose.PartialRevert, Fixes: c.FixesOf(),
-				Consistency: c.consistency(srcs), DiscriminatingVerify: c.Verify.Discriminating}
+				Consistency: c.consistency(srcs), DiscriminatingVerify: c.Verify.Discriminating,
+				FallbackVerify: c.Verify.Fallback.spec(), RoundAfterMerge: c.Verify.RevertReview != nil}
 			if op := c.Gate.OpPrecision; op != nil && c.Ledger.Repo != "" {
 				p.OpGate = &gate.OpPrecision{Ledger: ledger.New(RepoForge{Local: localgit.New(), GitHub: github.New()}, c.LedgerRepo()),
 					Window: op.Window, MinSamples: op.MinSamples, Threshold: op.Threshold}
@@ -72,6 +73,16 @@ func (r RepoForge) pick(repo string) port.Forge {
 func (r RepoForge) Open(ctx context.Context, repo, branch, title, body, workdir string) (port.PR, error) {
 	return r.pick(repo).Open(ctx, repo, branch, title, body, workdir)
 }
+
+// OpenDraft: a draft PR on the forge of repo (propose.DraftOpener; both forges open drafts).
+func (r RepoForge) OpenDraft(ctx context.Context, repo, branch, title, body, workdir string) (port.PR, error) {
+	d, ok := r.pick(repo).(propose.DraftOpener)
+	if !ok {
+		return port.PR{}, fmt.Errorf("forge for %s cannot open draft PRs", repo)
+	}
+	return d.OpenDraft(ctx, repo, branch, title, body, workdir)
+}
+
 func (r RepoForge) Get(ctx context.Context, repo, id string) (port.PR, error) {
 	return r.pick(repo).Get(ctx, repo, id)
 }
@@ -96,7 +107,8 @@ func (a *ProposeAdapter) Propose(ctx context.Context, inc port.Incident) (Propos
 	if inc.Diagnosis == nil {
 		return ProposeResult{}, fmt.Errorf("incident %s has no diagnosis", inc.ID)
 	}
-	in := propose.Input{Incident: inc.ID, Symptom: inc.Symptom, Diagnosis: *inc.Diagnosis, PreviousFixes: inc.PreviousFixes}
+	in := propose.Input{Incident: inc.ID, Symptom: inc.Symptom, Diagnosis: *inc.Diagnosis, PreviousFixes: inc.PreviousFixes,
+		ColdStart: inc.Diagnosis.GateTier == contract.GateTierColdStart} // coldstart.go: the root track only (Handle)
 	var notes []string
 	if propose.MitigationTried(inc.Tried) < propose.MaxMitigations {
 		if ok, why := propose.MitigationEligible(*inc.Diagnosis); ok {
