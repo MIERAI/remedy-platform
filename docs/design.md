@@ -1164,11 +1164,12 @@ dep_localization: {source: prometheus, max_depth: 4, max_nodes: 12, where: suspe
 - **撤错了 → 把修法还给原事件**（`WithFixBack`）：修法从原事件的 `previous_fixes` 拿掉，已试列表里那一条的结果改成 `revert-wrong`（模型重新诊断时看得到"上次撤销是错的"）；原事件是 `report-only` / `not-effective` 且没有别的未结事件占着同一症状时，重新打开诊断；别的状态只拿掉已试、不动状态；已解决的不动。**同一事件同一修法只还一次**：已经有一条 `revert-wrong` 的，第二次只记录（不会无限"修 → 撤 → 修"）。
 - 修法再提时要开新的 PR：开关开着时，提案器对所有根治修法（不只是没有字段的）都在分支已有合并的 PR 时换新一轮编号（`propose.Proposer.RoundAfterMerge`，`-r2`、`-r3`…）。
 - 加载检查：必须开着回退看守（`verify.regression_watch` 或 `verify.trigger`）。
-- 动物园：`ZOO_REVERT_REVIEW=on` 写 `verify: {revert_review: {settle: 3m}}`（撤销上线 6 分钟后复查）；有待复查的撤销事件时运行不算结束（`server.ReviewPending`，仍受题目时限）。
+- **撤销没上线（2026-12-18 补）**：撤销事件自己可能停在 `report-only` / `rejected` / `no-fix`，撤销从没上线——比如动作白名单不放行任何止血（`mitigations: []`，动物园的 v2 白名单就是这样），或者人关掉了撤销 PR。这时修法**一直在线上**，原来的复查（从撤销上线算）永远等不到起点。现在改为从回退看守下判断的时间（撤销事件症状的 `starts_at`）算，记 `remedy.revert_kept`，满 2 个 settle 后看修法本身：看守点名的新告警在 [判断 + settle, 现在] 里**全停了**（修法一直在，告警自己停了）→ 回退判断错了，`revert-wrong`；还有一个在响 → `revert-confirmed`。触发告警这时不看（修法在线上，它说明的是修法管不管用，不是回退是不是修法引起的）。撤错时只把修法从已试列表拿掉、已试结果改成 `revert-wrong`，**不重开原事件**（修法还在线上）。
+- 动物园：`ZOO_REVERT_REVIEW=on` 写 `verify: {revert_review: {settle: 3m}}`（撤销上线 6 分钟后复查；撤销没上线时从回退判断起 6 分钟）；有待复查的撤销事件时运行不算结束（`server.ReviewPending`，仍受题目时限）。`ReviewPending` 直接从事件读：撤销已上线，或撤销事件已经停在上面三种状态之一而撤销没上线，都算待复查——不等复查那一轮先记下注解（2026-12-17 版只认"已记下上线时间"，撤销没上线时永远不是待复查，运行在撤销后 94 秒就结束了：评分 2026-12-18 第 4 组）。
 
 **内核**：`internal/server/server.go` +3 行（`Deps.RevertReview` 一个字段和它的注释；`act` 在验证之后调用一次 `reviewReverts`，关着时什么都不做），4266 → 4269。其余在 `internal/server/revertreview.go`（胶水）、`internal/verifycheck/revertreview.go`（复查的查询和判定）、`internal/server/regression.go`（关着时注解是 nil）。
 
-**验证**：重放闸门（a09ae6d 的 main 写的语料，7 个变体共 294 次处理）开关关着 0 差异。新测试：`TestRevertReviewWrong`（新告警还在 → `revert-wrong`、键 `inc.review`、原事件重开、已试拿掉；第二次撤错只记录）、`TestRevertReviewReturnedAndConfirmed`、`TestRevertReviewOff`、`TestRevertReviewOtherIncident`、`TestRevertReviewConfig`、`TestReviewRevert`、`TestOpStatsWrongRevert`、`TestStatsWrongRevert`、`TestRoundAfterMerge`、动物园开关 `TestSwitchKnobs`。
+**验证**：重放闸门（a09ae6d 的 main 写的语料，7 个变体共 294 次处理）开关关着 0 差异。新测试：`TestRevertReviewWrong`（新告警还在 → `revert-wrong`、键 `inc.review`、原事件重开、已试拿掉；第二次撤错只记录）、`TestRevertReviewReturnedAndConfirmed`、`TestRevertReviewOff`、`TestRevertReviewOtherIncident`、`TestRevertReviewConfig`、`TestReviewRevert`、`TestOpStatsWrongRevert`、`TestStatsWrongRevert`、`TestRoundAfterMerge`、动物园开关 `TestSwitchKnobs`；2026-12-18 补 `TestRevertReviewKept`、`TestReviewPendingStates`、`TestReviewRevertKept`。
 
 ### 6.42 合成数据实验里 AI 和人有同样的权限：直接操作与自由修复（`live_actions` / `free_repair`，2026-12-17，用户决定；默认关，登记未验证到 2027-01-31）
 
