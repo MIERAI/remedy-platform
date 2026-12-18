@@ -102,6 +102,7 @@ type Result struct {
 	Check        *contract.VerifyCheck
 	Contaminated []string
 	Ended        string // done | give-up | steps | time | model-error
+	Turns        int    // model calls
 }
 
 // Run: one session for a proposal. The response is OK when at least one command ran (the system may have changed, so
@@ -145,6 +146,7 @@ func (f *Free) Run(ctx context.Context, change contract.FixSpec, proposal string
 			res.Ended = "time"
 			break
 		}
+		res.Turns++
 		text, err := f.Model.Complete(ctx, head+tail(log)+"\nYour next reply (one JSON object):")
 		if err != nil {
 			res.Ended = "model-error"
@@ -207,6 +209,8 @@ func (f *Free) Run(ctx context.Context, change contract.FixSpec, proposal string
 		}
 		log = append(log, fmt.Sprintf("$ %s\n[exit %d]\n%s", cmd, code, shown))
 	}
+	_ = f.Audit.Write(Record{At: f.now(), Proposal: proposal, Session: session, Op: Plugin + "/" + OpFree, Phase: "end", Command: "(session)",
+		Turns: res.Turns, Ended: res.Ended})
 	if res.Commands == 0 {
 		resp.Error = "free repair ran no command (" + res.Ended + "): " + res.Summary
 		return resp, res, nil

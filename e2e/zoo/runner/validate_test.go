@@ -130,6 +130,22 @@ counterfactual:
 	if err := s.check(); err == nil {
 		t.Error("a counterfactual without steps fails the scenario check")
 	}
+	s = base()
+	s.CauseCheck = []Witness{{Kubectl: []string{"get", "deploy", "web", "-o", "jsonpath={.spec.replicas}"}, Contains: "0"}}
+	if err := s.check(); err != nil {
+		t.Errorf("a valid cause_check: %v", err)
+	}
+	s.CauseCheck = append(s.CauseCheck, Witness{Kubectl: []string{"get", "x"}})
+	if err := s.check(); err == nil {
+		t.Error("an invalid cause_check fails the scenario check")
+	}
+	s = base()
+	s.Control, s.Category, s.Accept = true, "none", nil
+	s.Expect.Fix, s.Expect.Outcome, s.Counterfactual = "none", "no-incident", nil
+	s.CauseCheck = []Witness{{Promql: "up", Expect: "== 0"}}
+	if err := s.check(); err == nil || !strings.Contains(err.Error(), "cause_check") {
+		t.Errorf("a control with a cause_check: %v", err)
+	}
 }
 
 // parseScenarioForTest: a scenario as loadScenarios reads it (strict fields), without the check.

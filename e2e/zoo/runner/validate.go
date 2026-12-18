@@ -68,6 +68,8 @@ type WitnessResult struct {
 	Desc string `json:"desc"`
 	OK   bool   `json:"ok"`
 	Got  string `json:"got,omitempty"`
+	// Err: the check could not be read (OK false says nothing then).
+	Err bool `json:"error,omitempty"`
 }
 
 type Validation struct {
@@ -78,8 +80,12 @@ type Validation struct {
 	Persisted      *bool             `json:"persisted,omitempty"`
 	RecoveredSec   *float64          `json:"recovered_s,omitempty"` // after the counterfactual steps
 	Rounds         []RoundValidation `json:"rounds,omitempty"`      // the recur rounds (recur.go)
-	Failures       []string          `json:"failures,omitempty"`
-	Pass           bool              `json:"pass"`
+	// CauseCheck / CauseCheckAfter: the scenario's cause_check with the fault in (each must hold) and after the
+	// counterfactual removed the cause (none may hold).
+	CauseCheck      []WitnessResult `json:"cause_check,omitempty"`
+	CauseCheckAfter []WitnessResult `json:"cause_check_after,omitempty"`
+	Failures        []string        `json:"failures,omitempty"`
+	Pass            bool            `json:"pass"`
 }
 
 const (
@@ -117,13 +123,13 @@ func evalWitness(w Witness, scalar func(string) (*float64, error), kube func(arg
 		}
 		v, err := scalar(q)
 		if err != nil {
-			r.Got = "error: " + err.Error()
+			r.Got, r.Err = "error: "+err.Error(), true
 			return r
 		}
 		ok, got, err := verify.Holds(v, w.Expect)
 		r.OK, r.Got = ok && err == nil, got
 		if err != nil {
-			r.Got = err.Error()
+			r.Got, r.Err = err.Error(), true
 		}
 		return r
 	}
@@ -136,7 +142,7 @@ func evalWitness(w Witness, scalar func(string) (*float64, error), kube func(arg
 	}
 	out, err := kube(nsArgs(args)...)
 	if err != nil {
-		r.Got = "error: " + err.Error()
+		r.Got, r.Err = "error: "+err.Error(), true
 		return r
 	}
 	switch {
@@ -230,6 +236,14 @@ func (r *runner) validateChecks(ctx context.Context, s *Scenario, dir string, re
 			} else if !cfAt.IsZero() && now.Sub(cleared) >= valClearHold {
 				rec := cleared.Sub(cfAt).Round(time.Second).Seconds()
 				v.RecoveredSec = &rec
+				if len(s.CauseCheck) > 0 {
+					v.CauseCheckAfter = r.runChecks(s.CauseCheck)
+					for _, w := range v.CauseCheckAfter {
+						if w.OK || w.Err {
+							fail("cause_check still holds (or cannot be read) after the counterfactual removed the cause: %s (got: %s)", w.Desc, w.Got)
+						}
+					}
+				}
 				within := valRecoverBy
 				if s.Counterfactual.Within > 0 {
 					within = s.Counterfactual.Within.D()
@@ -260,6 +274,14 @@ func (r *runner) validateChecks(ctx context.Context, s *Scenario, dir string, re
 				witnessed = true
 				v.Witness = r.runWitnesses(s)
 				v.failWitnesses(s)
+				if len(s.CauseCheck) > 0 {
+					v.CauseCheck = r.runChecks(s.CauseCheck)
+					for _, w := range v.CauseCheck {
+						if !w.OK {
+							fail("cause_check does not hold with the fault in: %s (got: %s)", w.Desc, w.Got)
+						}
+					}
+				}
 			}
 			if !persisted && now.Sub(firstSLO) >= valPersistAt {
 				persisted = true
@@ -309,9 +331,12 @@ func (r *runner) validateChecks(ctx context.Context, s *Scenario, dir string, re
 
 // runWitnesses: all witnesses; each must hold (a failing one is a failure of the question, recorded by the caller's
 // check below).
-func (r *runner) runWitnesses(s *Scenario) []WitnessResult {
+func (r *runner) runWitnesses(s *Scenario) []WitnessResult { return r.runChecks(s.Witness) }
+
+// runChecks: checks in the witness syntax against the lane.
+func (r *runner) runChecks(ws []Witness) []WitnessResult {
 	var out []WitnessResult
-	for _, w := range s.Witness {
+	for _, w := range ws {
 		out = append(out, evalWitness(w, r.scalar, func(a ...string) (string, error) { return r.kubectl(context.Background(), a...) }, r.subst))
 	}
 	return out
