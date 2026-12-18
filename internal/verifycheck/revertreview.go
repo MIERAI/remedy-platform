@@ -12,6 +12,13 @@ package verifycheck
 //     review toward "wrong";
 //   - neither → the regression went with the revert: confirmed.
 //
+// When the revert never went live (its incident ended report-only / rejected / no-fix: e.g. an action policy allows no
+// mitigation), the fix stayed live and the review looks at the fix instead (Kept, from the regression watch's
+// decision): the new alerts all stopped with the fix still in place → the regression was not the fix's (it passed
+// on its own): wrong; any still firing after the settle period → confirmed (the same window: from the decision plus
+// one settle period). The triggering alert is not read then
+// (with the fix in place it says whether the fix works, not whether the regression was the fix's).
+//
 // Only the platform's own signals are read (ALERTS of the namespace, the triggering alert); nothing about the fault
 // or the scenario.
 
@@ -30,8 +37,9 @@ type ReviewInput struct {
 	Namespace string
 	New       []string  // the alert identities the regression watch named (alertKey)
 	Trigger   string    // verify.TriggerQuery of the reverted incident's symptom ("" = not alert-born: not checked)
-	LiveAt    time.Time // the revert went live
+	LiveAt    time.Time // the revert went live (Kept: the regression watch decided)
 	Settle    time.Duration
+	Kept      bool // the revert never went live: the fix stayed (see the file comment)
 }
 
 // Due: when the review may decide — the revert live for two settle periods (the first lets the alerts clear, the
@@ -43,6 +51,7 @@ type ReviewResult struct {
 	Verdict   string   // contract.OutcomeRevertWrong | contract.OutcomeRevertConfirmed
 	Persisted []string // the new alerts that fired after the settle period
 	Returned  bool     // the triggering alert fired again after the revert went live
+	Cleared   bool     // Kept: every new alert stopped with the fix in place
 }
 
 // ReviewRevert decides the review at now (≥ in.Due()). An error leaves it undecided (asked again next pass).
@@ -53,7 +62,9 @@ func ReviewRevert(ctx context.Context, src port.Source, in ReviewInput, now time
 	}
 	var r ReviewResult
 	from := in.LiveAt.Add(in.Settle)
+	asked := false
 	if w := now.Sub(from); w >= time.Second && in.Namespace != "" && len(in.New) > 0 {
+		asked = true
 		q := fmt.Sprintf(`max_over_time(ALERTS{alertstate="firing",namespace=%q,alertname!~"Watchdog|InfoInhibitor",severity!="none"}[%ds])`,
 			in.Namespace, int(w.Seconds()))
 		seen, err := firing(ctx, vs, q, now)
@@ -66,6 +77,14 @@ func ReviewRevert(ctx context.Context, src port.Source, in ReviewInput, now time
 			}
 		}
 		sort.Strings(r.Persisted)
+	}
+	if in.Kept {
+		r.Cleared = asked && len(r.Persisted) == 0
+		r.Verdict = contract.OutcomeRevertConfirmed
+		if r.Cleared {
+			r.Verdict = contract.OutcomeRevertWrong
+		}
+		return r, nil
 	}
 	if w := now.Sub(from); in.Trigger != "" && w >= time.Second {
 		q := fmt.Sprintf("max_over_time((%s)[%ds:30s])", in.Trigger, int(w.Seconds()))

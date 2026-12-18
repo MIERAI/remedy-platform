@@ -59,6 +59,33 @@ func TestReviewRevert(t *testing.T) {
 	}
 }
 
+// Kept (the revert never went live): the fix stayed; the new alerts all stopped → wrong; one still firing →
+// confirmed; the triggering alert is not asked.
+func TestReviewRevertKept(t *testing.T) {
+	in := ReviewInput{Namespace: "shop", New: []string{"KubePodCrashLooping/db"}, Trigger: `max(ALERTS{alertname="DBDown"}) or vector(0)`,
+		LiveAt: live, Settle: 5 * time.Minute, Kept: true}
+	for _, c := range []struct {
+		name   string
+		alerts []prometheus.Sample
+		want   string
+	}{
+		{"cleared", nil, contract.OutcomeRevertWrong},
+		{"other alert only", []prometheus.Sample{alert("KubePodCrashLooping", "pod", "web-0")}, contract.OutcomeRevertWrong},
+		{"persisted", []prometheus.Sample{alert("KubePodCrashLooping", "pod", "db-0")}, contract.OutcomeRevertConfirmed},
+	} {
+		src := &reviewSrc{alerts: c.alerts, trigger: 1}
+		r, err := ReviewRevert(context.Background(), src, in, in.Due())
+		if err != nil || r.Verdict != c.want || r.Returned || len(src.asked) != 1 {
+			t.Errorf("%s: %+v %v %v", c.name, r, err, src.asked)
+		}
+	}
+	// nothing named: no alert query, never wrong
+	in.New = nil
+	if r, _ := ReviewRevert(context.Background(), &reviewSrc{}, in, in.Due()); r.Verdict != contract.OutcomeRevertConfirmed {
+		t.Errorf("no new alerts: %+v", r)
+	}
+}
+
 // timedTriggerSrc: the triggering alert fires over [on, off) (off zero = still firing); a max_over_time query answers 1
 // when its window [at-w, at] overlaps that.
 type timedTriggerSrc struct {
