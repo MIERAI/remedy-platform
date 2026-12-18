@@ -2,6 +2,8 @@ package verifycheck
 
 import (
 	"context"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -48,11 +50,62 @@ func TestReviewRevert(t *testing.T) {
 			t.Errorf("%s: %+v %v", c.name, r, err)
 		}
 		if !strings.Contains(strings.Join(src.asked, "\n"), `namespace="shop"`) || !strings.Contains(src.asked[0], "[300s]") ||
-			!strings.Contains(src.asked[1], "[600s:30s]") {
+			!strings.Contains(src.asked[1], "[300s:30s]") {
 			t.Errorf("%s: asked %v", c.name, src.asked)
 		}
 	}
 	if !in.Due().Equal(live.Add(10 * time.Minute)) {
 		t.Fatal(in.Due())
+	}
+}
+
+// timedTriggerSrc: the triggering alert fires over [on, off) (off zero = still firing); a max_over_time query answers 1
+// when its window [at-w, at] overlaps that.
+type timedTriggerSrc struct {
+	on, off time.Time
+	asked   []string
+}
+
+var rangeRe = regexp.MustCompile(`\[(\d+)s:30s\]`)
+
+func (s *timedTriggerSrc) Name() string { return "prometheus" }
+func (s *timedTriggerSrc) Query(_ context.Context, q port.Query) (port.Result, error) {
+	s.asked = append(s.asked, q.Expr)
+	m := rangeRe.FindStringSubmatch(q.Expr)
+	if m == nil {
+		return port.Result{Value: f(0)}, nil
+	}
+	n, _ := strconv.Atoi(m[1])
+	start := q.At.Add(-time.Duration(n) * time.Second)
+	if q.At.After(s.on) && (s.off.IsZero() || start.Before(s.off)) {
+		return port.Result{Value: f(1)}, nil
+	}
+	return port.Result{Value: f(0)}, nil
+}
+func (s *timedTriggerSrc) Vector(context.Context, string, time.Time) ([]prometheus.Sample, error) {
+	return nil, nil
+}
+
+// The original alert still clearing when the revert goes live is not "came back" (rr2-pg-on 2026-12-18: the crash
+// alert fired until ~40 s after the revert, the database recovering from the right fix, and the review said
+// symptom_returned). Only firing after the first settle period counts: re-raised, or never gone without the fix.
+func TestReviewRevertTriggerAfterSettle(t *testing.T) {
+	in := ReviewInput{Namespace: "shop", New: []string{"ErrorBudgetBurn/order-intake"}, Trigger: `max(ALERTS{alertname="DBDown"}) or vector(0)`,
+		LiveAt: live, Settle: 3 * time.Minute}
+	for _, c := range []struct {
+		name    string
+		on, off time.Time
+		want    string
+	}{
+		{"still clearing at the revert", live.Add(-10 * time.Minute), live.Add(40 * time.Second), contract.OutcomeRevertConfirmed},
+		{"cleared within the first settle", live.Add(-time.Minute), live.Add(3*time.Minute - time.Second), contract.OutcomeRevertConfirmed},
+		{"re-raised after the settle", live.Add(4 * time.Minute), live.Add(5 * time.Minute), contract.OutcomeRevertWrong},
+		{"never gone without the fix", live.Add(-10 * time.Minute), time.Time{}, contract.OutcomeRevertWrong},
+	} {
+		src := &timedTriggerSrc{on: c.on, off: c.off}
+		r, err := ReviewRevert(context.Background(), src, in, in.Due())
+		if err != nil || r.Verdict != c.want || r.Returned != (c.want == contract.OutcomeRevertWrong) {
+			t.Errorf("%s: %+v %v (asked %v)", c.name, r, err, src.asked)
+		}
 	}
 }

@@ -5,7 +5,11 @@ package verifycheck
 //
 //   - the new alerts the watch named still fire (or fire again) after the settle period → the revert did not end them,
 //     so the fix was not their cause: the revert was wrong;
-//   - the incident's own triggering alert came back after the revert → the fix was working: the revert was wrong;
+//   - the incident's own triggering alert fires after the settle period (it came back, or never went with the fix
+//     gone) → the fix was working: the revert was wrong. Read over the same window as the new alerts: until
+//     2026-12-18 it was read from the moment the revert went live, so an original alert still clearing then (a
+//     database still recovering from the right fix, ~40 s after the revert) counted as "came back" and biased the
+//     review toward "wrong";
 //   - neither → the regression went with the revert: confirmed.
 //
 // Only the platform's own signals are read (ALERTS of the namespace, the triggering alert); nothing about the fault
@@ -63,7 +67,7 @@ func ReviewRevert(ctx context.Context, src port.Source, in ReviewInput, now time
 		}
 		sort.Strings(r.Persisted)
 	}
-	if w := now.Sub(in.LiveAt); in.Trigger != "" && w >= time.Second {
+	if w := now.Sub(from); in.Trigger != "" && w >= time.Second {
 		q := fmt.Sprintf("max_over_time((%s)[%ds:30s])", in.Trigger, int(w.Seconds()))
 		res, err := src.Query(ctx, port.Query{Source: src.Name(), Expr: q, At: now, Name: "revert-review-trigger"})
 		if err != nil {
