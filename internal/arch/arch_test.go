@@ -60,7 +60,7 @@ func countLines(t *testing.T, p string) int {
 }
 
 // TestKernelSize: the kernel's non-test lines per package and in all (`go test ./internal/arch -run KernelSize -v`
-// prints them). Over KernelLimit it warns (a log line), it does not fail yet.
+// prints them). Over KernelLimit it fails (architecture v2 step A6: the architecture checks run in CI, 2026-12-17).
 func TestKernelSize(t *testing.T) {
 	files := kernelFiles(t)
 	dirs := make([]string, 0, len(files))
@@ -79,7 +79,7 @@ func TestKernelSize(t *testing.T) {
 	}
 	t.Logf("%-20s %5d (limit %d)", "kernel", total, KernelLimit)
 	if total > KernelLimit {
-		t.Logf("WARNING: the kernel is %d lines, over the limit of %d (architecture v2 §11)", total, KernelLimit)
+		t.Errorf("the kernel is %d lines, over the limit of %d (architecture v2 §11): move code out to a plugin, or raise KernelLimit with the user's decision", total, KernelLimit)
 	}
 }
 

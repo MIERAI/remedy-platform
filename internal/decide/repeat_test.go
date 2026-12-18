@@ -53,3 +53,56 @@ func TestRepeatLimitLadder(t *testing.T) {
 		t.Fatal("nil policy changed the diagnosis")
 	}
 }
+
+// The ladder as data: [human] skips the mitigation rung (both tracks report only); the default is as before.
+func TestRepeatLimitLadderData(t *testing.T) {
+	tried := func(f contract.FixSpec, w time.Duration) int {
+		if f.Op == "resync" {
+			return 2
+		}
+		return 0
+	}
+	p := &RepeatLimit{Limit: 2, Window: time.Hour, Ladder: []string{RungHuman}}
+	d := repeatDiag(true)
+	es := p.Apply(d, tried)
+	if len(es) != 1 || es[0].To != RungHuman || d.Fix != nil || !d.ReportOnly || !d.Mitigation.ReportOnly {
+		t.Fatalf("ladder [human]: %+v %+v", es, d)
+	}
+	p.Ladder = []string{RungMitigation, RungHuman}
+	d = repeatDiag(true)
+	if es := p.Apply(d, tried); len(es) != 1 || es[0].To != RungMitigation || d.Mitigation.ReportOnly {
+		t.Fatalf("ladder [mitigation, human]: %+v %+v", es, d)
+	}
+}
+
+// The storm bound: under it nothing changes; at it both tracks are report only for a human; nothing to propose, off or
+// nil = unchanged.
+func TestStormStop(t *testing.T) {
+	p := &RepeatLimit{Storm: RepeatBound{Limit: 3, Window: 30 * time.Minute}}
+	n := 2
+	opened := func(w time.Duration) int {
+		if w != 30*time.Minute {
+			t.Fatalf("window %s", w)
+		}
+		return n
+	}
+	d := repeatDiag(true)
+	if e := p.StormStop(d, opened); e != nil || d.Fix == nil || d.Mitigation.ReportOnly {
+		t.Fatalf("under: %+v %+v", e, d)
+	}
+	n = 3
+	d = repeatDiag(true)
+	e := p.StormStop(d, opened)
+	if e == nil || e.Action != StormAction || e.To != RungHuman || e.Count != 3 || d.Fix != nil || !d.ReportOnly || !d.Mitigation.ReportOnly {
+		t.Fatalf("at: %+v %+v", e, d)
+	}
+	d = repeatDiag(false)
+	d.Fix, d.ReportOnly = nil, true
+	if e := p.StormStop(d, opened); e != nil {
+		t.Fatal("nothing to propose: stopped")
+	}
+	var off *RepeatLimit
+	if d := repeatDiag(true); off.StormStop(d, opened) != nil || (&RepeatLimit{Limit: 2}).StormStop(d, opened) != nil || d.Fix == nil {
+		t.Fatal("off changed the diagnosis")
+	}
+}

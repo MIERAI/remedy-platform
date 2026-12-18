@@ -72,12 +72,11 @@ var Switches = []Switch{
 	// unverified: first-version features never measured
 	unverified("consistency", "symptom / action consistency check before a PR", whyFirst, func(c *Config) bool { return c.Consistency != nil }),
 	unverified("horizontal_scan", "after a verified fix, scan other workloads for the same defect", whyFirst, func(c *Config) bool { return c.HorizontalScan != nil }),
-	unverified("observability_gap", "which side an absent SLI is wrong on; definition-side changes", whyFirst, func(c *Config) bool { return c.ObsGap != nil }),
 	unverified("gate.op_precision", "per-op precision gate over a recent window", whyFirst, func(c *Config) bool { return c.Gate.OpPrecision != nil }, "safety_policy.op_precision"),
 	unverified("propose.partial_revert", "revert only the commit's changes inside the fix surface", whyFirst, func(c *Config) bool { return c.Propose.PartialRevert }),
-	unverified("kube_state.without", "leave evidence parts out (blocked / strays), for ablation", whyFirst, func(c *Config) bool { return c.KubeState != nil && len(c.KubeState.Without) > 0 }),
 	// unverified: waiting for the big test
 	unverified("restart_limit.repeat", "repeat-fix limit, then the escalation ladder", whyBigTest, func(c *Config) bool { return c.RestartLimit != nil && c.RestartLimit.Repeat != nil }, "safety_policy.repeat"),
+	unverified("restart_limit.storm", "storm bound: PRs of one namespace within a window, any action on any object, then a human (A3)", whyBigTest, func(c *Config) bool { return c.RestartLimit != nil && c.RestartLimit.Storm != nil }, "safety_policy.storm"),
 	unverified("restart_limit.intensity", "back off plugin calls that crash / time out repeatedly", whyBigTest, func(c *Config) bool { return c.RestartLimit != nil && c.RestartLimit.Intensity != nil }, "safety_policy.intensity"),
 	unverified("pipeline.arbitration", "conservative: later stages run too, a differing conclusion is a report-only conflict", whyBigTest, func(c *Config) bool { return c.Pipeline != nil && c.Pipeline.Arbitration == "conservative" }),
 	unverified("differential", "model-free differential diagnosis trees", whyBigTest, func(c *Config) bool { return c.Differential != nil && c.Differential.Enabled }, "differential.enabled"),
@@ -85,16 +84,21 @@ var Switches = []Switch{
 	unverified("knowledge_runtime.shadow", "model-free stages choose among active entries only; shadow entries are evaluated and recorded, never conclude; demoted ones are not evaluated", whyFirst, func(c *Config) bool { return c.KnowledgeRuntime != nil && c.KnowledgeRuntime.Shadow }),
 	// unverified: waiting for the closed loop
 	unverified("verify.discriminating", "verify checks that already held at detection are not evidence", whyClosedLoop, func(c *Config) bool { return c.Verify.Discriminating }),
-	unverified("ledger.cases", "every outcome is recorded with its case (the symptom with the platform's facts, marked with data_class) for learning from symptom facts", whyClosedLoop, func(c *Config) bool { return c.Ledger.Cases }),
-	unverified("verify.cure", "a resolution records cause_removed vs rollout", whyClosedLoop, func(c *Config) bool { return c.Verify.Cure }),
 	unverified("gate.cold_start", "a model conclusion stopped only for too few samples whose fix reverts the platform-found commit becomes a low-trust draft PR; merges become labels (1 in 5 audited)", whyClosedLoop, func(c *Config) bool { return c.Gate.ColdStart }, "safety_policy.accuracy_gate.cold_start"),
 	unverified("gate.exclude_rollout_cures", "rollout-only cures not counted accurate in the gate", whyClosedLoop, func(c *Config) bool { return c.Gate.ExcludeRolloutCures }),
 	unverified("verify.trigger", "resolve only after the triggering alert stops firing", whyClosedLoop, func(c *Config) bool { return c.Verify.Trigger }),
 	unverified("action_policy.revert_network_fields", "revert a commit that changed only the workload's own pod template network fields (hostAliases, dnsPolicy, dnsConfig, ports)", whyFirst, func(c *Config) bool { return c.ActionPolicy.RevertNetworkFields }, "safety_policy.revert_network_fields"),
-	unverified("verify.regression_lag_aware", "the regression watch waits out the original fault's lag (SLO burn alerts, alerts pending since the symptom, the upstream workload of a revert)", whyFirst, func(c *Config) bool { return c.Verify.RegressionLagAware }),
 	unverified("dead_letter", "intake: unparseable pushes to a dead-letter file (redacted excerpt), unmapped alerts counted and listed per round", whyFirst, func(c *Config) bool { return c.DeadLetter != nil }),
 	unverified("dead_letter.max_failures", "incidents: a step that keeps failing (error, panic, timeout, pass_max) is counted on the incident; at max_failures within window it is parked report-only for a human and never proposed", whyFirst, func(c *Config) bool { return c.DeadLetter != nil && c.DeadLetter.MaxFailures > 0 }),
+	unverified("intake.merge", "a re-fire within reflap_window of its previous incident's end borrows that incident's diagnosis when it had no fix (no model call, report only)", whyFirst, func(c *Config) bool { return c.Intake.Merge != nil }),
+	unverified("intake.storm", "under an alert storm: new incidents collected before the root-first order, diagnoses capped per admission round, repeated webhook deliveries merged in the inbox; storm lines and metrics", whyFirst, func(c *Config) bool { return c.Intake.Storm != nil }),
 	unverified("verify.fallback", "a proposal with no verify spec from its diagnosis or verify.defaults is checked by its triggering alert stopping plus workload health instead of being report-only", whyFirst, func(c *Config) bool { return c.Verify.Fallback != nil }),
+	unverified("verify.revert_review", "the regression watch's reverts are reviewed after a settle period: new alerts still firing or the symptom back = a wrong revert, recorded in the ledger, the fix may be proposed again once", whyFirst, func(c *Config) bool { return c.Verify.RevertReview != nil }),
+	unverified("knowledge_policy.dormant", "a demotion names its replacement (or none); remedy knowledge retest replays dormant (demoted) rules on recent ledger cases and wakes them to shadow where they would now be right and the active path failed", whyFirst, func(c *Config) bool { _, on := c.DormantPolicy(); return on }),
+	unverified("live_actions", "SYNTHETIC ONLY: after a diagnosis without a platform change, the model names one live op (restart, exec, k8s-delete, k8s-patch), applied directly and verified", whyFirst, func(c *Config) bool { return c.LiveActions != nil }),
+	unverified("live_actions.exec_evidence", "SYNTHETIC ONLY: the source exec (a command in a container) for the diagnosis and cause checks", whyFirst, func(c *Config) bool { return c.LiveActions != nil && c.LiveActions.ExecEvidence }),
+	unverified("free_repair", "SYNTHETIC ONLY: after a diagnosis without a platform change, a free repair session (the model runs any command in the lane's sandboxed shell), then verified; contamination marked", whyFirst, func(c *Config) bool { return c.FreeRepair != nil }),
+	unverified("free_repair.exec_evidence", "SYNTHETIC ONLY: the source exec for the diagnosis and cause checks", whyFirst, func(c *Config) bool { return c.FreeRepair != nil && c.FreeRepair.ExecEvidence }),
 	unverified("action_policy.revert_upstream", "revert-change may undo the commit of the upstream workload the platform's facts name (same namespace and repository)", whyFirst, func(c *Config) bool { return c.ActionPolicy.RevertUpstream }),
 
 	// default: on unless turned off
@@ -102,6 +106,8 @@ var Switches = []Switch{
 	onByDefault("action_policy.revert_only_cause", "revert a commit only when it removes just the cause (with workload_spec)", "safety_policy.revert_only_cause"),
 	onByDefault("action_policy.revert_recent_commit", "model-free: revert the alerting workload's most recent repository commit when its fields fit the symptom's family (stage recent_commit; with recent_change and workload_spec)"),
 	onByDefault("verify.revert_cause", "a resolved revert-change records a cause check when the culprit commit's change is gone from the live workload (with kube_state and workload_spec)"),
+	// on by default, no facts needed (2026-12-17, A6 switch cleanup; defaults.go)
+	onByDefault("verify.cure", "a resolution records what it rests on: cause_removed (a cause check held) or rollout (the fix only replaced pods); learning and the knowledge statistics leave rollout cures out"),
 	onByDefault("domain.enabled", "triage, then domain experts before the AI diagnosis (with an ai section)"),
 	onByDefault("domain.triage", "false = every expert on every incident (the comparison arm)"),
 	onByDefault("ai.evidence_trace", "record the context documents given / cited in each run"),
@@ -121,6 +127,11 @@ var Switches = []Switch{
 	option("ai.template_fixes", "pr | suggest: model-filled template fixes as PR or in the report only"),
 	option("domain.experts", "which domain experts run"),
 	option("domain.mode", "gate | prompt | both: how the look-alike checklists are given"),
+	// decided 2026-12-17 (A6 switch cleanup, research/2026-12-17-a6-switches): kept, off by default
+	option("observability_gap", "which side an absent SLI is wrong on; report only unless open_prs (fired in 21 of 46 zoo runs, report only, no effect on the incident; the manual command and the SLO repair plugin use it)"),
+	option("verify.regression_lag_aware", "the regression watch waits out the original fault's lag (SLO burn alerts, alerts pending since the symptom, the upstream workload of a revert); measured 2026-12-16, too few reverts to decide: kept off"),
+	option("kube_state.without", "leave evidence parts out (blocked / strays): an ablation instrument (ZOO_EVIDENCE=off), not a behaviour to adopt"),
+	option("ledger.cases", "every outcome is recorded with its case (the symptom with the platform's facts, marked with data_class) for learning from symptom facts: storage / data class, like regression and trace"),
 	option("vocab", "where vocabulary: v1 | v0.2 | v0.3"),
 	option("workload_spec", "give the diagnoser the rendered workload"),
 	option("recent_change.baseline_markers", "commit lines that mark a reset to a known baseline (environment data)"),
@@ -175,6 +186,8 @@ var notSwitches = map[string]string{
 	"knowledge_policy.promote":    "parameters: consecutive_correct",
 	"knowledge_policy.demote":     "parameters: shadow_failures / demoted_failures / window",
 	"observability_gap.callers":   "part of observability_gap",
+	"live_actions.verify":         "parameters: the live ops' check (source / within / hold)",
+	"free_repair.verify":          "parameters: the free repair's check (source / within / hold)",
 }
 
 // unverifiedOn: the unverified switches this config turns on.

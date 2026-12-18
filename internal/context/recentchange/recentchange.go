@@ -148,10 +148,7 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 	if ns == "" || name == "" || !dnsRe.MatchString(ns) || !dnsRe.MatchString(name) || s.StartsAt.IsZero() {
 		return nil
 	}
-	lb := p.lookback()
-	if b, ok := baselineLead(s.Target.Labels); ok && b < lb {
-		lb = b // recent_change.baseline_markers: nothing before the newest baseline commit is a recent change (rollout.go)
-	}
+	lb := p.LookbackFor(s.Target.Labels)
 	c, err := p.find(ctx, ns, name, s.StartsAt, lb)
 	if err != nil {
 		return fmt.Errorf("recent change: %w", err)
@@ -290,6 +287,23 @@ type running struct {
 // Find runs the queries for one target at the symptom start.
 func (p *Provider) Find(ctx context.Context, ns, name string, at time.Time) (Change, error) {
 	return p.find(ctx, ns, name, at, p.lookback())
+}
+
+// LookbackFor: the lookback for a symptom whose target carries labels: the configured one, cut at the newest baseline
+// commit when the workload spec context found one (recent_change.baseline_markers: nothing before it is a recent
+// change, rollout.go). Every recent-change finding of the symptom — the target's own, its upstream workloads', the
+// dependency localization's suspect — uses it, so they all agree on where "recent" starts.
+func (p *Provider) LookbackFor(labels map[string]string) time.Duration {
+	lb := p.lookback()
+	if b, ok := baselineLead(labels); ok && b < lb {
+		lb = b
+	}
+	return lb
+}
+
+// FindWithin: Find over the lookback lb (LookbackFor).
+func (p *Provider) FindWithin(ctx context.Context, ns, name string, at time.Time, lb time.Duration) (Change, error) {
+	return p.find(ctx, ns, name, at, lb)
 }
 
 // find: Find over the lookback lb.

@@ -167,7 +167,7 @@ func (p *Provider) Enrich(ctx context.Context, s *contract.Symptom) error {
 	var ch *change
 	if r.Verdict == VerdictSuspect && p.Changes != nil {
 		if n, _ := g.Node(r.Suspect); !n.External() {
-			fact, labels, text, err := upstream.WorkloadChange(ctx, p.Changes, p.RepoFacts, dir, t.Namespace, r.Suspect, s.StartsAt)
+			fact, labels, text, err := upstream.WorkloadChange(ctx, p.Changes, p.RepoFacts, dir, t.Namespace, r.Suspect, s.StartsAt, s.Target.Labels)
 			ch = &change{fact: fact, labels: labels, text: text, err: err}
 		}
 	}

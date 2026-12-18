@@ -17,6 +17,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/MIERAI/remedy-platform/internal/axisrules"
+	"github.com/MIERAI/remedy-platform/internal/cascade"
 	"github.com/MIERAI/remedy-platform/internal/context/activity"
 	"github.com/MIERAI/remedy-platform/internal/context/alertrule"
 	"github.com/MIERAI/remedy-platform/internal/context/dbstate"
@@ -133,6 +134,10 @@ type Config struct {
 	Supervise *SuperviseConfig `yaml:"supervise,omitempty"`
 	// HorizontalScan: after a verified fix, check the other workloads for the same defect (design §6.9; nil = off).
 	HorizontalScan *HorizontalScanConfig `yaml:"horizontal_scan,omitempty"`
+	// LiveActions / FreeRepair: the AI acts with an operator's permissions (synthetic data only; liveops.go, design
+	// §6.42). nil = off.
+	LiveActions *LiveActionsConfig `yaml:"live_actions,omitempty"`
+	FreeRepair  *FreeRepairConfig  `yaml:"free_repair,omitempty"`
 	// ObsGap: which side an absent SLI is wrong on; definition-side changes (design §6.11; nil = off).
 	ObsGap *ObsGapConfig `yaml:"observability_gap,omitempty"`
 	// Mode (required, no default): "report-only" = intake + diagnosis + record only: the proposer, the
@@ -251,6 +256,10 @@ type SourceConfig struct {
 type IntakeConfig struct {
 	Alerts *AlertsConfig `yaml:"alerts"`
 	Review *ReviewConfig `yaml:"review"`
+	// Merge: re-flap merge (storm.go; A5 step 4; nil = off).
+	Merge *IntakeMergeConfig `yaml:"merge,omitempty"`
+	// Storm: batching under an alert storm (storm.go; A5 step 5; nil = off).
+	Storm *IntakeStormConfig `yaml:"storm,omitempty"`
 }
 
 type AlertsConfig struct {
@@ -525,6 +534,10 @@ type VerifyConfig struct {
 	RevertCause bool `yaml:"-"`
 	// RevertCauseSet: revert_cause as written (nil = not written: the default above).
 	RevertCauseSet *bool `yaml:"revert_cause,omitempty"`
+	// RevertReview: the regression watch's reverts are reviewed a settle period after the revert went live (design
+	// §6.41, revertreview.go): new alerts still firing or the incident's own symptom back → the revert was wrong, the
+	// verdict goes to the ledger and the fix may be proposed again (once). nil = off. Needs the regression watch.
+	RevertReview *RevertReviewConfig `yaml:"revert_review,omitempty"`
 	// RegressionLag: that lag period (default 6m; only with regression_lag_aware).
 	RegressionLag Duration `yaml:"regression_lag,omitempty"`
 	// Discriminating: a verify query that already held at detection (before the fix went live) is not counted as
@@ -534,8 +547,17 @@ type VerifyConfig struct {
 	// borrowed default's source / within / hold). A category's own default still wins. Default off.
 	Discriminating bool `yaml:"discriminating,omitempty"`
 	// Cure: a resolution records what it rests on (outcome cure): cause_removed (a cause check held) or rollout (the
-	// fix replaced the target's pods, nothing checked the cause). Default off.
-	Cure bool `yaml:"cure,omitempty"`
+	// fix replaced the target's pods, nothing checked the cause). Default: on (2026-12-17, defaults.go); false turns it
+	// off (no cure recorded, as before).
+	Cure bool `yaml:"-"`
+	// CureSet: cure as written (nil = not written: the default above).
+	CureSet *bool `yaml:"cure,omitempty"`
+}
+
+// RevertReviewConfig: verify.revert_review. Settle: how long the revert is live before the alerts are watched, and
+// how long they are watched (default 10m: the review decides two settle periods after the revert went live).
+type RevertReviewConfig struct {
+	Settle Duration `yaml:"settle,omitempty"`
 }
 
 // RegressionOn: the regression watch is on (explicit, else with the trigger check).
@@ -743,6 +765,9 @@ func (c *Config) check() error {
 	if err := c.checkDomain(); err != nil {
 		return err
 	}
+	if err := c.checkLive(); err != nil { // liveops.go
+		return err
+	}
 	for n, s := range c.Sources {
 		if s.Type != "prometheus" {
 			return fmt.Errorf("source %s: type %q (supported: prometheus)", n, s.Type)
@@ -926,6 +951,9 @@ func (c *Config) check() error {
 	if err := c.checkRestartLimit(); err != nil { // restartcfg.go
 		return err
 	}
+	if err := c.checkIntakeBatching(); err != nil { // storm.go
+		return err
+	}
 	if err := c.checkDeadLetter(); err != nil { // intakedl.go
 		return err
 	}
@@ -1023,7 +1051,9 @@ type Built struct {
 	// DeadLetters: the intake's dead letters and unmapped counts (dead_letter; nil = off).
 	DeadLetters *intake.DeadLetters
 	// Parked: the incidents' dead-letter policy (dead_letter.max_failures; nil = off).
-	Parked  *deadletter.Policy
+	Parked *deadletter.Policy
+	// Storm: the storm state (intake.storm; nil = off).
+	Storm   *cascade.Storm
 	closers []func() error
 }
 
@@ -1048,6 +1078,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.liveSources(srcs) // liveops.go: the exec source (synthetic only)
 	b := &Built{}
 	fail := func(err error) (*Built, error) { _ = b.Close(); return nil, err }
 	var d Deps
@@ -1195,6 +1226,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		}
 		if err == nil {
 			d.Diagnoser = c.gateTierDiagnoser(c.traceDiagnoser(tr, eng, aiFB)) // trace.go: eng itself when off; coldstart.go
+			d.Diagnoser = c.liveDiagnoser(d.Diagnoser, aiFB, srcs)             // liveops.go: itself when off
 		}
 	}
 	d.Trace = tr
@@ -1239,6 +1271,9 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		if d.Proposer, err = w.Proposer(c, d.Store, d.Forge, srcs); err != nil {
 			return fail(fmt.Errorf("proposer: %w", err))
 		}
+		if d.Proposer, d.Forge, err = c.wireLive(d.Proposer, d.Forge, aiFB, srcs); err != nil { // liveops.go: themselves when off
+			return fail(err)
+		}
 		d.Proposer = traceProposer(tr, d.Proposer) // trace.go
 		var hold verify.HoldState = verify.NewMemHold()
 		hp := c.Verify.HoldState
@@ -1254,6 +1289,12 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 			Trigger: c.Verify.Trigger, Discriminating: c.Verify.Discriminating, Cure: c.Verify.Cure, Timeouts: c.timeouts()}
 		if c.Verify.RegressionOn() {
 			d.Verifier.Regression = c.Verify.regressionWatch()
+		}
+		if rr := c.Verify.RevertReview; rr != nil { // revertreview.go
+			if !c.Verify.RegressionOn() {
+				return fail(fmt.Errorf("verify.revert_review needs the regression watch (verify.regression_watch or verify.trigger)"))
+			}
+			d.RevertReview = &RevertReview{Settle: time.Duration(rr.Settle)}
 		}
 		if ksProv != nil && ksProv.Desired != nil { // a resync that had to remove fields: are they gone? (design §6.16)
 			d.Verifier.Remaining = remainingFields(ksProv)
@@ -1308,6 +1349,9 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 			return fail(err)
 		}
 	}
+	if p := c.batchingPolicy(opts); p != nil && d.Admission == nil { // storm.go: nil = off
+		d.Admission, b.Storm = p, p.Storm
+	}
 	s, err := New(d, opts)
 	if err != nil {
 		return fail(err)
@@ -1315,6 +1359,9 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	b.Server = s
 	if mapper != nil {
 		b.Webhook = &intake.Webhook{Mapper: mapper, Sink: s.Accept, Log: log, DeadLetters: b.DeadLetters}
+		if b.Storm != nil {
+			b.Webhook.Sink = s.AcceptMerged(b.Storm) // storm.go: repeated deliveries merged in the inbox
+		}
 	}
 	return b, nil
 }

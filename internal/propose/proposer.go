@@ -8,6 +8,8 @@ import (
 
 	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/fixer/live"
+	"github.com/MIERAI/remedy-platform/internal/forge/direct"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
 )
@@ -76,10 +78,17 @@ type Proposer struct {
 	MitigationDefaults map[string]contract.VerifySpec
 	// Consistency: optional; the target must show the signal the change acts on (consistency.go).
 	Consistency *Consistency
+	// RoundAfterMerge (verify.revert_review): every root proposal, not only a fieldless one, gets a new round (base-r2,
+	// …) when its branch already has a merged PR — a fix given back by the revert review is proposed again as its own
+	// PR. Off = as before.
+	RoundAfterMerge bool
 	// OpGate: optional; per-op precision (gate.OpPrecision): a demoted op is reported, not proposed.
 	OpGate interface {
 		AllowOp(ctx context.Context, op, track string) (bool, string, error)
 	}
+	// LiveVerify (live_actions / free_repair, §6.42): source / within / hold of the check a live op gets when neither a
+	// default of its categories nor verify.fallback brings one — the triggering alert stops firing. nil = none.
+	LiveVerify *contract.VerifySpec
 }
 
 func (p *Proposer) now() time.Time {
@@ -156,10 +165,13 @@ func (p *Proposer) Handle(ctx context.Context, in Input) (Result, error) {
 		}
 	}
 	repo := prop.Target.Repo
+	if prop.Change.Plugin == live.Plugin { // applied directly (§6.42): its PR record lives in the namespace's pseudo repository
+		repo = direct.Repo(prop.Target.Namespace)
+	}
 	if repo == "" {
 		return Result{}, fmt.Errorf("propose: %s: target has no repo", prop.ID)
 	}
-	if in.Track != contract.TrackMitigation && Fieldless(prop.Change) {
+	if in.Track != contract.TrackMitigation && (Fieldless(prop.Change) || p.RoundAfterMerge) {
 		if prop.ID, err = freeRound(ctx, p.Forge, repo, prop.ID); err != nil {
 			return Result{}, err
 		}
@@ -204,6 +216,13 @@ func (p *Proposer) Handle(ctx context.Context, in Input) (Result, error) {
 	bi := BodyInput{Symptom: in.Symptom}
 	if rej.Found {
 		bi.Rejection = &rej
+	}
+	if prop.Change.Plugin == live.Plugin {
+		pr, err := (&Opener{Forge: p.Forge, Fixer: p.Fixer, Now: p.now}).Direct(ctx, &prop, repo)
+		if err != nil {
+			return Result{}, err
+		}
+		return Result{Action: ActionOpen, Reason: i18n.T("prop.applied", pr.URL), Proposal: &prop, PR: &pr}, nil
 	}
 	pr, err := (&Opener{Forge: p.Forge, Fixer: p.Fixer, PartialRevert: p.PartialRevert, Fixes: p.Fixes, ColdStart: coldStart}).Open(ctx, prop, bi)
 	if err != nil {
