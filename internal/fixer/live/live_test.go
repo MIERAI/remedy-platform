@@ -249,8 +249,10 @@ func TestFreeSession(t *testing.T) {
 		t.Errorf("marker %q", b)
 	}
 	recs := readAudit(t, f.Audit.Path)
-	if len(recs) != 6 { // 3 commands × intent + result
+	if len(recs) != 7 { // 3 commands × intent + result, and the session's end
 		t.Errorf("audit %d records", len(recs))
+	} else if e := recs[6]; e.Phase != "end" || e.Turns != 5 || e.Ended != "done" { // 5 model calls (one reply not valid)
+		t.Errorf("end record %+v", e)
 	}
 	if !strings.Contains(m.prompts[2], "not valid") || !strings.Contains(m.prompts[4], "ALTER DATABASE") {
 		t.Errorf("feedback / output not shown to the model")

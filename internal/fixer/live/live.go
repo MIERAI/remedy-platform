@@ -119,7 +119,7 @@ type Record struct {
 	Proposal   string    `json:"proposal,omitempty"`
 	Session    string    `json:"session,omitempty"` // the free repair session
 	Op         string    `json:"op"`                // live/<op>, or the evidence source
-	Phase      string    `json:"phase"`             // intent | result
+	Phase      string    `json:"phase"`             // intent | result | end (a free session's last line)
 	Command    string    `json:"command"`           // what runs, as one line
 	Exit       *int      `json:"exit,omitempty"`
 	Output     string    `json:"output,omitempty"` // secrets redacted, cut
@@ -127,6 +127,9 @@ type Record struct {
 	Error      string    `json:"error,omitempty"`
 	// Contaminated: the command reached outside its own lane (free.go's detection; the run is excluded from scoring).
 	Contaminated []string `json:"contaminated,omitempty"`
+	// Turns / Ended (phase end): the model calls of the free session and how it ended (Result.Ended).
+	Turns int    `json:"turns,omitempty"`
+	Ended string `json:"ended,omitempty"`
 }
 
 // Audit: the append-only audit log (JSON lines). Every write is synced; a failed write stops the op.
