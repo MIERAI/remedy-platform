@@ -113,8 +113,10 @@ func sloFiring(list []string) bool {
 	return false
 }
 
-// evalWitness: one witness against the cluster (scalar: PromQL; kube: kubectl output).
-func evalWitness(w Witness, scalar func(string) (*float64, error), kube func(args ...string) (string, error), subst func(string) string) WitnessResult {
+// evalWitness: one witness against the cluster (scalar: PromQL; kube: kubectl output). A kubectl witness runs in
+// namespace (the lane's) unless it names one: before 2026-12-18 it ran in the fixed storefront-zoo, so on lane b every
+// witness and cause_check read lane a.
+func evalWitness(w Witness, namespace string, scalar func(string) (*float64, error), kube func(args ...string) (string, error), subst func(string) string) WitnessResult {
 	r := WitnessResult{Desc: w.Desc}
 	if w.Promql != "" {
 		q := subst(w.Promql)
@@ -140,7 +142,7 @@ func evalWitness(w Witness, scalar func(string) (*float64, error), kube func(arg
 	if r.Desc == "" {
 		r.Desc = "kubectl " + strings.Join(args, " ")
 	}
-	out, err := kube(nsArgs(args)...)
+	out, err := kube(nsArgsIn(namespace, args)...)
 	if err != nil {
 		r.Got, r.Err = "error: "+err.Error(), true
 		return r
@@ -337,7 +339,7 @@ func (r *runner) runWitnesses(s *Scenario) []WitnessResult { return r.runChecks(
 func (r *runner) runChecks(ws []Witness) []WitnessResult {
 	var out []WitnessResult
 	for _, w := range ws {
-		out = append(out, evalWitness(w, r.scalar, func(a ...string) (string, error) { return r.kubectl(context.Background(), a...) }, r.subst))
+		out = append(out, evalWitness(w, r.ns, r.scalar, func(a ...string) (string, error) { return r.kubectl(context.Background(), a...) }, r.subst))
 	}
 	return out
 }
