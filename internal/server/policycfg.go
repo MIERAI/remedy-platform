@@ -9,7 +9,8 @@ package server
 //	  allow: {...}                       # was action_policy.allow (the same shape)
 //	  revert_only_cause: false           # was action_policy.revert_only_cause
 //	  revert_network_fields: false       # also action_policy.revert_network_fields
-//	  repeat: {limit: 2, window: 30m}    # was restart_limit.repeat
+//	  repeat: {limit: 2, window: 30m}    # was restart_limit.repeat (ladder: [mitigation, human] | [human])
+//	  storm: {limit: 3, window: 30m}     # also restart_limit.storm: PRs of one namespace, any action
 //	  intensity: {limit: 3, window: 30m, backoff: 10m}   # was restart_limit.intensity
 //	  max_attempts: 2                    # fixes tried for one incident before it goes to a human (≥ 1)
 //	  prs_per_repo_per_day: 3            # was limits.prs_per_repo_per_day
@@ -54,6 +55,7 @@ type SafetyPolicyConfig struct {
 	// RevertNetworkFields: action_policy.revert_network_fields (ActionPolicyConfig.RevertNetworkFields).
 	RevertNetworkFields *bool               `yaml:"revert_network_fields,omitempty"`
 	Repeat              *RepeatConfig       `yaml:"repeat,omitempty"`
+	Storm               *RepeatBound        `yaml:"storm,omitempty"`
 	Intensity           *IntensityConfig    `yaml:"intensity,omitempty"`
 	MaxAttempts         *int                `yaml:"max_attempts,omitempty"`
 	PRsPerRepoPerDay    *int                `yaml:"prs_per_repo_per_day,omitempty"`
@@ -115,7 +117,7 @@ func (c *Config) applySafetyPolicy() error {
 		}
 		c.ActionPolicy.RevertNetworkFields = *p.RevertNetworkFields
 	}
-	if p.Repeat != nil || p.Intensity != nil {
+	if p.Repeat != nil || p.Intensity != nil || p.Storm != nil {
 		if c.RestartLimit == nil {
 			c.RestartLimit = &RestartLimitConfig{}
 		}
@@ -124,6 +126,12 @@ func (c *Config) applySafetyPolicy() error {
 				return both("repeat", "restart_limit.repeat")
 			}
 			c.RestartLimit.Repeat = p.Repeat
+		}
+		if p.Storm != nil {
+			if c.RestartLimit.Storm != nil {
+				return both("storm", "restart_limit.storm")
+			}
+			c.RestartLimit.Storm = p.Storm
 		}
 		if p.Intensity != nil {
 			if c.RestartLimit.Intensity != nil {
@@ -237,6 +245,7 @@ func (c *Config) EffectivePolicy() (string, string, error) {
 		Limit   int              `yaml:"limit"`
 		Window  string           `yaml:"window"`
 		Actions map[string]bound `yaml:"actions,omitempty"`
+		Ladder  []string         `yaml:"ladder,omitempty"`
 	}
 	type intensity struct {
 		Limit   int    `yaml:"limit"`
@@ -263,6 +272,7 @@ func (c *Config) EffectivePolicy() (string, string, error) {
 		// only when on: the effective policy and its digest are unchanged with it off
 		RevertNetworkFields bool                `yaml:"revert_network_fields,omitempty"`
 		Repeat              *repeat             `yaml:"repeat"`
+		Storm               *bound              `yaml:"storm,omitempty"` // only when on (the digest is unchanged off)
 		Intensity           *intensity          `yaml:"intensity"`
 		MaxAttempts         int                 `yaml:"max_attempts"`
 		MaxMitigations      int                 `yaml:"max_mitigations"`
@@ -289,7 +299,7 @@ func (c *Config) EffectivePolicy() (string, string, error) {
 		d.Allow = &allow{MinConfidence: a.MinConfidence, NeedsHuman: a.NeedsHuman, Rules: a.Rules, Default: a.Default, Mitigations: a.Mitigations}
 	}
 	if rl := c.RestartLimit; rl != nil && rl.Repeat != nil {
-		r := &repeat{Limit: rl.Repeat.Limit, Window: dur(rl.Repeat.Window)}
+		r := &repeat{Limit: rl.Repeat.Limit, Window: dur(rl.Repeat.Window), Ladder: rl.Repeat.Ladder}
 		for k, b := range rl.Repeat.Actions {
 			if r.Actions == nil {
 				r.Actions = map[string]bound{}
@@ -297,6 +307,9 @@ func (c *Config) EffectivePolicy() (string, string, error) {
 			r.Actions[k] = bound{Limit: b.Limit, Window: dur(b.Window)}
 		}
 		d.Repeat = r
+	}
+	if rl := c.RestartLimit; rl != nil && rl.Storm != nil {
+		d.Storm = &bound{Limit: rl.Storm.Limit, Window: dur(rl.Storm.Window)}
 	}
 	if rl := c.RestartLimit; rl != nil && rl.Intensity != nil {
 		d.Intensity = &intensity{Limit: rl.Intensity.Limit, Window: dur(rl.Intensity.Window), Backoff: dur(rl.Intensity.Backoff)}

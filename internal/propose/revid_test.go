@@ -227,3 +227,35 @@ func TestStalePRMetadataDoesNotSuppressTheProposal(t *testing.T) {
 		t.Fatalf("the new PR can be merged: %v", err)
 	}
 }
+
+// RoundAfterMerge (verify.revert_review): a change with fields whose branch has a merged PR is proposed again under a
+// new round (a fix the revert review gave back); off, it keeps its id as before.
+func TestRoundAfterMerge(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		ctx := context.Background()
+		repo := targetRepo(t)
+		p, fg, _, _ := newProposer(t, &markFixer{})
+		p.RoundAfterMerge = on
+		d := fieldlessDiagnosis("set-replicas")
+		d.Fix.Fields = map[string]any{"replicas": 3}
+		in := Input{Incident: "inc-1", Symptom: fieldlessSymptom(repo, ""), Diagnosis: d}
+		r1, err := p.Handle(ctx, in)
+		if err != nil || r1.Action != ActionOpen {
+			t.Fatalf("first: %+v %v", r1, err)
+		}
+		if err := fg.Merge(ctx, repo, r1.PR.Branch); err != nil {
+			t.Fatal(err)
+		}
+		in.Incident = "inc-1"
+		r2, err := p.Handle(ctx, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := r2.Proposal.ID != r1.Proposal.ID; got != on {
+			t.Fatalf("on=%v: %s then %s", on, r1.Proposal.ID, r2.Proposal.ID)
+		}
+		if on && (r2.Action != ActionOpen || !SameProposal(r1.Proposal.ID, r2.Proposal.ID)) {
+			t.Fatalf("round: %+v", r2)
+		}
+	}
+}

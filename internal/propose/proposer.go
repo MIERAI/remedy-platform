@@ -76,6 +76,10 @@ type Proposer struct {
 	MitigationDefaults map[string]contract.VerifySpec
 	// Consistency: optional; the target must show the signal the change acts on (consistency.go).
 	Consistency *Consistency
+	// RoundAfterMerge (verify.revert_review): every root proposal, not only a fieldless one, gets a new round (base-r2,
+	// …) when its branch already has a merged PR — a fix given back by the revert review is proposed again as its own
+	// PR. Off = as before.
+	RoundAfterMerge bool
 	// OpGate: optional; per-op precision (gate.OpPrecision): a demoted op is reported, not proposed.
 	OpGate interface {
 		AllowOp(ctx context.Context, op, track string) (bool, string, error)
@@ -159,7 +163,7 @@ func (p *Proposer) Handle(ctx context.Context, in Input) (Result, error) {
 	if repo == "" {
 		return Result{}, fmt.Errorf("propose: %s: target has no repo", prop.ID)
 	}
-	if in.Track != contract.TrackMitigation && Fieldless(prop.Change) {
+	if in.Track != contract.TrackMitigation && (Fieldless(prop.Change) || p.RoundAfterMerge) {
 		if prop.ID, err = freeRound(ctx, p.Forge, repo, prop.ID); err != nil {
 			return Result{}, err
 		}

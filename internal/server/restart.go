@@ -30,6 +30,7 @@ import (
 // Escalation kinds.
 const (
 	EscalateRepeat     = "repeat"      // repeat-fix limit
+	EscalateStorm      = "storm"       // storm bound: PRs of one namespace, any action and object
 	EscalateIntensity  = "intensity"   // restart intensity of an incident's steps
 	EscalateDeadLetter = "dead_letter" // an incident's steps failed too often (Deps.DeadLetters)
 )
@@ -46,13 +47,13 @@ var allStates = []string{StateOpen, StateDiagnosing, StateDiagnosed, StatePropos
 
 // check: the kernel's safety gate (policy.Gate.Check: the op table, the allow-list, the repeat-fix limit) over the
 // diagnosis d of inc, right before anything of it may be proposed — after the diagnosis, after a revision, when a
-// deferred proposal is proposed again. The repeat limit's history is every incident's opened PR; what it stops is
-// said in the reasons, traced and counted.
+// deferred proposal is proposed again. The repeat limit's and the storm bound's history is every incident's opened PR;
+// what they stop is said in the reasons, traced and counted.
 func (s *Server) check(ctx context.Context, r *Report, inc port.Incident, d *contract.Diagnosis, now time.Time) {
 	g := policy.Gate{Allow: s.o.Allow, Repeat: s.o.Repeat, Ops: s.o.Ops}
 	var hist []port.Incident
 	loaded := false
-	tried := func(f contract.FixSpec, window time.Duration) int {
+	load := func() {
 		if !loaded {
 			var err error
 			if hist, err = s.d.Store.ListByState(ctx, allStates...); err != nil {
@@ -60,6 +61,9 @@ func (s *Server) check(ctx context.Context, r *Report, inc port.Incident, d *con
 			}
 			loaded = true
 		}
+	}
+	tried := func(f contract.FixSpec, window time.Duration) int {
+		load()
 		t := propose.ChangedTarget(inc.Symptom, f)
 		obj, action := objKey(t.Namespace, propose.TargetName(t)), f.Plugin+"/"+f.Op
 		n := 0
@@ -73,7 +77,27 @@ func (s *Server) check(ctx context.Context, r *Report, inc port.Incident, d *con
 		}
 		return n
 	}
-	for _, e := range g.Check(d, tried) {
+	opened := func(window time.Duration) int { // the storm bound: every opened PR of the namespace
+		load()
+		n := 0
+		for _, o := range hist {
+			if p := o.Proposal; p != nil && o.PR != nil && p.Target.Namespace == inc.Symptom.Target.Namespace &&
+				!p.At.Before(now.Add(-window)) && !p.At.After(now) {
+				n++
+			}
+		}
+		return n
+	}
+	for _, e := range g.Check(d, tried, opened) {
+		if e.Action == decide.StormAction {
+			why := i18n.T("srv.storm-limit", e.Count, e.Window.String())
+			d.Reason = joinReasonCN(d.Reason, why)
+			if d.Mitigation != nil {
+				d.Mitigation.Reason = joinReasonCN(d.Mitigation.Reason, why)
+			}
+			escalated(ctx, inc.ID, trace.Escalation{Kind: EscalateStorm, Action: e.Action, Count: e.Count, To: e.To})
+			continue
+		}
 		rung := i18n.T("srv.rung-human")
 		if e.To == decide.RungMitigation {
 			rung = i18n.T("srv.rung-mitigation")

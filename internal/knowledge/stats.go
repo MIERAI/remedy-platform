@@ -81,6 +81,10 @@ type Totals struct {
 	// Shared: outcomes of incidents that shared another incident's diagnosis (outcome.shared_from): not counted, the
 	// lead's outcome carries the hit.
 	Shared int `json:"shared"`
+	// Reviews: revert reviews (verify.revert_review, contract 1.8): not counted themselves; a wrong one makes its
+	// regressed outcome a hit that is no verification (the regression was not the fix's doing). WrongReverts: those.
+	Reviews      int `json:"reviews,omitempty"`
+	WrongReverts int `json:"wrong_reverts,omitempty"`
 }
 
 // StatsReport: the result of Stats.
@@ -218,8 +222,17 @@ func Stats(set *Set, outcomes []contract.Outcome, p Policy, now time.Time) Stats
 	}
 	nSet := len(order)
 	unattr := map[[2]string]*Unattributed{}
+	wrong := contract.WrongReverts(outs)
 	for _, o := range outs {
 		r.Totals.Outcomes++
+		if contract.IsRevertReview(o.State) {
+			r.Totals.Reviews++
+			continue
+		}
+		if o.State == contract.OutcomeRegressed && wrong[o.ReviewKey()] {
+			r.Totals.WrongReverts++
+			o.State = "" // a hit, not a verification: the review found the revert wrong
+		}
 		if o.Track == contract.TrackMitigation {
 			r.Totals.Mitigation++
 			continue

@@ -728,12 +728,16 @@ func (r *runner) resetClean(ctx context.Context, dir string) error {
 		if len(pending) > 0 { // a cleanup did not finish: sweep it and check the cluster in full
 			denied = "the cleanup of an earlier scenario did not finish (lease " + strings.Join(pending, ", ") + ")"
 		} else if st, why := r.skipCheck(ctx); why == "" {
-			if ps := r.settle(ctx, st.Swept, r.gate(ctx, st.Swept)); len(ps) == 0 {
+			if ps := r.settle(ctx, st.Swept, r.gate(ctx, st.Swept)); len(ps) > 0 {
+				denied = "gate: " + strings.Join(ps, "; ")
+			} else if err := r.commitBaseline(ctx); err != nil {
+				// the skipped reset marks the baseline too (gen2knobs.go): without it the previous scenario's commits
+				// on this lane stay inside the recent-change lookback of the next one (2026-12-17, lane residue)
+				denied = "baseline commit: " + err.Error()
+			} else {
 				recs = append(recs, GateRecord{Attempt: 0, At: time.Now().UTC(), Skipped: true, SkipFrom: st.At})
 				log.Printf("gate: clean (reset skipped: stamp of %s holds, pods, gitops and overlay unchanged)", st.At.Local().Format("15:04:05"))
 				return nil
-			} else {
-				denied = "gate: " + strings.Join(ps, "; ")
 			}
 		} else {
 			denied = why
