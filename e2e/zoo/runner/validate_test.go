@@ -47,27 +47,31 @@ func TestEvalWitness(t *testing.T) {
 		gotArgs = a
 		return "pod/web Running\npod/api CrashLoopBackOff", nil
 	}
-	if r := evalWitness(Witness{Promql: `up{namespace="@NS@"}`, Expect: "== 0"}, scalar, kube, id); !r.OK {
+	if r := evalWitness(Witness{Promql: `up{namespace="@NS@"}`, Expect: "== 0"}, "shop", scalar, kube, id); !r.OK {
 		t.Errorf("a holding promql witness: %+v", r)
 	}
-	if r := evalWitness(Witness{Promql: `up{namespace="@NS@"}`, Expect: "== 1"}, scalar, kube, id); r.OK {
+	if r := evalWitness(Witness{Promql: `up{namespace="@NS@"}`, Expect: "== 1"}, "shop", scalar, kube, id); r.OK {
 		t.Errorf("a failing promql witness: %+v", r)
 	}
-	if r := evalWitness(Witness{Kubectl: []string{"get", "pods"}, Contains: "CrashLoopBackOff"}, scalar, kube, id); !r.OK {
+	if r := evalWitness(Witness{Kubectl: []string{"get", "pods"}, Contains: "CrashLoopBackOff"}, "shop", scalar, kube, id); !r.OK {
 		t.Errorf("contains: %+v", r)
 	}
-	if len(gotArgs) < 2 || gotArgs[0] != "-n" {
-		t.Errorf("the lane's namespace is added to a kubectl witness: %v", gotArgs)
+	if len(gotArgs) < 2 || gotArgs[0] != "-n" || gotArgs[1] != "shop" {
+		t.Errorf("the lane's namespace (not the fixed storefront-zoo) is added to a kubectl witness: %v", gotArgs)
 	}
-	if r := evalWitness(Witness{Kubectl: []string{"get", "pods"}, Absent: "CrashLoopBackOff"}, scalar, kube, id); r.OK {
+	evalWitness(Witness{Kubectl: []string{"-n", "monitoring", "get", "podmonitors"}, Contains: "x"}, "shop", scalar, kube, id)
+	if strings.Join(gotArgs, " ") != "-n monitoring get podmonitors" {
+		t.Errorf("a witness that names its namespace keeps it: %v", gotArgs)
+	}
+	if r := evalWitness(Witness{Kubectl: []string{"get", "pods"}, Absent: "CrashLoopBackOff"}, "shop", scalar, kube, id); r.OK {
 		t.Errorf("absent: %+v", r)
 	}
 	bad := func(string) (*float64, error) { return nil, fmt.Errorf("prometheus down") }
-	if r := evalWitness(Witness{Promql: "up", Expect: "== 0"}, bad, kube, id); r.OK || !strings.Contains(r.Got, "prometheus down") {
+	if r := evalWitness(Witness{Promql: "up", Expect: "== 0"}, "shop", bad, kube, id); r.OK || !strings.Contains(r.Got, "prometheus down") {
 		t.Errorf("a query error is not a pass: %+v", r)
 	}
 	none := func(string) (*float64, error) { return nil, nil }
-	if r := evalWitness(Witness{Promql: "up", Expect: "== 0"}, none, kube, id); r.OK {
+	if r := evalWitness(Witness{Promql: "up", Expect: "== 0"}, "shop", none, kube, id); r.OK {
 		t.Errorf("no data never holds: %+v", r)
 	}
 }
