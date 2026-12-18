@@ -4,6 +4,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/decide"
+	"github.com/MIERAI/remedy-platform/internal/fixer/live"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/rule"
 	"github.com/MIERAI/remedy-platform/internal/verify"
@@ -100,7 +101,8 @@ func configValue(p *contract.Proposal) bool {
 // scope: whether the proposal may become a PR, and (when not) whether to keep it on the incident as
 // the description of what would have been proposed, plus the Chinese reason.
 func (p *Proposer) scope(prop *contract.Proposal, s contract.Symptom) (ok, keep bool, why string) {
-	if CodeLevel(*prop) {
+	direct := prop.Change.Plugin == live.Plugin // a live op (§6.42): whatever the layer, verified like any fix
+	if CodeLevel(*prop) && !direct {
 		why = i18n.T("scope.code", prop.Layer, prop.Category)
 		if p.NoIssues {
 			return false, false, why + "(propose.issues: false)"
@@ -112,11 +114,41 @@ func (p *Proposer) scope(prop *contract.Proposal, s contract.Symptom) (ok, keep 
 		}
 		return false, true, why
 	}
-	if err := DefaultVerifyFallback(prop, s, p.VerifyDefaults, p.DiscriminatingVerify, p.FallbackVerify); err != nil {
+	fallback := p.FallbackVerify
+	if direct && fallback == nil {
+		fallback = p.LiveVerify
+	}
+	if err := DefaultVerifyFallback(prop, s, p.VerifyDefaults, p.DiscriminatingVerify, fallback); err != nil {
 		return false, true, i18n.T("scope.verify-expand", prop.Category, err, NoVerifyNote())
 	}
 	if prop.Verify == nil {
 		return false, true, i18n.T("scope.no-verify-cat", NoVerifyNote(), prop.Category)
 	}
+	if direct {
+		LiveCause(prop, nil)
+	}
 	return true, true, ""
+}
+
+// LiveCause: the cause check of a live op (§6.42) — the one the change names (fields check_source / check_query /
+// check_expect), or c (a free session's, named when it ended) — as the proposal's verify.cause. A verify that already has
+// a cause keeps it; a check without source, query or expect is ignored.
+func LiveCause(prop *contract.Proposal, c *contract.VerifyCheck) {
+	if prop.Verify == nil || prop.Verify.Cause != nil {
+		return
+	}
+	if c == nil {
+		f := prop.Change.Fields
+		src, _ := f[live.FieldCheckSource].(string)
+		q, _ := f[live.FieldCheckQuery].(string)
+		e, _ := f[live.FieldCheckExpect].(string)
+		c = &contract.VerifyCheck{Source: src, Query: q, Expect: e}
+	}
+	if c.Source == "" || c.Query == "" || c.Expect == "" {
+		return
+	}
+	v := *prop.Verify
+	cc := *c
+	v.Cause = &cc
+	prop.Verify = &v
 }

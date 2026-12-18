@@ -14,6 +14,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/forge/direct"
 	"github.com/MIERAI/remedy-platform/internal/forge/localgit"
 	"github.com/MIERAI/remedy-platform/internal/ledger"
 	"github.com/MIERAI/remedy-platform/internal/port"
@@ -81,6 +82,8 @@ type Result struct {
 	Scans       []string         `json:"scans,omitempty"` // horizontal scan reports remedy wrote (design §6.9)
 	Notes       []string         `json:"notes,omitempty"`
 	Validate    *Validation      `json:"validate,omitempty"` // validation mode (validate.go)
+	// Recurred: when each recur round went in (s after the injection; recur.go).
+	Recurred []float64 `json:"recurred,omitempty"`
 
 	// Merged (ZOO_NO_MERGE=on only; nil = off, the runner merged every PR): whether the primary incident's PR was
 	// merged. The runner does not merge with the switch on, so a PR opened and not merged is pr_opened true, merged false.
@@ -124,6 +127,8 @@ type IncidentResult struct {
 	// the runner as merger did with its cold-start PR (ZOO_COLDSTART_MERGER: merged / closed: <reason>).
 	ColdStart bool   `json:"cold_start,omitempty"`
 	Merger    string `json:"merger,omitempty"`
+	// MergerNote: the evidence merger's reason for a merge, or the error-rate flip (evidencemerger.go; "" otherwise).
+	MergerNote string `json:"merger_note,omitempty"`
 }
 
 func sec(t, t0 time.Time) *float64 {
@@ -227,6 +232,7 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 	snapTaken := false
 	var passes []remedyPass // remedy's own health (remedyhealth.go, 2026-12-09)
 	noMerge := noMergeOn()  // review.go
+	rc := &recurrer{s: s}   // recur.go: inert without recur
 	exit := "done"          // how the loop ended: done | remedy-down | invalid (only the invalid endings are acted on below)
 loop:
 	for {
@@ -344,6 +350,11 @@ loop:
 				mergerDid[inc.ID] = did
 				log.Printf("%s: cold-start PR %s %s", s.ID, inc.PR.Branch, did)
 				event("cold-start-review", did)
+			} else if inc.State == server.StatePROpen && inc.PR != nil && direct.IsRepo(inc.PR.Repo) && !merged[inc.PR.Branch] {
+				merged[inc.PR.Branch] = true // a live op (§6.42): applied directly, nothing to merge; remedy reads it merged
+				r.prs[inc.ID] = append(r.prs[inc.ID], inc.PR.Branch)
+				log.Printf("%s: applied directly %s", s.ID, inc.PR.ID)
+				event("applied-directly", inc.PR.ID)
 			} else if inc.State == server.StatePROpen && inc.PR != nil && !merged[inc.PR.Branch] && shouldMerge(noMerge) {
 				merged[inc.PR.Branch] = true
 				r.prs[inc.ID] = append(r.prs[inc.ID], inc.PR.Branch)
@@ -361,9 +372,24 @@ loop:
 				log.Printf("%s: PR %s left open (ZOO_NO_MERGE=on)", s.ID, inc.PR.Branch)
 				event("pr-left-open", inc.PR.Branch)
 			}
-			if !runTerminal(inc.State, healPending || (!healedAt.IsZero() && time.Since(healedAt) < 5*time.Minute), noMerge) {
+			if !runTerminal(inc.State, healPending || (!healedAt.IsZero() && time.Since(healedAt) < 5*time.Minute), noMerge) ||
+				server.ReviewPending(inc) { // ZOO_REVERT_REVIEW: a revert whose review has not decided yet
 				allTerminal = false
 			}
+		}
+		due, recurPending := rc.poll(time.Now(), incs, allTerminal, lastNew, detectBy.Sub(t0))
+		if due {
+			if err := r.recur(ctx, rc, incs); err != nil {
+				errs[err.Error()] = true
+				log.Printf("%s: %v", s.ID, err)
+			} else {
+				log.Printf("%s: recur round %d", s.ID, rc.done)
+				res.Recurred = append(res.Recurred, *sec(time.Now(), t0))
+				event("recur", rc.done)
+			}
+		}
+		if recurPending {
+			allTerminal = false
 		}
 		settled := !lastNew.IsZero() && time.Since(lastNew) > 90*time.Second
 		down := remedyDown(passes, time.Now(), remedyDownFails, remedyDownGrace)
@@ -443,8 +469,13 @@ loop:
 		res.Notes = append(res.Notes, i18n.T("zoo.run.gate-bypassed"))
 	}
 	r.score(ctx, s, &res, incs, seen, t0, cfg)
+	if why := contamination(filepath.Join(dir, "state")); why != "" && res.Invalid == "" { // fullpowerknobs.go: free repair left its lane
+		res.Invalid = "contaminated: " + why
+		log.Printf("%s: INVALID %s", s.ID, res.Invalid)
+	}
 	for i := range res.Incidents {
 		res.Incidents[i].Merger = mergerDid[res.Incidents[i].ID]
+		res.Incidents[i].MergerNote = mergerNote(res.Incidents[i].ID)
 	}
 	for e := range errs {
 		res.Errors = append(res.Errors, e)

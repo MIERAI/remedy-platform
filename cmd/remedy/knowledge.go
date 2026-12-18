@@ -19,18 +19,21 @@ import (
 )
 
 func init() {
-	register("knowledge", "知识库: list [--config remedy.yaml | --rules 目录,…](每个条目的种类、状态、版本、来源，以及按种类和状态的计数); stats --ledger 仓库 | --dir 目录 [--json](每个条目的命中、验证、真修好、失败、影子判对判错和策略会给的状态，只读); screen 候选文件…(胸腺筛选：已验证案例数、特征签名、在过去正确诊断的事件和相近/对照案例上不误报；结果写进候选的信封); apply (--ledger 仓库 | --dir 目录) [--pr](把 stats 的策略状态写进数据仓库 rules/ 里条目的信封: 默认只打印计划, --pr 每个条目开一个状态 PR, 永不合并)", func(args []string) error {
+	register("knowledge", "知识库: list [--config remedy.yaml | --rules 目录,…](每个条目的种类、状态、版本、来源，以及按种类和状态的计数); stats --ledger 仓库 | --dir 目录 [--json](每个条目的命中、验证、真修好、失败、影子判对判错和策略会给的状态，只读); screen 候选文件…(胸腺筛选：已验证案例数、特征签名、在过去正确诊断的事件和相近/对照案例上不误报；结果写进候选的信封); apply (--ledger 仓库 | --dir 目录) [--pr](把 stats 的策略状态写进数据仓库 rules/ 里条目的信封: 默认只打印计划, --pr 每个条目开一个状态 PR, 永不合并); retest (--ledger 仓库 | --dir 目录) [--pr](knowledge_policy.dormant: 已降级(休眠)的规则在最近的已验证案例上重放, 现行规则错过而它会判对 → 唤醒为影子, --pr 开状态 PR)", func(args []string) error {
 		return runKnowledge(os.Stdout, args)
 	})
 }
 
 func runKnowledge(out io.Writer, args []string) error {
-	const usage = "usage: remedy knowledge list [--config remedy.yaml | --rules dir[,dir…]] | stats (--ledger REPO | --dir DIR) [--json] | screen (--ledger REPO | --dir DIR) [--corpus DIRS] [--dry-run] CANDIDATE.yaml… | apply (--ledger REPO | --dir DIR) [--repo REPO] [--only IDS] [--pr] [--json]"
+	const usage = "usage: remedy knowledge list [--config remedy.yaml | --rules dir[,dir…]] | stats (--ledger REPO | --dir DIR) [--json] | screen (--ledger REPO | --dir DIR) [--corpus DIRS] [--dry-run] CANDIDATE.yaml… | apply (--ledger REPO | --dir DIR) [--repo REPO] [--only IDS] [--pr] [--json] | retest (--ledger REPO | --dir DIR) [--repo REPO] [--recent N] [--pr] [--json]"
 	if len(args) > 0 && args[0] == "stats" {
 		return runKnowledgeStats(out, args[1:], time.Now())
 	}
 	if len(args) > 0 && args[0] == "apply" {
 		return runKnowledgeApply(out, args[1:], time.Now())
+	}
+	if len(args) > 0 && args[0] == "retest" {
+		return runKnowledgeRetest(out, args[1:], time.Now())
 	}
 	if len(args) > 0 && args[0] == "screen" {
 		return runKnowledgeScreen(out, args[1:], time.Now())
