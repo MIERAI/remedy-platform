@@ -1157,7 +1157,7 @@ dep_localization: {source: prometheus, max_depth: 4, max_nodes: 12, where: suspe
 - 撤销事件进入验证（撤销已上线）时，每一轮记下上线时间（`remedy.revert_live`；内核在验证结束时会清掉 `LiveAt`，所以复查自己记）。
 - 撤销上线满 **2 个 settle**（默认 settle 10 分钟；第一个 settle 让告警消下去，第二个用来看）后复查（`verifycheck.ReviewRevert`）：
   - 看守点名的新告警在 [上线 + settle, 现在] 里还响过（`max_over_time(ALERTS{…namespace…}[…])`，按同一告警身份比）→ 撤销没让它们停，**不是修法引起的**：撤销错了；
-  - 原事件的触发告警在撤销上线后又响过（`max_over_time((TriggerQuery)[…:30s])`）→ **修法当时是有效的**：撤销错了；
+  - 原事件的触发告警在同一个窗口 [上线 + settle, 现在] 里响过（`max_over_time((TriggerQuery)[…:30s])`；又出现，或撤掉修法后一直没停）→ **修法当时是有效的**：撤销错了。2026-12-18 以前这个窗口从撤销上线那一刻算起，原告警还没消完（数据库还在按对的修法恢复，撤销后约 40 秒才灭）也算"又响了"，复查偏向判撤错（rr2-pg-on 实测）；
   - 都没有 → 撤销对了。
   - 查询出错：下一轮再问；到期后再过 2 个 settle 还不行，记 `inconclusive`，不写结果。
 - **记账**：经验库多一条结果，状态 `revert-wrong` / `revert-confirmed`（契约 1.8，新的状态值，老版本的读者当作"未解决"，不算修好），键是 `<事件>.review`（不覆盖原事件自己的结果），抄下被判回退那条的提案、类别、诊断者、模型、条目、操作；说明里写为什么。**计数器**：同一事件同一提案有 `revert-wrong` 时，那条 `regressed` 不算失败——按操作的精度（`gate.OpPrecision.Stats`）不计样本；知识库统计（`remedy knowledge stats`）只算命中、不算验证（总数里列 `reviews` / `wrong_reverts`）；复查结果自己哪里都不计。`revert-confirmed` 什么都不改。
