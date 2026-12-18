@@ -143,13 +143,15 @@ func (l *Ledger) RecordOutcome(ctx context.Context, o contract.Outcome, c *contr
 }
 
 var stateNames = map[string]string{
-	contract.OutcomeResolved:     "已解决(效果确认通过)",
-	contract.OutcomeNotEffective: "修法无效",
-	contract.OutcomeRejected:     "提案被拒绝",
-	contract.OutcomeNoFix:        "不修(外部原因)",
-	contract.OutcomeReportOnly:   "只出了报告",
-	contract.OutcomeMitigated:    "止血(症状暂时消失, 根因未除)",
-	contract.OutcomeRegressed:    "回退(上线后变差, 已提撤销)",
+	contract.OutcomeResolved:        "已解决(效果确认通过)",
+	contract.OutcomeNotEffective:    "修法无效",
+	contract.OutcomeRejected:        "提案被拒绝",
+	contract.OutcomeNoFix:           "不修(外部原因)",
+	contract.OutcomeReportOnly:      "只出了报告",
+	contract.OutcomeMitigated:       "止血(症状暂时消失, 根因未除)",
+	contract.OutcomeRegressed:       "回退(上线后变差, 已提撤销)",
+	contract.OutcomeRevertWrong:     "复查: 撤销错了(撤销后新告警还在或原症状回来, 不是修法引起)",
+	contract.OutcomeRevertConfirmed: "复查: 撤销对了(撤销后新告警停了, 原症状没回来)",
 }
 
 // Title of a ledger PR.

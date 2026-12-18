@@ -19,6 +19,8 @@ package main
 //	ZOO_INTAKE_STORM=low      intake.storm: {threshold: 3, window: 2m, collect: 30s, max_per_round: 2} — the same with a
 //	                          threshold a single zoo scenario reaches (one scenario opens 1–5 incidents), so the storm
 //	                          path runs on real alerts
+//	ZOO_REVERT_REVIEW=on      verify.revert_review: {settle: 3m} — the regression watch's reverts are reviewed 6m after
+//	                          the revert went live (zoo-scaled; the run waits for a pending review)
 //	ZOO_OBS_GAP=on            observability_gap: {source: prometheus, definitions: {dir: obsgap-defs}} — the zoo has
 //	                          no SLO definition repository: the directory (next to the rendered config) is empty, so
 //	                          the check reads the selector from the alerting rule's absent() expression and is report
@@ -49,6 +51,7 @@ var switchKnobs = []struct{ env, section, key, value string }{
 	{"ZOO_DEAD_LETTER", "dead_letter", "max_failures", "5"},
 	{"ZOO_INTAKE_MERGE", "intake", "merge", "{reflap_window: 15m}"},
 	{"ZOO_INTAKE_STORM", "intake", "storm", "{threshold: 20, window: 2m, collect: 30s, max_per_round: 10}"},
+	{"ZOO_REVERT_REVIEW", "verify", "revert_review", "{settle: 3m}"},
 }
 
 // stormLow: ZOO_INTAKE_STORM=low.

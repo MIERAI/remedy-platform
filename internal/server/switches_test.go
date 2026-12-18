@@ -175,7 +175,7 @@ func TestSwitchTable(t *testing.T) {
 	if n[SwitchDefault]+n[SwitchOption]+n[SwitchUnverified] != len(Switches) {
 		t.Fatalf("counts %v", n)
 	}
-	for _, w := range []string{"# switches: ", "## unverified (22)", "verify.trigger  expires 2027-01-31", "gate.op_precision (also [safety_policy.op_precision])"} {
+	for _, w := range []string{"# switches: ", "## unverified (23)", "verify.trigger  expires 2027-01-31", "gate.op_precision (also [safety_policy.op_precision])"} {
 		if !strings.Contains(out, w) {
 			t.Errorf("no %q in\n%s", w, out)
 		}
