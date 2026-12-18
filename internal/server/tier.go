@@ -17,6 +17,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/fixer/apifactory"
 	"github.com/MIERAI/remedy-platform/internal/fixer/gitops"
+	"github.com/MIERAI/remedy-platform/internal/fixer/live"
 	"github.com/MIERAI/remedy-platform/internal/fixer/sloplatform"
 	"github.com/MIERAI/remedy-platform/internal/policy"
 )
@@ -112,6 +113,9 @@ func knownOps() map[string]bool {
 	}
 	for _, op := range sloplatform.Ops() {
 		known["slo-platform/"+op] = true
+	}
+	for _, op := range live.Ops() {
+		known[live.Plugin+"/"+op] = true
 	}
 	return known
 }

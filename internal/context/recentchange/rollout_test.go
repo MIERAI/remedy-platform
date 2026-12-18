@@ -130,3 +130,37 @@ func TestBaselineCutsLookback(t *testing.T) {
 		t.Fatalf("after the baseline: %v %v", err, s.Target.Labels)
 	}
 }
+
+// A StatefulSet revision created shortly after the baseline is a rollout: the revisions are read over the configured
+// lookback, so the grace for "there before the window" does not eat the first minutes after the baseline; one before
+// the baseline is not a recent change.
+func TestTemplateRolloutRevisionAfterBaseline(t *testing.T) {
+	f := &revProm{revisions: []prometheus.Sample{
+		{Labels: map[string]string{"revision": "db-1"}, Value: float64(start.Add(-10 * time.Minute).Unix())}, // the previous run's, before the baseline
+		{Labels: map[string]string{"revision": "db-2"}, Value: float64(start.Add(-4 * time.Minute).Unix())},  // after the baseline (5m)
+	}}
+	p := &Provider{Src: f, TemplateRollout: true}
+	lb := p.LookbackFor(map[string]string{labelBaselineLead: "300"})
+	if lb != 5*time.Minute {
+		t.Fatalf("lookback %s", lb)
+	}
+	c, err := p.FindWithin(context.Background(), "ns", "db", start, lb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Kind != "rollout" || c.Lead != 4*time.Minute || len(c.RolloutLeads) != 1 {
+		t.Fatalf("%+v", c)
+	}
+	if q := f.asked[len(f.asked)-1]; !strings.Contains(q, "[2h:1m]") {
+		t.Errorf("revisions read over %q, want the configured lookback", q)
+	}
+	// the baseline after both: none
+	c, err = p.FindWithin(context.Background(), "ns", "db", start, p.LookbackFor(map[string]string{labelBaselineLead: "180"}))
+	if err != nil || c.Kind != "none" {
+		t.Fatalf("%+v %v", c, err)
+	}
+	// no baseline: the lookback and the query as before
+	if lb := p.LookbackFor(nil); lb != DefaultLookback {
+		t.Fatalf("lookback %s", lb)
+	}
+}

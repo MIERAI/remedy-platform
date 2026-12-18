@@ -26,6 +26,31 @@ type KnowledgePolicyConfig struct {
 	Screen    *KnowledgeScreenPolicy    `yaml:"screen,omitempty"`
 	Promote   *KnowledgePromotePolicy   `yaml:"promote,omitempty"`
 	Demote    *KnowledgeDemotePolicy    `yaml:"demote,omitempty"`
+	// Dormant (switch knowledge_policy.dormant, default off; design §7.6「休眠与唤醒」): a demotion names its replacement
+	// (remedy knowledge apply, override lines), and remedy knowledge retest may wake a dormant (demoted) rule to shadow.
+	Dormant *KnowledgeDormantPolicy `yaml:"dormant,omitempty"`
+}
+
+// KnowledgeDormantPolicy: knowledge_policy.dormant (defaults knowledge.DefaultDormant).
+type KnowledgeDormantPolicy struct {
+	Recent   *int `yaml:"recent,omitempty"`
+	MinRight *int `yaml:"min_right,omitempty"`
+}
+
+// DormantPolicy: the dormancy parameters and whether the switch is on.
+func (c *Config) DormantPolicy() (knowledge.DormantPolicy, bool) {
+	d := knowledge.DefaultDormant
+	k := c.KnowledgePolicyCfg
+	if k == nil || k.Dormant == nil {
+		return d, false
+	}
+	if v := k.Dormant.Recent; v != nil {
+		d.Recent = *v
+	}
+	if v := k.Dormant.MinRight; v != nil {
+		d.MinRight = *v
+	}
+	return d, true
 }
 
 // KnowledgeCandidatePolicy: what a learned candidate needs.
@@ -89,5 +114,11 @@ func (c *Config) checkKnowledgePolicy() error {
 	if k.Version != knowledge.PolicyVersion {
 		return fmt.Errorf("knowledge_policy.version %q: want %s", k.Version, knowledge.PolicyVersion)
 	}
-	return c.KnowledgePolicy().Check()
+	if err := c.KnowledgePolicy().Check(); err != nil {
+		return err
+	}
+	if d, on := c.DormantPolicy(); on {
+		return d.Check()
+	}
+	return nil
 }

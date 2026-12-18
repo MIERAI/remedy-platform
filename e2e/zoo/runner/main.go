@@ -962,6 +962,9 @@ func (r *runner) renderConfig(state string) (string, error) {
 	if s, err = switchKnobsOn(s, os.Getenv); err != nil { // switchknobs.go
 		return "", err
 	}
+	if s, err = fullPowerOn(s, os.Getenv, r.work, r.ns); err != nil { // fullpowerknobs.go
+		return "", err
+	}
 	if s, err = knowledgeOn(s, os.Getenv); err != nil { // knowledgeknobs.go
 		return "", err
 	}

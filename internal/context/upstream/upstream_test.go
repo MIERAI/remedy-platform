@@ -13,6 +13,7 @@ import (
 
 	"github.com/MIERAI/remedy-platform/internal/axisrules"
 	"github.com/MIERAI/remedy-platform/internal/context/recentchange"
+	"github.com/MIERAI/remedy-platform/internal/context/workloadspec"
 	"github.com/MIERAI/remedy-platform/internal/contract"
 	"github.com/MIERAI/remedy-platform/internal/decide"
 	"github.com/MIERAI/remedy-platform/internal/source/prometheus"
@@ -238,5 +239,79 @@ func TestHostNames(t *testing.T) {
 		if got := strings.Join(hostNames(c.v, c.key), " "); got != c.want {
 			t.Errorf("hostNames(%q, %q) = %q, want %q", c.v, c.key, got, c.want)
 		}
+	}
+}
+
+// recent_change.baseline_markers: the upstream finding is cut at the target's baseline like the target's own. The
+// previous run's commit to an upstream (before the reset's marker) is not a recent change; one after it still is;
+// without a marker nothing changes.
+func TestEnrichUpstreamBaselineCut(t *testing.T) {
+	// postgres: the previous run's commit 4m27s before the symptom, its rollout 4m20s before; the marker 42s before
+	prom := &fakeProm{podAt: map[string]time.Time{"postgres": start.Add(-260 * time.Second)}, rsAt: map[string]time.Time{"postgres": start.Add(-260 * time.Second)}}
+	commits := map[string]map[string]string{"postgres": commit(267*time.Second, "nodeSelector")}
+	s := sym()
+	s.Target.Labels[workloadspec.LabelRepoBaselineLead] = "42"
+	if err := provider(prom, commits).Enrich(context.Background(), &s); err != nil {
+		t.Fatal(err)
+	}
+	l := s.Target.Labels
+	if l[LabelChecked] != "api+postgres+cache" || l[LabelChange] != "none" || l[LabelPaths] != "" {
+		t.Fatalf("labels %v", l)
+	}
+	txt := s.Annotations[contract.AnnotationRecentChange]
+	for _, want := range []string{"  Recent change of shop/postgres", "lookback 42s", "baseline: the repository marks a reset to a known baseline 42s",
+		"repository: no commit in the gitops repository changed this workload"} {
+		if !strings.Contains(txt, want) {
+			t.Errorf("text lacks %q:\n%s", want, txt)
+		}
+	}
+	if strings.Contains(txt, "abcdef123456") {
+		t.Errorf("the pre-baseline commit is in the text:\n%s", txt)
+	}
+	f := axisrules.FactsOfTarget("web", l)
+	if f.Upstream {
+		t.Fatal("upstream fact from a commit before the baseline")
+	}
+	if r := axisrules.ResolveFull("unknown", "scheduling", "gitops_change", f); r.Origin != decide.UnknownO {
+		t.Errorf("resolved %+v", r)
+	}
+
+	// no marker: as before, the commit and its rollout are the upstream change
+	s = sym()
+	if err := provider(prom, map[string]map[string]string{"postgres": commit(267*time.Second, "nodeSelector")}).Enrich(context.Background(), &s); err != nil {
+		t.Fatal(err)
+	}
+	if l := s.Target.Labels; l[LabelChange] != "postgres" || l[LabelPaths] != "nodeSelector" {
+		t.Fatalf("no marker: labels %v", l)
+	}
+	if txt := s.Annotations[contract.AnnotationRecentChange]; strings.Contains(txt, "baseline:") || !strings.Contains(txt, "lookback 2h0m0s") {
+		t.Errorf("no marker: text\n%s", txt)
+	}
+
+	// a commit after the marker (30s before the symptom, rollout 20s before) is still the upstream change
+	prom = &fakeProm{podAt: map[string]time.Time{"postgres": start.Add(-20 * time.Second)}, rsAt: map[string]time.Time{"postgres": start.Add(-20 * time.Second)}}
+	s = sym()
+	s.Target.Labels[workloadspec.LabelRepoBaselineLead] = "42"
+	if err := provider(prom, map[string]map[string]string{"postgres": commit(30*time.Second, "nodeSelector")}).Enrich(context.Background(), &s); err != nil {
+		t.Fatal(err)
+	}
+	if l := s.Target.Labels; l[LabelChange] != "postgres" {
+		t.Fatalf("after the marker: labels %v", l)
+	}
+}
+
+// WorkloadChange (the dependency localization's suspect) applies the same cut.
+func TestWorkloadChangeBaselineCut(t *testing.T) {
+	prom := &fakeProm{podAt: map[string]time.Time{"postgres": start.Add(-260 * time.Second)}, rsAt: map[string]time.Time{"postgres": start.Add(-260 * time.Second)}}
+	facts := func(_, _, _ string, _ time.Time) map[string]string { return commit(267*time.Second, "nodeSelector") }
+	ch := recentchange.New(prom, 0)
+	fact, labels, text, err := WorkloadChange(context.Background(), ch, facts, "", "shop", "postgres", start,
+		map[string]string{workloadspec.LabelRepoBaselineLead: "42"})
+	if err != nil || fact != "0" || labels[contract.LabelRepoCommit] != "none" || !strings.Contains(text, "baseline:") {
+		t.Fatalf("cut: %q %v %v\n%s", fact, labels, err, text)
+	}
+	fact, labels, _, err = WorkloadChange(context.Background(), ch, facts, "", "shop", "postgres", start, nil)
+	if err != nil || fact != "1" || labels[contract.LabelRepoCommit] != "abcdef123456" {
+		t.Fatalf("no marker: %q %v %v", fact, labels, err)
 	}
 }
