@@ -1171,6 +1171,48 @@ dep_localization: {source: prometheus, max_depth: 4, max_nodes: 12, where: suspe
 
 **验证**：重放闸门（a09ae6d 的 main 写的语料，7 个变体共 294 次处理）开关关着 0 差异。新测试：`TestRevertReviewWrong`（新告警还在 → `revert-wrong`、键 `inc.review`、原事件重开、已试拿掉；第二次撤错只记录）、`TestRevertReviewReturnedAndConfirmed`、`TestRevertReviewOff`、`TestRevertReviewOtherIncident`、`TestRevertReviewConfig`、`TestReviewRevert`、`TestOpStatsWrongRevert`、`TestStatsWrongRevert`、`TestRoundAfterMerge`、动物园开关 `TestSwitchKnobs`；2026-12-18 补 `TestRevertReviewKept`、`TestReviewPendingStates`、`TestReviewRevertKept`。
 
+### 6.42 合成数据实验里 AI 和人有同样的权限：直接操作与自由修复（`live_actions` / `free_repair`，2026-12-17，用户决定；默认关，登记未验证到 2027-01-31）
+
+**用户决定（2026-12-17）**：在合成数据的实验环境（`data_class: synthetic`）里，平台的 AI 和人类运维有**同样的权限，包括写**。不预先加限制；只保留两样：① 每个动作都记录（审计，永远不关）；② "全权限"只在配置写了 `data_class: synthetic` 时才被接受——真实数据的实例不变，产品默认仍然保守。起因：dev4 里 24 道题人类的修法是清楚的（重建 postgres / worker 的 pod、发 SIGCONT、prlimit、在 pod 的网络命名空间里改回 sysctl、DBA 执行 SQL、删掉孤立的 CronJob / MutatingWebhookConfiguration、修改准入策略、删掉 metricRelabelings 的丢弃规则、读进程的环境变量并删 Secret 里的键），但平台只能撤销提交 / 重新同步 / 回滚，这些题只能只出报告。§0.4「对被观察的系统只读、唯一的写是 PR」对合成数据实例不再成立；对其他实例照旧。
+
+**操作**（修复插件 `live`，`internal/fixer/live`，进程内执行，不是外部可执行文件；字段都是标量）：
+
+| 操作 | 做什么 | 字段 |
+|---|---|---|
+| `restart` | Deployment / StatefulSet / DaemonSet 做 rollout restart；Pod 只在有控制器拥有时删掉让它重建（裸 pod 拒绝：删了就没了） | kind, name, namespace |
+| `exec` | 在容器里执行一条 shell 命令（psql 执行 SQL、sysctl、prlimit、kill -CONT …） | kind, name, namespace, container?, command |
+| `k8s-delete` | 删一个任意种类的对象（集群级对象 namespace 写空） | kind, name, namespace |
+| `k8s-patch` | 给任意种类的对象打补丁（merge / json / strategic） | kind, name, namespace, patch_type, patch |
+| `free` | 自由修复会话（见下） | 诊断结论 |
+
+记录里是 `live/<操作>`。每个操作还可以带自己的**原因检查**（`check_source` / `check_query` / `check_expect`），提案把它放进 `verify.cause`。
+
+**谁提出操作**：
+- `live_actions`：诊断结束后（规则或模型），如果有结论、不是"不是故障 / unknown"，但平台没有能做的修改（只出报告或没有修法——数据库内部、游离对象、准入对象、进程状态……），再问模型一轮（`ai.LiveAction`，不占 `max_turns`）："人类运维现在会做的那一个操作"，或者没有。平台只检查形状（操作名、对象名、JSON 补丁），然后照常过内核的安全闸口（操作表、白名单、重复上限）。白名单不允许的（例如默认白名单 `db_internal: []`）→ 只出报告。规则目前没有用这些操作的。
+- `free_repair`：同样的时机，不问具体操作，修法是 `live/free`——一个自由修复会话。两个开关不能同时开（两组对照）。
+
+**怎么执行**：有仓库对象的照旧走 PR（撤销提交、重新同步——这些不是 `live` 的操作）；`live` 的操作没有仓库对象，**直接执行**（`propose.Opener.Direct`）：插件执行并写审计，事件拿到一个"在执行那一刻已合并"的 PR 记录（`internal/forge/direct`：伪仓库 `live:<namespace>`，id 里带时间，不需要状态），之后和合并的 PR 完全一样：上线时刻、确认（症状消失 + 工作负载健康 + 回退监视 + 有原因检查时原因检查）、重复上限和速率上限（都按事件的 PR 记录计数，所以直接操作也被计数；A3 的 namespace 风暴上限同理）。回退监视发现变差时只记 `regressed`，不自动撤销（直接操作没有可以 revert 的提交）。确认条件：类别的默认值 → `verify.fallback` → 本节的 `verify`（触发告警停了）；都没有就不执行。L0 结论（数据库内部等）带着通过闸口的 `live` 修法时进入提案，不再停在 no-fix（`server.go` 一行条件）。
+
+**自由修复会话**（`live/free`，`internal/fixer/live/free.go`）：模型拿到一个终端——沙盒目录（HOME 也在里面）、这条线的 kubeconfig 副本（当前 namespace = 这条线的）、kubectl exec 进任何 pod、gitops 仓库的克隆（改了仓库声明的对象时请它也提交并推到 `remedy/free-*` 分支，便于审查和撤销；不强制）——每轮执行一条命令，**任何命令都行，没有禁止清单**，直到说完成、放弃，或者用完步数 / 时间（默认 20 条、10 分钟，每条 60 秒）。模型后端只有文字进出（`eval/openai-model.py` 不传 tools），所以协议是"每轮一个 JSON"：`{"cmd": …}` / `{"done": true, "summary": …, "check": {…}}` / `{"give_up": …}`。至少执行了一条命令就当作已经改过系统、照常确认；一条都没执行 → 插件拒绝（只出报告）。完成时给的原因检查放进 `verify.cause`。
+- **记录**：每条命令执行前写一行（intent）、执行后写一行（result：退出码、输出、用时），审计日志 `<state>/live-audit.jsonl`（可配置）；写不进去就不执行。命令和输出里的口令类值按 `regress.RedactText` 遮掉，模型看到的是原文（合成数据）。
+- **污染检测（只检测，不阻止）**：每条命令读一遍（小的 shell 词法分析：引号、运算符；`kubectl exec … --` 之后的部分算在 pod 里）——碰到别的线的 namespace（`-n`、`/namespaces/<ns>/`、`.<ns>.svc`）、`-A` 加写操作、别的 kubeconfig / context / server / token、沙盒外的主机路径、家目录、ssh / docker / k3d / sudo / kill 等主机工具、往主机上的服务写（curl -X POST localhost）——就把这次运行标成污染：审计行里写原因，`<state>/contaminated` 记一行；动物园 runner 看到它把这道题标成 `invalid: contaminated: …`，评分不算。集群级对象（webhook、ClusterRole）不算污染（场景本来就会造它们）。局限：只看命令行本身，在沙盒里写好脚本再执行时看的是写脚本那一条。
+
+**证据**：`exec_evidence: true` 加一个来源 `exec`（`internal/source/kexec`）：`exec:<kind>/<name>[@<container>] <命令>`，诊断（模型可以查，例如读 `/proc/<pid>/environ`）和原因检查都能用；值 = 输出开头的数字，否则输出行数；每次查询也写审计。
+
+**配置**（只在 `data_class: synthetic` 下接受；缺 `ai` 一节、缺 kubeconfig、缺 `verify` 都拒绝启动）：
+```yaml
+live_actions: {kubeconfig: …, namespace: …, exec_evidence: true, verify: {source: prometheus, within: 12m, hold: 2m}}
+# 或
+free_repair: {kubeconfig: …, namespace: …, foreign_namespaces: '^storefront-.+$', repo: …/gitops, exec_evidence: true,
+              steps: 20, budget: 10m, command_timeout: 60s, verify: {source: prometheus, within: 12m, hold: 2m}}
+```
+**白名单 v3**：动作写 `"*"` = 所有动作、所有操作（在 `mitigations` 里 = 所有止血操作），`decide.ActionAll`；只在 `data_class: synthetic` 下接受（`checkLive`）。"所有位置 × 所有操作"的写法：`{default: ['*'], mitigations: ['*']}`。也可以只列 `live/exec` 这样的单个操作。
+
+**动物园**：`ZOO_LIVE_ACTIONS=on` / `ZOO_FREE_REPAIR=on`（一次一组），配合 `ZOO_ACTION_ALLOW` 指向 v3 白名单。
+
+**内核**：`internal/decide/allow.go` 加 `ActionAll`（+3 行），`internal/server/server.go` 改一行条件；4266 → 4269 行。**验证**：重放闸门（改之前的 main 写的语料，294 次处理）0 差异；开关关时各处不变。
+
+
 ## 7. 架构
 
 ```
@@ -1275,9 +1317,9 @@ remedy-platform
 |---|---|---|
 | `default` | 默认开，开关留着是为了能关掉（`domain.enabled`、`cascade.hold` 等；2026-12-17 起加上 §6.38 的三个和 §6.40 的 `verify.cure`） | 13 |
 | `option` | 真正的配置选择，保持现状（数据类别、实验室、观测范围、成本、存储；2026-12-17 起加上 §6.40 的四个） | 36 |
-| `unverified` | 没测过或等着测；**到期日 2027-01-31** | 23 |
+| `unverified` | 没测过或等着测；**到期日 2027-01-31** | 28 |
 
-`unverified` 分三类：① 第一版就有、从没测过：`consistency`、`horizontal_scan`、`observability_gap`、`gate.op_precision`、`propose.partial_revert`、`kube_state.without`、`knowledge_runtime.shadow`（§7.6 第 5 步）、`verify.fallback`（§6.39，2026-12-17 加）、`action_policy.revert_network_fields`（§6.36，2026-12-16 加；`action_policy.revert_recent_commit`（§6.37）2026-12-16 加、2026-12-17 改为默认，见 §6.38）；和 `action_policy.revert_upstream` 一起曾共 22 个，2026-12-16 删掉 `ai.samples`、`peer_diff` 后 20 个，见 §6.34）；② 大测时量：`restart_limit.repeat` / `.intensity`、`pipeline.arbitration: conservative`、`differential`、`dep_localization`；③ 闭环阶段量：`verify.discriminating`、`verify.cure`、`gate.exclude_rollout_cures`、`verify.trigger`、`ledger.cases`（2026-12-16 加）；`action_policy.revert_only_cause`、`verify.revert_cause` 2026-12-17 改为默认（§6.38）。2026-12-17（§6.40）：`verify.cure` 改为默认，`observability_gap`、`kube_state.without`、`ledger.cases`、`verify.regression_lag_aware` 改为选项，剩 19 个。2026-12-17 加 `intake.merge`、`intake.storm`（A5，②类），21 个。2026-12-17 加 `restart_limit.storm`（A3，②类），22 个。同日 §6.41 加 `verify.revert_review`，23 个。到期前要决定：改成默认、留作选项，或者连代码一起删（§6.34 的做法）。
+`unverified` 分三类：① 第一版就有、从没测过：`consistency`、`horizontal_scan`、`observability_gap`、`gate.op_precision`、`propose.partial_revert`、`kube_state.without`、`knowledge_runtime.shadow`（§7.6 第 5 步）、`verify.fallback`（§6.39，2026-12-17 加）、`action_policy.revert_network_fields`（§6.36，2026-12-16 加；`action_policy.revert_recent_commit`（§6.37）2026-12-16 加、2026-12-17 改为默认，见 §6.38）；和 `action_policy.revert_upstream` 一起曾共 22 个，2026-12-16 删掉 `ai.samples`、`peer_diff` 后 20 个，见 §6.34）；② 大测时量：`restart_limit.repeat` / `.intensity`、`pipeline.arbitration: conservative`、`differential`、`dep_localization`；③ 闭环阶段量：`verify.discriminating`、`verify.cure`、`gate.exclude_rollout_cures`、`verify.trigger`、`ledger.cases`（2026-12-16 加）；`action_policy.revert_only_cause`、`verify.revert_cause` 2026-12-17 改为默认（§6.38）。2026-12-17（§6.40）：`verify.cure` 改为默认，`observability_gap`、`kube_state.without`、`ledger.cases`、`verify.regression_lag_aware` 改为选项，剩 19 个。2026-12-17 加 `intake.merge`、`intake.storm`（A5，②类），21 个。2026-12-17 加 `restart_limit.storm`（A3，②类），22 个。同日 §6.41 加 `verify.revert_review`，23 个。同日 §7.6 加 `knowledge_policy.dormant`，24 个。同日 §6.42 加 `live_actions`、`live_actions.exec_evidence`、`free_repair`、`free_repair.exec_evidence`（只限合成数据），28 个。到期前要决定：改成默认、留作选项，或者连代码一起删（§6.34 的做法）。
 
 - **加载时**：配置打开了 `unverified` 开关，每个开关记一行 WARN（开关名、到期日、负责人）。行为不变，不失败。
 - **自动检查**（`go test ./internal/server -run Switch`，属于常规测试）：① 遍历 `Config` 类型，每个布尔键和每个块（指针节，nil = 关）都必须在登记表里，或者在 `notSwitches`（证据来源、症状来源、参数组、开关的容器，各写理由）里——新开关不登记就过不了测试；登记的键必须真的存在。② 今天（UTC）过了某个 `unverified` 开关的到期日 → 测试失败，直到它被决定。其他测试用固定时钟，不依赖今天的日期。
@@ -1357,6 +1399,13 @@ remedy-platform
   - **只是信息**，什么都不改。以后应用它的那一步：平台对数据仓库开一个**状态 PR**（改条目信封的 `status`、加一行 `history`，`why` 写统计依据和策略摘要，`pr` 写回 PR 号），在实验环境自动合并，在别的环境由人审；PR 合并后下一次加载生效。降级可以像今天的覆盖文件那样先在运行时生效、再补 PR；转正只经合并的 PR。
   - **应用（2026-12-16，`remedy knowledge apply`）**：`remedy knowledge apply (--ledger 仓库 | --dir 目录) [--repo 仓库] [--config | --rules] [--only 编号,…] [--pr] [--json]`。和 `stats` 同样计算，列出策略状态和当前状态不同的条目（`knowledge.Plan`）。**默认只打印计划**（含会改哪个文件）；加 `--pr` 才对数据仓库（`--repo`，默认 `--ledger`）每个条目开一个状态 PR，分支 `knowledge-status/<编号>-v<版本>-<新状态>`：改信封的 `status`、加一行 `history`（`why` = 统计依据 + 策略摘要，`pr` = 分支名），正文逐行保留；PR 说明列出统计。**命令永不合并**：实验环境由运行器或人合并，合并后下一次加载生效。跳过并写明原因：非规则种类、数据仓库 `rules/` 里没有文件的条目（产品自带的，用覆盖文件调低）、文件里的版本或状态和统计不一致、同一变化的状态 PR 已经开着。
   - **验证**：4d1033f（#197、#198 合并后）写的语料，开关关着重放 7 个变体共 296 次处理 0 差异；内核 4193 → 4196 行（只有 `shared_from`）。
+- **休眠与唤醒（2026-12-17，开关 `knowledge_policy.dormant`，默认关，登记未验证到 2027-01-31；契约 1.9）**。温室实验的结构性结论：降级的条目不要删，留着并定期复查；降级要有替补，只删不换会退回"什么都没有"。**已降级就是休眠**：文件留着，运行时照旧不求值（不加第四种状态，运行时代码不改），开关只加下面两件离线的事：
+  ```yaml
+  knowledge_policy: {version: remedy.knowledge-policy/v1, dormant: {recent: 200, min_right: 1}}   # 括号里是默认值
+  ```
+  - **降级要写替补**：`remedy knowledge apply` 对每个改成 `demoted` 的条目选一个替补写进计划、`why` 和信封历史的新字段 `replacement`（契约 1.9，`KnowledgeTransition.Replacement`）：同一家族、正式或影子、不是这次也要降级的、不是相近故障清单；正式优先，再按真修好次数、影子判对次数、编号；没有就写 `none`。覆盖文件里 `status: demoted` 的行必须写 `replacement: <编号> | none`（编号要在条目集里、同一家族、不是已降级的），否则加载配置失败；开关关着时不要求。
+  - **定期复查**：`remedy knowledge retest (--ledger 仓库 | --dir 目录) [--repo 仓库] [--config | --rules] [--recent N] [--pr] [--json]`（`internal/knowledge/dormant.go`）。取数据仓库里最近 `recent` 个**有已验证答案**的案例（每个事件取最新的结果；答案同胸腺筛选 `TruthOf`：验证确认的原因或人的标注；止血轨道、共用诊断的不算），标出**现行路径失败**的：结果不是"规则下了正确结论"，并且现行的正式规则在案例上重放也给不出正确答案（重放不了算给不出）。每条休眠的规则单独在这些案例上重放：在现行路径失败的案例上给出正确答案 = 判对；给出和正确答案不同的结论 = 误报（任何案例都算）。判对 ≥ `min_right` 且误报 ≤ 筛选的 `max_false_fires` → **唤醒为影子**（永远不直接变正式：转正照旧要连续判对和合并的状态 PR）。默认只打印；`--pr` 对数据仓库 `rules/` 里的条目开状态 PR（`demoted → shadow`，历史写复查依据），命令永不合并；产品自带、靠覆盖文件降级的条目写明"删掉覆盖文件里那一行来唤醒"。用配置时开关必须开着，否则拒绝；`--rules`（不读配置）用默认值。"定期"由运维方的计划任务跑这个命令（不在服务进程里）。
+  - **验证**：a09ae6d 的 main 写的语料（7 个变体共 294 次处理）重放 0 差异（这些都是离线命令和加载检查，运行时不读）；内核不变。新测试：`TestRetestWakes`（现行规则漏掉、休眠规则判对 → 唤醒；有误报 / 判对不够 / 规则本来判对的案例都不唤醒）、`TestReplacement`、`TestCheckReplacements`、`TestKnowledgeDormantOverrides`、`TestKnowledgeRetestWakes`（打印 → `--pr` 开状态 PR，main 不变）、`TestKnowledgeRetestNeedsSwitch`。
 
 ## 8. 错误记录（M3，属于 api-factory 侧）
 

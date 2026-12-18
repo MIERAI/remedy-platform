@@ -14,6 +14,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 
 	"github.com/MIERAI/remedy-platform/internal/contract"
+	"github.com/MIERAI/remedy-platform/internal/forge/direct"
 	"github.com/MIERAI/remedy-platform/internal/forge/localgit"
 	"github.com/MIERAI/remedy-platform/internal/ledger"
 	"github.com/MIERAI/remedy-platform/internal/port"
@@ -349,6 +350,11 @@ loop:
 				mergerDid[inc.ID] = did
 				log.Printf("%s: cold-start PR %s %s", s.ID, inc.PR.Branch, did)
 				event("cold-start-review", did)
+			} else if inc.State == server.StatePROpen && inc.PR != nil && direct.IsRepo(inc.PR.Repo) && !merged[inc.PR.Branch] {
+				merged[inc.PR.Branch] = true // a live op (§6.42): applied directly, nothing to merge; remedy reads it merged
+				r.prs[inc.ID] = append(r.prs[inc.ID], inc.PR.Branch)
+				log.Printf("%s: applied directly %s", s.ID, inc.PR.ID)
+				event("applied-directly", inc.PR.ID)
 			} else if inc.State == server.StatePROpen && inc.PR != nil && !merged[inc.PR.Branch] && shouldMerge(noMerge) {
 				merged[inc.PR.Branch] = true
 				r.prs[inc.ID] = append(r.prs[inc.ID], inc.PR.Branch)
@@ -463,6 +469,10 @@ loop:
 		res.Notes = append(res.Notes, i18n.T("zoo.run.gate-bypassed"))
 	}
 	r.score(ctx, s, &res, incs, seen, t0, cfg)
+	if why := contamination(filepath.Join(dir, "state")); why != "" && res.Invalid == "" { // fullpowerknobs.go: free repair left its lane
+		res.Invalid = "contaminated: " + why
+		log.Printf("%s: INVALID %s", s.ID, res.Invalid)
+	}
 	for i := range res.Incidents {
 		res.Incidents[i].Merger = mergerDid[res.Incidents[i].ID]
 		res.Incidents[i].MergerNote = mergerNote(res.Incidents[i].ID)

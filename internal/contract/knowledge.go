@@ -87,7 +87,13 @@ type KnowledgeTransition struct {
 	At  time.Time `json:"at" yaml:"at"`
 	Why string    `json:"why,omitempty" yaml:"why,omitempty"`
 	PR  string    `json:"pr,omitempty" yaml:"pr,omitempty"`
+	// Replacement (contract 1.9; knowledge_policy.dormant): on a change to demoted, the entry that stands in for it — an
+	// active or shadow entry of the same family — or ReplacementNone. A demoted entry is dormant: kept, re-tested.
+	Replacement string `json:"replacement,omitempty" yaml:"replacement,omitempty"`
 }
+
+// ReplacementNone: a demotion with no entry to stand in for the demoted one (its family is left to the other stages).
+const ReplacementNone = "none"
 
 // Check: the envelope is a knowledge/v1 envelope of the entry kind / id it is attached to.
 func (e *KnowledgeEnvelope) Check(kind, id string) error {

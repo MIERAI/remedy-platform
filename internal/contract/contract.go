@@ -24,10 +24,12 @@ import "time"
 //	     cold start, design §5)
 //	1.8  outcome states "revert-wrong" / "revert-confirmed" (the revert review, verify.revert_review, design §6.41),
 //	     recorded under their own ledger key <incident>.review
+//	1.9  knowledge history[].replacement (the entry that stands in for a demoted one, knowledge_policy.dormant,
+//	     design §7.6)
 //
 // A consumer built against an older minor version ignores unknown fields and treats an unknown outcome state as
 // unresolved: the incident is not closed, the fix is not counted as effective (design §0「版本化契约」).
-const ContractVersion = "1.8"
+const ContractVersion = "1.9"
 
 // Schema identifiers. Every top-level document carries one in its "schema" field.
 const (

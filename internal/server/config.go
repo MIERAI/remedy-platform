@@ -134,6 +134,10 @@ type Config struct {
 	Supervise *SuperviseConfig `yaml:"supervise,omitempty"`
 	// HorizontalScan: after a verified fix, check the other workloads for the same defect (design §6.9; nil = off).
 	HorizontalScan *HorizontalScanConfig `yaml:"horizontal_scan,omitempty"`
+	// LiveActions / FreeRepair: the AI acts with an operator's permissions (synthetic data only; liveops.go, design
+	// §6.42). nil = off.
+	LiveActions *LiveActionsConfig `yaml:"live_actions,omitempty"`
+	FreeRepair  *FreeRepairConfig  `yaml:"free_repair,omitempty"`
 	// ObsGap: which side an absent SLI is wrong on; definition-side changes (design §6.11; nil = off).
 	ObsGap *ObsGapConfig `yaml:"observability_gap,omitempty"`
 	// Mode (required, no default): "report-only" = intake + diagnosis + record only: the proposer, the
@@ -761,6 +765,9 @@ func (c *Config) check() error {
 	if err := c.checkDomain(); err != nil {
 		return err
 	}
+	if err := c.checkLive(); err != nil { // liveops.go
+		return err
+	}
 	for n, s := range c.Sources {
 		if s.Type != "prometheus" {
 			return fmt.Errorf("source %s: type %q (supported: prometheus)", n, s.Type)
@@ -1071,6 +1078,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.liveSources(srcs) // liveops.go: the exec source (synthetic only)
 	b := &Built{}
 	fail := func(err error) (*Built, error) { _ = b.Close(); return nil, err }
 	var d Deps
@@ -1218,6 +1226,7 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		}
 		if err == nil {
 			d.Diagnoser = c.gateTierDiagnoser(c.traceDiagnoser(tr, eng, aiFB)) // trace.go: eng itself when off; coldstart.go
+			d.Diagnoser = c.liveDiagnoser(d.Diagnoser, aiFB, srcs)             // liveops.go: itself when off
 		}
 	}
 	d.Trace = tr
@@ -1261,6 +1270,9 @@ func Build(c *Config, w Wiring, log *slog.Logger) (*Built, error) {
 		}
 		if d.Proposer, err = w.Proposer(c, d.Store, d.Forge, srcs); err != nil {
 			return fail(fmt.Errorf("proposer: %w", err))
+		}
+		if d.Proposer, d.Forge, err = c.wireLive(d.Proposer, d.Forge, aiFB, srcs); err != nil { // liveops.go: themselves when off
+			return fail(err)
 		}
 		d.Proposer = traceProposer(tr, d.Proposer) // trace.go
 		var hold verify.HoldState = verify.NewMemHold()
