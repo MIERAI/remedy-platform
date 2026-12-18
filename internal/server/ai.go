@@ -27,6 +27,7 @@ import (
 	"github.com/MIERAI/remedy-platform/internal/deploc"
 	"github.com/MIERAI/remedy-platform/internal/i18n"
 	"github.com/MIERAI/remedy-platform/internal/port"
+	"github.com/MIERAI/remedy-platform/internal/source/kexec"
 	"github.com/MIERAI/remedy-platform/internal/source/kubelogs"
 	"github.com/MIERAI/remedy-platform/internal/source/kubeobj"
 	"github.com/MIERAI/remedy-platform/internal/source/pgobserve"
@@ -240,6 +241,10 @@ func (c *Config) BuildAI() (*AIFallback, func() error, error) {
 	if t := c.Traces; t != nil && (t.AI == nil || *t.AI) && allowed[traces.SourceName] == nil { // design §6.21
 		allowed[traces.SourceName] = c.tracesSource()
 		sources = append(sources, traces.SourceName)
+	}
+	if x := c.liveExecSource(); x != nil && allowed[kexec.SourceName] == nil { // liveops.go: synthetic only
+		allowed[kexec.SourceName] = x
+		sources = append(sources, kexec.SourceName)
 	}
 	m, err := ai.NewCommandModel(modelConfig(a.Model, a.Command, a.SystemFlag, a.Timeout, a.Budget))
 	if err != nil {

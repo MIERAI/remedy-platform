@@ -525,7 +525,7 @@ func (s *Server) diagnose(ctx context.Context, r *Report, inc port.Incident, now
 		if s.put(ctx, r, inc) {
 			s.record(ctx, r, o)
 		}
-	case d.Conclusion.Layer == contract.L0NoFix && !mitigate:
+	case d.Conclusion.Layer == contract.L0NoFix && !mitigate && (d.Fix == nil || d.ReportOnly): // a fix that passed the gate (a live op, §6.42) is proposed
 		inc.State = StateNoFix // nothing to fix: ends when the symptom goes (outcome no-fix)
 		s.put(ctx, r, inc)
 	case d.Fix == nil && !mitigate:
