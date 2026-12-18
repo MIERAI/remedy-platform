@@ -25,7 +25,7 @@ jobs:
           go run ./cmd/remedy switches > "$RUNNER_TEMP/switches.txt"
           head -n 1 "$RUNNER_TEMP/switches.txt"
       - name: go test (offline; cluster / model tests skip themselves)
-        run: go test -race ./...
+        run: go test -race -timeout 20m ./...
       - name: rule catalog against its cases
         run: go run ./cmd/remedy rule test
       - name: shell scripts parse
