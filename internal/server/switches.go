@@ -76,6 +76,7 @@ var Switches = []Switch{
 	unverified("propose.partial_revert", "revert only the commit's changes inside the fix surface", whyFirst, func(c *Config) bool { return c.Propose.PartialRevert }),
 	// unverified: waiting for the big test
 	unverified("restart_limit.repeat", "repeat-fix limit, then the escalation ladder", whyBigTest, func(c *Config) bool { return c.RestartLimit != nil && c.RestartLimit.Repeat != nil }, "safety_policy.repeat"),
+	unverified("restart_limit.storm", "storm bound: PRs of one namespace within a window, any action on any object, then a human (A3)", whyBigTest, func(c *Config) bool { return c.RestartLimit != nil && c.RestartLimit.Storm != nil }, "safety_policy.storm"),
 	unverified("restart_limit.intensity", "back off plugin calls that crash / time out repeatedly", whyBigTest, func(c *Config) bool { return c.RestartLimit != nil && c.RestartLimit.Intensity != nil }, "safety_policy.intensity"),
 	unverified("pipeline.arbitration", "conservative: later stages run too, a differing conclusion is a report-only conflict", whyBigTest, func(c *Config) bool { return c.Pipeline != nil && c.Pipeline.Arbitration == "conservative" }),
 	unverified("differential", "model-free differential diagnosis trees", whyBigTest, func(c *Config) bool { return c.Differential != nil && c.Differential.Enabled }, "differential.enabled"),

@@ -68,7 +68,7 @@ func TestSwitchKnobsRender(t *testing.T) {
 		t.Fatalf("unset changed the config (%v)", err)
 	}
 	for _, v := range []string{"", "off"} {
-		m := map[string]string{"ZOO_RESTART_REPEAT": v, "ZOO_RESTART_INTENSITY": v, "ZOO_PARTIAL_REVERT": v, "ZOO_OBS_GAP": v, "ZOO_DEAD_LETTER": v, "ZOO_INTAKE_MERGE": v, "ZOO_INTAKE_STORM": v}
+		m := map[string]string{"ZOO_RESTART_REPEAT": v, "ZOO_RESTART_INTENSITY": v, "ZOO_RESTART_STORM": v, "ZOO_PARTIAL_REVERT": v, "ZOO_OBS_GAP": v, "ZOO_DEAD_LETTER": v, "ZOO_INTAKE_MERGE": v, "ZOO_INTAKE_STORM": v}
 		if got, err := switchKnobsOn(cfg, env(m)); err != nil || got != cfg {
 			t.Fatalf("%q changed the config (%v)", v, err)
 		}
@@ -95,6 +95,7 @@ func TestSwitchKnobsRender(t *testing.T) {
 		{"ZOO_INTAKE_STORM", "low", "intake.storm"},
 		{"ZOO_RESTART_REPEAT", "on", "restart_limit.repeat"},
 		{"ZOO_RESTART_INTENSITY", "on", "restart_limit.intensity"},
+		{"ZOO_RESTART_STORM", "on", "restart_limit.storm"},
 		{"ZOO_PARTIAL_REVERT", "on", "propose.partial_revert"},
 		{"ZOO_OBS_GAP", "on", "observability_gap"},
 		{"ZOO_OP_PRECISION", "on", "gate.op_precision"},
@@ -123,7 +124,10 @@ func TestSwitchKnobsRender(t *testing.T) {
 		}
 	}
 	// the values: the documented defaults
-	c := loadRendered(t, dir, must2(switchKnobsOn(cfg, env(map[string]string{"ZOO_RESTART_REPEAT": "on", "ZOO_RESTART_INTENSITY": "on", "ZOO_OBS_GAP": "on"}))))
+	c := loadRendered(t, dir, must2(switchKnobsOn(cfg, env(map[string]string{"ZOO_RESTART_REPEAT": "on", "ZOO_RESTART_INTENSITY": "on", "ZOO_RESTART_STORM": "on", "ZOO_OBS_GAP": "on"}))))
+	if b := c.RestartLimit.Storm; b == nil || b.Limit != 3 || time.Duration(b.Window) != 30*time.Minute {
+		t.Errorf("storm %+v", b)
+	}
 	if r := c.RestartLimit.Repeat; r.Limit != 2 || time.Duration(r.Window) != 30*time.Minute {
 		t.Errorf("repeat %+v", r)
 	}

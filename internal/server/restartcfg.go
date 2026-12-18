@@ -5,6 +5,7 @@ package server
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/MIERAI/remedy-platform/internal/decide"
@@ -14,12 +15,16 @@ import (
 // RestartLimitConfig: remedy.yaml restart_limit (nil / a part left out = off, as before).
 //
 //	restart_limit:
-//	  repeat: {limit: 2, window: 30m, actions: {gitops/resync: {limit: 2, window: 2h}}}
+//	  repeat: {limit: 2, window: 30m, actions: {gitops/resync: {limit: 2, window: 2h}}, ladder: [mitigation, human]}
+//	  storm: {limit: 3, window: 30m}
 //	  intensity: {limit: 3, window: 30m, backoff: 10m}
 type RestartLimitConfig struct {
 	// Repeat: the same action on the same object proposed Limit times within Window (across incidents) is not proposed
 	// again: the diagnosis escalates to its mitigation, else to report only for a human.
 	Repeat *RepeatConfig `yaml:"repeat,omitempty"`
+	// Storm: PRs opened in one namespace within Window, any action on any object (the supervisor's restart intensity
+	// over all its children); at Limit nothing more is proposed there: report only, for a human.
+	Storm *RepeatBound `yaml:"storm,omitempty"`
 	// Intensity: a plugin call that panicked or timed out Limit times within Window is not made for Backoff after its last
 	// fault; an incident whose steps did is handed to a human.
 	Intensity *IntensityConfig `yaml:"intensity,omitempty"`
@@ -30,6 +35,9 @@ type RepeatConfig struct {
 	Limit   int                    `yaml:"limit"`
 	Window  Duration               `yaml:"window"`
 	Actions map[string]RepeatBound `yaml:"actions,omitempty"`
+	// Ladder: the rungs after a root fix at its limit: [mitigation, human] (left out: the same) or [human] (no
+	// mitigation rung).
+	Ladder []string `yaml:"ladder,omitempty"`
 }
 
 // RepeatBound: one action's bounds (<plugin>/<op>).
@@ -59,6 +67,13 @@ func (c *Config) checkRestartLimit() error {
 				return fmt.Errorf("restart_limit.repeat.actions[%s]: limit ≥ 1 and window > 0", a)
 			}
 		}
+		if l := r.Ladder; len(l) > 0 && !slices.Equal(l, []string{decide.RungMitigation, decide.RungHuman}) &&
+			!slices.Equal(l, []string{decide.RungHuman}) {
+			return fmt.Errorf("restart_limit.repeat.ladder %v: want [mitigation, human] or [human]", l)
+		}
+	}
+	if b := rl.Storm; b != nil && (b.Limit < 1 || b.Window <= 0) {
+		return fmt.Errorf("restart_limit.storm: limit ≥ 1 and window > 0")
 	}
 	if i := rl.Intensity; i != nil && (i.Limit < 1 || i.Window <= 0 || i.Backoff <= 0) {
 		return fmt.Errorf("restart_limit.intensity: limit ≥ 1, window > 0 and backoff > 0")
@@ -66,13 +81,20 @@ func (c *Config) checkRestartLimit() error {
 	return nil
 }
 
-// repeatLimit: the configured repeat-fix limit (nil = off).
+// repeatLimit: the configured repeat-fix limit and storm bound (nil = both off; the storm alone has Limit 0).
 func (c *Config) repeatLimit() *decide.RepeatLimit {
-	if c.RestartLimit == nil || c.RestartLimit.Repeat == nil {
+	if c.RestartLimit == nil || (c.RestartLimit.Repeat == nil && c.RestartLimit.Storm == nil) {
 		return nil
 	}
+	out := &decide.RepeatLimit{}
+	if b := c.RestartLimit.Storm; b != nil {
+		out.Storm = decide.RepeatBound{Limit: b.Limit, Window: time.Duration(b.Window)}
+	}
 	r := c.RestartLimit.Repeat
-	out := &decide.RepeatLimit{Limit: r.Limit, Window: time.Duration(r.Window)}
+	if r == nil {
+		return out
+	}
+	out.Limit, out.Window, out.Ladder = r.Limit, time.Duration(r.Window), r.Ladder
 	if len(r.Actions) > 0 {
 		out.Actions = map[string]decide.RepeatBound{}
 		for a, b := range r.Actions {

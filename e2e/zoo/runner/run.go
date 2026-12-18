@@ -81,6 +81,8 @@ type Result struct {
 	Scans       []string         `json:"scans,omitempty"` // horizontal scan reports remedy wrote (design §6.9)
 	Notes       []string         `json:"notes,omitempty"`
 	Validate    *Validation      `json:"validate,omitempty"` // validation mode (validate.go)
+	// Recurred: when each recur round went in (s after the injection; recur.go).
+	Recurred []float64 `json:"recurred,omitempty"`
 
 	// Merged (ZOO_NO_MERGE=on only; nil = off, the runner merged every PR): whether the primary incident's PR was
 	// merged. The runner does not merge with the switch on, so a PR opened and not merged is pr_opened true, merged false.
@@ -229,6 +231,7 @@ func (r *runner) scenario(ctx context.Context, s *Scenario) Result {
 	snapTaken := false
 	var passes []remedyPass // remedy's own health (remedyhealth.go, 2026-12-09)
 	noMerge := noMergeOn()  // review.go
+	rc := &recurrer{s: s}   // recur.go: inert without recur
 	exit := "done"          // how the loop ended: done | remedy-down | invalid (only the invalid endings are acted on below)
 loop:
 	for {
@@ -366,6 +369,20 @@ loop:
 			if !runTerminal(inc.State, healPending || (!healedAt.IsZero() && time.Since(healedAt) < 5*time.Minute), noMerge) {
 				allTerminal = false
 			}
+		}
+		due, recurPending := rc.poll(time.Now(), incs, allTerminal, lastNew, detectBy.Sub(t0))
+		if due {
+			if err := r.recur(ctx, rc, incs); err != nil {
+				errs[err.Error()] = true
+				log.Printf("%s: %v", s.ID, err)
+			} else {
+				log.Printf("%s: recur round %d", s.ID, rc.done)
+				res.Recurred = append(res.Recurred, *sec(time.Now(), t0))
+				event("recur", rc.done)
+			}
+		}
+		if recurPending {
+			allTerminal = false
 		}
 		settled := !lastNew.IsZero() && time.Since(lastNew) > 90*time.Second
 		down := remedyDown(passes, time.Now(), remedyDownFails, remedyDownGrace)
